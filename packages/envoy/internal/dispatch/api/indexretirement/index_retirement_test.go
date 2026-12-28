@@ -24,34 +24,29 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
-	t.Helper()
-	for _, statement := range store.RetiredIndexRebuildsForTest() {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("rebuild %q: %v", statement, err)
+func logField(record slog.Record, key string) any {
+	var value any
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key != key {
+			return true
 		}
-	}
-	if !storetest.RetiredGraphStands(t, database) {
-		t.Fatal("after the rebuild embeddings_cosine does not stand")
-	}
-}
-
-func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
-	own := []string{indexesRetiredLine, indexRetirementHeldLine, indexRetirementDeferredLine, indexRetirementFailedLine}
-	var messages []string
-	for _, record := range recorder.Records() {
-		if record.Level == level && slices.Contains(own, record.Message) {
-			messages = append(messages, record.Message)
-		}
-	}
-	return messages
+		value = attr.Value.Any()
+		return false
+	})
+	return value
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	rebuildRetiredIndexes(t, database)
+	const graph = "embeddings_cosine"
+	if _, err := database.Pool.Exec(ctx, "create index "+graph+" on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null"); err != nil {
+		t.Fatalf("rebuild %s: %v", graph, err)
+	}
+	if !storetest.RetiredGraphStands(t, database) {
+		t.Fatalf("after the rebuild %s does not stand", graph)
+	}
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -73,8 +68,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		runIndexRetirementOn(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
 	testwait.Span(t, 500*time.Millisecond, "the test's state cannot show a task that waits for serving: before serving closes it arms no clock wait, logs nothing and reads no catalog, so no later action's effect reaches it either, and only a span shows it tried nothing")
-	if messages := recordedMessages(records, slog.LevelInfo); len(messages) != 0 || !storetest.RetiredGraphStands(t, database) {
-		t.Fatalf("before the process serves the task logged %q and the graph stands: %t; want no try at all", messages, storetest.RetiredGraphStands(t, database))
+	if logged := records.Records(); len(logged) != 0 || !storetest.RetiredGraphStands(t, database) {
+		t.Fatalf("before the process serves the task logged %d records and the graph stands: %t; want no try at all", len(logged), storetest.RetiredGraphStands(t, database))
 	}
 	close(serving)
 	for try := 1; try <= 2; try++ {
@@ -84,8 +79,13 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 			t.Fatalf("the task ended after try %d while the key was held; want it waiting to try again", try)
 		default:
 		}
-		if held := recordedMessages(records, slog.LevelInfo); len(held) != try || held[try-1] != indexRetirementHeldLine {
-			t.Fatalf("after try %d the task logged %q; want %d lines reading %q", try, held, try, indexRetirementHeldLine)
+		held := records.Records()
+		if len(held) != try {
+			t.Fatalf("after try %d the task logged %d records; want %d", try, len(held), try)
+		}
+		record := held[try-1]
+		if got := logField(record, "retry"); record.Level != slog.LevelInfo || got != retry.String() {
+			t.Fatalf("after try %d the task logged level %s and retry %v; want level INFO and retry %s", try, record.Level, got, retry)
 		}
 		if !storetest.RetiredGraphStands(t, database) {
 			t.Fatalf("after try %d with the key held the graph is gone; want it standing", try)
@@ -104,22 +104,19 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 	}
 	var retired []slog.Record
 	for _, record := range records.Records() {
-		if record.Message == indexesRetiredLine {
+		if logField(record, "dropped") != nil {
 			retired = append(retired, record)
 		}
 	}
 	if len(retired) != 1 {
-		t.Fatalf("the task logged %q %d times; want once", indexesRetiredLine, len(retired))
+		t.Fatalf("the task logged %d successful retirements; want one", len(retired))
 	}
-	var dropped []string
-	retired[0].Attrs(func(attr slog.Attr) bool {
-		if attr.Key == "dropped" {
-			dropped, _ = attr.Value.Any().([]string)
-		}
-		return true
-	})
-	if !slices.Equal(dropped, store.RetiredIndexes()) {
-		t.Fatalf("the removal's line names %q dropped; want %q", dropped, store.RetiredIndexes())
+	if retired[0].Level != slog.LevelInfo {
+		t.Fatalf("the retirement was logged at %s; want INFO", retired[0].Level)
+	}
+	dropped, _ := logField(retired[0], "dropped").([]string)
+	if want := []string{"public." + graph}; !slices.Equal(dropped, want) {
+		t.Fatalf("the removal's line names %q dropped; want %q", dropped, want)
 	}
 }
 
@@ -147,21 +144,25 @@ func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T
 		defer close(done)
 		runIndexRetirementOn(context.Background(), fake, retire, retry, serving)
 	}()
-	for try := 1; try < len(answers); try++ {
+	for i, level := range []slog.Level{slog.LevelWarn, slog.LevelError} {
+		try := i + 1
 		fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d", try), 1)
+		logged := records.Records()
+		if len(logged) != try {
+			t.Fatalf("after try %d the task logged %d records; want %d", try, len(logged), try)
+		}
+		record := logged[i]
+		gotError, gotRetry := logField(record, "error"), logField(record, "retry")
+		if record.Level != level || gotError != answers[i] || gotRetry != retry.String() {
+			t.Fatalf("after try %d the task logged level %s, error %v and retry %v; want level %s, error %v and retry %s", try, record.Level, gotError, gotRetry, level, answers[i], retry)
+		}
 		fake.Advance(retry)
 	}
 	testwait.Receive(t, "the retirement to end at the try that answers", done)
 	if tries != len(answers) {
 		t.Fatalf("the task tried %d times; want %d", tries, len(answers))
 	}
-	if warned := recordedMessages(records, slog.LevelWarn); !slices.Equal(warned, []string{indexRetirementDeferredLine}) {
-		t.Fatalf("the task warned %q; want [%q]", warned, indexRetirementDeferredLine)
-	}
-	if failed := recordedMessages(records, slog.LevelError); !slices.Equal(failed, []string{indexRetirementFailedLine}) {
-		t.Fatalf("the task logged errors %q; want [%q]", failed, indexRetirementFailedLine)
-	}
-	if info := recordedMessages(records, slog.LevelInfo); len(info) != 0 {
-		t.Fatalf("the task logged %q at INFO; want nothing, since no try dropped an index", info)
+	if count := len(records.Records()); count != len(answers)-1 {
+		t.Fatalf("the task logged %d records; want only the two failed attempts", count)
 	}
 }

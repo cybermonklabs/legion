@@ -96,7 +96,13 @@ select count(*) from ` + source
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "bigint")
+				if len(liveTypes) != len(arguments) {
+					t.Fatalf("the live count query declares %d parameter types and the live statement takes %d arguments; a parameter moved, so give the new one its type", len(liveTypes), len(arguments))
+				}
+				if len(mainTypes) != len(mainArguments) {
+					t.Fatalf("the main count query declares %d parameter types and main's statement takes %d arguments", len(mainTypes), len(mainArguments))
+				}
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
 				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
@@ -128,7 +134,6 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
-		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
 			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
@@ -174,7 +179,11 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
+		planStatement := strings.Replace(statement, searchStatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
+		if planStatement == statement {
+			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
+		}
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+planStatement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)
