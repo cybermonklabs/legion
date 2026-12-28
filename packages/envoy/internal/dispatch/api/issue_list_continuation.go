@@ -104,11 +104,24 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	var next *continuation.Token
 	if page.expires != nil {
-		token := continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
-		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), token.Encode()))
+		next = &continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page), false)
+	s.writeContinuedIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page), read.steps, next)
+}
+
+// writeContinuedIssueListPageV2 answers a page of a continued list, with the link to the next page
+// where next names one. It reads the page's steps before it sets the link, so an error answer
+// carries no rel="next".
+func (s *server) writeContinuedIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2, steps bool, next *continuation.Token) {
+	if steps && len(page.Items) > 0 && !s.addListedIssueSteps(w, r, page.Items) {
+		return
+	}
+	if next != nil {
+		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), next.Encode()))
+	}
+	s.writeIssueListPageV2(w, r, page, false)
 }
 
 func (s *server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
@@ -505,11 +518,12 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
 		return
 	}
-	if next := place + len(items); next < total {
-		nextToken := continuation.Token{ID: token.ID, Place: uint32(next), Expires: *header.expiresAt}
-		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), nextToken.Encode()))
+	var next *continuation.Token
+	if end := place + len(items); end < total {
+		next = &continuation.Token{ID: token.ID, Place: uint32(end), Expires: *header.expiresAt}
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}), false)
+	s.writeContinuedIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}),
+		slices.Contains(filters.Include, "steps"), next)
 }
 
 var errKeptKeysGone = errors.New("the continuation's key rows are gone")

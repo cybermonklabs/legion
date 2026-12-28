@@ -181,9 +181,9 @@ var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 // accepted it without limit, offset, continuation and page_token, encoded as the link encodes it.
 // Over both lists, through their decoders: two queries that differ only in a paging key, or in
 // the order of two keys, digest alike; a changed value of each filter the row's query type
-// declares, the response option moved among them, and a filter sent or left out, digest
-// otherwise, and so does one key's two values in another order and another session, which the
-// decoder reads beside every route and so belongs to the request's decoded query. The filters are
+// declares, the response options moved and include among them, and a filter sent or left out,
+// digest otherwise, and so does one key's two values in another order and another session, which
+// the decoder reads beside every route and so belongs to the request's decoded query. The filters are
 // the keys each row's query type declares, read from its query tags (queryFieldsOf), so a filter
 // a later change adds without a row in digestFilterValues fails here.
 func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {

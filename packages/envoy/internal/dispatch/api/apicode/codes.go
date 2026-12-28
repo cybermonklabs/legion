@@ -1053,7 +1053,7 @@ var (
 	// route or project path, or names a place outside its list.
 	PageTokenInvalid = v2Only("PAGE_TOKEN_INVALID", http.StatusBadRequest)
 	// PageTokenFilters is a page_token another filter set made: the request's filters or its
-	// option moved are not those its first page read the list with.
+	// options moved and include are not those its first page read the list with.
 	PageTokenFilters = v2Only("PAGE_TOKEN_FILTERS", http.StatusBadRequest)
 	// PageTokenCaller is a page_token another caller made: another key owner's continuation.
 	PageTokenCaller = v2Only("PAGE_TOKEN_CALLER", http.StatusBadRequest)
