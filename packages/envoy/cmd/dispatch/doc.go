@@ -767,7 +767,7 @@
 //   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
 //     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
 //   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
-//     as internal/pgmigrate's own statement-kind text `lock table`.
+//     as a text that only names the statement, such as a log's `lock table`.
 //   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
 //     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
 //     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
