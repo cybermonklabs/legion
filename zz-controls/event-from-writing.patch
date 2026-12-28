@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -109,7 +109,7 @@
+ 
+ // roleTriedForSQL reads by role how many seconds ago each copy of the event e was first tried. The
+ // outbox's own rows count, which eventRecipientsSQL leaves out.
+-const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - r.first_tried_at))
++const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - e.created_at))
+ 	        from event_recipients r
+ 	        where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindRole + `' and r.first_tried_at is not null)`
+ 

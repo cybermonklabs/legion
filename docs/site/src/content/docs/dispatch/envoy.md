@@ -736,21 +736,25 @@ An event Dispatch routes to a role that no live session holds is kept on the rol
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
 for the role again, up to three times in all; a session that holds the role by then is sent it
 instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
-comment that says so, at once. The comment names the event and the role, says when Dispatch first
-kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
-last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
-It is on the event's issue, or on the issue of the document the event is about, or on the project
-document. An event whose project document is deleted gets no comment, only a line in the server's
-log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
-role either.
+comment that says so, at once. It also stops, with the same comment, 72 hours after it first tried to
+send the event to the role, for example while Envoy does not answer. Only an event of the controller
+feed waits for its role with no limit. The comment names the event and the role, says when Dispatch
+first tried to send the event, or that nobody knows when, when it stopped and why, and what to do.
+Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know
+whether the event reached the role. It is on the event's issue, or on the issue of the document the
+event is about, or on the project document. An event whose project document is deleted gets no
+comment, only a line in the server's log. Dispatch writes the comment itself, so the comment notifies
+no route and is not sent to the role either.
 
 A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
 for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
-Envoy. The comment is on the issue or the project document that the post is on. It names the post and
-the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
-Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
-reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived.
+Envoy, 72 hours after its first try. A comment or a message to a session keeps the limit of 24 hours
+after it was written, and so does one to a role that Dispatch never tried to send. The comment is on
+the issue or the project document that the post is on. It names the post and the role, says when
+Dispatch first tried to send the post, when it stopped and why, and what to do. Where one of the
+tries may have arrived, the comment says that Dispatch does not know whether the post reached the
+role. Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a
+post whose later attempt is on its way or arrived.
 
 ### What a restored session gets
 

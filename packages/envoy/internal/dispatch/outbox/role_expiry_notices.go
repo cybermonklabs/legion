@@ -479,12 +479,18 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		return nil, nil
 	}
 	undelivered := !controllerFeed && attempt >= maxRoleKeeps
+	// The first notice takes over the first try, before its row is deleted. Of the reasons only a doubt is
+	// taken: any other one is of a try that a stored copy followed, so it does not say why this one ended.
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
-			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
-		values ($1, $2, $3, $4, $5, $6, $7, case when $8 then now() end, case when $8 then $9 end)
+			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome,
+			 first_tried_at, last_try_reason, first_try_unknown)
+		select $1, $2, $3, $4, $5, $6, $7, case when $8 then now() end, case when $8 then $9 end,
+			r.first_tried_at, case when $10 or r.last_try_reason = $11 then $11 end, coalesce(r.first_try_unknown, true)
+		from `+roleRowSQL+` and $3 = 1
 		on conflict (event_id, role, keep_attempt) do nothing
-	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered, expiryUndelivered)
+	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered, expiryUndelivered,
+		notice.ForwardUnconfirmed, rolesend.MaybeStored)
 	if err != nil {
 		return nil, err
 	}
@@ -496,9 +502,5 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 			attempts, "keeps", attempt, "next_attempt", attempt+1)
 		return nil, nil
 	}
-	known := rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredAfterEveryKeep}
-	if notice.ForwardUnconfirmed {
-		known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: undeliveredLastKeepUnproven}
-	}
-	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, known: known})
+	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, tell: endedAfterEveryKeep})
 }

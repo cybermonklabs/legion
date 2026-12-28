@@ -471,8 +471,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				name, age string
 				sends     int
 			}{
-				{"it ends before a send", "25 hours", 2},
-				{"it ends after a send", "23 hours 56 minutes", 3},
+				{"it ends before a send", "73 hours", 2},
+				{"it ends after a send", "71 hours 56 minutes", 3},
 			} {
 				t.Run(kind+", "+row.name, func(t *testing.T) {
 					post := rig.seed(t, kind)
@@ -481,9 +481,9 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					requireRelayed(t, rig.server, post.ID)
 					requireRelayed(t, rig.server, post.ID)
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update delivery_intents set created_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
+						update delivery_intents set first_tried_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
 					`, post.ID, row.age); err != nil {
-						t.Fatalf("put the message's commit back by %s: %v", row.age, err)
+						t.Fatalf("put the message's first try back by %s: %v", row.age, err)
 					}
 					requireRelayed(t, rig.server, post.ID)
 					want := recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}
@@ -563,8 +563,8 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 	}{
 		{"the last answer is a refusal", func(_ *testing.T, _ *store.Store, refuses *atomic.Bool, _ string) { refuses.Store(true) }},
 		{"the limit ends it", func(t *testing.T, database *store.Store, _ *atomic.Bool, post string) {
-			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set created_at = now() - interval '25 hours' where post_id = $1`, post); err != nil {
-				t.Fatalf("put the post's commit back: %v", err)
+			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() - interval '73 hours' where post_id = $1`, post); err != nil {
+				t.Fatalf("put the post's first try back: %v", err)
 			}
 		}},
 	} {

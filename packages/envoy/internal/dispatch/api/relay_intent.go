@@ -25,11 +25,17 @@ var (
 	intentPastBoundText = fmt.Sprintf("not sent: the relay could not send it within %d hours of its write",
 		int(model.IntentMaxRetryAge/time.Hour))
 	intentPastBoundUnpublishedText = intentPastBoundText + ", as its event was not published"
-	intentPastBoundTriedText       = fmt.Sprintf("delivery may already have been delivered; the relay could not settle it within %d hours of its write",
-		int(model.IntentMaxRetryAge/time.Hour))
-	neverSentWhy     = fmt.Sprintf("it could not be sent within %d hours of its write", int(model.IntentMaxRetryAge/time.Hour))
-	neverAnsweredWhy = fmt.Sprintf("no try was answered within %d hours of its write", int(model.IntentMaxRetryAge/time.Hour))
+	neverSentWhy                   = fmt.Sprintf("it could not be sent within %d hours of its write", int(model.IntentMaxRetryAge/time.Hour))
+	neverAnsweredWhy               = fmt.Sprintf("no try was answered within %d hours of its first try", int(model.RolePostMaxTryAge/time.Hour))
 )
+
+func intentPastBoundTriedText(target string) string {
+	limit := fmt.Sprintf("%d hours of its write", int(model.IntentMaxRetryAge/time.Hour))
+	if routeRole(target) != "" {
+		limit = fmt.Sprintf("%d hours of its first try", int(model.RolePostMaxTryAge/time.Hour))
+	}
+	return "delivery may already have been delivered; the relay could not settle it within " + limit
+}
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
@@ -117,7 +123,7 @@ func (s *server) tryIntent(
 		}
 		return model.IntentOutcome{}, err
 	}
-	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+	if !now.Before(intent.RetryDeadline()) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
 	if intent.FirstTriedAt == nil {
@@ -444,16 +450,14 @@ func (s *server) intentShouldRetry(
 	if outcome.roleNotKept {
 		return now.Sub(attemptCreatedAt) < roleHolderWait
 	}
-	nextDelay := retry.Delay(intent.AttemptCount + 1)
-	if !waitsForItsLimit(outcome) {
-		window := cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow)
-		firstTried := now
-		if intent.FirstTriedAt != nil {
-			firstTried = *intent.FirstTriedAt
-		}
-		return now.Sub(firstTried)+nextDelay <= window
+	if intent.FirstTriedAt == nil {
+		intent.FirstTriedAt = &now
 	}
-	return now.Sub(intent.CreatedAt)+nextDelay <= model.IntentMaxRetryAge
+	limit := intent.RetryDeadline()
+	if !waitsForItsLimit(outcome) {
+		limit = intent.FirstTriedAt.Add(cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow))
+	}
+	return !now.Add(retry.Delay(intent.AttemptCount + 1)).After(limit)
 }
 
 func waitsForItsLimit(outcome sendOutcome) bool {
@@ -477,9 +481,9 @@ func (s *server) deferHeldIntent(
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
-		set next_attempt_at = least($2, created_at + make_interval(secs => $3))
+		set next_attempt_at = least($2, `+model.IntentRetryDeadlineSQL("delivery_intents")+`)
 		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
-	`, intent.ID, until, model.IntentMaxRetryAge.Seconds()); err != nil {
+	`, intent.ID, until); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -504,7 +508,7 @@ func (s *server) settlePastBoundIntent(
 		}
 	} else {
 		if intent.FirstTriedAt != nil {
-			failure = intentPastBoundTriedText
+			failure = intentPastBoundTriedText(intent.Target)
 			known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: neverAnsweredWhy}
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {

@@ -447,11 +447,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			if !result.fenced {
-				endRefusedSends(record, deps, holder, event)
+				endUntakenSends(record, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
-			event.outcome.recipients = deps.lookupPathRecipients(event)
+			event.outcome.recipients = append(deps.lookupPathRecipients(event), deps.roleTries(event)...)
 			event.outcome.unrecorded = unrecordedRoles(event)
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -1078,6 +1078,11 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // never would. The rows are inserted in the catch-up pass's (event_id, addressee_kind, addressee)
 // order, so two writers of one event's rows cannot deadlock.
 //
+// The same arm writes the tries of a role's copy that ended without an outcome (roleTries), whoever
+// holds the publisher hold: when the first left, once, and the reason of the last. A doubt stays, since
+// no later try can take back that a session may have the copy. A role with no row gets one, whose
+// first_try_unknown keeps its default: the build that wrote the event may have tried the copy too.
+//
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
@@ -1104,6 +1109,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recipientIDs, recipientPlaces []int64
 	var recipientKinds, recipientAddressees, recipientReasons []string
 	var recipientFollows []bool
+	var recipientTries []*float64
+	var recipientTryReasons []string
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1145,6 +1152,13 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientReasons = append(recipientReasons, row.Reason)
 			recipientPlaces = append(recipientPlaces, int64(row.Place))
 			recipientFollows = append(recipientFollows, row.Follows)
+			var ago *float64
+			reason := ""
+			if row.try != nil {
+				ago, reason = new(row.try.ago.Seconds()), row.try.reason
+			}
+			recipientTries = append(recipientTries, ago)
+			recipientTryReasons = append(recipientTryReasons, reason)
 		}
 	}
 	// The store's arms are numbered after this statement's own parameters and bound after
@@ -1153,7 +1167,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
-		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows}
+		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows,
+		recipientTries, recipientTryReasons, rolesend.MaybeStored}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1234,14 +1249,20 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning e.id as event_id, d.id as warning_id
 		), recipients as (
-			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+			insert into event_recipients as held (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread,
+				first_tried_at, last_try_reason)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
-			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread
-			from unnest($19::bigint[], $20::text[], $21::text[], $22::text[], $23::bigint[], $24::boolean[]) as r(id, kind, addressee, reason, place, follows_thread)
-			join recorded c on c.event_id = r.id
+			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread,
+			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, '')
+			from unnest($19::bigint[], $20::text[], $21::text[], $22::text[], $23::bigint[], $24::boolean[], $25::float8[], $26::text[])
+				as r(id, kind, addressee, reason, place, follows_thread, tried_ago, try_reason)
 			join events e on e.id = r.id
+			where r.tried_ago is not null or r.id in (select event_id from recorded)
 			order by r.id, r.kind, r.addressee
-			on conflict (event_id, addressee_kind, md5(addressee)) do nothing
+			on conflict (event_id, addressee_kind, md5(addressee)) do update set
+				first_tried_at = coalesce(held.first_tried_at, excluded.first_tried_at),
+				last_try_reason = case when held.last_try_reason = $27 then held.last_try_reason else excluded.last_try_reason end
+			where excluded.first_tried_at is not null
 		)`+arms+`
 		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold
 	`, args...).Scan(&holds, &recordedWarnings)

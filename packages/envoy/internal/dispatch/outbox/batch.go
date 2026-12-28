@@ -225,6 +225,9 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+	// triedAt is when the batch first tried a role's copy, its holder's read included, and zero while
+	// it has not.
+	triedAt time.Time
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -238,10 +241,11 @@ const chainRelayWindow = 4
 
 // sent reports whether the send counts as one the batch made: its answer is in, it was not refused
 // for the hold's deadline, and the batch did offer it to NATS - which it does not for a role route
-// reached with nothing to send (roleForward.skip), for a copy D4 skipped, or for one waiting on a
-// mention still being sent, none of which delivers anything to anyone.
+// reached with nothing to send (roleForward.skip), for one that ended for its age
+// (errPastRoleLimit), for a copy D4 skipped, or for one waiting on a mention still being sent, none of
+// which delivers anything to anyone.
 func (s *chainSend) sent() bool {
-	if s.dest.forward != nil && s.dest.forward.skip != "" {
+	if s.dest.forward != nil && s.dest.forward.skip != "" || errors.Is(s.err, errPastRoleLimit) {
 		return false
 	}
 	switch s.state {
@@ -606,6 +610,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.intentKey != "" {
 			routed.DedupeKey = send.intentKey
 		}
+		if forward := send.dest.forward; forward != nil && forward.skip == "" {
+			now := deps.now()
+			if send.event.pastRoleLimit(send.dest.role, now) {
+				send.answer = failedAnswer(errPastRoleLimit)
+				inflight = append(inflight, c)
+				return
+			}
+			if send.triedAt.IsZero() {
+				send.triedAt = now
+			}
+		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
@@ -668,6 +683,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
+		case errors.Is(err, errPastRoleLimit):
+			send.state = refused
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded
