@@ -512,6 +512,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	// The stop's recipients are read here, before the first owner lock, so that they join the one
+	// sorted set of owners this write locks. The predicate must hold whenever stopCauseOf can stop
+	// the issue below: a cause it misses finds recipients there whose owners were never locked, and
+	// every stop of that cause with an open descendant is refused 409 PARENT_CONTENDED. A reasoned
+	// close is read by its reason, not by `call.close.cancelled`: judgeVerifiedClose sets that flag
+	// only after this point, and only a close with a reason can be cancelled (issue_close.go).
+	var stopOwners []string
+	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
+	mayPark := input.Status != nil && isBacklogStatus(status)
+	mayRemoveLegion := input.Labels != nil && !carriesLegion(labels)
+	if mayCancel || mayPark || mayRemoveLegion {
+		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, stopOwners...)
+	}
 	var chain []string
 	if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.close.needsManagingParent(), named...)
@@ -1097,13 +1114,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	// R36's cross-project half. The transaction this runs in opens at `pool.BeginTx` (:410) and
-	// commits at `ledger.CommitReading` (:1275); every statement between them, this one included,
-	// commits or rolls back together, so a daemon of another project is never told of a stop that
-	// did not happen. It sits **after** the stopping event is queued (:1084, appended above)
-	// because the notification's `by_seq` is that event's own sequence, read from the stopped
-	// issue's row when the notification inserts. The line numbers are this base's and move with
-	// any rebase; they are measured again on the base a change is offered against.
+	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
+	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
+	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
+	// stopping event is queued (appended above) because the notification's `by_seq` is that
+	// event's own sequence, read from the stopped issue's row when the notification inserts.
 	//
 	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
 	// write, and the close disposition this same write records on its `issue.closed` event, and
@@ -1116,9 +1131,22 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// because two writers cancel a close here and only one of them sets that flag: a fold carries
 	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
 	// descendants of a reasoned cancellation and leave a folded child's running.
+	//
+	// The recipients were read before the first owner lock (`stopOwners`) and locked in that one
+	// sorted set, with the stopped issue. Read again under those locks, a set that changed while
+	// this request waited is refused with 409 PARENT_CONTENDED rather than locked late, out of
+	// the owner order a concurrent writer takes.
 	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 	if cause, stops := stopCauseOf(before, after, cancelled); stops {
-		stopEvents, err := s.queueCrossProjectStops(ctx, tx, ledger, actor, after, cause)
+		recipients, err := stopFanoutRecipients(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !slices.Equal(stopOwners, recipients) {
+			return issueWriteResult{}, errorf(apicode.ParentContended,
+				"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
+		}
+		stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
