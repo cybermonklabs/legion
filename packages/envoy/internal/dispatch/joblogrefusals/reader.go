@@ -23,10 +23,10 @@ import (
 // metric counts these lines.
 const RefusalMsg = "github_job_log_refusal"
 
-// UnreadMsg is the message of the line Reader writes for an owed log it could not read whole, with
-// the fields repo, job_id, run_id, run_attempt, result and error: the refusals of that job are
-// unknown, or known only as far as the read went. A census of refusals reads such a job as unknown,
-// never as clean.
+// UnreadMsg is the message of the line Reader writes for an owed log it could not read whole, or
+// whose job lost marks of its refusals (ResultMarksLost), with the fields repo, job_id, run_id,
+// run_attempt, result and error: the refusals of that job are unknown, or known only as far as the
+// read went. A census of refusals reads such a job as unknown, never as clean.
 const UnreadMsg = "github_job_log_unread"
 
 // Caller is the caller kind every GitHub call of the reader counts under.
@@ -55,11 +55,13 @@ const QuotaFloor = 0.6
 
 // The results Reader counts each owed log under (envoy_dispatch_job_log_reads_total{result}).
 const (
-	ResultRefused   = "refused"
-	ResultClean     = "clean"
-	ResultGone      = "gone"
-	ResultTooLarge  = "too_large"
-	ResultUnread    = "unread"
+	ResultRefused  = "refused"
+	ResultClean    = "clean"
+	ResultGone     = "gone"
+	ResultTooLarge = "too_large"
+	ResultUnread   = "unread"
+	// ResultMarksLost is a log read whole whose job lost marks its scripts wrote (ErrMarksLost):
+	// the refusals its log names are written, and the job's are known only as far as those.
 	ResultMarksLost = "marks_lost"
 )
 
@@ -99,8 +101,8 @@ type Reader struct {
 // at zero, so a reader of the series tells a reader that read no log from one that runs no reader.
 func ReadsCounter(registry *metrics.Registry) *metrics.Counter {
 	counter := registry.NewCounter("envoy_dispatch_job_log_reads_total",
-		"Workflow job logs Dispatch read for GitHub rate refusals, by result: refused, clean, gone, too_large or unread.")
-	for _, result := range []string{ResultRefused, ResultClean, ResultGone, ResultTooLarge, ResultUnread} {
+		"Workflow job logs Dispatch read for GitHub rate refusals, by result: refused, clean, gone, too_large, unread or marks_lost.")
+	for _, result := range []string{ResultRefused, ResultClean, ResultGone, ResultTooLarge, ResultUnread, ResultMarksLost} {
 		counter.Declare([2]string{"result", result})
 	}
 	return counter
@@ -242,9 +244,13 @@ func (r *Reader) write(job owed, findings []Finding, result string, err error) {
 
 func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int64) ([]Finding, string, error) {
 	var findings []Finding
-	var scanErr error
+	var lost error
 	body, status, header, err := r.GitHub.JobLog(ctx, token, owner, repo, jobID, LogLimit, func(log io.Reader) error {
+		var scanErr error
 		findings, scanErr = Scan(log)
+		if errors.Is(scanErr, ErrMarksLost) {
+			lost, scanErr = scanErr, nil
+		}
 		return scanErr
 	})
 	var tooLarge *githubapp.ResponseTooLargeError
@@ -260,6 +266,9 @@ func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int6
 			return nil, ResultUnread, checked
 		}
 		return nil, ResultUnread, fmt.Errorf("GitHub answered %s", githubapp.StatusText(status, body))
+	}
+	if lost != nil {
+		return findings, ResultMarksLost, lost
 	}
 	if len(findings) > 0 {
 		return findings, ResultRefused, nil
