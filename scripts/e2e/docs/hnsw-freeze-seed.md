@@ -38,17 +38,13 @@ These records locate an unfinished stage; they do not establish a seed, index, f
 The first head process uses a threshold above every possible transaction-ID age and warms the database.
 The completion barrier requires all of these facts:
 
-- `session_titles_backfill` and `issue_sessions_fill` have no rows.
-
-- `EmbeddingProjectKeyFillDone` and `SearchItemsFillDone` return true.
-
 - `SearchIndexesReady` returns true, recorded as `search_indexes`: every current search index exists on `search_items` and is valid, ready and live.
 
 - `text_tree_rebuild.done` is true at the command's current `pmdoc.DisplayTreeVersionNow()`.
 
 - All five reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_store_forms_owed` and `refs_result_forms_owed`.
 
-- `search_coverage_filled` has its row, and `search_coverage_deltas` and `search_items_queue` are empty.
+- `search_coverage_deltas` and `search_items_queue` are empty.
 
 - No document owes this build a block index, as read through `refs.OwedBlockIndexDebts` at `refs.BlockIndexMarkingRule`.
   Retired documents and higher-rule marks whose store stand is current are not this build's debt.
@@ -59,8 +55,6 @@ The completion barrier requires all of these facts:
 
 - `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
   The item reads cover comments, messages and asks with the window consumer's own predicates.
-
-- `PriorityMembersFillDone`, `PriorityMembersFieldsFillDone`, `PriorityMembersOrderFillDone` and `IssueResolvedFillDone` return true.
 
 - `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
   The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
