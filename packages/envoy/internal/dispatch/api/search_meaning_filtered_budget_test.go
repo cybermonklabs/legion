@@ -106,7 +106,10 @@ func (r *filteredBudgetRun) beforeItem(_ context.Context, seen meaningItemSeen) 
 	if seen.filtered == 0 {
 		return nil
 	}
-	key := filteredBudgetKey{seen.filtered, seen.projects[0]}
+	key := filteredBudgetKey{path: seen.filtered}
+	if seen.filtered != meaningFilteredPass {
+		key.project = seen.projects[0]
+	}
 	var extra []string
 	var awaits []chan struct{}
 	hold := false
