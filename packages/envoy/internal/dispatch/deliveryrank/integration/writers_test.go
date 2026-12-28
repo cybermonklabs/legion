@@ -1,4 +1,4 @@
-package deliveryrank_test
+package integration_test
 
 import (
 	"bytes"
@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -27,8 +26,8 @@ import (
 )
 
 func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
-	t.Run("columns", func(t *testing.T) { deliveryrank.WalkRankColumns(t, storetest.Open(t)) })
-	t.Run("statuses", func(t *testing.T) { deliveryrank.WalkStatuses(t, storetest.Open(t)) })
+	t.Run("columns", func(t *testing.T) { walkRankColumns(t, storetest.Open(t)) })
+	t.Run("statuses", func(t *testing.T) { walkStatuses(t, storetest.Open(t)) })
 	t.Run("dispatch writers", func(t *testing.T) {
 		db := storetest.Open(t)
 		handler := serveDispatch(t, db)
@@ -54,14 +53,14 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 			t.Fatalf("issue fixture: %v %v", subject, other)
 		}
 		starting := []string{key, otherKey}
-		read := func() (deliveryrank.Loaded, map[string]int64) {
+		read := func() (rankInputs, map[string]int64) {
 			t.Helper()
 			tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			return deliveryrank.ReadRankInputs(t, tx, "REV", starting)
+			return readRankInputs(t, tx, "REV", starting)
 		}
 		for _, write := range []struct {
 			name string
@@ -91,7 +90,7 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 			if !reflect.DeepEqual(before, after) {
 				t.Errorf("the %s write through Dispatch's writer moved the load's inputs", write.name)
 			}
-			if advanced := deliveryrank.AdvancedKeys(beforeRevisions, afterRevisions); len(advanced) != 0 {
+			if advanced := advancedKeys(beforeRevisions, afterRevisions); len(advanced) != 0 {
 				t.Errorf("unrelated write assertion: the %s write through Dispatch's writer advanced the revisions of %v", write.name, advanced)
 			}
 		}
@@ -111,7 +110,7 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 			t.Fatalf("rank: %d %s", response.Code, response.Body.String())
 		}
 		after, afterRevisions := read()
-		if advanced := deliveryrank.AdvancedKeys(beforeRevisions, afterRevisions); reflect.DeepEqual(before, after) || !slices.Equal(advanced, []string{"issue " + key}) {
+		if advanced := advancedKeys(beforeRevisions, afterRevisions); reflect.DeepEqual(before, after) || !slices.Equal(advanced, []string{"issue " + key}) {
 			t.Fatalf("a board rank write through Dispatch's writer: inputs moved %t, the revisions of %v advanced; want both, the revision of %s alone",
 				!reflect.DeepEqual(before, after), advanced, key)
 		}
