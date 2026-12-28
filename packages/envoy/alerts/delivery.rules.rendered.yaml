@@ -26,3 +26,15 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_marks_copy_unhandled_hour
+        expr: max(envoy_marks_mail_waits_seconds) > 3600 or absent_over_time(envoy_marks_mail_waits_seconds[10m])
+        for: 0s
+        annotations:
+          owner: marks
+          summary: Mail has waited for a suspended agent for an hour, or fan-out does not report.
+      - alert: envoy_marks_owner_incomplete
+        expr: max by (owner) (envoy_marks_owner_incomplete) > 0
+        for: 10m
+        annotations:
+          owner: marks
+          summary: An owner has not put its marks right in the present store for 10 minutes.
