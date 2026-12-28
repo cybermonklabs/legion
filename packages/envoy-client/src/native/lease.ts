@@ -124,7 +124,6 @@ export function nextCall(
   now: number,
   settled: boolean
 ): { readonly call?: LeaseCall; readonly at?: number } {
-  if (lease.open !== undefined) return {};
   if (lease.drop !== undefined) {
     return { call: { verb: "release", epoch: lease.drop, mode: "release" } };
   }
@@ -184,7 +183,6 @@ export function claimAnswered(
     };
     const mail = epoch !== lease.epoch || lease.stale ? "hold" : undefined;
     if (lease.leaving !== undefined) return change({ ...held, epoch }, undefined, mail);
-    if (!lease.wanted) return change({ ...held, drop: epoch });
     return change({ ...held, epoch, denied: false }, { kind: "held", epoch }, mail);
   }
   if (answer.reason === "not_allowed") return deny(lease, true);
@@ -231,18 +229,11 @@ export function released(lease: Lease, now: number): LeaseChange {
   return left(dropped, now);
 }
 
-export function claimAgain(
-  lease: Lease,
-  epoch: bigint,
-  now: number,
-  random: () => number
-): LeaseChange {
-  if (lease.epoch !== epoch) return change(lease);
+export function claimAgain(lease: Lease, now: number, random: () => number): LeaseChange {
   return lease.leaving === undefined ? change(leaseLost(lease, now, random)) : left(lease, now);
 }
 
-export function superseded(lease: Lease, epoch: bigint, now: number): LeaseChange {
-  if (lease.epoch !== epoch) return change(lease);
+export function superseded(lease: Lease, now: number): LeaseChange {
   if (lease.leaving !== undefined) return left(lease, now);
   return {
     lease: { ...unheld(lease), claim: asked(lease), check: true, holderBy: now + HOLDER_BY_MS },
@@ -251,8 +242,8 @@ export function superseded(lease: Lease, epoch: bigint, now: number): LeaseChang
   };
 }
 
-export function notAllowed(lease: Lease, epoch: bigint): LeaseChange {
-  return lease.epoch === epoch ? deny(lease, true) : change(lease);
+export function notAllowed(lease: Lease): LeaseChange {
+  return deny(lease, true);
 }
 
 export function holderBy(lease: Lease, now: number): LeaseChange {

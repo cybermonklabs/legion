@@ -614,6 +614,13 @@ describe("the host's word while a call is open", () => {
     expect(rig.answer("claim", refused("s2")).wait(MINUTE).since()).toEqual([]);
   });
 
+  test("a claim that the host asked for just before the loss goes too", () => {
+    const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "beat" }).on({ kind: "want" });
+    rig.answer("receipt", { result: "superseded" }).since();
+    expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["read"]);
+    expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["claim soft"]);
+  });
+
   test("rule 8: the 5 seconds end though the host has asked for the role meanwhile", () => {
     const rig = new Rig()
       .holds(1)

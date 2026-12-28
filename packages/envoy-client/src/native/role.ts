@@ -366,7 +366,7 @@ class Step {
       return;
     }
     if (answer.result === "not_allowed") {
-      this.#changeLease(notAllowed(lease, lease.epoch ?? 0n));
+      this.#changeLease(notAllowed(lease));
       return;
     }
     this.#epochEnded(answer.result);
@@ -392,11 +392,10 @@ class Step {
 
   #epochEnded(result: "claim_again" | "superseded"): void {
     const { lease, inputs } = this.#role;
-    if (lease.epoch === undefined) return;
     this.#changeLease(
       result === "superseded"
-        ? superseded(lease, lease.epoch, this.#now)
-        : claimAgain(lease, lease.epoch, this.#now, inputs.random)
+        ? superseded(lease, this.#now)
+        : claimAgain(lease, this.#now, inputs.random)
     );
   }
 
