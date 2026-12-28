@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -699,15 +700,15 @@ test("a pane that names no limit for tmux asks and writes under the one that shi
   )
   jest.useFakeTimers()
   try {
-    expect(
-      await input.key(
-        "Escape",
-        writing(
-          async () => true,
-          () => true,
-        ),
+    const wrote = input.key(
+      "Escape",
+      writing(
+        async () => true,
+        () => true,
       ),
-    ).toBe(true)
+    )
+    jest.advanceTimersByTime(999)
+    expect(await settledInRealTime("the key to reach the stand-in tmux", wrote)).toBe(true)
   } finally {
     jest.useRealTimers()
   }

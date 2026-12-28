@@ -765,12 +765,6 @@ export async function readPreparedCodexHandoffs(
   }
 }
 
-/**
- * Before each try for the lock the thread is given up once, so a queue that closed while something
- * held the thread is seen before the commit: `requireOpen` throws then. From the last check to the
- * commit nothing gives up the thread. This process has other connections to the same database, and
- * one that asks for the lock blocks the only thread that can commit.
- */
 export async function attemptManagedCodexAdmission(
   source: PhaseSource,
   clientId: string,
