@@ -22,10 +22,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,8 +42,8 @@ const registrationBudget = 3500 * time.Millisecond
 
 type scheduleEntry struct {
 	SessionID string
-	Topic     string
-	Messages  []string // expected message subjects
+	Topics    []string // filter subjects for this session's consumer
+	Messages  []string // expected message subjects (published on first topic)
 }
 
 type regResult struct {
@@ -155,7 +157,7 @@ type scheduledCall struct {
 	Offset    time.Duration // absolute offset from T0
 	SessionID string
 	Epoch     string
-	Topic     string
+	Topics    []string
 	IsNew     bool // true for first registration, false for returning heartbeat
 }
 
@@ -167,8 +169,8 @@ type callOutcome struct {
 }
 
 // registrationFunc is the handler called for each registration.
-// It receives sessionID, epoch, topic, and returns HTTP status and body.
-type registrationFunc func(sessionID, epoch, topic string) (status int, body string)
+// It receives sessionID, epoch, and topics, and returns HTTP status and body.
+type registrationFunc func(sessionID, epoch string, topics []string) (status int, body string)
 
 // executeSchedule fires all calls concurrently from a single origin.
 // Each goroutine sleeps until its absolute offset, then calls handler.
@@ -190,7 +192,7 @@ func executeSchedule(calls []scheduledCall, budget time.Duration, handler regist
 			}
 			actualOffset := time.Since(t0)
 			start := time.Now()
-			status, body := handler(c.SessionID, c.Epoch, c.Topic)
+			status, body := handler(c.SessionID, c.Epoch, c.Topics)
 			dur := time.Since(start)
 			r := regResult{
 				SessionID: c.SessionID,
@@ -300,20 +302,47 @@ func TestSharedLoadComparison(t *testing.T) {
 	}
 
 	const (
-		totalSessions  = 1400
-		batchSize      = 100
-		messagesEach   = 3
-		returningCount = 100 // predetermined returning sessions (IDs 0..99)
-		burstInterval  = 500 * time.Millisecond // planned gap between burst start times
-		returningDelay = 90 * time.Second       // per-ID: re-register at first_send + this
+		filterCountSessions = 650  // sessions per copy of the filter-count distribution
+		controlSessions     = 100  // one-topic control arm
+		totalSessions       = filterCountSessions*2 + controlSessions // 1400
+		batchSize           = 100
+		messagesEach        = 3
+		returningCount      = 100 // reproducible subset that re-registers at +90s
+		burstInterval       = 500 * time.Millisecond
+		returningDelay      = 90 * time.Second
+		returningSeed       = 20261228 // fixed seed for reproducible returning selection
 	)
 	traceDir := os.Getenv("TRACE_DIR")
 	if traceDir == "" {
 		traceDir = t.TempDir()
 	}
 
-	t.Logf("GOMAXPROCS=%d totalSessions=%d batchSize=%d traceDir=%s",
-		runtime.GOMAXPROCS(0), totalSessions, batchSize, traceDir)
+	// Load the canonical 650 filter counts (12,090 total filters across 650
+	// registrations).  Each count says how many topic subjects that session
+	// subscribes to.  FILTER_COUNTS_FILE overrides the default path so the
+	// Job script can place the file alongside the copied driver.
+	countsPath := os.Getenv("FILTER_COUNTS_FILE")
+	if countsPath == "" {
+		countsPath = "testdata/registration-filter-counts.json"
+	}
+	countsBytes, err := os.ReadFile(countsPath)
+	if err != nil {
+		t.Fatalf("read filter counts from %s: %v", countsPath, err)
+	}
+	var filterCounts []int
+	if err := json.Unmarshal(countsBytes, &filterCounts); err != nil {
+		t.Fatalf("parse filter counts: %v", err)
+	}
+	if len(filterCounts) != filterCountSessions {
+		t.Fatalf("filter counts file has %d entries, want %d", len(filterCounts), filterCountSessions)
+	}
+	var totalFilters int
+	for _, c := range filterCounts {
+		totalFilters += c
+	}
+
+	t.Logf("GOMAXPROCS=%d totalSessions=%d batchSize=%d filterCountSessions=%d controlSessions=%d totalFilters=%d traceDir=%s",
+		runtime.GOMAXPROCS(0), totalSessions, batchSize, filterCountSessions, controlSessions, totalFilters, traceDir)
 
 	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
@@ -323,22 +352,44 @@ func TestSharedLoadComparison(t *testing.T) {
 	rig := newSessionConsumerRigOn(t, client, url)
 
 	// Build the fixed schedule.
+	// Sessions 0..649:    first copy of 650 filter counts.
+	// Sessions 650..1299: second copy of 650 filter counts.
+	// Sessions 1300..1399: one-topic control arm (1 topic each).
+	// Each session's topics are distinct subjects so consumers never share.
+	// Messages are published on the FIRST topic of each session.
 	schedule := make([]scheduleEntry, totalSessions)
 	for i := range totalSessions {
 		sessionID := fmt.Sprintf("ses_load_%04d", i)
-		topic := fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.>", i)
+		var topicCount int
+		if i < filterCountSessions {
+			topicCount = filterCounts[i]
+		} else if i < filterCountSessions*2 {
+			topicCount = filterCounts[i-filterCountSessions]
+		} else {
+			topicCount = 1 // control arm
+		}
+		topics := make([]string, topicCount)
+		for j := range topicCount {
+			topics[j] = fmt.Sprintf("notifications.dispatch.issue.LOAD%04d_%03d.>", i, j)
+		}
 		var msgs []string
 		for m := range messagesEach {
-			msgs = append(msgs, fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.msg%d", i, m))
+			// Messages use the first topic's prefix (without the trailing .>).
+			msgs = append(msgs, fmt.Sprintf("notifications.dispatch.issue.LOAD%04d_%03d.msg%d", i, 0, m))
 		}
-		schedule[i] = scheduleEntry{SessionID: sessionID, Topic: topic, Messages: msgs}
+		schedule[i] = scheduleEntry{SessionID: sessionID, Topics: topics, Messages: msgs}
 	}
 
-	// Predetermined returning IDs: sessions 0..99 will re-register in phase 2.
-	var returningIDs []int
-	for i := range returningCount {
-		returningIDs = append(returningIDs, i)
+	// Predetermined returning IDs: a reproducible shuffled subset of 100
+	// sessions from the full 1400.
+	allIDs := make([]int, totalSessions)
+	for i := range totalSessions {
+		allIDs[i] = i
 	}
+	rng := rand.New(rand.NewPCG(returningSeed, 0))
+	rng.Shuffle(len(allIDs), func(i, j int) { allIDs[i], allIDs[j] = allIDs[j], allIDs[i] })
+	returningIDs := slices.Clone(allIDs[:returningCount])
+	slices.Sort(returningIDs) // sort for deterministic burst offset calculation
 
 	// --- Phases 1+2: unified schedule executor ---
 	// Build one list of 1500 scheduled calls with absolute offsets from a single
@@ -355,7 +406,7 @@ func TestSharedLoadComparison(t *testing.T) {
 			Offset:    offset,
 			SessionID: schedule[i].SessionID,
 			Epoch:     "epoch-1",
-			Topic:     schedule[i].Topic,
+			Topics:    schedule[i].Topics,
 			IsNew:     true,
 		})
 	}
@@ -367,14 +418,14 @@ func TestSharedLoadComparison(t *testing.T) {
 			Offset:    firstOffset + returningDelay,
 			SessionID: schedule[idx].SessionID,
 			Epoch:     "epoch-1",
-			Topic:     schedule[idx].Topic,
+			Topics:    schedule[idx].Topics,
 			IsNew:     false,
 		})
 	}
 
 	// Execute all 1500 calls via the shared executor.
-	handler := func(sessionID, epoch, topic string) (int, string) {
-		body := consumerRegistration(sessionID, epoch, topic)
+	handler := func(sessionID, epoch string, topics []string) (int, string) {
+		body := consumerRegistration(sessionID, epoch, topics...)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		return rec.Code, rec.Body.String()
@@ -544,15 +595,18 @@ func TestSharedLoadComparison(t *testing.T) {
 		if regResults[peerIdx].Status != http.StatusOK {
 			t.Skipf("session %s not registered (status %d)", peerS.SessionID, regResults[peerIdx].Status)
 		}
+		// Topic prefix extracts the subject root from "notifications.dispatch.issue.LOADNNNN_NNN.>".
+		changedPrefix := strings.TrimSuffix(changedS.Topics[0], ".>")
+		peerPrefix := strings.TrimSuffix(peerS.Topics[0], ".>")
 
 		// Publish a message on the peer's topic (before any filter change).
-		peerBeforeSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.peer_before", peerIdx)
+		peerBeforeSubject := peerPrefix + ".peer_before"
 		if _, err := rig.harness.client.JS().Publish(peerBeforeSubject, []byte("peer-before")); err != nil {
 			t.Fatalf("publish to peer topic before change: %v", err)
 		}
 
 		// Publish a message on the changed session's OLD topic before the filter change.
-		oldSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.before_change", changedIdx)
+		oldSubject := changedPrefix + ".before_change"
 		if _, err := rig.harness.client.JS().Publish(oldSubject, []byte("before-filter-change")); err != nil {
 			t.Fatalf("publish to old topic: %v", err)
 		}
@@ -573,7 +627,7 @@ func TestSharedLoadComparison(t *testing.T) {
 		}
 
 		// Publish another message to the peer's topic (after the change).
-		peerAfterSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.peer_after", peerIdx)
+		peerAfterSubject := peerPrefix + ".peer_after"
 		if _, err := rig.harness.client.JS().Publish(peerAfterSubject, []byte("peer-after")); err != nil {
 			t.Fatalf("publish to peer topic after change: %v", err)
 		}
@@ -651,21 +705,23 @@ func TestSharedLoadComparison(t *testing.T) {
 		hasOld := false
 		for _, f := range changedFilters {
 			if f == newTopic { hasNew = true }
-			if f == changedS.Topic { hasOld = true }
+			for _, old := range changedS.Topics {
+				if f == old { hasOld = true }
+			}
 		}
 		if !hasNew {
 			t.Errorf("changed session %s missing new filter %s, has %v", changedS.SessionID, newTopic, changedFilters)
 		}
 		if hasOld {
-			t.Errorf("changed session %s still has old filter %s", changedS.SessionID, changedS.Topic)
+			t.Errorf("changed session %s still has old filter %s", changedS.SessionID, changedS.Topics[0])
 		}
 		peerFilters := rig.filters(t, peerS.SessionID)
 		peerHasOwn := false
 		for _, f := range peerFilters {
-			if f == peerS.Topic { peerHasOwn = true }
+			if slices.Contains(peerS.Topics, f) { peerHasOwn = true }
 		}
 		if !peerHasOwn {
-			t.Errorf("unchanged peer %s lost its filter %s, has %v", peerS.SessionID, peerS.Topic, peerFilters)
+			t.Errorf("unchanged peer %s lost its filter %s, has %v", peerS.SessionID, peerS.Topics[0], peerFilters)
 		}
 
 		t.Logf("FILTER_CHANGE: changed=%s new_filter=%s peer=%s peer_ok=%v old_removed=%v new_present=%v changed_msgs=%v peer_msgs=%v",
@@ -699,7 +755,224 @@ func TestSharedLoadComparison(t *testing.T) {
 		}
 		schedule[changedIdx] = scheduleEntry{
 			SessionID: schedule[changedIdx].SessionID,
-			Topic:     newTopic,
+			Topics:    []string{newTopic},
+			Messages:  newMsgs,
+		}
+	}
+
+	t.Run("03b_union_control", func(t *testing.T) {
+		// Same-epoch registration with a NEW topic adds to the filter (union)
+		// rather than replacing the existing topics.  Session 103 keeps its
+		// original topic and receives a new one.
+		unionIdx := 103
+		s := schedule[unionIdx]
+		if regResults[unionIdx].Status != http.StatusOK {
+			t.Skipf("session %s not registered (status %d)", s.SessionID, regResults[unionIdx].Status)
+		}
+
+		addedTopic := fmt.Sprintf("notifications.dispatch.issue.LOADUNI%04d.>", unionIdx)
+		body := consumerRegistration(s.SessionID, "epoch-1", addedTopic)
+		rec := httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("same-epoch registration: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Publish on the original topic (should still deliver because union).
+		originalPrefix := strings.TrimSuffix(s.Topics[0], ".>")
+		probeSubject := originalPrefix + ".union_probe"
+		if _, err := rig.harness.client.JS().Publish(probeSubject, []byte("union-probe")); err != nil {
+			t.Fatalf("publish probe: %v", err)
+		}
+		// Publish on the added topic.
+		addedSubject := fmt.Sprintf("notifications.dispatch.issue.LOADUNI%04d.union_added", unionIdx)
+		if _, err := rig.harness.client.JS().Publish(addedSubject, []byte("union-added")); err != nil {
+			t.Fatalf("publish added: %v", err)
+		}
+
+		ctx := testwait.Context(t)
+		consumerName := fixedConsumerName(t, s.SessionID)
+		pull, err := rig.consumers.Pull(ctx, s.SessionID, consumerName)
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var subjects []string
+		for {
+			msg, pullErr := pull.Next(pullCtx)
+			if pullErr != nil {
+				break
+			}
+			subjects = append(subjects, msg.Subject)
+			msg.Ack()
+		}
+		cancel()
+		pull.Stop()
+
+		hasProbe, hasAdded := false, false
+		for _, subj := range subjects {
+			if subj == probeSubject { hasProbe = true }
+			if subj == addedSubject { hasAdded = true }
+		}
+		if !hasProbe {
+			t.Errorf("original topic probe not received; union should keep old filter")
+		}
+		if !hasAdded {
+			t.Errorf("added topic message not received")
+		}
+
+		// Verify the consumer filter carries BOTH topics.
+		filters := rig.filters(t, s.SessionID)
+		hasOldFilter, hasNewFilter := false, false
+		for _, f := range filters {
+			if slices.Contains(s.Topics, f) { hasOldFilter = true }
+			if f == addedTopic { hasNewFilter = true }
+		}
+		if !hasOldFilter || !hasNewFilter {
+			t.Errorf("filters %v missing old=%v or new=%v; same-epoch is a union", filters, hasOldFilter, hasNewFilter)
+		}
+
+		t.Logf("UNION_CONTROL: session=%s probe=%v added=%v old_filter=%v new_filter=%v received=%d filters=%v",
+			s.SessionID, hasProbe, hasAdded, hasOldFilter, hasNewFilter, len(subjects), filters)
+
+		writeTraceFile(t, traceDir, "03b-union-control.json", map[string]any{
+			"session":          s.SessionID,
+			"probe_received":   hasProbe,
+			"added_received":   hasAdded,
+			"old_filter_kept":  hasOldFilter,
+			"new_filter_added": hasNewFilter,
+			"received":         subjects,
+			"filters":          filters,
+		})
+	})
+
+	// Update schedule so phase 5 publishes to both topics for the union session.
+	{
+		unionIdx := 103
+		addedTopic := fmt.Sprintf("notifications.dispatch.issue.LOADUNI%04d.>", unionIdx)
+		var msgs []string
+		for m := range messagesEach {
+			msgs = append(msgs, fmt.Sprintf("notifications.dispatch.issue.LOADUNI%04d.msg%d", unionIdx, m))
+		}
+		schedule[unionIdx] = scheduleEntry{
+			SessionID: schedule[unionIdx].SessionID,
+			Topics:    []string{addedTopic},
+			Messages:  msgs,
+		}
+	}
+
+	t.Run("03c_unsubscribe_then_register", func(t *testing.T) {
+		// Explicit unsubscribe removes the old topic from the filter, then a
+		// new-epoch registration adds the replacement.  The old topic must NOT
+		// deliver after the unsubscribe.
+		unsubIdx := 104
+		s := schedule[unsubIdx]
+		if regResults[unsubIdx].Status != http.StatusOK {
+			t.Skipf("session %s not registered (status %d)", s.SessionID, regResults[unsubIdx].Status)
+		}
+
+		oldTopic := s.Topics[0]
+		oldPrefix := strings.TrimSuffix(oldTopic, ".>")
+
+		// Step 1: Unsubscribe the old topic via /v1/interests/unsubscribe.
+		unsubBody := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, s.SessionID, oldTopic)
+		rec := httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(unsubBody)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unsubscribe: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Step 2: Register with new topic and new epoch.
+		newTopic := fmt.Sprintf("notifications.dispatch.issue.LOADUNSUB%04d.>", unsubIdx)
+		subBody := consumerRegistration(s.SessionID, "epoch-unsub", newTopic)
+		rec = httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(subBody)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("subscribe after unsubscribe: %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Step 3: Publish on old topic (should NOT be delivered) and new topic (should be).
+		inactiveSubject := oldPrefix + ".inactive_unsub"
+		if _, err := rig.harness.client.JS().Publish(inactiveSubject, []byte("inactive")); err != nil {
+			t.Fatalf("publish inactive: %v", err)
+		}
+		newSubject := fmt.Sprintf("notifications.dispatch.issue.LOADUNSUB%04d.after_unsub", unsubIdx)
+		if _, err := rig.harness.client.JS().Publish(newSubject, []byte("after-unsub")); err != nil {
+			t.Fatalf("publish new: %v", err)
+		}
+
+		ctx := testwait.Context(t)
+		consumerName := fixedConsumerName(t, s.SessionID)
+		pull, err := rig.consumers.Pull(ctx, s.SessionID, consumerName)
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var subjects []string
+		for {
+			msg, pullErr := pull.Next(pullCtx)
+			if pullErr != nil {
+				break
+			}
+			subjects = append(subjects, msg.Subject)
+			msg.Ack()
+		}
+		cancel()
+		pull.Stop()
+
+		hasInactive, hasNew := false, false
+		for _, subj := range subjects {
+			if subj == inactiveSubject { hasInactive = true }
+			if subj == newSubject { hasNew = true }
+		}
+		if hasInactive {
+			t.Errorf("inactive message on old topic %s delivered after unsubscribe", inactiveSubject)
+		}
+		if !hasNew {
+			t.Errorf("new-topic message %s not received after unsubscribe+register", newSubject)
+		}
+
+		// Consumer filter carries new topic but NOT old topic.
+		filters := rig.filters(t, s.SessionID)
+		hasOldFilter, hasNewFilter := false, false
+		for _, f := range filters {
+			if f == oldTopic { hasOldFilter = true }
+			if f == newTopic { hasNewFilter = true }
+		}
+		if hasOldFilter {
+			t.Errorf("old topic %s still in filter after unsubscribe: %v", oldTopic, filters)
+		}
+		if !hasNewFilter {
+			t.Errorf("new topic %s not in filter: %v", newTopic, filters)
+		}
+
+		t.Logf("UNSUB_REGISTER: session=%s inactive=%v new=%v old_filter=%v new_filter=%v received=%d filters=%v",
+			s.SessionID, hasInactive, hasNew, hasOldFilter, hasNewFilter, len(subjects), filters)
+
+		writeTraceFile(t, traceDir, "03c-unsubscribe-register.json", map[string]any{
+			"session":           s.SessionID,
+			"old_topic":         oldTopic,
+			"new_topic":         newTopic,
+			"inactive_received": hasInactive,
+			"new_received":      hasNew,
+			"old_filter_gone":   !hasOldFilter,
+			"new_filter_added":  hasNewFilter,
+			"received":          subjects,
+			"filters":           filters,
+		})
+	})
+
+	// Update schedule for the unsubscribed session so phase 5 publishes to the new topic.
+	{
+		unsubIdx := 104
+		newTopic := fmt.Sprintf("notifications.dispatch.issue.LOADUNSUB%04d.>", unsubIdx)
+		var newMsgs []string
+		for m := range messagesEach {
+			newMsgs = append(newMsgs, fmt.Sprintf("notifications.dispatch.issue.LOADUNSUB%04d.msg%d", unsubIdx, m))
+		}
+		schedule[unsubIdx] = scheduleEntry{
+			SessionID: schedule[unsubIdx].SessionID,
+			Topics:    []string{newTopic},
 			Messages:  newMsgs,
 		}
 	}
@@ -712,9 +985,9 @@ func TestSharedLoadComparison(t *testing.T) {
 		if regResults[targetIdx].Status != http.StatusOK {
 			t.Skipf("session %s not registered", s.SessionID)
 		}
-
 		// Publish a message before deleting the consumer.
-		preSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.pre_delete", targetIdx)
+		targetPrefix := strings.TrimSuffix(s.Topics[0], ".>")
+		preSubject := targetPrefix + ".pre_delete"
 		preAck, err := rig.harness.client.JS().Publish(preSubject, []byte("pre-delete"))
 		if err != nil {
 			t.Fatalf("publish pre-delete: %v", err)
@@ -728,7 +1001,7 @@ func TestSharedLoadComparison(t *testing.T) {
 		}
 
 		// Re-register.
-		body := consumerRegistration(s.SessionID, "epoch-recovery", s.Topic)
+		body := consumerRegistration(s.SessionID, "epoch-recovery", s.Topics...)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -736,7 +1009,7 @@ func TestSharedLoadComparison(t *testing.T) {
 		}
 
 		// Publish a message after re-registration.
-		postSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%04d.post_delete", targetIdx)
+		postSubject := targetPrefix + ".post_delete"
 		postAck, err := rig.harness.client.JS().Publish(postSubject, []byte("post-delete"))
 		if err != nil {
 			t.Fatalf("publish post-delete: %v", err)
@@ -851,9 +1124,10 @@ func TestSharedLoadComparison(t *testing.T) {
 		// A healthy consumer with 3 pending messages returns them in milliseconds; the
 		// 10s bound is generous but avoids the 5s*1400 = 7000s serial trap.
 		type sessionTrace struct {
-			idx     int
-			entries []traceEntry
-			err     error
+			idx       int
+			entries   []traceEntry
+			err       error
+			ackErrors int
 		}
 		results := make([]sessionTrace, len(registered))
 		drainCtx, drainCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -875,6 +1149,7 @@ func TestSharedLoadComparison(t *testing.T) {
 				pullCtx, cancel := context.WithTimeout(drainCtx, 10*time.Second)
 				defer cancel()
 				var entries []traceEntry
+				var ackErrs int
 				limit := messagesEach + 2
 				for received := 0; received < limit; received++ {
 					msg, err := pull.Next(pullCtx)
@@ -896,26 +1171,32 @@ func TestSharedLoadComparison(t *testing.T) {
 						Data:      string(msg.Data),
 						Latency:   latencyMs,
 					})
-					msg.Ack()
+					if err := msg.Ack(); err != nil {
+						ackErrs++
+					}
 				}
 				pull.Stop()
-				results[j] = sessionTrace{idx: idx, entries: entries}
+				results[j] = sessionTrace{idx: idx, entries: entries, ackErrors: ackErrs}
 			}(j, idx)
 		}
 		wg.Wait()
 
 		// Merge results into trace (order preserved by index).
+		var totalAckErrors int
 		for _, r := range results {
 			if r.err != nil {
 				t.Errorf("pull %s: %v", deliveredSchedule[r.idx].SessionID, r.err)
 				continue
 			}
 			trace = append(trace, r.entries...)
+			totalAckErrors += r.ackErrors
+		}
+		if totalAckErrors > 0 {
+			t.Errorf("ACK errors across all sessions: %d", totalAckErrors)
 		}
 
-		t.Logf("TRACE: %d entries from %d registered sessions (of %d total)",
-			len(trace), len(registered), len(deliveredSchedule))
-
+		t.Logf("TRACE: %d entries from %d registered sessions (of %d total), ack_errors=%d",
+			len(trace), len(registered), len(deliveredSchedule), totalAckErrors)
 		writeTraceFile(t, traceDir, "06-trace.json", trace)
 	})
 
@@ -1463,7 +1744,7 @@ func TestExecutorNoBarrier(t *testing.T) {
 			Offset:    offset,
 			SessionID: fmt.Sprintf("s%03d", i),
 			Epoch:     "e1",
-			Topic:     fmt.Sprintf("t%03d", i),
+			Topics:    []string{fmt.Sprintf("t%03d", i)},
 			IsNew:     true,
 		})
 	}
@@ -1474,12 +1755,12 @@ func TestExecutorNoBarrier(t *testing.T) {
 			Offset:    firstOffset + retDelay,
 			SessionID: fmt.Sprintf("s%03d", i),
 			Epoch:     "e1",
-			Topic:     fmt.Sprintf("t%03d", i),
+			Topics:    []string{fmt.Sprintf("t%03d", i)},
 			IsNew:     false,
 		})
 	}
 
-	handler := func(sessionID, epoch, topic string) (int, string) {
+	handler := func(sessionID, epoch string, _ []string) (int, string) {
 		mu.Lock()
 		// First call for this sessionID is "new", second is "ret".
 		newLabel := "new-" + sessionID

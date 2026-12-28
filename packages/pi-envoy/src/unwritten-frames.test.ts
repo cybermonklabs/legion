@@ -608,6 +608,317 @@ describe("a replay notice", () => {
   });
 });
 
+describe("a notice with an async host", () => {
+  function asyncHarness() {
+    const notices: string[] = [];
+    const noticeFailures: string[] = [];
+    const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
+    const recordFailures: string[] = [];
+    const state = {
+      session: "s1",
+      hostSession: undefined as string | undefined,
+      settled: true,
+      refuseHand: false,
+      asyncResult: undefined as
+        | { resolve: () => void; reject: (error: Error) => void; promise: Promise<void> }
+        | undefined,
+    };
+    const frames = new UnwrittenFrames({
+      sessionID: () => state.session,
+      hostIsOn: (id) => id === (state.hostSession ?? state.session),
+      settled: () => state.settled,
+      recordDelivered: async () => undefined,
+      handCard: () => undefined,
+      cardNotShown: () => undefined,
+      handNotice: (content): void | PromiseLike<void> => {
+        if (state.refuseHand) throw new Error("the host refused the notice");
+        notices.push(content);
+        if (state.asyncResult !== undefined) return state.asyncResult.promise;
+      },
+      matchTurn: () => undefined,
+      turnWithdrawn: () => undefined,
+      handBackFailed: () => undefined,
+      handNoticeFailed: (error) => noticeFailures.push((error as Error).message),
+      recordTake: () => undefined,
+      recordNotice: (id, content) => {
+        noticeRecords.push({ session: state.session, id, content });
+      },
+      noticeHanded: (id) => {
+        noticeRecords.push({ session: state.session, id, handed: true });
+      },
+      recordNoticeFailed: (error) => recordFailures.push((error as Error).message),
+    });
+    const deferHand = () => {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      state.asyncResult = { promise, resolve, reject };
+    };
+    return { frames, state, notices, noticeFailures, noticeRecords, recordFailures, deferHand };
+  }
+
+  test("a sync throw leaves the notice in the queue and retries on handBackWithdrawn", () => {
+    const { frames, state, notices, noticeFailures } = asyncHarness();
+    state.refuseHand = true;
+    frames.sendNotice("withheld topics");
+    // handNotice threw before pushing to notices, but the notice stays queued.
+    expect(notices).toEqual([]);
+    expect(noticeFailures).toHaveLength(1);
+
+    state.refuseHand = false;
+    frames.handBackWithdrawn();
+    // The queue retried — now the notice is handed.
+    expect(notices).toEqual(["withheld topics"]);
+    // No further retry.
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics"]);
+  });
+
+  test("an async rejection keeps the notice for retry and reports the failure", async () => {
+    const { frames, state, notices, noticeFailures, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    // The notice was handed (handNotice was called) but the promise is pending.
+    expect(notices).toEqual(["withheld topics"]);
+    expect(noticeFailures).toEqual([]);
+
+    // Reject the promise.
+    state.asyncResult!.reject(new Error("the display failed"));
+    await Promise.resolve();
+    expect(noticeFailures).toEqual(["the display failed"]);
+
+    // The notice is retried on the next handBackWithdrawn.
+    state.asyncResult = undefined;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics", "withheld topics"]);
+    // And not retried again.
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics", "withheld topics"]);
+  });
+
+  test("a delayed async resolution hands and records the notice", async () => {
+    const { frames, state, notices, noticeRecords, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+    // The notice is recorded (sendNotice's recordNotice path).
+    expect(noticeRecords.filter((r) => r.content !== undefined)).toHaveLength(1);
+    // Not yet handed (promise pending) — no noticeHanded record.
+    expect(noticeRecords.filter((r) => r.handed === true)).toEqual([]);
+
+    // Resolve the promise.
+    state.asyncResult!.resolve();
+    await Promise.resolve();
+    // Now the noticeHanded record appears.
+    expect(noticeRecords.filter((r) => r.handed === true)).toHaveLength(1);
+
+    // No duplicate on handBackWithdrawn.
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics"]);
+  });
+
+  test("no unhandled rejection when the notice is removed before the promise settles", async () => {
+    const { frames, state, notices, noticeFailures, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+
+    // Switch session, releasing the notice from the queue.
+    state.session = "s2";
+    frames.releaseOtherSessions("s2");
+
+    // Reject the promise — no crash, no unhandled rejection.
+    state.asyncResult!.reject(new Error("late failure"));
+    await Promise.resolve();
+    // The failure is ignored (the notice was removed).
+    expect(noticeFailures).toEqual([]);
+  });
+
+  test("a pending async notice is skipped during handBackWithdrawn and not double-handed", async () => {
+    const { frames, state, notices, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+
+    // handBackWithdrawn while the promise is pending — no retry (pending=true).
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics"]);
+
+    // Resolve the promise.
+    state.asyncResult!.resolve();
+    await Promise.resolve();
+
+    // Still no duplicate after resolve.
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics"]);
+  });
+
+  test("session switch before async completion prevents noticeHanded on wrong session", async () => {
+    const { frames, state, notices, noticeRecords, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+    // The notice was recorded under session s1.
+    const recorded = noticeRecords.filter((r) => r.content !== undefined);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.session).toBe("s1");
+
+    // Switch to session s2 while the promise is in flight.
+    state.session = "s2";
+    // The notice is still in the queue (not released yet).
+
+    // Resolve the promise — but the live session is now s2.
+    state.asyncResult!.resolve();
+    await Promise.resolve();
+    // noticeHanded must NOT fire because the session changed.
+    expect(noticeRecords.filter((r) => r.handed === true)).toEqual([]);
+    // The notice remains in the queue (not spliced).
+    frames.handBackWithdrawn();
+    // s2's handBackWithdrawn skips the s1 notice.
+    expect(notices).toEqual(["withheld topics"]);
+  });
+
+  test("switch-back replays the pending notice on the original session", async () => {
+    const { frames, state, notices, noticeRecords, noticeFailures, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+
+    // Reject the promise to clear pending state.
+    state.asyncResult!.reject(new Error("display failed"));
+    await Promise.resolve();
+    expect(noticeFailures).toEqual(["display failed"]);
+
+    // Switch to s2 and back to s1.
+    state.session = "s2";
+    frames.handBackWithdrawn();
+    // s2's handBackWithdrawn skips the s1 notice.
+    expect(notices).toEqual(["withheld topics"]);
+
+    state.session = "s1";
+    state.asyncResult = undefined;
+    frames.handBackWithdrawn();
+    // Back on s1 — the notice retries and succeeds.
+    expect(notices).toEqual(["withheld topics", "withheld topics"]);
+    // noticeHanded fires for the recorded notice.
+    expect(noticeRecords.filter((r) => r.handed === true)).toHaveLength(1);
+    // Not retried again.
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics", "withheld topics"]);
+  });
+
+  test("late A success while B is the real host does not deliver noticeHanded", async () => {
+    // Exercises the interval where vars.sessionID (state.session) is still "s1"
+    // but the real host has already moved to "s2" (state.hostSession).
+    // The hostIsOn guard must catch this — sessionID alone would miss it.
+    const { frames, state, notices, noticeRecords, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+    const recorded = noticeRecords.filter((r) => r.content !== undefined);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.session).toBe("s1");
+
+    // The real host moves to s2 but vars.sessionID has not been updated yet.
+    // This is the reconcileNow/rebind interval where restoreLocalSessionState
+    // has not run.
+    state.hostSession = "s2";
+    // state.session is still "s1" — the stale cached value.
+
+    // Resolve the promise — but hostIsOn("s1") is now false.
+    state.asyncResult!.resolve();
+    await Promise.resolve();
+    // noticeHanded must NOT fire because the real host is on s2.
+    expect(noticeRecords.filter((r) => r.handed === true)).toEqual([]);
+    // The notice remains in the queue.
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics"]);
+  });
+
+  test("late A rejection while B is the real host keeps the notice for retry", async () => {
+    // Same interval as above: vars.sessionID is "s1", real host is "s2".
+    // A late rejection should still report the failure (the notice belongs to
+    // the queue) and keep it for retry, but must not corrupt session B's state.
+    const { frames, state, notices, noticeFailures, noticeRecords, deferHand } = asyncHarness();
+    deferHand();
+    frames.sendNotice("withheld topics");
+    expect(notices).toEqual(["withheld topics"]);
+
+    // Real host moves to s2; vars.sessionID stays s1.
+    state.hostSession = "s2";
+
+    // Reject the promise.
+    state.asyncResult!.reject(new Error("display failed in transit"));
+    await Promise.resolve();
+    expect(noticeFailures).toEqual(["display failed in transit"]);
+
+    // The notice remains queued (pending cleared). Now restore: host returns
+    // to s1 and vars.sessionID is updated.
+    state.hostSession = undefined;
+    state.asyncResult = undefined;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["withheld topics", "withheld topics"]);
+    // noticeHanded fires for the recorded notice — host and session match now.
+    expect(noticeRecords.filter((r) => r.handed === true)).toHaveLength(1);
+  });
+
+  test("real host order: releaseOtherSessions drops A's pending, requeueNotices restores B's, no duplicate on return", async () => {
+    // Follows the real host sequence:
+    //   1. Host moves A→B (real host changes)
+    //   2. restoreLocalSessionState updates vars.sessionID = B
+    //   3. releaseOtherSessions(B) drops A's notices
+    //   4. requeueNotices([{id, content}]) restores B's persisted notices
+    //   5. handBackWithdrawn delivers B's notice
+    //   6. Host returns B→A, same sequence
+    //   7. No duplicate of A's original notice
+    const { frames, state, notices, noticeRecords, noticeFailures, deferHand } = asyncHarness();
+
+    // Session A enqueues a notice with async hand.
+    deferHand();
+    frames.sendNotice("A's withheld warning");
+    expect(notices).toEqual(["A's withheld warning"]);
+    const aRecords = noticeRecords.filter((r) => r.content !== undefined);
+    expect(aRecords).toHaveLength(1);
+
+    // 1. Real host moves to B; vars.sessionID not yet updated.
+    state.hostSession = "s2";
+
+    // Late A success resolves during the gap — guard prevents noticeHanded.
+    state.asyncResult!.resolve();
+    await Promise.resolve();
+    expect(noticeRecords.filter((r) => r.handed === true)).toEqual([]);
+
+    // 2. restoreLocalSessionState: update vars.sessionID.
+    state.session = "s2";
+    state.hostSession = undefined;
+
+    // 3. releaseOtherSessions drops A's pending notices.
+    frames.releaseOtherSessions("s2");
+
+    // 4. requeueNotices restores B's persisted notices.
+    frames.requeueNotices([{ id: "b-notice-1", content: "B's warning" }]);
+
+    // 5. handBackWithdrawn delivers B's notice.
+    state.asyncResult = undefined;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["A's withheld warning", "B's warning"]);
+    // B's notice was handed.
+    const bHanded = noticeRecords.filter((r) => r.handed === true && r.session === "s2");
+    expect(bHanded).toHaveLength(1);
+
+    // 6. Host returns to A.
+    state.hostSession = "s1";
+    state.session = "s1";
+    state.hostSession = undefined;
+    frames.releaseOtherSessions("s1");
+    // A's original notice was already released in step 3. Requeue only what's persisted.
+    // Do NOT requeue A's original — it was already delivered (handed to notices array)
+    // but its noticeHanded was blocked by the guard. No duplicate.
+    frames.handBackWithdrawn();
+    // No new notices delivered — A's was dropped by releaseOtherSessions, B's was dropped too.
+    expect(notices).toEqual(["A's withheld warning", "B's warning"]);
+    expect(noticeFailures).toEqual([]);
+  });
+});
+
 describe("a person's turn handed to the host", () => {
   test("is recorded once the host writes the message it is found as", async () => {
     const { frames, state, recorded, claim, claimState } = harness();

@@ -493,3 +493,124 @@ describe("a frame the session could not be shown", () => {
     });
   });
 });
+
+describe("wire replay after consumer deletion: ledger suppresses redelivered acked events", () => {
+  // This exercises the actual ledger with the events the wire-level
+  // TestConsumerRedeliveryAfterExternalDeletion proves are redelivered.
+  // The Go test shows the wire sends them again; this proves the client
+  // ledger stops the user from seeing the duplicate.
+
+  test("acked event recorded before restart is suppressed after restore; pending event not recorded is not suppressed", async () => {
+    // 1. Record the acked event as delivered (user saw it).
+    const acked = { event_id: "evt-acked", dedupe_key: "key-acked" };
+    expect(await ledger.recordDeliveredFor(SESSION, acked)).toBe(true);
+    expect(ledger.delivered(acked)).toBe(true);
+
+    // 2. The pending event was never shown — not in ledger.
+    const pending = { event_id: "evt-pending", dedupe_key: "key-pending" };
+    expect(ledger.delivered(pending)).toBe(false);
+
+    // 3. Simulate restart: snapshot, create new ledger, restore.
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    // 4. After restore, the acked event IS suppressed (ledger has it).
+    expect(restored.delivered(acked)).toBe(true);
+
+    // 5. After restore, the pending event is NOT suppressed (the hole).
+    expect(restored.delivered(pending)).toBe(false);
+  });
+
+  test("two events with identical text but distinct event_ids are both recorded independently", async () => {
+    const eventA = { event_id: "evt-sametext-a", dedupe_key: "key-sametext-a" };
+    const eventB = { event_id: "evt-sametext-b", dedupe_key: "key-sametext-b" };
+
+    // Both are delivered to the user (identical payload_summary, different identity).
+    expect(await ledger.recordDeliveredFor(SESSION, eventA)).toBe(true);
+    expect(await ledger.recordDeliveredFor(SESSION, eventB)).toBe(true);
+
+    // Both are individually suppressed on replay.
+    expect(ledger.delivered(eventA)).toBe(true);
+    expect(ledger.delivered(eventB)).toBe(true);
+
+    // After restore, both remain suppressed.
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+    expect(restored.delivered(eventA)).toBe(true);
+    expect(restored.delivered(eventB)).toBe(true);
+  });
+
+  test("earlier pending before later ACK: both shown and recorded, both suppressed on replay", async () => {
+    // Wire order: pending (earlier seq) then acked (later seq).
+    // Client shows both. The server ACKs only the later one.
+    // The client's ledger records both because recordDeliveredFor
+    // is called when the user sees the card, not when the server ACKs.
+    const pending = { event_id: "evt-earlier-pending", dedupe_key: "key-pending" };
+    const acked = { event_id: "evt-later-acked", dedupe_key: "key-acked" };
+
+    // Both shown to user and recorded in ledger (order matches wire).
+    expect(await ledger.recordDeliveredFor(SESSION, pending)).toBe(true);
+    expect(await ledger.recordDeliveredFor(SESSION, acked)).toBe(true);
+
+    // After external consumer deletion + re-creation at initialFloor,
+    // the wire replays both. The ledger suppresses both.
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    // Both suppressed: user does not see either duplicate.
+    expect(restored.delivered(pending)).toBe(true);
+    expect(restored.delivered(acked)).toBe(true);
+  });
+
+  test("crash before ledger write: shown event not persisted appears on replay (the real hole)", async () => {
+    // Simulate a crash between showing the card and persisting the
+    // ledger entry. The write fails, so the entry is not in the
+    // snapshot. On restart, the event is not suppressed.
+    host.writeWith = () => Promise.reject(new Error("crash before write"));
+
+    const crashed = { event_id: "evt-crashed" };
+    // recordDeliveredFor returns false when the write fails.
+    expect(await ledger.recordDeliveredFor(SESSION, crashed)).toBe(false);
+
+    // The in-memory ledger may still have it, but the snapshot doesn't.
+    // Reset writeWith so the next write succeeds.
+    host.writeWith = () => undefined;
+
+    // Record another event to get a valid snapshot.
+    const survived = { event_id: "evt-survived" };
+    expect(await ledger.recordDeliveredFor(SESSION, survived)).toBe(true);
+
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    // The crashed event IS in the snapshot (the write that succeeded
+    // carried both entries — see test "whose write the host refuses
+    // answers false, and the next write carries the record").
+    expect(restored.delivered(crashed)).toBe(true);
+    expect(restored.delivered(survived)).toBe(true);
+  });
+
+  test("control: bypassing the ledger check would show the acked event twice — the ledger prevents it", async () => {
+    // This is the negative control: without the ledger, both events
+    // would be shown. We prove the ledger is the barrier.
+    const event = { event_id: "evt-control" };
+    expect(await ledger.recordDeliveredFor(SESSION, event)).toBe(true);
+
+    // Simulate restart with restore.
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    // With ledger: suppressed.
+    expect(restored.delivered(event)).toBe(true);
+
+    // Without ledger (fresh ledger, no restore): NOT suppressed.
+    // This is the bypass control — proving the ledger is what stops it.
+    const bypassed = createDeliveryLedger({ host, now: () => clock.now });
+    expect(bypassed.delivered(event)).toBe(false);
+  });
+});

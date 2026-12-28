@@ -17,7 +17,7 @@ export interface InboundOutage {
 
 const REPOSITORIES_UNKNOWN = "repositories_unknown";
 
-function refusalKind(error: unknown): InboundOutageKind {
+export function refusalKind(error: unknown): InboundOutageKind {
   if (isBusUnanswered(error)) return "unrecorded";
   if (error instanceof EnvoyApiError && error.reason === REPOSITORIES_UNKNOWN) {
     return "github_withheld";

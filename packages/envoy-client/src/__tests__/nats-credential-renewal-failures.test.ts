@@ -66,7 +66,7 @@ describe("keepNatsCredential's renewal failures", () => {
     expect(keeper.renewals()).toBe(1);
   });
 
-  test("control: a renewal that fails while the keeper runs is warned of and renewed again at the retry", async () => {
+  test("control: a renewal that fails while the keeper runs is logged and renewed again at the retry", async () => {
     const keeper = failingRenewal();
     try {
       jest.advanceTimersByTime(2_000);
@@ -75,17 +75,17 @@ describe("keepNatsCredential's renewal failures", () => {
       await turn();
       jest.advanceTimersByTime(60_000);
       await turn();
-      expect(keeper.warnings).toEqual([
-        expect.stringContaining("the NATS connection's broker token could not be renewed ("),
-      ]);
-      expect(keeper.warnings[0]).toMatch(RETRIED_FIRST);
+      expect(keeper.warnings).toEqual([]);
+      expect(keeper.logged.length).toBeGreaterThanOrEqual(1);
+      expect(keeper.logged[0]).toContain("the NATS connection's broker token could not be renewed (");
+      expect(keeper.logged[0]).toMatch(RETRIED_FIRST);
       expect(keeper.renewals()).toBe(2);
     } finally {
       keeper.stop();
     }
   });
 
-  test("two transient failures with different words are warned of once in the half hour", async () => {
+  test("two transient failures with different words are logged, never warned", async () => {
     const keeper = failingRenewal([
       new TradeRetryingError("trading again in 2 s (1 failed)"),
       new TradeRetryingError("trading again in 4 s (2 failed)"),
@@ -96,10 +96,11 @@ describe("keepNatsCredential's renewal failures", () => {
       jest.advanceTimersByTime(60_000);
       await turn();
       expect(keeper.renewals()).toBe(2);
-      expect(keeper.warnings).toHaveLength(1);
-      expect(keeper.warnings[0]).toContain("trading again in 2 s (1 failed)");
-      expect(keeper.logged).toEqual([expect.stringContaining("trading again in 4 s (2 failed)")]);
-      expect(keeper.logged[0]).toContain("(2 renewals failed since ");
+      expect(keeper.warnings).toEqual([]);
+      expect(keeper.logged).toHaveLength(2);
+      expect(keeper.logged[0]).toContain("trading again in 2 s (1 failed)");
+      expect(keeper.logged[1]).toContain("trading again in 4 s (2 failed)");
+      expect(keeper.logged[1]).toContain("(2 renewals failed since ");
     } finally {
       keeper.stop();
     }
@@ -130,7 +131,7 @@ describe("keepNatsCredential's renewal failures", () => {
     }
   });
 
-  test("a renewal refused for good right after a transient failure is warned of at once", async () => {
+  test("a renewal refused for good right after a transient failure: transient is logged, terminal is warned", async () => {
     const keeper = failingRenewal([
       new Error("the broker is unreachable"),
       new DeviceLoginReplacedError(DEVICE_LOGIN_FILE_NAMED, DEVICE_LOGIN_COMMAND),
@@ -141,9 +142,10 @@ describe("keepNatsCredential's renewal failures", () => {
       jest.advanceTimersByTime(60_000);
       await turn();
       expect(keeper.renewals()).toBe(2);
-      expect(keeper.warnings).toHaveLength(2);
-      expect(keeper.warnings[0]).toMatch(RETRIED_FIRST);
-      expect(keeper.warnings[1]).toEndWith("each redial of the connection while the refusal lasts");
+      expect(keeper.logged).toHaveLength(1);
+      expect(keeper.logged[0]).toMatch(RETRIED_FIRST);
+      expect(keeper.warnings).toHaveLength(1);
+      expect(keeper.warnings[0]).toEndWith("each redial of the connection while the refusal lasts");
     } finally {
       keeper.stop();
     }
@@ -329,20 +331,18 @@ describe("keepNatsCredential's renewal failures", () => {
     }
   });
 
-  test("a renewal that fails once the token in hand has lapsed is warned of in the pane once in the half hour, and the log takes each one after it", async () => {
+  test("a renewal that fails once the token in hand has lapsed is logged, never warned, because recovery is still in progress", async () => {
     const keeper = scriptedRenewal(2_000, ["fails"]);
     try {
       await keeper.run(2_000);
-      expect(keeper.logged).toHaveLength(1);
-      expect(keeper.warnings).toEqual([
-        expect.stringContaining("the NATS connection's broker token could not be renewed ("),
-      ]);
-      expect(keeper.warnings[0]).toContain(
+      expect(keeper.warnings).toEqual([]);
+      expect(keeper.logged).toHaveLength(2);
+      expect(keeper.logged[1]).toContain(
         `; it is tried again, and the connection reconnects once a token is live (2 renewals failed since ${keeper.at(1_000)})`
       );
       await keeper.run(10 * 60_000);
-      expect(keeper.warnings).toHaveLength(1);
-      expect(keeper.logged.length).toBe(keeper.renewals() - 1);
+      expect(keeper.warnings).toEqual([]);
+      expect(keeper.logged.length).toBe(keeper.renewals());
       expect(keeper.logged.at(-1)).toContain(
         `(${keeper.renewals()} renewals failed since ${keeper.at(1_000)})`
       );
@@ -351,17 +351,51 @@ describe("keepNatsCredential's renewal failures", () => {
     }
   });
 
-  test("a renewal that lands keeps the renewal warning's half-hour hold: the next lapse inside it is not warned of again, one after it is", async () => {
+  test("a renewal that fails after lapse and then lands: neither lapse episode is warned", async () => {
     const keeper = scriptedRenewal(2_000, ["fails", "fails", 4_000, "fails"]);
     try {
       await keeper.run(6_000);
       expect(keeper.renewals()).toBe(3);
-      expect(keeper.warnings).toHaveLength(1);
+      expect(keeper.warnings).toEqual([]);
       await keeper.run(10 * 60_000);
       expect(keeper.renewals()).toBeGreaterThan(5);
-      expect(keeper.warnings).toHaveLength(1);
+      expect(keeper.warnings).toEqual([]);
       await keeper.run(21 * 60_000);
-      expect(keeper.warnings).toHaveLength(2);
+      expect(keeper.warnings).toEqual([]);
+    } finally {
+      keeper.stop();
+    }
+  });
+
+  test("negative: a terminal refusal still warns even though recoverable failures do not", async () => {
+    const keeper = failingRenewal([
+      new DeviceLoginReplacedError(DEVICE_LOGIN_FILE_NAMED, DEVICE_LOGIN_COMMAND),
+    ]);
+    try {
+      jest.advanceTimersByTime(2_000);
+      await turn();
+      expect(keeper.warnings).toHaveLength(1);
+      expect(keeper.warnings[0]).toContain("start a new session to trade the new one");
+      expect(keeper.warnings[0]).toEndWith(
+        "; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts"
+      );
+      expect(keeper.logged).toEqual([]);
+    } finally {
+      keeper.stop();
+    }
+  });
+
+  test("negative mutant: a terminal refusal without a cause still warns", async () => {
+    const keeper = failingRenewal([new DeviceLoginEndedError("the device login", DEVICE_LOGIN_COMMAND)]);
+    try {
+      jest.advanceTimersByTime(2_000);
+      await turn();
+      expect(keeper.warnings).toHaveLength(1);
+      expect(keeper.warnings[0]).toContain("it was revoked or ran out");
+      expect(keeper.warnings[0]).toEndWith(
+        "; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts"
+      );
+      expect(keeper.logged).toEqual([]);
     } finally {
       keeper.stop();
     }

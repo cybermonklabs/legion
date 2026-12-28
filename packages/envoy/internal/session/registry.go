@@ -65,6 +65,11 @@ type SessionEntry struct {
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
 	ConsumerStart    uint64           `json:"consumer_start,omitempty"`
+	// ConsumerStreamID is the identity of the stream that ConsumerStart refers to. A registration
+	// writes it alongside ConsumerStart (cmd/listener sessionEntryFromSubscribe). When the stream
+	// is replaced, the old ConsumerStart is for the old stream and must not be used as an initial
+	// floor for a consumer in the new stream: a numeric match between streams is a coincidence.
+	ConsumerStreamID string           `json:"consumer_stream_id,omitempty"`
 	Plugin           string           `json:"plugin,omitempty"`
 	PluginVersion    string           `json:"plugin_version,omitempty"`
 	ClientInstanceID string           `json:"client_instance_id,omitempty"`

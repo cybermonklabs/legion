@@ -130,6 +130,7 @@ import {
 } from "@legion/envoy-client/errors";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
+  type InboundOutage,
   type InboundUnavailable,
   inboundRestoredNoticeText,
   inboundUnavailable,
@@ -1008,6 +1009,7 @@ interface EnvoyExtensionLater {
   registrationState: RegistrationState;
   deregisterSession: (id: string, settleMs?: number, endsAt?: number) => Promise<void>;
   inboundOutage: InboundUnavailable;
+  resetGithubWithheldNotice: () => void;
   registrations: RegistrationLane<SubscribeResult>;
   registerSession: () => Promise<SubscribeResult>;
   ensureHeartbeat: (context: SessionContext) => void;
@@ -1621,6 +1623,8 @@ function installSessionRestore(
     vars.sessionDirectory = context.cwd;
     vars.sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== vars.sessionID) {
+      later.inboundOutage.newSession();
+      later.resetGithubWithheldNotice();
       undoPendingFollows();
       clearSubagentTopics();
       vars.hasRelayedSubagentTopics = false;
@@ -2090,12 +2094,11 @@ function installUnwrittenFrames(
     handCard,
     cardNotShown,
     recordTake,
-    handNotice: (content) => {
-      void pi.sendMessage(
+    handNotice: (content) =>
+      pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
-      );
-    },
+      ),
     matchTurn: (message) => matchStreamTurn(vars.sessionID, message, false),
     turnWithdrawn: (turnSessionID, messageID) =>
       withdrawDispatchTurn({ typedPictures, turnSessionID, messageID }),
@@ -6657,20 +6660,46 @@ function installRegistration(
   };
   later.deregisterSession = deregisterSession;
 
+  let githubWithheldNoticed = false;
+  later.resetGithubWithheldNotice = () => {
+    githubWithheldNoticed = false;
+  };
+  const sendGithubWithheldOnce = (
+    outage: InboundOutage,
+    recovered: boolean,
+    retrying?: string
+  ): void => {
+    if (githubWithheldNoticed) return;
+    githubWithheldNoticed = true;
+    // The notice is enqueued via sendNotice. If the host cannot deliver it
+    // synchronously (boot, unsettled host) or asynchronously (promise
+    // rejection), the queue in UnwrittenFrames retries on the next
+    // handBackWithdrawn call. No second enqueue is needed on recovery.
+    const text = recovered
+      ? inboundRestoredNoticeText("github_withheld")
+      : inboundUnavailableNoticeText(outage, retrying);
+    sendNotice(text);
+  };
   const inboundOutage = inboundUnavailable(
-    (outage, telling) => {
+    (outage) => {
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
-      notify(vars.activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      if (telling.writes) sendNotice(inboundUnavailableNoticeText(outage, retrying, telling));
+      // R3: automatic outage notices removed. Only GitHub-withheld events get
+      // one warning per interruption because the session may need to check
+      // GitHub for missed events it cannot replay.
+      if (outage.kind === "github_withheld") {
+        sendGithubWithheldOnce(outage, false, retrying);
+      }
     },
     {
-      restored: ({ kind }, telling) => {
-        const lines = INBOUND_RESTORED_LINES[kind];
+      restored: (ended) => {
+        const lines = INBOUND_RESTORED_LINES[ended.kind];
         logger.info(lines.log);
-        notify(vars.activeSessionContext, lines.pane, "info");
-        if (telling.writes) sendNotice(inboundRestoredNoticeText(kind));
+        if (ended.kind === "github_withheld") {
+          sendGithubWithheldOnce(ended, true);
+          githubWithheldNoticed = false;
+        }
       },
       held: (relayMissing) => {
         logger.warn(
@@ -8496,7 +8525,6 @@ function installSessionLifecycle(
     registrationState.clearRefusal(host);
     if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
     if (vars.sessionID !== host) {
-      later.inboundOutage.newSession();
       restoreLocalSessionState(context);
     } else {
       vars.activeSessionContext = context;

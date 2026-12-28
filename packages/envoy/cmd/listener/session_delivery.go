@@ -825,14 +825,27 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	filter := sessionConsumerFilter(body.SessionID, topics)
 	kept := m.keptStart(body.SessionID)
+	// When the consumer disappeared (external deletion, broker loss) and the
+	// client sends no resume point, use the session entry's ConsumerStart as a
+	// floor so that planCreate does not fall through to firstOwnMessage. The
+	// session entry records the consumer start of the last accepted registration.
+	// Only use the floor when it names a position in the current stream: a
+	// numeric match against a replaced stream is a coincidence, not a position.
+	var initialFloor uint64
+	if startSeq == 0 && kept.start == 0 && d != nil {
+		if entry, err := d.sessions.Get(body.SessionID); err == nil && entry.ConsumerStart > 0 &&
+			(entry.ConsumerStreamID == "" || entry.ConsumerStreamID == streamID) {
+			initialFloor = entry.ConsumerStart
+		}
+	}
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
 	beforePrepare := m.now()
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped, initialFloor)
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped, initialFloor)
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) || (err != nil && consumerWriteMayHaveLanded(err))
 		return err

@@ -1938,7 +1938,7 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
-    showStatus,
+    showStatus: _showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -2263,6 +2263,30 @@ function installRelay(
     await ledger.released(topics, settledShortKeys)
   }
 
+  let githubWithheldNoticed = false
+  let githubWithheldEpisode = 0
+  const sendGithubWithheldOnce = (outage: { kind: string; why: string }, recovered: boolean, retrying?: string) => {
+    if (githubWithheldNoticed) return
+    githubWithheldNoticed = true
+    const episode = githubWithheldEpisode
+    // When the outage has already recovered (deep-first ordering), send the
+    // restored text so the session knows events may be missing without
+    // claiming the outage is still active.
+    const text = recovered
+      ? inboundRestoredNoticeText("github_withheld")
+      : inboundUnavailableNoticeText(outage as Parameters<typeof inboundUnavailableNoticeText>[0], retrying)
+    showNotice(text).catch((noticeError: unknown) => {
+      // Reset only if we are still in the same episode. A rejection that
+      // arrives after recovery and a new episode has started must not clear
+      // the new episode's flag, even on the same session.
+      if (githubWithheldEpisode === episode) {
+        githubWithheldNoticed = false
+      }
+      sessionStderr(
+        `envoy-channel: the session could not be told that GitHub topics were withheld — ${messageFor(noticeError)}\n`,
+      )
+    })
+  }
   const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
       const { line } = INBOUND_UNAVAILABLE_LINES[outage.kind]
@@ -2404,6 +2428,10 @@ function installRelay(
     releaseAtListener,
     inboundOutage,
     registrations,
+    resetGithubWithheldNotice() {
+      githubWithheldNoticed = false
+      githubWithheldEpisode += 1
+    },
   }
 }
 
@@ -2580,6 +2608,7 @@ function installSessionAdoption(
     closeRelay,
     followedTopics,
     inboundOutage,
+    resetGithubWithheldNotice,
   } = scope
   const adoptHandoff = async (): Promise<string | undefined> => {
     const reading = readHandoff({ handoffFile })
@@ -2614,6 +2643,7 @@ function installSessionAdoption(
     vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     inboundOutage.newSession()
+    resetGithubWithheldNotice()
     vars.directSubject = nextSubject
     closeRelay()
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)

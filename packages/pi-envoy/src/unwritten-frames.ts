@@ -39,6 +39,7 @@ export interface HandedTurn {
 interface HeldNotice extends HeldReplayNotice {
   readonly sessionID: string;
   recorded: boolean;
+  pending: boolean;
 }
 
 export interface UnwrittenFramesHost {
@@ -54,7 +55,7 @@ export interface UnwrittenFramesHost {
   ): void;
   cardNotShown(sessionID: string, identity: DedupeIdentity | undefined): void;
   recordTake(sessionID: string, postID: string, message: unknown): void;
-  handNotice(content: string): void;
+  handNotice(content: string): void | PromiseLike<void>;
   matchTurn(message: unknown): string | undefined;
   turnWithdrawn(sessionID: string, messageID: string): void;
   handBackFailed(identity: DedupeIdentity, error: unknown): void;
@@ -145,6 +146,7 @@ export class UnwrittenFrames {
       sessionID: this.#host.sessionID(),
       content,
       recorded: false,
+      pending: false,
     };
     this.#notices.push(notice);
     if (this.#host.settled()) this.#handNotices();
@@ -166,7 +168,7 @@ export class UnwrittenFrames {
       ) {
         continue;
       }
-      this.#notices.push({ id, sessionID, content, recorded: true });
+      this.#notices.push({ id, sessionID, content, recorded: true, pending: false });
     }
   }
 
@@ -297,15 +299,47 @@ export class UnwrittenFrames {
     const sessionID = this.#host.sessionID();
     for (let index = 0; index < this.#notices.length; ) {
       const notice = this.#notices[index];
-      if (notice === undefined || notice.sessionID !== sessionID) {
+      if (notice === undefined || notice.sessionID !== sessionID || notice.pending) {
         index += 1;
         continue;
       }
+      let result: void | PromiseLike<void>;
       try {
-        this.#host.handNotice(notice.content);
+        result = this.#host.handNotice(notice.content);
       } catch (error) {
         this.#host.handNoticeFailed(error);
         return;
+      }
+      if (result !== undefined && typeof (result as PromiseLike<void>).then === "function") {
+        // The host returned a promise; keep the notice queued until it settles.
+        notice.pending = true;
+        (result as PromiseLike<void>).then(
+          () => {
+            const at = this.#notices.indexOf(notice);
+            if (at < 0) return;
+            // The host may have switched sessions while the promise was in flight.
+            // hostIsOn reads the real host, not the cached vars.sessionID which
+            // may lag behind during reconciliation or rebind.
+            if (!this.#host.hostIsOn(notice.sessionID)) return;
+            this.#notices.splice(at, 1);
+            if (notice.recorded) {
+              this.#handedNotices.add(JSON.stringify([notice.sessionID, notice.id]));
+              try {
+                this.#host.noticeHanded(notice.id);
+              } catch (error) {
+                this.#host.recordNoticeFailed(error);
+              }
+            }
+          },
+          (error: unknown) => {
+            // Late failure after session switch or removal: ignore.
+            if (!this.#notices.includes(notice)) return;
+            notice.pending = false;
+            this.#host.handNoticeFailed(error);
+          }
+        );
+        index += 1;
+        continue;
       }
       this.#notices.splice(index, 1);
       if (!notice.recorded) continue;
@@ -317,6 +351,7 @@ export class UnwrittenFrames {
       }
     }
   }
+
 
   async #recordWritten(frame: Unwritten): Promise<void> {
     await this.#host.recordDelivered(frame.sessionID, frame.identity);

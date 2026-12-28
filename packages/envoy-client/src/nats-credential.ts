@@ -474,7 +474,6 @@ export function keepNatsCredential(
   let retries = 0;
   let renewing = false;
   let renewAgain = false;
-  const renewal = warnedEvery(warn);
   const ended = warnedEvery(
     (why) =>
       warn(
@@ -482,7 +481,6 @@ export function keepNatsCredential(
       ),
     { newTextAtOnce: true }
   );
-  const refusal = warnedEvery(warn);
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => {
     stopped = true;
@@ -520,8 +518,7 @@ export function keepNatsCredential(
     if (failures === 0) failingSince = Date.now();
     failures += 1;
     const text = `the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live (${failures} renewal${failures === 1 ? "" : "s"} failed since ${new Date(failingSince).toISOString()})`;
-    const lapsed = credential.expiresAt().getTime() <= Date.now();
-    if (!lapsed || !renewal.warn(text)) log(text);
+    log(text);
   };
   const renew = async () => {
     let landed = Date.now();
@@ -581,13 +578,12 @@ export function keepNatsCredential(
       if (stopped) return;
       if (status.type === RECONNECTED) {
         credential.admitted();
-        refusal.reset();
         continue;
       }
       if (status.type !== ERRORED || typeof status.data !== "string") continue;
       const counted = credential.refused(status.data);
       if (counted === undefined) continue;
-      refusal.warn(
+      log(
         `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
           counted.droppedBefore
             ? "this session's token was dropped and another traded once already, so none is dropped again until the connection is back"

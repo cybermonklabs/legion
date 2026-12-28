@@ -577,6 +577,7 @@ describe.skipIf(!envoyStackEnabled)(
             }
           })();
           const warnings: string[] = [];
+          const logged: string[] = [];
           stopKeeping = keepNatsCredential(
             opened,
             credential,
@@ -584,7 +585,10 @@ describe.skipIf(!envoyStackEnabled)(
               note(`keeper: ${text}`);
               warnings.push(text);
             },
-            () => {}
+            (text) => {
+              note(`keeper-log: ${text}`);
+              logged.push(text);
+            }
           );
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
 
@@ -606,11 +610,11 @@ describe.skipIf(!envoyStackEnabled)(
             );
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
-          expect(warnings.join("\n")).toContain(
+          expect(logged.join("\n")).toContain(
             "refused the connection's live broker token (AUTHORIZATION_VIOLATION)"
           );
           for (const one of broker.state.minted)
-            expect(warnings.join("\n")).not.toContain(one.value);
+            expect(logged.join("\n")).not.toContain(one.value);
           expect(opened.isClosed()).toBe(false);
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")

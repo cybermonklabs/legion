@@ -300,7 +300,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped, 0))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
 			}
@@ -316,8 +316,8 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	}
 }
 
-func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopped bool) consumerStart {
-	start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
+func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopped bool, initialFloor uint64) consumerStart {
+	start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped, initialFloor: initialFloor}
 	if kept > 0 {
 		start.seq, start.caller = kept, false
 	}
@@ -333,7 +333,7 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
 
-func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool, initialFloor uint64) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
 		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
 		return start, nil, err
@@ -344,7 +344,7 @@ func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
+		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped, initialFloor))
 		return SessionConsumerStart{}, create, err
 	}
 	if err != nil {
@@ -1161,10 +1161,11 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 }
 
 type consumerStart struct {
-	seq       uint64
-	caller    bool
-	afterStop bool
-	judged    *judgedEnd
+	seq          uint64
+	caller       bool
+	afterStop    bool
+	judged       *judgedEnd
+	initialFloor uint64 // last known consumer start from the session entry
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1290,7 +1291,14 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	case start.afterStop:
 		startSeq = state.firstStart()
 	default:
-		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+		if start.initialFloor > 0 {
+			// The session entry records the consumer start of the last accepted
+			// registration. When the consumer disappeared (external deletion or
+			// broker loss) and the client sends no resume point, start there
+			// instead of at firstOwnMessage, which may skip messages published
+			// between that registration and the deletion.
+			startSeq = start.initialFloor
+		} else if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
 			return nil, err
 		}
 	}
