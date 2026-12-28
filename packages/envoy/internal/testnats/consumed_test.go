@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -26,10 +25,7 @@ func TestNewestMatchedIsTheNewestMessageOnTheDurablesOwnSubjects(t *testing.T) {
 
 func newestMatchedOn(t *testing.T, storage natsgo.StorageType) {
 	_, url := testnats.Start(t)
-	conn, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -87,15 +83,14 @@ func newestMatchedOn(t *testing.T, storage natsgo.StorageType) {
 	}
 }
 
-// The first read of the durable fails, and the durable's messages are acknowledged only once a
+// The first read of the durable fails, and the durable's messages are acknowledged only after a
 // later read has found them unacknowledged: AwaitConsumed reads again and returns after the acks.
+// The acks start at the second read that succeeds, which is the wait's first ack check when
+// NewestMatched's reads succeed.
 func TestAwaitConsumedReadsAgainAfterAFailedReadUntilEveryMessageIsAcknowledged(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	conn, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -157,14 +152,12 @@ func fetchAndAck(sub *natsgo.Subscription, ctx natsgo.ContextOpt, n int) error {
 }
 
 // A durable that filters for every subject fails the wait at once with NewestMatched's refusal,
-// not with the wait's give-up after reading the refusal again and again.
+// not with the wait's give-up after reading the refusal again and again. A read of the durable
+// after the one NewestMatched refuses fails the test at once.
 func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	conn, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -177,15 +170,13 @@ func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing
 		t.Fatalf("make the durable: %v", err)
 	}
 	const what = "the durable that filters for every subject to acknowledge"
-	giveUp := time.Now().Add(5 * time.Second)
-	if cutoff, ok := testwait.GiveUpAt(t); ok && cutoff.Before(giveUp) {
-		giveUp = cutoff
-	}
 	failed := make(chan string, 1)
+	recorder := fatalRecorder{TB: t, failed: failed}
+	reads := &answeredOnce{JetStreamContext: js, t: recorder}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		testnats.AwaitConsumed(fatalRecorder{TB: t, failed: failed, giveUp: giveUp}, js, "S", "every", what)
+		testnats.AwaitConsumed(recorder, reads, "S", "every", what)
 	}()
 	testwait.Receive(t, "the wait on the durable that filters for every subject to end", done)
 	select {
@@ -201,7 +192,6 @@ func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing
 type fatalRecorder struct {
 	testing.TB
 	failed chan<- string
-	giveUp time.Time
 }
 
 func (r fatalRecorder) Fatalf(format string, args ...any) {
@@ -209,13 +199,21 @@ func (r fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-func (r fatalRecorder) Deadline() (time.Time, bool) {
-	return testwait.DeadlineGivingUpAt(r.giveUp), true
+type answeredOnce struct {
+	natsgo.JetStreamContext
+	t        testing.TB
+	answered bool
 }
 
-// The acks start only once the wait's first ack check has read the durable unacknowledged (the
-// second read that succeeds; the first is NewestMatched's), so a wait that accepted its first
-// reading would end on a read with nothing acknowledged.
+func (r *answeredOnce) ConsumerInfo(stream, durable string, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+	if r.answered {
+		r.t.Fatalf("the wait read %s on %s again after a read that answered, which NewestMatched refuses", durable, stream)
+	}
+	info, err := r.JetStreamContext.ConsumerInfo(stream, durable, opts...)
+	r.answered = err == nil
+	return info, err
+}
+
 type firstReadFails struct {
 	natsgo.JetStreamContext
 	t          testing.TB
