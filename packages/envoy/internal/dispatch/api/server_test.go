@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -94,11 +95,12 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA names the
-// issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then spend the
-// target's time and not a case's.
+// run. The servers a test starts are built under cmdtest.Run, which removes them. Once the tests end
+// it removes the counted test binary that the walks of the list of terms share if they built it
+// under go test (removeCountedWalkBuild). Under Bazel the tests run the binaries their target
+// declares and leave them in place. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora
+// made before the tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a
+// case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -114,7 +116,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	code := storetest.RunEagerFrom(func() int {
+		return mergewindowtest.Run(func() int { return cmdtest.Run(func() int { return testnats.Main(m) }) })
+	}, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",

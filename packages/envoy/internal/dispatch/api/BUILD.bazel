@@ -198,6 +198,7 @@ _TEST_MEMBERSHIP = {
         "references_access_backlinks",
         "references_access_hidden_nodes",
         "references_access_reserved",
+        "removal_request",
         "snapshot_grants",
         "source_guards",
         "unreadable_rows",
@@ -229,6 +230,7 @@ go_test(
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["removal_request"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
@@ -366,6 +368,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -492,6 +495,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/lockwaits",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -509,6 +513,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/unsubscribetest",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -638,6 +643,48 @@ go_test_part(
         "git",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_removal_request_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["removal_request"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/cmd/listener:listener_test_plain",
+    ],
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        ENVOY_TEST_BINARIES = json.encode([
+            {
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        "testhooks",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+                }],
+                "command": "envoy-dispatch",
+            },
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+                }],
+                "command": "envoy-listener",
+            },
+        ]),
+    ),
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep

@@ -595,6 +595,12 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
+`e2e/removal-request.e2e.ts` opens a page of the last release before unsubscribe requests on this tree's server, as a tab left open through a deploy does.
+`BEFORE_UNSUBSCRIBE_REQUESTS_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names the release's commit.
+The Bazel target takes the page from `//packages/envoy/scripts:dispatch_before_unsubscribe_requests_release`.
+Outside Bazel the test fetches that commit from the public repository and builds its web app alone, which needs `git`, `bun` and the network.
+To use an existing build instead, set `DISPATCH_E2E_EARLIER_WEB_DIST=<dir>/web`, an absolute path. Its sibling `COMMIT` must hold the pinned commit.
+
 The cross-build comparison runs in these targets under `//packages/dispatch`:
 
 | Target | Rows |
