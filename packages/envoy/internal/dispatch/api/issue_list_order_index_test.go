@@ -87,26 +87,35 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause, a status filter and the Board's roots= from the index alone",
 					want.index, strings.Join(include, ", "), strings.Join(want.include, ", "))
 			}
-			rows, err = database.Pool.Query(ctx, `
-				select distinct a.attname::text
-				  from pg_depend d join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid
-				 where d.classid = 'pg_class'::regclass and d.objid = $1::regclass
-				   and d.refclassid = 'pg_class'::regclass and d.refobjsubid > 0
-				 order by 1`, want.index)
-			if err != nil {
-				t.Fatalf("read the columns %s covers: %v", want.index, err)
-			}
-			covered, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("read the columns %s covers: %v", want.index, err)
-			}
-			for _, column := range covered {
+			for _, column := range indexCoveredColumns(t, database.Pool, want.index) {
 				if slices.Contains(appendWrittenIssueColumns, column) {
 					t.Errorf("%s covers %s, which the event append's update of issues writes (QueueAppendWithLogins), so every append would write an entry into it where the update can now be heap-only: %s", want.index, column, definition)
 				}
 			}
 		})
 	}
+}
+
+func indexCoveredColumns(t *testing.T, q queryer, index string) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select a.attname::text
+		  from pg_index x join pg_attribute a on a.attrelid = x.indrelid and a.attnum = any (x.indkey)
+		 where x.indexrelid = $1::regclass
+		union
+		select a.attname::text
+		  from pg_depend d join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid
+		 where d.classid = 'pg_class'::regclass and d.objid = $1::regclass
+		   and d.refclassid = 'pg_class'::regclass and d.refobjsubid > 0
+		 order by 1`, index)
+	if err != nil {
+		t.Fatalf("read the columns %s covers: %v", index, err)
+	}
+	covered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the columns %s covers: %v", index, err)
+	}
+	return covered
 }
 
 func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
