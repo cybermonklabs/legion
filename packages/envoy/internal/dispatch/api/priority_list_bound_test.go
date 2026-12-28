@@ -104,7 +104,9 @@ const priorityListProbeBlocks = 3
 
 const viewerProjectsReads = 2
 
-var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1|\((InitPlan \d+)\)\.col1 OR \(ANY \((?:\w+\.)?project_key = \(hashed SubPlan \d+\)\.col1\)\)`)
+// viewerProjectsPlan finds what a policy asks first where it compares projects: whether everything is public to the
+// reader. The hashed list or the lookup that follows it is not read while that holds, as it does for this corpus.
+var viewerProjectsPlan = regexp.MustCompile(`\((InitPlan \d+)\)\.col1\)? OR \((?:ANY \([^()]* = \(hashed SubPlan |\(\(InitPlan \d+\)\.col1 \?& )`)
 
 var initPlanName = regexp.MustCompile(`InitPlan \d+`)
 

@@ -25,16 +25,29 @@ import (
 
 func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
-	t.Run("L7_all_public_frames_as_on_main_with_no_per_batch_read", publicEventsUseSharedRead)
-	t.Run("D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace)
-	t.Run("A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession)
-	t.Run("V3_all_public_one_shared_view", publicDeliveryUsesOneView)
+	for _, row := range []struct {
+		name  string
+		sends func(*testing.T, publicState)
+	}{
+		{"L7_all_public_frames_as_on_main_with_no_per_batch_read", publicEventsUseSharedRead},
+		{"D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace},
+		{"A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession},
+		{"V3_all_public_one_shared_view", publicDeliveryUsesOneView},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, state := range publicStates[:2] {
+				t.Run(state.name, func(t *testing.T) { row.sends(t, state) })
+			}
+		})
+	}
 }
 
-func publicSocketStore(t *testing.T) (*store.Store, *storetest.StatementRecorder) {
+func publicSocketStore(t *testing.T, state publicState) (*store.Store, *storetest.StatementRecorder) {
 	t.Helper()
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice@example.com", "bob@example.com")
+	state.enter(t, database)
+	storetest.RequireRoleOf(t, storetest.RequestAsReleased(t, database), state.name+", before the frames", state.role)
 	recorder := &storetest.StatementRecorder{}
 	traced := tracePublicSocketStore(t, database, recorder)
 	return traced, recorder
@@ -55,8 +68,8 @@ func countSocketStatements(statements []string, contains string) int {
 	return count
 }
 
-func publicEventsUseSharedRead(t *testing.T) {
-	database, recorder := publicSocketStore(t)
+func publicEventsUseSharedRead(t *testing.T, state publicState) {
+	database, recorder := publicSocketStore(t, state)
 	rig := newLiveSocketRig(t, testServerOptions{store: database}, nil)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	alice := rig.dialBuild(t, "dev", asUser("alice@example.com"))
@@ -91,10 +104,11 @@ func publicEventsUseSharedRead(t *testing.T) {
 		}
 	}
 	t.Logf("workload: %d live sockets, %d public events, one replay", len(rig.sockets(t, 2)), len(frames))
+	storetest.RequireRoleOf(t, rig.served.deps.Store, state.name+", after the frames", state.role)
 }
 
-func publicRoomKeepsExistingReadPace(t *testing.T) {
-	database, recorder := publicSocketStore(t)
+func publicRoomKeepsExistingReadPace(t *testing.T, state publicState) {
+	database, recorder := publicSocketStore(t, state)
 	notices := newNoticeHub(database)
 	clock := clocktest.New(time.Now())
 	first := clock.Now().Add(time.Second)
@@ -119,10 +133,11 @@ func publicRoomKeepsExistingReadPace(t *testing.T) {
 	if n := countSocketStatements(recorder.Statements()[before:], "coalesce(a.project_key, ''), coalesce(p.visibility"); n != 1 {
 		t.Errorf("the public socket read the room's project %d times, want just the existing upgrade guard", n)
 	}
+	storetest.RequireRoleOf(t, rig.served.deps.Store, state.name+", after the frames", state.role)
 }
 
-func publicAgentViewDoesNotReadSession(t *testing.T) {
-	database, recorder := publicSocketStore(t)
+func publicAgentViewDoesNotReadSession(t *testing.T, state publicState) {
+	database, recorder := publicSocketStore(t, state)
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","from":"the session's history"}`
 	const live = `{"v":1,"kind":"turn","from":"the session's next batch"}`
@@ -148,10 +163,11 @@ func publicAgentViewDoesNotReadSession(t *testing.T) {
 		countSocketStatements(statements, "session_content_visible"); n != 0 {
 		t.Errorf("one public agent view made %d session reads, want none", n)
 	}
+	storetest.RequireRoleOf(t, rig.served.deps.Store, state.name+", after the frames", state.role)
 }
 
-func publicDeliveryUsesOneView(t *testing.T) {
-	database, _ := publicSocketStore(t)
+func publicDeliveryUsesOneView(t *testing.T, state publicState) {
+	database, _ := publicSocketStore(t, state)
 	rig := newLiveSocketRig(t, testServerOptions{store: database}, nil)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	seedHubSettings(t, database)
@@ -179,6 +195,7 @@ func publicDeliveryUsesOneView(t *testing.T) {
 	}
 	requireSameBody(t, "two public subscribers to one timeline", first.Body, second.Body)
 	requireSameBody(t, "the shared timeline snapshot", second.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, second.Body, ""))
+	storetest.RequireRoleOf(t, rig.served.deps.Store, state.name+", after the frames", state.role)
 }
 
 func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
@@ -190,7 +207,8 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
@@ -248,7 +266,8 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })

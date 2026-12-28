@@ -50,6 +50,7 @@ func seedAccess(t *testing.T) *store.Store {
 	`); err != nil {
 		t.Fatalf("seed access: %v", err)
 	}
+	storetest.TurnRowSecurityOn(t, database)
 	return database
 }
 

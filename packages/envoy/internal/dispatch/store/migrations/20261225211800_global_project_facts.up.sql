@@ -5,7 +5,7 @@ set search_path = pg_catalog, public, pg_temp
 as $$
   select exists (
     select from public.projects p
-    where p.key = $1 and p.visibility = 'private'
+    where p.key = $1 and p.visibility is distinct from 'public'
       and not coalesce(p.key = any($2), false)
   )
 $$;

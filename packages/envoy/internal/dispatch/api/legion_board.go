@@ -149,6 +149,7 @@ type legionBoardPopulation struct {
 	cards     map[string][]legionBoardCard
 	telemetry legionBoardTelemetry
 	ranked    []string
+	p0Holders *int
 	times     legionBoardReadTimes
 }
 
@@ -201,6 +202,9 @@ func (s *server) readLegionBoard(ctx context.Context, project string, visible []
 	}
 	describing := time.Now()
 	if err := population.describe(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := population.countP0Holders(ctx, pool); err != nil {
 		return nil, err
 	}
 	population.times.priority = time.Since(describing)
@@ -509,6 +513,38 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 	return rows.Err()
 }
 
+// countP0Holders takes the daemon's own number for a reader who sees every project. The number counts holders that another
+// reader may not see, so for them it is the number of P0 issues among the holders that they do see.
+func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.Pool) error {
+	if p.admission == nil || p.admission.P0Holders == nil || !viewerHidesRows(ctx) {
+		if p.admission != nil {
+			p.p0Holders = p.admission.P0Holders
+		}
+		return nil
+	}
+	p.p0Holders = new(int)
+	return pool.QueryRow(ctx, priorityStatement(ctx, `
+		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
+		select count(*)
+		from issues i
+		`+refs.IssuePriorityJoin+`
+		where i.key = any($1) and `+refs.IssuePriorityResolved+` = 0
+	`), p.slotHolders()).Scan(p.p0Holders)
+}
+
+func (p *legionBoardPopulation) slotHolders() []string {
+	if p.admission != nil && len(p.admission.Active) > 0 {
+		return p.admission.Active
+	}
+	holders := []string{}
+	for key, issue := range p.issues {
+		if issue.state.Slot != nil {
+			holders = append(holders, key)
+		}
+	}
+	return holders
+}
+
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
 	var climbed []string
 	taken := map[string]bool{}
@@ -640,19 +676,9 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 		columns = append(columns, legionBoardColumn{ID: column.ID, Label: legionBoardColumnLabels[column.ID], Cards: made})
 	}
 
-	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue])}
-	if p.admission != nil && len(p.admission.Active) > 0 {
-		header.SlotsInUse = len(p.admission.Active)
-	} else {
-		for _, issue := range p.issues {
-			if issue.state.Slot != nil {
-				header.SlotsInUse++
-			}
-		}
-	}
+	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue]), SlotsInUse: len(p.slotHolders()), P0Holders: p.p0Holders}
 	if p.admission != nil {
 		header.SlotCap = p.admission.Cap
-		header.P0Holders = p.admission.P0Holders
 		header.Trees = len(p.admission.Trees)
 	}
 	if read := p.read; read != nil {
