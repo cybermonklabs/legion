@@ -130,6 +130,25 @@ describe("the Codex inbox", () => {
     expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
   })
 
+  // If this test fails because it is brittle, delete it.
+  test("the hook's context names the attempt that brought a person's message, and reads back as its items", async () => {
+    const directory = inbox()
+    const items = [1, 2].map((dispatchAttempt) => ({
+      content: "ship it",
+      dispatchMessageId: "m1",
+      dispatchAttempt,
+    }))
+    for (const item of items) await putInbox(directory, item)
+    const taken = (await takeInbox(directory, "hook")).map(({ item }) => item)
+    const context = inboxContext(taken)
+
+    expect(context.split("\n").filter((line) => line.startsWith("A person wrote"))).toEqual([
+      "A person wrote to you from Dispatch (message m1, attempt 1):",
+      "A person wrote to you from Dispatch (message m1, attempt 2):",
+    ])
+    expect(inboxDeliveries(directory).context(context)).toEqual(items)
+  })
+
   test("what codex queue was handed names only the message of that text whose version-7 client id falls inside its run", () => {
     const directory = inbox()
     const at = 1_794_614_400_000

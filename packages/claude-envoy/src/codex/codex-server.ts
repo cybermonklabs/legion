@@ -84,6 +84,7 @@ import {
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
+import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
@@ -1475,19 +1476,20 @@ function startCodexThreadRuntime(
       if (phaseRole === undefined) return false
       return await hasPendingCodexHookTake(await phaseRole(), inbox, entry)
     }
-    const managedItem = (handoff: ManagedCodexHandoff): CodexInboxItem => ({
+    const managedItem = (handoff: ManagedCodexHandoff, attempt?: number): CodexInboxItem => ({
       content: handoff.content,
       dispatchMessageId: handoff.messageId,
+      ...(attempt === undefined ? {} : { dispatchAttempt: attempt }),
       take: { sessionId: bound.session_id, messageId: handoff.messageId },
       ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
     })
-    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string) => {
+    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string, attempt?: number) => {
       if (handoff.inbox !== inbox)
         throw new Error("The accepted Codex handoff belongs to another inbox")
       return {
         inbox,
         entry: handoff.entry,
-        item: managedItem(handoff),
+        item: managedItem(handoff, attempt),
         stage: handoff.admission === "prepared" && handoff.hostConfirmed === 0,
       }
     }
@@ -1634,6 +1636,7 @@ function startCodexThreadRuntime(
               return planHandoff(
                 await prepareManagedCodexHandoff(await phaseRole(), inbox, entry, item),
                 inbox,
+                item.dispatchAttempt,
               )
             },
       resumeManagedHandoff:
@@ -1712,7 +1715,7 @@ function startCodexThreadRuntime(
             delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
           ])
           if (bindingCurrent === undefined) {
-            throw new Error("the Codex transcript is still being read")
+            throw new StartupDeferral("the Codex transcript is still being read")
           }
           return bindingCurrent
         } finally {
