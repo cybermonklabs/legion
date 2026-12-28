@@ -50,13 +50,12 @@ func clean(processes int) string {
 func (w *world) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	w.calls = append(w.calls, name+" "+strings.Join(args, " "))
 	if name == "kubectl" {
-		if len(args) > 2 && args[0] == "--context" {
-			args = args[2:]
+		if args[0] == "--context" {
+			if !strings.HasPrefix(args[2], "--request-timeout=") {
+				return nil, fmt.Errorf("kubectl called without its request timeout: %v", args)
+			}
+			args = args[3:]
 		}
-		if !strings.HasPrefix(args[0], "--request-timeout=") {
-			return nil, fmt.Errorf("kubectl called without its request timeout: %v", args)
-		}
-		args = args[1:]
 		switch {
 		case args[0] == "get" && args[1] == "pods":
 			return []byte(w.pods), nil
@@ -202,6 +201,11 @@ func TestCheckOnceEveryWriterIsProvenEnded(t *testing.T) {
 	}
 	if len(w.hostAnswers["box-1"]) != 0 {
 		t.Fatal("the host was never queried")
+	}
+	unnamed := &world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods}}
+	code, stdout, stderr = runCommand(t, unnamed, nil, "check", "--nats", uri, "--bucket", bus.SessionBucket, "--kube-context", "")
+	if code != 0 || !strings.HasPrefix(unnamed.calls[0], "kubectl get pods ") {
+		t.Fatalf("check of the current context = %d, calls %q\n%s%s", code, unnamed.calls, stdout, stderr)
 	}
 	for _, c := range []struct {
 		name      string
