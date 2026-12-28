@@ -449,7 +449,8 @@ an issue a session claims, a person's comment does not reach a session the threa
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
-the state the Envoy listener holds for it.
+the state the Envoy listener holds for it. A session with an open request to end its subscription
+stays in the list, marked `(unsubscribe requested)`, for as long as Envoy knows the session.
 
 While you hold an issue's claim, a person's answers, comments and messages on that issue reach you
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or

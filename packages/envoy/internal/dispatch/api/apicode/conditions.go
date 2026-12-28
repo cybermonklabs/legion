@@ -69,6 +69,10 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// UnsubscribeRequestMissing is an {event_id} of PUT
+	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
+	// unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
 )
 
 var (
@@ -216,9 +220,12 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
-	// request acts as, from a credential that does not hold the person scope.
-	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
+	// that session nor holds the person scope.
+	UnsubscribeUnproven = Condition{"unsubscription by a credential that neither proves the session nor holds the person scope"}
+	// UnsubscribeFromEarlierPage is an unsubscription from a page that names its build and not the
+	// unsubscribe-request capability: that page would say "unsubscribed" for a request.
+	UnsubscribeFromEarlierPage = Condition{"unsubscription from a page that predates requests"}
 	// RequestKeyNotReceiving is the caller's key under which this process reads no body
 	// (receivingBodies).
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
@@ -379,6 +386,9 @@ var (
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
+	// from a person's cookie or from another session.
+	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
@@ -819,8 +829,6 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
-	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
 	FileStoreDown = Condition{"file store unavailable"}
 	// FileBytesMissing is a file version whose bytes the file store does not hold.

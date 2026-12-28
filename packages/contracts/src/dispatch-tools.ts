@@ -1620,7 +1620,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "With a session claim, a person's reply skips sessions listed only for document credit. " +
       "The command refuses comments under asks. Read the ask's followers with the API path in the refusal. " +
       "For an issue, each row gives the session ID, state, and title, most recently seen first. " +
-      "The state is live, unresponsive, or - if unknown. A missing title prints as -. " +
+      "The state is live, unresponsive, stopped, or - if unknown. A missing title prints as -. " +
+      "The mark (unsubscribe requested) after the title shows an open request to end that session's subscription. " +
       "Omit both flags in a Legion session to use its issue.",
     arguments: (z) => ({
       comment: threadCommentArgument(z),

@@ -1,15 +1,26 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; the one Retry below is a bare click for that reason.
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import {
+  ApiError,
+  api,
+  askFollowerRequest,
+  NetworkError,
+  type WriteBounds,
+} from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { renderRecipients, subscriber } from "./ask-recipients-fixture";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
+import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -23,15 +34,13 @@ async function unfollowFirst(user: UserEvent, held: boolean) {
   await (held ? userOnFakeClock() : user).click(confirm);
 }
 
-async function unsubscribePlatformPo(user: UserEvent, held: boolean) {
+async function unsubscribePlatformPo(user: UserEvent) {
   const section = screen.getByRole("region", { name: "Recipients" });
   const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
   await user.click(within(viaIssue).getByRole("button", { name: "Unsubscribe" }));
   const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
-  if (held) jest.useFakeTimers();
-  await (held ? userOnFakeClock() : user).click(
-    within(dialog).getByRole("button", { name: "Confirm" })
-  );
+  jest.useFakeTimers();
+  await userOnFakeClock().click(within(dialog).getByRole("button", { name: "Confirm" }));
 }
 
 test("AskRecipients says an unfollow the reader stopped may have been made, not that it failed", async () => {
@@ -55,27 +64,135 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
   }
 });
 
-test("AskRecipients says an unsubscribe the reader stopped may have been made, not that it failed", async () => {
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
-  );
+test("AskRecipients and Pending changes say that an unfollow whose repeat was refused may have been made, also once no follower is left", async () => {
+  let sends = 0;
   const page = await renderRecipients({
-    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    removeFollower: (askId, sessionId, bounds) => {
+      bounds.sent?.(askFollowerRequest(askId, sessionId));
+      sends += 1;
+      return Promise.reject(
+        sends === 1
+          ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+          : new ApiError(403, { code: "SESSION_SCOPE", error: "not yours to unfollow" })
+      );
+    },
   });
   try {
-    await unsubscribePlatformPo(page.user, true);
-    await stopTheLateWrite(page.queryClient);
+    await unfollowFirst(page.user, true);
+    await tick(5_000);
+    expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the unsubscribe", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made."
     );
+    const pending = render(
+      <QueryClientProvider client={page.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
+    );
+    pending.unmount();
+
+    page.rerender({ followers: [] });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Dispatch has not confirmed the unfollow: it may have been made."
+    );
+    expect(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
     page.unmount();
     page.queryClient.clear();
-    unsubscribeIssueSession.mockRestore();
+  }
+});
+
+test.each(["Unfollow", "Unsubscribe"] as const)(
+  "AskRecipients stays while the Retry of a refused %s of its last agent is out, and goes once it is taken",
+  async (action) => {
+    const refused = Promise.withResolvers<void>();
+    const retried = Promise.withResolvers<void>();
+    let sends = 0;
+    const send = () => {
+      sends += 1;
+      return (sends === 1 ? refused : retried).promise;
+    };
+    const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(send);
+    const page = await renderRecipients({
+      removeFollower: send,
+      subscribers: action === "Unfollow" ? [] : [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
+    const recipients = () => screen.queryByRole("region", { name: "Recipients" });
+    try {
+      if (action === "Unfollow") await unfollowFirst(page.user, true);
+      else await unsubscribePlatformPo(page.user);
+      await act(async () =>
+        refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
+      );
+      page.getIssueSubscribers.mockResolvedValue([]);
+      page.rerender({ followers: [] });
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
+      fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+      await tick(1_000);
+      expect(sends).toBe(2);
+      expect(recipients()).toBeInTheDocument();
+
+      await act(async () => retried.resolve());
+      await tick(1_000);
+      expect(recipients()).not.toBeInTheDocument();
+    } finally {
+      realClock();
+      page.unmount();
+      page.queryClient.clear();
+      unsubscribeIssueSession.mockRestore();
+    }
+  }
+);
+
+test("AskRecipients goes with its last agent though an older unfollow was refused, since it draws the newest press alone", async () => {
+  const [first, second] = followers;
+  if (first === undefined || second === undefined) throw new Error("the fixture has two followers");
+  const refused = Promise.withResolvers<void>();
+  const page = await renderRecipients({
+    removeFollower: (_askId, sessionId) =>
+      sessionId === first.session_id ? refused.promise : Promise.resolve(),
+  });
+  const recipients = () => screen.queryByRole("region", { name: "Recipients" });
+  try {
+    await unfollowFirst(page.user, true);
+    await act(async () =>
+      refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
+    );
+    page.rerender({ followers: [second] });
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not unfollow.");
+    realClock();
+
+    await unfollowFirst(page.user, true);
+    await tick(1_000);
+    page.rerender({ followers: [] });
+    expect(recipients()).not.toBeInTheDocument();
+  } finally {
+    realClock();
+    page.unmount();
+    page.queryClient.clear();
+  }
+});
+
+test("AskRecipients says that it unfollows the pressed follower alone, and takes no press on another meanwhile", async () => {
+  const held = Promise.withResolvers<void>();
+  const page = await renderRecipients({ removeFollower: () => held.promise });
+  try {
+    await unfollowFirst(page.user, false);
+    const followers = within(screen.getByRole("list", { name: "Followers" }));
+    expect(await followers.findByRole("button", { name: "Unfollowing…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    for (const other of followers.getAllByRole("button", { name: "Unfollow" })) {
+      expect(other).toHaveAttribute("aria-disabled", "true");
+    }
+  } finally {
+    await act(async () => held.resolve());
+    page.unmount();
   }
 });
 
@@ -99,37 +216,96 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
   }
 });
 
-test("AskRecipients takes an unsubscribe answered SUBSCRIBER_NOT_FOUND as the unsubscribe done", async () => {
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" })
-  );
-  const page = await renderRecipients({
-    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
-  });
-  const invalidated: unknown[] = [];
-  const original = page.queryClient.invalidateQueries.bind(page.queryClient);
-  page.queryClient.invalidateQueries = (filters, ...rest) => {
-    invalidated.push(filters?.queryKey);
-    return original(filters, ...rest);
-  };
+test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND as the unfollow done, also after a reload", async () => {
+  const refusedWith = (code: string, status: number) => async () =>
+    Response.json({ code, error: "refused" }, { status });
+  const network = globalThis.fetch;
+  let answer = refusedWith("SESSION_SCOPE", 403);
+  const answered = (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+    init?.method === "DELETE" ? answer() : network(input, init);
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch);
+  const open = () =>
+    renderRecipients({
+      client: signedInClient(),
+      removeFollower: (askId, sessionId, bounds) => api.removeAskFollower(askId, sessionId, bounds),
+    });
+  let page = await open();
   try {
-    await unsubscribePlatformPo(page.user, false);
-    await waitFor(() => expect(invalidated).toContainEqual(["subscribers", "CORE-1"]));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await unfollowFirst(page.user, false);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not unfollow.");
+
+    reloadKeepingWrites(() => page.unmount());
+    page = await open();
+    act(() => writesOf(page.queryClient).resume("alice"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not unfollow.");
+
+    answer = refusedWith("FOLLOWER_NOT_FOUND", 404);
+    act(() => within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(writesOf(page.queryClient).rows()).toEqual([]);
   } finally {
     page.unmount();
-    unsubscribeIssueSession.mockRestore();
+    fetched.mockRestore();
   }
 });
 
-async function retryTheRefusal() {
-  await userOnFakeClock().click(
-    within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })
-  );
+test("AskRecipients holds no button of another ask while an unfollow of the ask before it is out", async () => {
+  const held = Promise.withResolvers<void>();
+  const page = await renderRecipients({ removeFollower: () => held.promise });
+  const buttons = () =>
+    within(screen.getByRole("list", { name: "Followers" })).getAllByRole("button");
+  try {
+    await unfollowFirst(page.user, false);
+    await waitFor(() => expect(buttons()[1]).toHaveAttribute("aria-disabled", "true"));
+    page.rerender({ askId: "ask-2" });
+    await waitFor(() => {
+      for (const button of buttons()) {
+        expect(button).toHaveTextContent("Unfollow");
+        expect(button).not.toHaveAttribute("aria-disabled", "true");
+      }
+    });
+    page.rerender({ askId: "ask-1" });
+    await waitFor(() => expect(buttons()[0]).toHaveTextContent("Unfollowing…"));
+  } finally {
+    await act(async () => held.resolve());
+    page.unmount();
+  }
+});
+
+test("AskRecipients closes an open dialog when it draws another ask or its ask moves, so a Confirm reaches only what it was read on", async () => {
+  const page = await renderRecipients({
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    for (const [list, press] of [
+      ["Followers", "Unfollow"],
+      ["Via issue subscription", "Unsubscribe"],
+    ] as const) {
+      const rows = await screen.findByRole("list", { name: list });
+      await page.user.click(within(rows).getAllByRole("button", { name: press })[0] as HTMLElement);
+      expect(screen.getByRole("dialog", { name: press })).toBeInTheDocument();
+      page.rerender({ askId: "ask-2", owner: { artifact_id: null, issue_key: "CORE-2" } });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      page.rerender({ askId: "ask-1", owner: { artifact_id: null, issue_key: "CORE-1" } });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    }
+    const rows = await screen.findByRole("list", { name: "Via issue subscription" });
+    await page.user.click(within(rows).getByRole("button", { name: "Unsubscribe" }));
+    page.rerender({ owner: { artifact_id: null, issue_key: "CORE-2" } });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    page.unmount();
+    page.queryClient.clear();
+  }
+});
+
+async function retryTheRefusal(queryClient: QueryClient) {
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
   await tick(1_000);
+  await onRealTurns(() => queryClient.isMutating() === 0, "the Retry's read");
 }
 
-test("AskRecipients retries a stopped unfollow on the ask it was pressed on after the card moves to another ask", async () => {
+test("AskRecipients says what became of an unfollow only on the ask it was pressed on, and retries it there", async () => {
   const removeFollower = mock((_askId: string, _sessionId: string, _bounds: WriteBounds) =>
     Promise.reject<void>(new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch")))
   );
@@ -141,11 +317,10 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
     const stopped = removeFollower.mock.calls.length;
 
     page.rerender({ askId: "ask-2" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    page.rerender({ askId: "ask-1" });
     removeFollower.mockImplementation(async () => {});
-    // press runs, so the row presses Retry inside act and waits there until that read is done.
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
-    await tick(1_000);
-    await onRealTurns(() => page.queryClient.isMutating() === 0, "the Retry's read");
+    await retryTheRefusal(page.queryClient);
 
     expect(removeFollower).toHaveBeenCalledTimes(stopped + 1);
     const again = removeFollower.mock.calls.at(-1);
@@ -159,7 +334,7 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
   }
 });
 
-test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on after the card moves to another issue's ask", async () => {
+test("AskRecipients says what became of an unsubscribe only on an ask of the issue it was pressed on, and retries it there", async () => {
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
   );
@@ -167,14 +342,16 @@ test("AskRecipients retries a stopped unsubscribe on the issue it was pressed on
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
   try {
-    await unsubscribePlatformPo(page.user, true);
+    await unsubscribePlatformPo(page.user);
     await stopTheLateWrite(page.queryClient);
     const stoppedKey = unsubscribeIssueSession.mock.calls[0]?.[2].key;
     const stopped = unsubscribeIssueSession.mock.calls.length;
 
     page.rerender({ askId: "ask-2", owner: { artifact_id: null, issue_key: "CORE-2" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    page.rerender({ askId: "ask-1", owner: { artifact_id: null, issue_key: "CORE-1" } });
     unsubscribeIssueSession.mockResolvedValue(undefined);
-    await retryTheRefusal();
+    await retryTheRefusal(page.queryClient);
 
     expect(unsubscribeIssueSession).toHaveBeenCalledTimes(stopped + 1);
     const again = unsubscribeIssueSession.mock.calls.at(-1);

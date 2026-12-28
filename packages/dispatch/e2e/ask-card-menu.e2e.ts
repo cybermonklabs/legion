@@ -521,7 +521,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
 });
 
 // SLOW(>=2s): two removals confirmed and read back, from the popover the asker's chevron opens.
-test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off", async ({
+test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one", async ({
   browser,
 }) => {
   await seedProject();
@@ -576,8 +576,9 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
       .getByRole("dialog", { name: "Unsubscribe" })
       .getByRole("button", { name: "Confirm" })
       .click();
-    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(0);
-    await expect(recipients).toContainText("Reaches 1");
+    await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(recipients).toContainText("Reaches 2");
   } finally {
     await alice.close();
   }

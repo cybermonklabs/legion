@@ -110,9 +110,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	event := &e
 	lockEventOwner(batch, event)
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e.Type, payload)}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		args = append(args, loginsArgs...)
@@ -139,7 +139,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
+				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
 		), issue as (
@@ -339,6 +339,23 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 		}
 		return nil
 	})
+}
+
+// ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
+// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
+// stored as published, so the outbox never takes it up, and the write that made it names no
+// recipient.
+func ReachesNobody(eventType string, payload []byte) bool {
+	switch eventType {
+	case "message.withdrawn":
+		return true
+	case "subscription.removed":
+		var removal struct {
+			Reported bool `json:"reported"`
+		}
+		return json.Unmarshal(payload, &removal) == nil && removal.Reported
+	}
+	return false
 }
 
 func Quiet(e model.Event) bool {

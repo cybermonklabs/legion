@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,18 +16,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestMatchingTopics(t *testing.T) {
@@ -76,11 +88,17 @@ type fakeListener struct {
 	interests       map[string][]string
 	lastSeen        map[string]int64
 	sessions        []map[string]any
+	stopped         map[string]listenerwire.StoppedSessionInfo
+	handedOver      map[string]bool
 	calls           []unsubscribeCall
+	attempts        int
+	interestReads   int
+	registryReads   []string
 	failUnsubscribe bool
 	filterInterests bool
-	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
-	refuseList func(w http.ResponseWriter, path string) bool
+	refuseList      func(w http.ResponseWriter, path string) bool
+	refuseInterest  func(w http.ResponseWriter)
+	refuseRegistry  bool
 }
 
 type unsubscribeCall struct {
@@ -109,6 +127,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		state.mu.Lock()
+		state.attempts++
 		if state.failUnsubscribe {
 			state.mu.Unlock()
 			w.WriteHeader(http.StatusInternalServerError)
@@ -160,6 +179,11 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			WriteJSON(w, http.StatusOK, rows)
 			return
 		}
+		state.interestReads++
+		if state.refuseInterest != nil {
+			state.refuseInterest(w)
+			return
+		}
 		topics, ok := state.interests[sessionID]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -174,6 +198,24 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		WriteJSON(w, http.StatusOK, state.sessions)
+	})
+	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
+		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		state.registryReads = append(state.registryReads, sessionID)
+		if state.refuseRegistry {
+			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+			return
+		}
+		stopped, known := state.stopped[sessionID]
+		if !known || !strings.Contains(r.URL.Query().Get("include"), envoy.StateStopped) {
+			WriteJSON(w, http.StatusNotFound, listenerwire.NoLiveSessionRefusal{
+				Error: "no live session " + sessionID, State: "gone", Handoff: state.handedOver[sessionID],
+			})
+			return
+		}
+		WriteJSON(w, http.StatusOK, stopped)
 	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
@@ -344,7 +386,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 								t.Fatalf("remove project-wide subscription: status=%d body=%s", refused.Code, refused.Body.String())
 							}
 							removed := dispatchRequest(t, handler, http.MethodDelete, target+"/project-exact", nil, "alice")
-							if removed.Code != http.StatusNoContent {
+							if removed.Code != http.StatusAccepted {
 								t.Fatalf("remove exact project subscription: status=%d body=%s", removed.Code, removed.Body.String())
 							}
 							calls := state.unsubscribeCalls()
@@ -376,11 +418,10 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
-	if response.Code != http.StatusOK {
+	rows, _, ok := s.subscribersOf(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := decodeBody[[]subscriber](t, response)
 	got := make(map[string]subscriber, len(rows))
 	for _, row := range rows {
 		got[row.SessionID] = row
@@ -614,49 +655,751 @@ func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
 	}
 }
 
-func TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession(t *testing.T) {
+type unsubscribePlace struct {
+	name, path             string
+	own                    owner
+	topic, second, broader string
+}
+
+type unsubscribeRig struct {
+	handler  http.Handler
+	database *store.Store
+	deps     Deps
+	listener *fakeListener
+	places   []unsubscribePlace
+}
+
+func newUnsubscribeRig(t *testing.T, options testServerOptions) unsubscribeRig {
+	t.Helper()
+	var rig unsubscribeRig
+	options.envoyURL, rig.listener = newFakeListener(t, nil, nil)
+	rig.handler, rig.database, rig.deps = newTestServer(t, options)
+	key := createTestIssue(t, rig.handler, "TEST", "Issue")
+	rig.places = unsubscribePlaces(key, createProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
+	return rig
+}
+
+func unsubscribePlaces(key string, document model.Artifact) []unsubscribePlace {
+	documentBase := documentSubscriberBase(document.Project, document.Slug)
+	var places []unsubscribePlace
+	for _, version := range []string{"v1", "v2"} {
+		places = append(places, unsubscribePlace{
+			name: version + " issue", path: "/api/" + version + "/issues/" + key + "/subscribers", own: issueOwner(key),
+			topic: issueSubscriberBase(key) + ".>", second: "notifications.dispatch.issue." + document.Project + "." + key + ".>",
+			broader: "notifications.dispatch.issue." + document.Project + ".>",
+		}, unsubscribePlace{
+			name: version + " document", path: "/api/" + version + "/artifacts/" + document.ID + "/subscribers",
+			own: documentOwner(document.ID), topic: documentBase + ".>", second: documentBase,
+			broader: "notifications.dispatch.document." + document.Project + ".>",
+		})
+	}
+	return places
+}
+
+func (rig unsubscribeRig) follow(session string, topics ...string) {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	rig.listener.interests[session] = topics
+}
+
+func (rig unsubscribeRig) follows(session string) []string {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	return slices.Clone(rig.listener.interests[session])
+}
+
+func (rig unsubscribeRig) register(session, title string, lastSeen int64) {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	rig.listener.sessions = append(rig.listener.sessions, map[string]any{
+		"session_id": session, "title": title, "state": envoy.StateLive, "last_seen": lastSeen,
+	})
+}
+
+func (rig unsubscribeRig) attempts() int {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	return rig.listener.attempts
+}
+
+func (rig unsubscribeRig) asked() int {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	return rig.listener.attempts + rig.listener.interestReads
+}
+
+func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, rig.handler, http.MethodDelete, place.path+"/"+session, nil, "alice")
+}
+
+func (rig unsubscribeRig) rows(t *testing.T, place unsubscribePlace) []subscriber {
+	t.Helper()
+	response := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list the subscribers of the %s: status=%d body=%s", place.name, response.Code, response.Body.String())
+	}
+	if strings.HasPrefix(place.path, "/api/v2/") {
+		return decodeBody[page[subscriber]](t, response).Items
+	}
+	return decodeBody[[]subscriber](t, response)
+}
+
+func (rig unsubscribeRig) rowsOf(t *testing.T, place unsubscribePlace, session string) []subscriber {
+	t.Helper()
+	return slices.DeleteFunc(rig.rows(t, place), func(row subscriber) bool { return row.SessionID != session })
+}
+
+type subscriptionEvent struct {
+	ID      int64
+	Type    string
+	Payload map[string]any
+}
+
+func (rig unsubscribeRig) stored(t *testing.T, place unsubscribePlace, session string) []subscriptionEvent {
+	t.Helper()
+	column, value, err := subscriptionOwnerColumn(place.own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.database.Pool.Query(context.Background(), `
+		select id, type, payload from events
+		where `+column+` = $1 and payload ->> 'session_id' = $2 and type like 'subscription.%'
+		order by id
+	`, value, session)
+	if err != nil {
+		t.Fatalf("read the subscription events of %s: %v", session, err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[subscriptionEvent])
+	if err != nil {
+		t.Fatalf("read the subscription events of %s: %v", session, err)
+	}
+	return stored
+}
+
+func (rig unsubscribeRig) requireRequests(t *testing.T, place unsubscribePlace, session string, topics ...[]string) []subscriptionEvent {
+	t.Helper()
+	stored := rig.stored(t, place, session)
+	if len(stored) != len(topics) {
+		t.Fatalf("%s: %s has %d subscription events, want %d: %+v", place.name, session, len(stored), len(topics), stored)
+	}
+	for index, event := range stored {
+		encoded, err := json.Marshal(map[string]any{
+			"session_id": session, "by": model.Actor{Kind: "user", ID: "alice", Proven: true}, "topics": topics[index],
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want map[string]any
+		if err := json.Unmarshal(encoded, &want); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type != "subscription.remove_requested" || !reflect.DeepEqual(event.Payload, want) {
+			t.Fatalf("%s: event %d of %s is %s %v, want subscription.remove_requested %v",
+				place.name, index, session, event.Type, event.Payload, want)
+		}
+	}
+	return stored
+}
+
+func requestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
+	t.Helper()
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	answer := decodeBody[map[string]struct {
+		EventIDs []int64 `json:"event_ids"`
+	}](t, response)
+	named := answer["write_recipients"].EventIDs
+	if len(answer) != 1 || len(named) != 1 {
+		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, body)
+	}
+	return named[0]
+}
+
+func (rig unsubscribeRig) requireUnsubscribeTaken(t *testing.T, what string, place unsubscribePlace, session string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	named := requestNamedBy(t, what, response)
+	stored := rig.stored(t, place, session)
+	if len(stored) == 0 || stored[len(stored)-1].ID != named {
+		t.Fatalf("%s: the answer names event %d, want the newest request of %s on the %s: %+v", what, named, session, place.name, stored)
+	}
+}
+
+func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := newSubscribersHandler(t, database, "")
-	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	envoyURL, listener := newFakeListener(t, map[string][]string{
-		"planner": {"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"},
-	}, []map[string]any{{"session_id": "planner", "title": "planner", "last_seen": 200}})
-	handler := newSubscribersHandler(t, database, envoyURL)
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	feed, stopFeed := rig.deps.Events.Subscribe()
+	defer stopFeed()
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_pressed_%d", index)
+			rig.register(session, "planner", 200)
+			rig.follow(session, place.topic, "notifications.agent."+session)
 
-	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+
+			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
+			calls := rig.listener.unsubscribeCalls()
+			if len(calls) != index+1 || calls[index].sessionID != session || !slices.Equal(calls[index].topics, []string{place.topic}) {
+				t.Fatalf("listener unsubscribe calls = %#v, want one more, of %s from %s", calls, session, place.topic)
+			}
+			if left := rig.follows(session); !slices.Equal(left, []string{"notifications.agent." + session}) {
+				t.Fatalf("the listener's record holds %v, want only the session's own subject", left)
+			}
+			want := []subscriber{{
+				SessionID: session, Title: "planner", Live: true, State: envoy.StateLive, LastSeen: 200,
+				Topics: []string{place.topic}, Removable: true, UnsubscribeRequested: true,
+			}}
+			if rows := rig.rowsOf(t, place, session); !reflect.DeepEqual(rows, want) {
+				t.Fatalf("rows of %s = %+v, want %+v", session, rows, want)
+			}
+			for {
+				live := testwait.Receive(t, "the request on the browser feed", feed)
+				if live.ID == request.ID {
+					break
+				}
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeStandsWhereTheListenerRefusesTheChange(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	rig := newUnsubscribeRig(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
+	rig.listener.failUnsubscribe = true
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_refused_%d", index)
+			rig.follow(session, place.topic)
+
+			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+
+			rig.requireRequests(t, place, session, []string{place.topic})
+			if attempts := rig.attempts(); attempts != index+1 {
+				t.Fatalf("the listener was asked %d times, want %d", attempts, index+1)
+			}
+			if rows := rig.rowsOf(t, place, session); len(rows) != 1 || !rows[0].UnsubscribeRequested || !rows[0].Removable {
+				t.Fatalf("rows of %s = %+v, want one, marked and removable", session, rows)
+			}
+			if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+				return strings.Contains(line, "level=WARN") && strings.Contains(line, session)
+			}) {
+				t.Fatalf("no warning names %s:\n%s", session, logs.String())
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeThatDispatchCannotRecordChangesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	seedExec(t, rig.database, "a commit that refuses each unsubscribe request", `
+		create function refuse_unsubscribe_request() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses the commit'; end $$;
+		create constraint trigger refuse_unsubscribe_request after insert on events
+			deferrable initially deferred for each row
+			when (new.type = 'subscription.remove_requested')
+			execute function refuse_unsubscribe_request()`)
+	session := func(index int) string { return fmt.Sprintf("ses_unrecorded_%d", index) }
+	for index, place := range rig.places {
+		rig.follow(session(index), place.topic)
+		response := rig.press(t, place, session(index))
+		if response.Code != http.StatusInternalServerError {
+			t.Fatalf("%s: a press whose commit fails: status=%d body=%s, want 500", place.name, response.Code, response.Body.String())
+		}
+		rig.requireRequests(t, place, session(index))
+		if left := rig.follows(session(index)); rig.attempts() != 0 || !slices.Equal(left, []string{place.topic}) {
+			t.Fatalf("%s: the listener was asked %d times and holds %v, want it never asked", place.name, rig.attempts(), left)
+		}
+	}
+	seedExec(t, rig.database, "commits that take an unsubscribe request", `drop trigger refuse_unsubscribe_request on events`)
+	for index, place := range rig.places {
+		rig.requireUnsubscribeTaken(t, "once the commit is taken", place, session(index), rig.press(t, place, session(index)))
+		rig.requireRequests(t, place, session(index), []string{place.topic})
+	}
+}
+
+var unsubscribeListenerStates = []struct {
+	name    string
+	refuse  func(w http.ResponseWriter)
+	topics  func(place unsubscribePlace) []string
+	refusal apicode.Code
+}{
+	{name: "no record of the session", refusal: apicode.SubscriberNotFound},
+	{
+		name: "a record without the topic", refusal: apicode.SubscriberNotFound,
+		topics: func(unsubscribePlace) []string { return []string{"notifications.dispatch.issue.OTHER-1.>"} },
+	},
+	{
+		name: "only a broader topic", refusal: apicode.NotRemovable,
+		topics: func(place unsubscribePlace) []string { return []string{place.broader} },
+	},
+	{
+		name: "a listener that is unavailable", refusal: apicode.EnvoyUnavailable,
+		refuse: func(w http.ResponseWriter) {
+			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+		},
+	},
+	{
+		name: "a listener that is refilling", refusal: apicode.EnvoyUnavailable,
+		refuse: func(w http.ResponseWriter) { answerListRefilling(w, "7") },
+	},
+	{
+		name: "a listener that does not answer", refusal: apicode.EnvoyUnavailable,
+		refuse: func(http.ResponseWriter) { panic(http.ErrAbortHandler) },
+	},
+}
+
+func (rig unsubscribeRig) answerInterest(refuse func(w http.ResponseWriter)) {
+	rig.listener.mu.Lock()
+	defer rig.listener.mu.Unlock()
+	rig.listener.refuseInterest = refuse
+}
+
+func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	for at, state := range unsubscribeListenerStates {
+		for index, place := range rig.places {
+			t.Run(state.name+"/"+place.name, func(t *testing.T) {
+				session := fmt.Sprintf("ses_again_%d_%d", at, index)
+				rig.follow(session, place.topic)
+				rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
+				attempts := rig.attempts()
+
+				rig.listener.mu.Lock()
+				delete(rig.listener.interests, session)
+				rig.listener.mu.Unlock()
+				if state.topics != nil {
+					rig.follow(session, state.topics(place)...)
+				}
+				rig.answerInterest(state.refuse)
+				second := rig.press(t, place, session)
+				rig.answerInterest(nil)
+
+				rig.requireUnsubscribeTaken(t, "the second press", place, session, second)
+				rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
+				if asked := rig.attempts() - attempts; asked != 0 {
+					t.Fatalf("the second press asked the listener to end %d subscriptions, want none: its record names no topic of the %s", asked, place.name)
+				}
+			})
+		}
+	}
+}
+
+func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	user := model.Actor{Kind: "user", ID: "alice"}
+	for at, state := range unsubscribeListenerStates {
+		for index, place := range rig.places {
+			t.Run(state.name+"/"+place.name, func(t *testing.T) {
+				session := fmt.Sprintf("ses_without_%d_%d", at, index)
+				seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
+					"session_id": session + "_other", "by": user, "topics": []string{place.topic},
+				}, time.Time{})
+				elsewhere := rig.places[1-index%2]
+				seedUnsubscribeEvent(t, rig.database, elsewhere.own, "subscription.remove_requested", user, map[string]any{
+					"session_id": session, "by": user, "topics": []string{elsewhere.topic},
+				}, time.Time{})
+				if state.topics != nil {
+					rig.follow(session, state.topics(place)...)
+				}
+				rig.answerInterest(state.refuse)
+				refused := rig.press(t, place, session)
+				rig.answerInterest(nil)
+
+				if code, _ := refusalOf(t, refused); refused.Code != state.refusal.Status() || code != state.refusal.Name() {
+					t.Fatalf("status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), state.refusal.Status(), state.refusal.Name())
+				}
+				rig.requireRequests(t, place, session)
+				if attempts := rig.attempts(); attempts != 0 {
+					t.Fatalf("the refused press asked the listener to end %d subscriptions, want none", attempts)
+				}
+			})
+		}
+	}
+}
+
+func TestTheReportOfTheOnlyRequestTakesTheSessionOutOfTheList(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_reported_%d", index)
+			rig.register(session, "planner", 200)
+			rig.follow(session, place.topic)
+			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
+
+			reported := agentRequest(t, rig.handler, http.MethodPut,
+				fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", session, request.ID),
+				map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
+			if reported.Code != http.StatusNoContent {
+				t.Fatalf("report the request: status=%d body=%s", reported.Code, reported.Body.String())
+			}
+			if rows := rig.rowsOf(t, place, session); len(rows) != 0 {
+				t.Fatalf("rows of %s after the report = %+v, want none", session, rows)
+			}
+			again := rig.press(t, place, session)
+			if code, _ := refusalOf(t, again); again.Code != http.StatusNotFound || code != apicode.SubscriberNotFound.Name() {
+				t.Fatalf("a press after the report: status=%d body=%s, want 404 SUBSCRIBER_NOT_FOUND", again.Code, again.Body.String())
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	oneConnection, pressPID := oneConnectionHandler(t, rig.deps)
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_behind_a_report_%d", index)
+			rig.follow(session, place.topic)
+			rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
+			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
+			if follows := rig.follows(session); len(follows) != 0 {
+				t.Fatalf("the listener's record of %s holds %v, want no topic once the first press took it out", session, follows)
+			}
+
+			report, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the report: %v", err)
+			}
+			defer func() { _ = report.Rollback(ctx) }()
+			program := model.Actor{Kind: "session", ID: session}
+			if _, err := rig.deps.Events.Append(ctx, report, place.own.event("subscription.removed", program, subscriptionRemovedPayload{
+				SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: request.ID, Reported: true,
+			})); err != nil {
+				t.Fatalf("append the report: %v", err)
+			}
+			var logged int
+			if err := report.QueryRow(ctx, `select count(*) from events`).Scan(&logged); err != nil {
+				t.Fatalf("count the events with the report: %v", err)
+			}
+			press := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+			pressed := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				oneConnection.ServeHTTP(response, press)
+				pressed <- response
+			}()
+			if response, early := storetest.WaitForQueuedBehind(t, report, pressPID, pressed); early {
+				t.Fatalf("the press answered before it waited behind the report: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if err := report.Commit(ctx); err != nil {
+				t.Fatalf("commit the report: %v", err)
+			}
+
+			refused := awaitResponse(t, pressed)
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != apicode.SubscriberNotFound.Name() {
+				t.Fatalf("a press that waited behind the report: status=%d body=%s, want 404 SUBSCRIBER_NOT_FOUND", refused.Code, refused.Body.String())
+			}
+			var after int
+			if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&after); err != nil {
+				t.Fatalf("count the events after the press: %v", err)
+			}
+			if after != logged {
+				t.Fatalf("the event log holds %d events after the refused press, want the %d with the report", after, logged)
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	const session, other = "ses_reported_at_once", "ses_still_open"
+	seedExec(t, rig.database, "report each request of the session as it is stored", `
+		create function report_unsubscribe_request() returns trigger language plpgsql as $$
+		begin
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			values (new.issue_key, new.artifact_id, new.project_key, new.seq + 1000000, 'subscription.removed', new.actor,
+				jsonb_build_object('session_id', new.payload ->> 'session_id', 'topics', new.payload -> 'topics',
+					'request_event_id', new.id, 'reported', true), false, now());
+			return null;
+		end $$;
+		create trigger report_unsubscribe_request after insert on events for each row
+			when (new.type = 'subscription.remove_requested' and new.payload ->> 'session_id' = 'ses_reported_at_once')
+			execute function report_unsubscribe_request()`)
+	for _, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			rig.follow(session, place.topic)
+			rig.follow(other, place.topic)
+			requestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
+			attempts := rig.attempts()
+			requestNamedBy(t, "a press whose request is reported at once", rig.press(t, place, session))
+			if got := rig.attempts(); got != attempts {
+				t.Errorf("the listener was asked %d times to change its record, want none once the request is reported", got-attempts)
+			}
+			if follows := rig.follows(session); !slices.Equal(follows, []string{place.topic}) {
+				t.Errorf("the listener's record holds %v, want the follow made since: %s", follows, place.topic)
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	for at, sender := range []struct {
+		name, build, capabilities, prefer string
+		refused                           bool
+	}{
+		{name: "a page that names no capability", build: earlierPageBuild, refused: true},
+		{name: "a page that names another capability", build: earlierPageBuild, capabilities: contracts.WebCapabilityDocumentDelete, refused: true},
+		{
+			name: "a page that names the capability", build: currentPageBuild,
+			capabilities: contracts.WebCapabilityDocumentDelete + ", " + contracts.WebCapabilityUnsubscribeRequest,
+		},
+		{name: "a caller that names no page"},
+		{name: "a caller that names no page and prefers the recipients", prefer: recipientPreference},
+	} {
+		for index, place := range rig.places {
+			t.Run(sender.name+"/"+place.name, func(t *testing.T) {
+				session := fmt.Sprintf("ses_page_%d_%d", at, index)
+				rig.follow(session, place.topic)
+				attempts := rig.attempts()
+				request := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+				if sender.build != "" {
+					request.Header.Set(contracts.DispatchWebBuildHeader, sender.build)
+				}
+				if sender.capabilities != "" {
+					request.Header.Set(contracts.DispatchWebCapabilitiesHeader, sender.capabilities)
+				}
+				if sender.prefer != "" {
+					request.Header.Set("Prefer", sender.prefer)
+				}
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+
+				if !sender.refused {
+					rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, response)
+					rig.requireRequests(t, place, session, []string{place.topic})
+					return
+				}
+				code, words := refusalOf(t, response)
+				if response.Code != http.StatusConflict || code != apicode.EarlierPageRefused.Name() ||
+					!strings.Contains(words, "out of date") || !strings.Contains(words, "Nothing was written") || !strings.Contains(words, "Reload the page") {
+					t.Fatalf("status=%d body=%s, want 409 EARLIER_PAGE_REFUSED that says to reload the page", response.Code, response.Body.String())
+				}
+				rig.requireRequests(t, place, session)
+				if asked := rig.attempts() - attempts; asked != 0 {
+					t.Fatalf("the refused press asked the listener to end %d subscriptions, want none", asked)
+				}
+			})
+		}
+	}
+}
+
+func TestAKeyedUnsubscribeSentAgainIsOneRequest(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	for index, place := range rig.places[2:] {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_keyed_%d", index)
+			rig.follow(session, place.topic)
+			send := func(key string) *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, rig.handler, http.MethodDelete, place.path+"/"+session, nil, "alice", key)
+			}
+			attempts := rig.attempts()
+			first := send("press-" + session)
+			rig.requireUnsubscribeTaken(t, "the first send", place, session, first)
+			again := send("press-" + session)
+			rig.requireUnsubscribeTaken(t, "the same press sent again", place, session, again)
+			if replayed(first) || !replayed(again) {
+				t.Fatalf("replayed: first %v, again %v, want the second answered from the first", replayed(first), replayed(again))
+			}
+			rig.requireRequests(t, place, session, []string{place.topic})
+			if asked := rig.attempts() - attempts; asked != 1 {
+				t.Fatalf("one press sent twice asked the listener %d times, want once", asked)
+			}
+			rig.requireUnsubscribeTaken(t, "a press of its own", place, session, send("another-press-"+session))
+			rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
+		})
+	}
+}
+
+func TestAnUnsubscribeNamesTheTopicsOfTheListenerAndOfTheOpenRequests(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	user := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_topics_%d", index)
+			rig.follow(session, place.topic, place.topic)
+			open := []string{place.second, place.topic}
+			seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
+				"session_id": session, "by": user, "topics": open,
+			}, time.Time{})
+
+			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+
+			rig.requireRequests(t, place, session, open, []string{place.topic, place.second})
+			calls := rig.listener.unsubscribeCalls()
+			if last := calls[len(calls)-1]; last.sessionID != session || !slices.Equal(last.topics, []string{place.topic}) {
+				t.Fatalf("the listener was asked to end %#v, want only what its record of %s holds", last, session)
+			}
+		})
+	}
+}
+
+func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	rig.register("ses_follower", "Follower", 600)
+	rig.register("ses_working", "Working", 500)
+	rig.register("ses_listed", "Listed", 400)
+	rig.register("ses_wide", "Wide", 200)
+	rig.listener.stopped = map[string]listenerwire.StoppedSessionInfo{
+		"ses_away": {SessionID: "ses_away", State: envoy.StateStopped, Title: "Away", LastSeen: 300},
+	}
+	rig.listener.handedOver = map[string]bool{"ses_handed_over": true}
+	var topics, broader []string
+	for _, place := range rig.places[:2] {
+		topics, broader = append(topics, place.topic), append(broader, place.broader)
+	}
+	rig.follow("ses_follower", topics...)
+	rig.follow("ses_listed", topics...)
+	rig.follow("ses_wide", broader...)
+	readsOf := func(t *testing.T, place unsubscribePlace) ([]subscriber, []string) {
+		t.Helper()
+		rig.listener.mu.Lock()
+		rig.listener.registryReads = nil
+		rig.listener.mu.Unlock()
+		rows := rig.rows(t, place)
+		rig.listener.mu.Lock()
+		defer rig.listener.mu.Unlock()
+		slices.Sort(rig.listener.registryReads)
+		return rows, rig.listener.registryReads
+	}
+	for _, place := range rig.places {
+		if rows, reads := readsOf(t, place); len(rows) != 3 || len(reads) != 0 {
+			t.Fatalf("%s with no open request: rows %+v and registry reads %v, want three rows and no read", place.name, rows, reads)
+		}
 	}
 
-	if calls := listener.unsubscribeCalls(); len(calls) != 1 ||
-		calls[0].sessionID != "planner" ||
-		!reflect.DeepEqual(calls[0].topics, []string{"notifications.dispatch.issue." + key + ".>"}) {
-		t.Fatalf("listener unsubscribe calls = %#v", calls)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	for _, place := range rig.places[:2] {
+		for _, session := range []string{"ses_working", "ses_listed", "ses_away", "ses_wide", "ses_handed_over", "ses_unknown"} {
+			for _, requested := range [][]string{{place.topic}, {place.topic, place.second}} {
+				seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
+					"session_id": session, "by": user, "topics": requested,
+				}, time.Time{})
+			}
+		}
 	}
+	for _, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			live := func(id, title string, lastSeen int64, topics ...string) subscriber {
+				return subscriber{
+					SessionID: id, Title: title, Live: true, State: envoy.StateLive, LastSeen: lastSeen, Topics: topics,
+					Removable: true, UnsubscribeRequested: true,
+				}
+			}
+			follower := live("ses_follower", "Follower", 600, place.topic)
+			follower.UnsubscribeRequested = false
+			wide := live("ses_wide", "Wide", 200, place.broader)
+			wide.Via = place.broader
+			want := []subscriber{
+				follower,
+				live("ses_working", "Working", 500, place.topic, place.second),
+				live("ses_listed", "Listed", 400, place.topic),
+				{
+					SessionID: "ses_away", Title: "Away", State: envoy.StateStopped, LastSeen: 300,
+					Topics: []string{place.topic, place.second}, Removable: true, UnsubscribeRequested: true,
+				},
+				wide,
+			}
+			rows, reads := readsOf(t, place)
+			if !reflect.DeepEqual(rows, want) {
+				t.Fatalf("subscribers = %+v, want %+v", rows, want)
+			}
+			if want := []string{"ses_away", "ses_handed_over", "ses_unknown"}; !slices.Equal(reads, want) {
+				t.Fatalf("the list read %v at the listener's registry, want each session that no list names, once: %v", reads, want)
+			}
 
-	log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
-	events := decodeBody[[]struct {
-		Type    string `json:"type"`
-		Notify  bool   `json:"notify"`
-		Payload struct {
-			SessionID string      `json:"session_id"`
-			By        model.Actor `json:"by"`
-			Topics    []string    `json:"topics"`
-		} `json:"payload"`
-	}](t, log)
-	removed := events[len(events)-1]
-	if removed.Type != "subscription.removed" || !removed.Notify {
-		t.Fatalf("last event = %#v, want a notifying subscription.removed", removed)
+			rig.listener.mu.Lock()
+			rig.listener.refuseRegistry = true
+			rig.listener.mu.Unlock()
+			refused := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
+			rig.listener.mu.Lock()
+			rig.listener.refuseRegistry = false
+			rig.listener.mu.Unlock()
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+				t.Fatalf("the list where a session's read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", refused.Code, refused.Body.String())
+			}
+		})
 	}
-	if removed.Payload.SessionID != "planner" || removed.Payload.By != (model.Actor{Kind: "user", ID: "alice", Proven: true}) ||
-		!reflect.DeepEqual(removed.Payload.Topics, []string{"notifications.dispatch.issue." + key + ".>"}) {
-		t.Fatalf("subscription.removed payload = %#v", removed.Payload)
-	}
+}
 
-	remaining := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
-	if rows := decodeBody[[]map[string]any](t, remaining); len(rows) != 0 {
-		t.Fatalf("subscribers after unsubscribe = %#v, want none", rows)
+type leavesAfterItsCommit struct {
+	mu     sync.Mutex
+	writer *pgx.Conn
+	leave  context.CancelFunc
+}
+
+func (l *leavesAfterItsCommit) note(conn *pgx.Conn, args []any) {
+	if slices.ContainsFunc(args, func(arg any) bool { return arg == any("subscription.remove_requested") }) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.writer = conn
+	}
+}
+
+func (l *leavesAfterItsCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	l.note(conn, data.Args)
+	return ctx
+}
+
+func (l *leavesAfterItsCommit) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if conn == l.writer && data.CommandTag.String() == "COMMIT" {
+		l.writer = nil
+		l.leave()
+	}
+}
+
+func (l *leavesAfterItsCommit) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (l *leavesAfterItsCommit) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	l.note(conn, data.Args)
+}
+
+func (l *leavesAfterItsCommit) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestAnUnsubscribeWhoseClientLeavesAfterTheCommitStillReachesTheListener(t *testing.T) {
+	t.Parallel()
+	client := &leavesAfterItsCommit{}
+	rig := newUnsubscribeRig(t, testServerOptions{tracer: client})
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_left_%d", index)
+			rig.follow(session, place.topic)
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			client.mu.Lock()
+			client.leave = leave
+			client.mu.Unlock()
+			request := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice").WithContext(ctx)
+			rig.handler.ServeHTTP(httptest.NewRecorder(), request)
+			if ctx.Err() == nil {
+				t.Fatal("the client did not leave at the commit: nothing here was checked")
+			}
+			rig.requireRequests(t, place, session, []string{place.topic})
+			if left := rig.follows(session); len(left) != 0 {
+				t.Fatalf("the listener's record still holds %v once the client has left", left)
+			}
+		})
 	}
 }
 
@@ -700,116 +1443,417 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently(t *testing.T) {
+func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := newSubscribersHandler(t, database, "")
-	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	envoyURL, listener := newFakeListener(t, map[string][]string{
-		"planner": {"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"},
-	}, nil)
-	listener.failUnsubscribe = true
-	handler := newSubscribersHandler(t, database, envoyURL)
-
-	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNSUBSCRIBE_FAILED"`) {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-
-	log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
-	if !strings.Contains(log.Body.String(), `"type":"subscription.remove_requested"`) {
-		t.Fatalf("event log did not record the durable unsubscribe command: %s", log.Body.String())
-	}
-	remaining := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
-	if rows := decodeBody[[]map[string]any](t, remaining); len(rows) != 1 || rows[0]["session_id"] != "planner" {
-		t.Fatalf("subscribers after the failed unsubscribe = %#v, want \"planner\" still intact", rows)
-	}
-
-	listener.failUnsubscribe = false
-	retry := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	if retry.Code != http.StatusNoContent {
-		t.Fatalf("retry status=%d body=%s", retry.Code, retry.Body.String())
-	}
-	log = dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
-	if strings.Count(log.Body.String(), `"type":"subscription.removed"`) != 1 {
-		t.Fatalf("retry duplicated the durable unsubscribe command: %s", log.Body.String())
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	ctx := context.Background()
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_at_once_%d", index)
+			rig.follow(session, place.topic)
+			holder, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the holder of the owner's lock: %v", err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if err := rig.deps.Events.LockOwners(ctx, holder, place.own.event("", model.Actor{}, nil)); err != nil {
+				t.Fatalf("take the owner's lock: %v", err)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 2)
+			for range 2 {
+				request := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+				go func() {
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, request)
+					answered <- response
+				}()
+			}
+			storetest.WaitForLockWaiters(t, holder, 2)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("release the owner's lock: %v", err)
+			}
+			var named []int64
+			for range 2 {
+				named = append(named, requestNamedBy(t, "one of two presses at once", awaitResponse(t, answered)))
+			}
+			slices.Sort(named)
+			stored := rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
+			if want := []int64{stored[0].ID, stored[1].ID}; !slices.Equal(named, want) {
+				t.Fatalf("two presses at once name the events %v, want each its own request: %v", named, want)
+			}
+		})
 	}
 }
 
-func TestUnsubscribeAfterResubscriptionAppendsAnotherCompletion(t *testing.T) {
+func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := newSubscribersHandler(t, database, "")
-	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	topic := "notifications.dispatch.issue." + key + ".>"
-	envoyURL, listener := newFakeListener(t, map[string][]string{
-		"planner": {topic},
-	}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
-
-	first := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	if first.Code != http.StatusNoContent {
-		t.Fatalf("first unsubscribe: status=%d body=%s", first.Code, first.Body.String())
+	ctx := context.Background()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	createTestIssue(t, rig.handler, "NOISE", "A long log")
+	seedExec(t, rig.database, "the issues of a long event log", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'NOISE-' || n, 'NOISE', n, 'Noise', '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 4, '0')
+		from generate_series(2, 501) n`)
+	seedExec(t, rig.database, "a long event log", `
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select 'NOISE-' || 2 + n % 500, 1000 + n,
+			case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,
+			'{"kind":"user","id":"alice"}', jsonb_build_object('session_id', 'ses_noise_' || n % 1000), false, now()
+		from generate_series(1, 50000) n`)
+	if err := testdb.ExecSetupMaintenance(ctx, rig.database.Pool, `analyze events`); err != nil {
+		t.Fatal(err)
 	}
-	listener.mu.Lock()
-	listener.interests["planner"] = []string{topic, topic}
-	listener.mu.Unlock()
-
-	second := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	if second.Code != http.StatusNoContent {
-		t.Fatalf("second unsubscribe: status=%d body=%s", second.Code, second.Body.String())
-	}
-	log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
-	events := decodeBody[[]struct {
-		ID      int64  `json:"id"`
-		Type    string `json:"type"`
-		Payload struct {
-			RequestEventID int64 `json:"request_event_id"`
-		} `json:"payload"`
-	}](t, log)
-	var requested, completed []int64
-	for _, event := range events {
-		switch event.Type {
-		case "subscription.remove_requested":
-			requested = append(requested, event.ID)
-		case "subscription.removed":
-			completed = append(completed, event.Payload.RequestEventID)
+	for _, read := range []struct {
+		column     string
+		value      any
+		key, index string
+	}{
+		{subscriptionSessionColumn, "ses_noise_1", "session_id", "events_subscription_session"},
+		{"issue_key", *rig.places[0].own.IssueKey, "issue_key", ""},
+		{"artifact_id", *rig.places[1].own.ArtifactID, "artifact_id", ""},
+	} {
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the read by %s: %v", read.column, err)
+		}
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		if _, err := unsubscribeRequests(ctx, recorded, read.column, read.value); err != nil {
+			t.Fatalf("read the requests by %s: %v", read.column, err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("end the read by %s: %v", read.column, err)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, rig.database.Pool, recorded.Holding(t, "with subscription as"), mode, "json")
+			scans := explaintest.IndexScans(t, plan)
+			t.Logf("the read by %s under %s searches %v", read.column, mode, scans)
+			if explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("the read by %s scans events under %s:\n%s", read.column, mode, explaintest.Outline(t, plan))
+			}
+			if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool {
+				return strings.Contains(scan.Cond, read.key) && (read.index == "" || scan.Index == read.index)
+			}) {
+				t.Errorf("the read by %s searches no index of its own under %s:\n%s", read.column, mode, explaintest.Outline(t, plan))
+			}
 		}
 	}
-	if len(requested) != 2 || !reflect.DeepEqual(completed, requested) {
-		t.Fatalf("resubscribed removal command IDs: requested=%v completed=%v", requested, completed)
+}
+
+func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	issuer := newServiceTokenIssuer(t)
+	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL, oidc: issuer.verifier(t)})
+	fixture := seedProject(t, brokered, brokerTestProject, "Proven removals")
+	read := brokered.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.document, nil)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the project document: status=%d body=%s", read.Code, read.Body.String())
+	}
+	rig := unsubscribeRig{
+		handler: brokered.handler, database: brokered.database, deps: brokered.deps, listener: listener,
+		places: unsubscribePlaces(fixture.issue, decodeBody[model.Artifact](t, read)),
+	}
+	const session, another = brokerTestSession, "ses_another"
+	caller := newBrokerCaller(t)
+	for _, proven := range []string{session, another} {
+		answer := liveNamedToken(caller.jkt)
+		answer.Session = proven
+		brokered.broker.Says("a-token-of-"+proven, answer)
+	}
+	unproven := []struct{ name, token string }{
+		{"the shared token", "agent-token"},
+		{"a service account's token", issuer.mint(t, serviceTokenAudience)},
+		{"a personal token without the person scope", personalTokenHolding(t, rig.database)},
+	}
+	person := personalTokenHolding(t, rig.database, model.ScopePerson)
+	naming := func(session string) map[string]any {
+		return map[string]any{"actor": map[string]any{"kind": "session", "id": session}}
+	}
+	type sender func(t *testing.T, method, path string) *httptest.ResponseRecorder
+	bearer := func(token string, body map[string]any) sender {
+		return func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return agentRequest(t, rig.handler, method, path, body, token)
+		}
+	}
+	proving := func(proven string, body map[string]any) sender {
+		return func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return brokered.serve(caller.presenting(t, method, path, "a-token-of-"+proven, body))
+		}
+	}
+	awaitSettledDocuments(t, rig.database)
+
+	type refusal struct {
+		name  string
+		send  sender
+		code  apicode.Code
+		words string
+	}
+	ownAlone := "a session may remove only its own subscription; removing session " + session + "'s needs the person scope"
+	refusals := []refusal{
+		{
+			name: "a credential that proves another session and names it", send: proving(another, naming(another)),
+			code: apicode.OAuthScopeRequired, words: ownAlone,
+		},
+		{
+			name: "a credential that proves another session and names nobody", send: proving(another, map[string]any{}),
+			code: apicode.OAuthScopeRequired, words: ownAlone,
+		},
+		{
+			name: "a credential that proves another session and names the session", send: proving(another, naming(session)),
+			code: apicode.OAuthScopeRequired, words: ownAlone,
+		},
+		{
+			name: "a credential that proves the session and names another", send: proving(session, naming(another)),
+			code: apicode.ActorSessionMismatch,
+			words: "this request's credential acts for a session of its own, and its actor names another writer; " +
+				"GET /api/v1/whoami names the credential's session",
+		},
+	}
+	for _, credential := range unproven {
+		for _, named := range []string{session, another} {
+			refusals = append(refusals, refusal{
+				name: credential.name + " that names " + named, send: bearer(credential.token, naming(named)), code: apicode.OAuthScopeRequired,
+				words: "Session " + named + " is only named by this credential and not proven by it, so this removal is refused. " +
+					"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
+			})
+		}
+		refusals = append(refusals, refusal{
+			name: credential.name + " that names no session", send: bearer(credential.token, map[string]any{}), code: apicode.OAuthScopeRequired,
+			words: "This credential proves no session, so this removal is refused. " +
+				"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
+		})
+	}
+	count := func(t *testing.T, where string) int {
+		t.Helper()
+		var found int
+		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where `+where).Scan(&found); err != nil {
+			t.Fatalf("count the events where %s: %v", where, err)
+		}
+		return found
+	}
+	for _, place := range rig.places {
+		for _, refusal := range refusals {
+			t.Run(place.name+"/"+refusal.name, func(t *testing.T) {
+				rig.follow(session, place.topic)
+				listed := rig.rowsOf(t, place, session)
+				if len(listed) != 1 {
+					t.Fatalf("the list shows %+v before the removal, want the session once", listed)
+				}
+				events, asked := count(t, "true"), rig.asked()
+				response := refusal.send(t, http.MethodDelete, place.path+"/"+session)
+				challenge := ""
+				if refusal.code == apicode.OAuthScopeRequired {
+					challenge = insufficientScopeChallenge(model.ScopePerson)
+				}
+				code, words := refusalOf(t, response)
+				if response.Code != refusal.code.Status() || code != refusal.code.Name() || words != refusal.words ||
+					response.Header().Get("WWW-Authenticate") != challenge {
+					t.Errorf("status=%d challenge=%q body=%s, want %d %s, the challenge %q and the words %q", response.Code,
+						response.Header().Get("WWW-Authenticate"), response.Body.String(), refusal.code.Status(), refusal.code.Name(), challenge, refusal.words)
+				}
+				if written := count(t, "true") - events; written != 0 {
+					t.Errorf("the refused removal wrote %d events, want none", written)
+				}
+				if calls := rig.asked() - asked; calls != 0 {
+					t.Errorf("the refused removal asked the listener %d times, want none", calls)
+				}
+				if held := rig.follows(session); !slices.Equal(held, []string{place.topic}) {
+					t.Errorf("the listener's record holds %v, want %s still", held, place.topic)
+				}
+				if after := rig.rowsOf(t, place, session); !reflect.DeepEqual(after, listed) {
+					t.Errorf("the list shows %+v, want %+v as before", after, listed)
+				}
+			})
+		}
+	}
+
+	uri := testnats.URL(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	client := bustest.Client(t, uri)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: rig.database, Publisher: client, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	sent := func(t *testing.T) []contracts.Envelope {
+		t.Helper()
+		testwait.Until(t, "the outbox to publish every event", func() (int, bool) {
+			unpublished := count(t, "published_at is null")
+			return unpublished, unpublished == 0
+		})
+		js, err := client.Connection().JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		info, err := js.StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		var items []contracts.Envelope
+		for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
+			message, err := js.GetMsg(bus.Stream, seq)
+			if err != nil {
+				t.Fatalf("read message %d: %v", seq, err)
+			}
+			var item contracts.Envelope
+			if err := json.Unmarshal(message.Data, &item); err != nil {
+				t.Fatalf("decode message %d on %s: %v", seq, message.Subject, err)
+			}
+			item.Topic = message.Subject
+			items = append(items, item)
+		}
+		return items
+	}
+	t.Run("no refused removal reaches the session", func(t *testing.T) {
+		ofIssue := 0
+		for _, item := range sent(t) {
+			switch {
+			case strings.HasPrefix(item.Topic, issueSubscriberBase(fixture.issue)+"."):
+				ofIssue++
+			case item.Topic == contracts.LegacyAgentSubject(session):
+				t.Errorf("the session was sent %+v", item)
+			}
+		}
+		if ofIssue == 0 {
+			t.Error("the stream holds none of the issue's own events")
+		}
+	})
+
+	personActing := func(session string) model.Actor {
+		return model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{
+			Session: session, TokenName: "probe", Scopes: []string{model.ScopePerson},
+		}}
+	}
+	for _, place := range rig.places {
+		for _, removal := range []struct {
+			name string
+			send sender
+			by   model.Actor
+		}{
+			{"a personal token with the person scope that names the session", bearer(person, naming(session)), personActing(session)},
+			{"a personal token with the person scope that names no session", bearer(person, map[string]any{}), personActing("")},
+			{"a credential that proves the session", proving(session, naming(session)), model.Actor{
+				Kind: "session", ID: session, Owner: new(brokerTestPerson), Project: new(brokerTestProject), Proven: true,
+				Act: &model.ActorAct{Session: session, SessionProven: true},
+			}},
+			{"a person's cookie", func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				t.Helper()
+				return dispatchRequest(t, rig.handler, method, path, nil, "alice")
+			}, model.Actor{Kind: "user", ID: "alice", Proven: true}},
+		} {
+			t.Run(place.name+"/"+removal.name, func(t *testing.T) {
+				rig.follow(session, place.topic)
+				rig.requireUnsubscribeTaken(t, "the removal", place, session, removal.send(t, http.MethodDelete, place.path+"/"+session))
+				requests := rig.stored(t, place, session)
+				if by := requests[len(requests)-1].by(t); !reflect.DeepEqual(by, removal.by) {
+					t.Errorf("the request is recorded by %+v with the act %+v, want %+v with %+v", by, by.Act, removal.by, removal.by.Act)
+				}
+				if left := rig.follows(session); len(left) != 0 {
+					t.Errorf("the listener's record still holds %v", left)
+				}
+			})
+		}
+	}
+
+	t.Run("a person's removal reaches the session", func(t *testing.T) {
+		place := rig.places[0]
+		rig.follow(session, place.topic)
+		request := fmt.Sprint(requestNamedBy(t, "the removal", rig.press(t, place, session)))
+		if !slices.ContainsFunc(sent(t), func(item contracts.Envelope) bool {
+			return item.Topic == contracts.LegacyAgentSubject(session) && item.SourceEventID == request
+		}) {
+			t.Errorf("the stream holds no message of request %s on %s", request, contracts.LegacyAgentSubject(session))
+		}
+	})
+	for _, followed := range []struct{ name, path, read string }{
+		{"the ask on v1", "/api/v1/asks/" + fixture.ask, "/api/v1/asks/" + fixture.ask},
+		{"the ask on v2", "/api/v2/asks/" + fixture.ask, "/api/v1/asks/" + fixture.ask},
+		{"the comment thread on v1", "/api/v1/comments/" + fixture.comment, "/api/v2/comments/" + fixture.comment + "/followers"},
+	} {
+		path := followed.path + "/followers/" + session
+		follows := func(t *testing.T) bool {
+			t.Helper()
+			read := brokered.asPerson(t, http.MethodGet, followed.read, nil)
+			if read.Code != http.StatusOK {
+				t.Fatalf("read the followers: status=%d body=%s", read.Code, read.Body.String())
+			}
+			return slices.Contains(followerSessions(decodeBody[askFollowersRead](t, read).Followers), session)
+		}
+		follow := func(t *testing.T) {
+			t.Helper()
+			if added := proving(session, naming(session))(t, http.MethodPut, path); added.Code >= http.StatusBadRequest || !follows(t) {
+				t.Fatalf("the session follows: status=%d body=%s", added.Code, added.Body.String())
+			}
+		}
+		t.Run("a follow of "+followed.name+"/a credential that proves another session", func(t *testing.T) {
+			follow(t)
+			refused := proving(another, naming(another))(t, http.MethodDelete, path)
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.FollowerForbidden.Name() || !follows(t) {
+				t.Fatalf("status=%d body=%s, want 403 FOLLOWER_FORBIDDEN and the follow kept", refused.Code, refused.Body.String())
+			}
+		})
+		for _, credential := range unproven {
+			t.Run("a follow of "+followed.name+"/"+credential.name, func(t *testing.T) {
+				follow(t)
+				ended := bearer(credential.token, naming(session))(t, http.MethodDelete, path)
+				if ended.Code != http.StatusNoContent || follows(t) {
+					t.Fatalf("status=%d body=%s, want 204 and the follow ended", ended.Code, ended.Body.String())
+				}
+			})
+		}
+	}
+
+	for _, credential := range unproven {
+		t.Run("the open requests/"+credential.name, func(t *testing.T) {
+			place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
+			rig.follow(session, place.topic)
+			rig.requireUnsubscribeTaken(t, "the press", place, session, rig.press(t, place, session))
+			open := func() unsubscribeRequestPage {
+				t.Helper()
+				read := bearer(credential.token, nil)(t, http.MethodGet, requests)
+				if read.Code != http.StatusOK {
+					t.Fatalf("read the open requests: status=%d body=%s, want 200", read.Code, read.Body.String())
+				}
+				return decodeBody[unsubscribeRequestPage](t, read)
+			}
+			before := open()
+			if len(before.Items) == 0 {
+				t.Fatal("the session has no open request after a press")
+			}
+			reported := bearer(credential.token, naming(session))(t, http.MethodPut, requests+"/"+before.Items[0].EventID+"/report")
+			if reported.Code != http.StatusNoContent {
+				t.Fatalf("report a request: status=%d body=%s, want 204", reported.Code, reported.Body.String())
+			}
+			if after := open(); after.Total != before.Total-1 {
+				t.Fatalf("%d requests are open after one report of %d", after.Total, before.Total)
+			}
+		})
 	}
 }
 
-func TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := newSubscribersHandler(t, database, "")
-	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, map[string][]string{
-		"planner": {"notifications.dispatch.issue.OTHER-1.>"},
-	}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
-
-	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"SUBSCRIBER_NOT_FOUND"`) {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+func (event subscriptionEvent) by(t *testing.T) model.Actor {
+	t.Helper()
+	encoded, err := json.Marshal(event.Payload["by"])
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := newSubscribersHandler(t, database, "")
-	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	envoyURL, _ := newFakeListener(t, map[string][]string{}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
-
-	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/ghost", nil, "alice")
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"SUBSCRIBER_NOT_FOUND"`) {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	var by model.Actor
+	if err := json.Unmarshal(encoded, &by); err != nil {
+		t.Fatal(err)
 	}
+	if by.Act != nil {
+		by.Act.TokenID = ""
+	}
+	return by
 }
 
 // If this test fails because it is brittle, delete it.
@@ -827,7 +1871,16 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	envoyURL, listener := newFakeListener(t, map[string][]string{
 		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
 	}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, envoyURL: envoyURL})
+	handler := rig.handler
+	caller := newBrokerCaller(t)
+	removeAs := func(session, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		token, answer := "a-token-of-"+session, liveNamedToken(caller.jkt)
+		answer.Session, answer.Projects = session, []string{"TEST"}
+		rig.broker.Says(token, answer)
+		return rig.serve(caller.presenting(t, http.MethodDelete, path, token, nil))
+	}
 	naming := func(session string) map[string]any {
 		return map[string]any{"actor": map[string]any{"kind": "session", "id": session}}
 	}
@@ -841,7 +1894,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		t.Helper()
 		events := carryEvents(t, handler, key)
 		for index := len(events) - 1; index >= 0; index-- {
-			if events[index].Type != "subscription.removed" {
+			if events[index].Type != "subscription.remove_requested" {
 				continue
 			}
 			removal := decodePayload[struct {
@@ -852,7 +1905,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 				return removal.By
 			}
 		}
-		t.Fatalf("no subscription.removed of %s among the issue's events: %+v", session, events)
+		t.Fatalf("no subscription.remove_requested of %s among the issue's events: %+v", session, events)
 		return model.Actor{}
 	}
 
@@ -861,7 +1914,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		{"v2", "watcher", "reviewer"},
 	} {
 		base := "/api/" + own.version + "/issues/" + key + "/subscribers/"
-		refused := agentRequest(t, handler, http.MethodDelete, base+own.other, naming(own.session), "agent-token")
+		refused := removeAs(own.session, base+own.other)
 		if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
 			refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopePerson) {
 			t.Fatalf("%s removing %s's subscription on %s: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
@@ -871,9 +1924,9 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 			t.Fatalf("the refused removal of %s's subscription on %s reached the listener", own.other, own.version)
 		}
 
-		taken := agentRequest(t, handler, http.MethodDelete, base+own.session, naming(own.session), "agent-token")
-		if taken.Code != http.StatusNoContent {
-			t.Fatalf("%s removing its own subscription on %s: status=%d body=%s, want 204", own.session, own.version, taken.Code, taken.Body.String())
+		taken := removeAs(own.session, base+own.session)
+		if taken.Code != http.StatusAccepted {
+			t.Fatalf("%s removing its own subscription on %s: status=%d body=%s, want 202", own.session, own.version, taken.Code, taken.Body.String())
 		}
 		if !removed(t, own.session) {
 			t.Fatalf("%s's removal of its own subscription on %s reached no listener unsubscribe: %#v", own.session, own.version, listener.unsubscribeCalls())
@@ -902,19 +1955,15 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		t.Fatalf("the refused removals at %s reached the listener %d times, want none", hiddenKey, calls)
 	}
 	owner := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+hiddenKey+"/subscribers/watcher", nil, "alice")
-	if owner.Code != http.StatusNoContent || hiddenRemovals() != 1 {
-		t.Fatalf("the private project's owner removing watcher's subscription to %s: status=%d body=%s, want 204 and one removal",
+	if owner.Code != http.StatusAccepted || hiddenRemovals() != 1 {
+		t.Fatalf("the private project's owner removing watcher's subscription to %s: status=%d body=%s, want 202 and one removal",
 			hiddenKey, owner.Code, owner.Body.String())
 	}
 
-	unnamed := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, "agent-token")
-	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != apicode.ActorKind.Name() {
-		t.Fatalf("the shared token naming no session: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
-	}
 	personToken := personalTokenHolding(t, database, model.ScopePerson)
 	person := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, personToken)
-	if person.Code != http.StatusNoContent || !removed(t, "reviewer") {
-		t.Fatalf("a personal token holding the person scope removing reviewer's subscription: status=%d body=%s, want 204",
+	if person.Code != http.StatusAccepted || !removed(t, "reviewer") {
+		t.Fatalf("a personal token holding the person scope removing reviewer's subscription: status=%d body=%s, want 202",
 			person.Code, person.Body.String())
 	}
 	if by := removedBy(t, "reviewer"); by.Kind != "user" || by.ID != "alice" {
@@ -963,8 +2012,8 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 		request.ContentLength = -1
 		request.TransferEncoding = []string{"chunked"}
 		request.Header.Set("Content-Type", "application/json")
-		if removed := rig.serve(request); removed.Code != http.StatusNoContent {
-			t.Fatalf("DELETE %s by its session with an empty chunked body: status=%d body=%s, want 204",
+		if removed := rig.serve(request); removed.Code != http.StatusAccepted {
+			t.Fatalf("DELETE %s by its session with an empty chunked body: status=%d body=%s, want 202",
 				removal.path, removed.Code, removed.Body.String())
 		}
 		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
@@ -1053,7 +2102,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 		}
 	}
 	retained(t)
-	for index, version := range []string{"v1", "v2"} {
+	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			base := "/api/" + version + "/artifacts/"
 			listener.mu.Lock()
@@ -1081,21 +2130,19 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 			}
 
 			own := rig.serve(caller.presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
-			if own.Code != http.StatusNoContent || own.Body.Len() != 0 {
-				t.Fatalf("the live document's own subscriber: status=%d body=%s, want 204", own.Code, own.Body.String())
-			}
+			requestID := requestNamedBy(t, "the live document's own subscriber", own)
 			listener.mu.Lock()
 			remaining := slices.Clone(listener.interests[sessionA])
 			listener.mu.Unlock()
 			if len(remaining) != 0 {
 				t.Errorf("the live document's own subscriber still has interests %v, want none", remaining)
 			}
-			unchanged(t, calls+1, events+2)
+			unchanged(t, calls+1, events+1)
 			if rows := countRows(t, rig.database, `
-				select count(*) from events where artifact_id = $1 and type = 'subscription.removed'
+				select count(*) from events where id = $3 and artifact_id = $1 and type = 'subscription.remove_requested'
 				  and payload->>'session_id' = $2 and actor->>'kind' = 'session' and actor->>'id' = $2
-			`, live.ID, sessionA); rows != int64(index+1) {
-				t.Errorf("the own-session removal has %d completion events after %s, want one per mount", rows, version)
+			`, live.ID, sessionA, requestID); rows != 1 {
+				t.Errorf("the own-session removal through %s names event %d, which is not its request", version, requestID)
 			}
 		})
 	}
@@ -1155,130 +2202,99 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 			request.Header.Set(contracts.IdempotencyKeyHeader, "document-removal-held")
 			return rig.serve(request)
 		}
-		if first := remove(); first.Code != http.StatusNoContent || replayed(first) {
-			t.Fatalf("the own session's keyed removal: status=%d headers=%v body=%s, want a new 204", first.Code, first.Header(), first.Body.String())
+		if first := remove(); first.Code != http.StatusAccepted || replayed(first) {
+			t.Fatalf("the own session's keyed removal: status=%d headers=%v body=%s, want a new 202", first.Code, first.Header(), first.Body.String())
 		}
 		markDeleted(t, rig.database, replayable.ID, 1)
-		if again := remove(); again.Code != http.StatusNoContent || !replayed(again) {
-			t.Errorf("the same removal retried once its document is deleted: status=%d headers=%v body=%s, want its saved 204",
+		if again := remove(); again.Code != http.StatusAccepted || !replayed(again) {
+			t.Errorf("the same removal retried once its document is deleted: status=%d headers=%v body=%s, want its saved 202",
 				again.Code, again.Header(), again.Body.String())
 		}
 	})
 }
 
-func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "TEST", "Removed once", "A spec")
-	ctx := context.Background()
-	own := issueOwner(issue.Key)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	const session = "s1"
-	topics := []string{"notifications.dispatch.issue." + issue.Key}
-
-	seed, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the request: %v", err)
-	}
-	request, err := served.appendEvent(ctx, seed, own.event("subscription.remove_requested", actor,
-		subscriptionRemovedPayload{SessionID: session, By: actor, Topics: topics, Pending: true}))
-	if err != nil {
-		t.Fatalf("append the pending removal request: %v", err)
-	}
-	if err := seed.Commit(ctx); err != nil {
-		t.Fatalf("commit the request: %v", err)
-	}
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the other completion: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-		t.Fatalf("take the issue's owner lock: %v", err)
-	}
-	type completion struct {
-		event *model.Event
-		err   error
-	}
-	completed := make(chan completion, 1)
-	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
-		completed <- completion{event: event, err: err}
-	}()
-	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
-		t.Fatalf("the completion answered (%v, %v) while this test held the issue's owner lock", early.event, early.err)
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
-	}
-	if _, err := served.appendEvent(ctx, holder, own.event("subscription.removed", actor,
-		subscriptionRemovedPayload{SessionID: session, By: actor, Topics: topics, RequestEventID: request.ID})); err != nil {
-		t.Fatalf("append the other completion's removal: %v", err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("commit the other completion: %v", err)
-	}
-	if got := testwait.Receive(t, "the completion's answer once the other one committed", completed); got.err != nil {
-		t.Fatalf("the completion: %v", got.err)
-	}
-	var removals int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from events where issue_key = $1 and type = 'subscription.removed'
-	`, issue.Key).Scan(&removals); err != nil {
-		t.Fatalf("count the removals: %v", err)
-	}
-	if removals != 1 {
-		t.Fatalf("the request is answered by %d subscription.removed events, want one: the completion read whether "+
-			"it was answered before the issue's owner lock", removals)
-	}
-}
-
-func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
+func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
-	key := createTestIssue(t, bootstrap, "TEST", "Issue")
-	topic := "notifications.dispatch.issue." + key + ".>"
-	envoyURL, _ := newFakeListener(t, map[string][]string{"planner": {topic}}, nil)
-	handler := newSubscribersHandler(t, database, envoyURL)
-	ctx := context.Background()
+	key := createTestIssue(t, bootstrap, "TEST", "Subscriber marks")
+	document := createProjectDocument(t, bootstrap, "TEST", "Notes", "# Notes\n")
 
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the other unsubscribe: %v", err)
+	issueTopic := issueSubscriberBase(key) + ".>"
+	docTopic := documentSubscriberBase(document.Project, document.Slug) + ".>"
+	envoyURL, _ := newFakeListener(t, map[string][]string{
+		"open-session":     {issueTopic, docTopic},
+		"reported-session": {issueTopic, docTopic},
+		"plain-session":    {issueTopic, docTopic},
+	}, []map[string]any{
+		{"session_id": "open-session", "title": "Open", "last_seen": 300},
+		{"session_id": "reported-session", "title": "Reported", "last_seen": 200},
+		{"session_id": "plain-session", "title": "Plain", "last_seen": 100},
+	})
+	handler := newSubscribersHandler(t, database, envoyURL)
+
+	user := model.Actor{Kind: "user", ID: "alice"}
+	for _, item := range []struct {
+		own   owner
+		topic string
+	}{
+		{issueOwner(key), issueTopic},
+		{documentOwner(document.ID), docTopic},
+	} {
+		_ = seedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
+			"session_id": "open-session", "by": user, "topics": []string{item.topic},
+		}, time.Time{})
+		reportedReq := seedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
+			"session_id": "reported-session", "by": user, "topics": []string{item.topic},
+		}, time.Time{})
+		repActor := model.Actor{Kind: "session", ID: "reported-session"}
+		_ = seedUnsubscribeEvent(t, database, item.own, "subscription.removed", repActor, map[string]any{
+			"session_id": "reported-session", "by": repActor, "topics": []string{item.topic},
+			"request_event_id": reportedReq.ID, "reported": true,
+		}, time.Time{})
 	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(key)); err != nil {
-		t.Fatalf("take the issue's owner lock: %v", err)
+
+	checkRows := func(t *testing.T, what string, rows []map[string]any) {
+		t.Helper()
+		bySession := map[string]map[string]any{}
+		for _, row := range rows {
+			bySession[row["session_id"].(string)] = row
+		}
+		if len(bySession) != 3 {
+			t.Fatalf("%s: got %d subscribers, want 3: %+v", what, len(bySession), rows)
+		}
+		if got, ok := bySession["open-session"]["unsubscribe_requested"]; !ok || got != true {
+			t.Errorf("%s: open-session unsubscribe_requested = %v (present=%t), want true", what, got, ok)
+		}
+		for _, sessionID := range []string{"reported-session", "plain-session"} {
+			if got, ok := bySession[sessionID]["unsubscribe_requested"]; ok {
+				t.Errorf("%s: %s unexpectedly carries unsubscribe_requested=%v", what, sessionID, got)
+			}
+		}
 	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
-	}()
-	if early, answeredEarly, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the unsubscribe", answered); answeredEarly {
-		t.Fatalf("the unsubscribe answered %d %s while this test held the issue's owner lock", early.Code, early.Body.String())
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
-	}
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := events.NewBroker().Append(ctx, holder, issueOwner(key).event("subscription.remove_requested", actor,
-		subscriptionRemovedPayload{SessionID: "planner", By: actor, Topics: []string{topic}, Pending: true})); err != nil {
-		t.Fatalf("append the other unsubscribe's request: %v", err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("commit the other unsubscribe: %v", err)
-	}
-	if response := awaitResponse(t, answered); response.Code != http.StatusNoContent {
-		t.Fatalf("the unsubscribe once the lock was released: status=%d body=%s", response.Code, response.Body.String())
-	}
-	var requests int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from events where issue_key = $1 and type = 'subscription.remove_requested'
-	`, key).Scan(&requests); err != nil {
-		t.Fatalf("count the removal requests: %v", err)
-	}
-	if requests != 1 {
-		t.Fatalf("the issue holds %d subscription.remove_requested events, want the one pending request: the "+
-			"unsubscribe read what was pending before the issue's owner lock", requests)
+
+	for _, target := range []struct {
+		what, path string
+		v2         bool
+	}{
+		{"v1 issue subscribers", "/api/v1/issues/" + key + "/subscribers", false},
+		{"v2 issue subscribers", "/api/v2/issues/" + key + "/subscribers", true},
+		{"v1 document subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers", false},
+		{"v2 document subscribers", "/api/v2/artifacts/" + document.ID + "/subscribers", true},
+	} {
+		t.Run(target.what, func(t *testing.T) {
+			resp := dispatchRequest(t, handler, http.MethodGet, target.path, nil, "alice")
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", target.what, resp.Code, resp.Body.String())
+			}
+			if target.v2 {
+				page := decodeBody[struct {
+					Items []map[string]any `json:"items"`
+				}](t, resp)
+				checkRows(t, target.what, page.Items)
+			} else {
+				checkRows(t, target.what, decodeBody[[]map[string]any](t, resp))
+			}
+		})
 	}
 }

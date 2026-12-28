@@ -1,0 +1,86 @@
+package unsubscribetest
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// Front stands before the real listener at URL and passes every request on, but for a change of the
+// record of a session that the test refuses or holds.
+type Front struct {
+	URL string
+
+	mu      sync.Mutex
+	refused map[string]bool
+	held    map[string]chan struct{}
+}
+
+// NewFront is a front of the listener at the address listener, until t ends.
+func NewFront(t testing.TB, listener string) *Front {
+	t.Helper()
+	target, err := url.Parse(listener)
+	if err != nil {
+		t.Fatalf("parse the listener's address %q: %v", listener, err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	forward.Transport = client.Transport
+	front := &Front{refused: map[string]bool{}, held: map[string]chan struct{}{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/interests/unsubscribe" {
+			forward.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		var change listenerwire.UnsubscribeRequest
+		if err == nil {
+			err = json.Unmarshal(body, &change)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		front.mu.Lock()
+		refused, held := front.refused[change.SessionID], front.held[change.SessionID]
+		front.mu.Unlock()
+		switch {
+		case refused:
+			http.Error(w, "the test refuses the change", http.StatusServiceUnavailable)
+		case held != nil:
+			held <- struct{}{}
+			<-r.Context().Done()
+		default:
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			forward.ServeHTTP(w, r)
+		}
+	}))
+	testcleanup.Add(t, server.Close)
+	front.URL = server.URL
+	return front
+}
+
+// Refuse answers each change of session's record with an error, and the listener gets none.
+func (f *Front) Refuse(session string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refused[session] = true
+}
+
+// Hold keeps the next change of session's record from the listener until its caller is gone, and
+// returns a channel that tells when it arrived.
+func (f *Front) Hold(session string) <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := make(chan struct{}, 1)
+	f.held[session] = held
+	return held
+}
