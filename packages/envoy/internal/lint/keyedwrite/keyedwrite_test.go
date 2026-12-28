@@ -2,7 +2,6 @@ package keyedwrite_test
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -55,44 +54,19 @@ func censusLine(line string) bool {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARegistryTakeIsJudgedAsEachRowsStatement(t *testing.T) {
-	t.Parallel()
-	at := func(file string, line int, message string) string {
-		return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: keyedwrite: a keyed route's handler reaches, in %s", file, line, message)
-	}
-	embedded := []string{
-		at("api/spec_terms.go", 17, "api.lockSpecTermsWriting, a bare write: insert into planted (id) values (1)"),
-		at("api/spec_terms.go", 27, "api.lockLater, a bare write: delete from later where root = $1"),
-	}
-	reported := func(tree string) []string {
-		got := linttest.Reported(t, filepath.Join(analysistest.TestData(), tree), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
-		return slices.DeleteFunc(got, censusLine)
-	}
-	linttest.Expect(t, reported("registry"), embedded...)
-	rows := slices.Concat(embedded, []string{
-		at("store/advisorystore/advisorystore.go", 58, "advisorystore.Take.Scan, a registry take whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:28 writes: with locked as (select pg_advisory_xact_lock(1)) insert into planted (id) select 1 from locked"),
-		at("store/advisorystore/advisorystore.go", 58, "advisorystore.Take.Scan, a registry take whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:29 the rule cannot read"),
-	})
-	slices.Sort(rows)
-	linttest.Expect(t, reported("registryrows"), rows...)
-	linttest.Expect(t, reported("carrier"))
-	linttest.Expect(t, reported("carrierrows"),
-		at("store/advisorystore/advisorystore.go", 47, "advisorystore.Take.Scan, a registry take whose row's statement at internal/dispatch/store/advisorystore/advisorystore.go:27 writes: delete from planted where id = $1"))
-}
-
-// If this test fails because it is brittle, delete it.
 func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	t.Parallel()
 	for _, statement := range []string{
 		"select embeddings_enqueue($1, $2, $3)",
 		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
+		"select public.search_word_counts_add($1, $2, $3)",
 	} {
 		if !keyedwrite.Writes(statement) {
 			t.Errorf("the rule does not read %q, a select of a SQL function that writes, as a write", statement)
 		}
 	}
-	if statement := "select search_text($1), title_lexemes($2)"; keyedwrite.Writes(statement) {
+	if statement := "select search_text($1), title_lexemes($2), public.search_word_counts_hold($3, $4, $5, $6, $7)"; keyedwrite.Writes(statement) {
 		t.Errorf("the rule reads %q, a select of SQL functions that write nothing, as a write", statement)
 	}
 }

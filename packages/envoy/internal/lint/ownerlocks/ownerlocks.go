@@ -18,12 +18,9 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// OwnerRowLockSites are the only functions whose statements may lock an owner's row in issues,
-// artifacts or projects: store.QueueOwnerRow, in an event append's write phase. Otherwise only a
-// statement that writes the row, or the key share a foreign key takes for a write of a row that
-// references it, locks it, in a write phase too.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/store/ownerlock.go": {"QueueOwnerRow"},
+	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
+	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
@@ -84,7 +81,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: store.QueueOwnerRow): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.writeIssueLastEventIDs): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

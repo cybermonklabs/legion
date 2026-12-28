@@ -1,14 +1,16 @@
-// Package docs stands in for the document service: it takes the copy lock through the registry's
-// take, and holds each function of docs that copylockorder.LockTakers and
-// copylockorder.OwnTransactionFunctions name, each taking what the census says, and the plant.
+// Package docs stands in for the document service: it declares the copy lock's statement and each
+// function of docs that copylockorder.LockTakers and copylockorder.OwnTransactionFunctions name,
+// each taking what the census says, and the plant.
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+// projectCopiesLock is the statement the copy lock is taken with.
+const projectCopiesLock = `select pg_advisory_xact_lock($1,
+	hashtext($2))`
 
 // exec stands in for a statement's run: what a function takes is read from the SQL its body holds.
 func exec(statement string) error { return nil }
 
-func lockProjectCopies() error { return advisorystore.LockProjectCopies("project").Exec() }
+func lockProjectCopies() error { return exec(projectCopiesLock) }
 
 func markSettlementPending() error {
 	return exec("insert into doc_settlements_pending (artifact_id) values ($1)")
@@ -93,15 +95,6 @@ func (Pender) Pend() error { return markSettlementPending() }
 
 // restoreDecidedWording restores one ask's wording in a transaction of its own.
 func (s *Service) restoreDecidedWording() error {
-	if err := lockProjectCopies(); err != nil {
-		return err
-	}
-	return markSettlementPending()
-}
-
-type settlement struct{}
-
-func (st *settlement) run() error {
 	if err := lockProjectCopies(); err != nil {
 		return err
 	}

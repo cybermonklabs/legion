@@ -380,16 +380,8 @@ func (p *Program) String() string {
 			}
 			header += ", imports " + strings.Join(imports, " ")
 		}
-		if len(pkg.RegistryStatements) > 0 {
-			var statements []string
-			for _, statement := range pkg.RegistryStatements {
-				if statement.Known {
-					statements = append(statements, strconv.Quote(statement.Text))
-				} else {
-					statements = append(statements, "unread")
-				}
-			}
-			header += ", registry " + strings.Join(statements, " ")
+		if pkg.CopyLock != "" {
+			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
 		}
 		if len(pkg.Bodies) > 0 {
 			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
@@ -421,7 +413,7 @@ func (p *Program) render(fn *Func) string {
 		for _, kind := range []struct {
 			kind StatementKind
 			name string
-		}{{CopyLock, "copylock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
+		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}, {SearchItemsWrite, "searchitems"}} {
 			if statement.Kinds&kind.kind != 0 {
 				items = append(items, kind.name)
 			}
@@ -431,8 +423,6 @@ func (p *Program) render(fn *Func) string {
 		switch {
 		case statement.Param >= 0:
 			return fmt.Sprintf(" param %d", statement.Param)
-		case statement.Registry:
-			return " registry"
 		case statement.Known:
 			return " " + strconv.Quote(statement.Text)
 		}
@@ -451,13 +441,6 @@ func (p *Program) render(fn *Func) string {
 	for _, statement := range f.Interfaces {
 		method := fn.Package.Strings[statement.Method]
 		item := "iface " + method[strings.LastIndex(method, "/")+1:]
-		if statement.Receiver >= 0 {
-			item += fmt.Sprintf(" recv %d", statement.Receiver)
-		}
-		items = append(items, item+sql(statement.SQL))
-	}
-	for _, statement := range f.Embeds {
-		item := "embed"
 		if statement.Receiver >= 0 {
 			item += fmt.Sprintf(" recv %d", statement.Receiver)
 		}
@@ -549,10 +532,7 @@ func (p *Program) render(fn *Func) string {
 		}
 		for _, argument := range site.Call.Args {
 			text := "unread"
-			switch {
-			case argument.Registry:
-				text = "registry"
-			case argument.Known:
+			if argument.Known {
 				text = strconv.Quote(argument.Text)
 			}
 			item += fmt.Sprintf(" arg %d %s", argument.Index, text)

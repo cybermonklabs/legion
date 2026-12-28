@@ -3,7 +3,6 @@ package store
 
 import (
 	"context"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,11 +20,6 @@ const LiftDefaultStatementTimeout = `select set_config('statement_timeout', '0',
 func QueueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 	b.Queue(LiftDefaultStatementTimeout)
 	return func() {}
-}
-
-// StatementTimeoutSetting is the statement that sets the transaction's own statement_timeout.
-func StatementTimeoutSetting(milliseconds int) string {
-	return "set local statement_timeout = " + strconv.Itoa(milliseconds)
 }
 
 // ExecLockWait runs a lock past the role's default.

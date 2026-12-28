@@ -20,7 +20,7 @@ import (
 // A counts transaction takes the counts lock embedded in one statement list behind the bound it
 // sets of its own (countsTransaction, advisorystore.Take.Embed), so the lock waits under that
 // bound: never under the role's default statement_timeout, and never with that default lifted.
-// The fold, the recount or the fill ahead holds the lock through its whole transaction.
+// The fold or the recount ahead holds the lock through its whole transaction.
 //
 //nolint:paralleltest // each case gives the role a default statement_timeout in the test's database.
 func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {

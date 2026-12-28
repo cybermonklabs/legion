@@ -75,38 +75,18 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
-var sharedPullRequestHeadRepoQuery = `
-	with attributed as (` + headsAttributedWriterRead + `)
-	select repo from attributed h
-	where (h.head_sha = $2 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $2
-	)) and (h.head_sha = $3 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $3
-	))
-	order by repo, number
-	limit 1`
-
 // SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
-// that has held both commits as heads. An empty repository means no such pull request is stored.
-// Attribution and former-head membership use one statement so a concurrent close or reopen
-// cannot combine a former lifetime's attribution with the next lifetime's history.
-func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	rows, err := queryAttributedHeads(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+// that has held both commits as heads, the first by repository and number where several have.
+// An empty repository means no such pull request is stored.
+func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	var repo string
-	for rows.Next() {
-		if err := rows.Scan(&repo); err != nil {
-			return "", err
-		}
+	if len(heads) == 0 {
+		return "", nil
 	}
-	return repo, rows.Err()
+	return heads[0].Repo, nil
 }
 
 func headAttributedQuery() string {

@@ -76,20 +76,21 @@ func (s *Summary) String() string {
 }
 
 type Package struct {
-	Path               string
-	Name               string
-	Files              []string
-	Refs               []Ref
-	Strings            []string
-	Imports            []Import
-	Declared           int
-	Clause             Pos
-	RegistryStatements []RegistryStatement
-	Bodies             []string
-	Functions          []Function
-	Types              []Type
-	Interfaces         []Interface
-	Stores             []Store
+	Path       string
+	Name       string
+	Files      []string
+	Refs       []Ref
+	Strings    []string
+	Imports    []Import
+	Declared   int
+	Clause     Pos
+	CopyLock   string
+	CopyLockAt Pos
+	Bodies     []string
+	Functions  []Function
+	Types      []Type
+	Interfaces []Interface
+	Stores     []Store
 }
 
 type Pos struct {
@@ -114,7 +115,6 @@ type Function struct {
 	Statements     []Statement
 	Pools          []Pool
 	Interfaces     []InterfaceStatement
-	Embeds         []InterfaceStatement
 	Assigned       []int
 	Uses           []ParameterUse
 	Carries        []int
@@ -182,30 +182,27 @@ const (
 )
 
 type Arg struct {
-	Index    int
-	Text     string
-	Known    bool
-	Registry bool
-	Param    int
+	Index int
+	Text  string
+	Known bool
+	Param int
 }
 
 type StatementKind uint8
 
 const (
-	CopyLock StatementKind = 1 << iota
+	AdvisoryLock StatementKind = 1 << iota
 	PendingRow
 	EventInsert
+	// SearchItemsWrite is a write of search_items (SearchItemsWriteStatement), or a pgx.Identifier
+	// that names it as the table a copy goes into (CopiesIntoSearchItems).
+	SearchItemsWrite
 )
 
 type Statement struct {
 	At    Pos
 	Kinds StatementKind
-}
-
-type RegistryStatement struct {
-	At    Pos
 	Text  string
-	Known bool
 }
 
 type Pool struct {
@@ -217,10 +214,9 @@ type Pool struct {
 }
 
 type SQL struct {
-	Param    int
-	Text     string
-	Known    bool
-	Registry bool
+	Param int
+	Text  string
+	Known bool
 }
 
 type Selector struct {

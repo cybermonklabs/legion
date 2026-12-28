@@ -223,6 +223,21 @@ func refuseMissingIssue(ctx context.Context, q queryer, key string) error {
 	return nil
 }
 
+func (s *server) refuseMissingIssueOnPool(ctx context.Context, key string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	return refuseMissingIssue(ctx, pool, key)
+}
+
+func lockFoundIssueAndRead(ctx context.Context, tx pgx.Tx, key, read string, dest ...any) error {
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		return err
+	}
+	return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), read, []any{key}, dest...)
+}
+
 func issueNotFoundOf(err error, key string) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.IssueNotFound, "no issue %s", key)

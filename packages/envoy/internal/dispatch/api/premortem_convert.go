@@ -448,13 +448,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if !ok || kind != refs.BlockNodeKind {
 				continue
 			}
-			unseen, err := farEndUnseen(ctx, q, kind, id)
-			if err != nil {
-				return nil, nil, err
-			}
-			if unseen {
-				continue
-			}
 			target := refs.Target{Kind: kind, ID: id}
 			named[address] = target
 			if !slices.Contains(targets, target) {
@@ -520,19 +513,20 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
-	if err := refuseMissingIssue(ctx, tx, key); err != nil {
-		return PremortemReport{}, nil, premortemIssueRefusal(err, key, slug)
-	}
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	if err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
+	err := lockReasoningOwners(ctx, tx, key, checks)
+	if err == nil {
+		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
 	}
-	if _, _, err := issueStatus(ctx, key, lockedOwnerRead(tx)); err != nil {
-		return PremortemReport{}, nil, premortemIssueRefusal(err, key, slug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+	}
+	if err != nil {
+		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s and the documents of the checks its map names: %w", key, err)
 	}
 	source, err := readPremortemSource(ctx, tx, key, slug)
 	if err != nil {
@@ -564,7 +558,6 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	reader := proving.Recorded()
 	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries)
 	if err != nil {
 		return PremortemReport{}, nil, err
@@ -640,13 +633,6 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
 	return report, []model.Event{retired}, nil
-}
-
-func premortemIssueRefusal(err error, key, slug string) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
-	}
-	return fmt.Errorf("read the issue %s: %w", key, err)
 }
 
 func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
@@ -757,7 +743,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, caller.reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *artifactDeletedRefusal

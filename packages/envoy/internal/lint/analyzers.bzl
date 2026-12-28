@@ -4,11 +4,11 @@ Each name is the Analyzer exported by the package of that name under internal/li
 """
 
 CODE_RULES = [
-    "advisorylocks",
     "appendonly",
     "approvalreaders",
     "askedofexpr",
     "boardreadpath",
+    "callerreads",
     "changekindarms",
     "changekinds",
     "changelocktakers",
@@ -24,6 +24,7 @@ CODE_RULES = [
     "eventtypes",
     "expectsreply",
     "fixtureimports",
+    "flusherror",
     "formgate",
     "goingauthorrule",
     "headcuts",
@@ -45,6 +46,7 @@ CODE_RULES = [
     "routefiles",
     "schemawake",
     "searchcallers",
+    "searchitemswriters",
     "searchlabel",
     "sessiontopics",
     "specgraphimports",

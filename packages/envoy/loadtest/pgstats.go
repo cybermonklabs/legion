@@ -95,6 +95,7 @@ type pgSizeOut struct {
 }
 
 type pgResetFunc struct {
+	Schema    string
 	Name      string
 	Signature string
 	NArgs     int
@@ -190,9 +191,10 @@ order by a.attnum`, relation)
 }
 
 func (d *pgxStatsDB) resetFunctions(ctx context.Context) ([]pgResetFunc, error) {
-	rows, err := d.conn.Query(ctx, `select p.oid::regproc::text, p.oid::regprocedure::text,
+	rows, err := d.conn.Query(ctx, `select n.nspname::text, p.oid::regproc::text, p.oid::regprocedure::text,
        p.pronargs, coalesce(p.pronargdefaults, 0), pg_catalog.pg_get_function_result(p.oid)
 from pg_catalog.pg_proc p
+join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 where p.proname = 'pg_stat_statements_reset'
 order by p.pronargs`)
 	if err != nil {
@@ -202,7 +204,7 @@ order by p.pronargs`)
 	var fs []pgResetFunc
 	for rows.Next() {
 		var f pgResetFunc
-		if err := rows.Scan(&f.Name, &f.Signature, &f.NArgs, &f.NDefaults, &f.Result); err != nil {
+		if err := rows.Scan(&f.Schema, &f.Name, &f.Signature, &f.NArgs, &f.NDefaults, &f.Result); err != nil {
 			return nil, err
 		}
 		fs = append(fs, f)
@@ -211,7 +213,12 @@ order by p.pronargs`)
 }
 
 func (d *pgxStatsDB) callReset(ctx context.Context, f pgResetFunc) (string, error) {
-	call := pgResetCall(f)
+	call := pgx.Identifier{f.Schema}.Sanitize() + ".pg_stat_statements_reset"
+	if f.callableWithNoArgs() {
+		call += "()"
+	} else {
+		call += "(0, 0, 0)"
+	}
 	if strings.EqualFold(strings.TrimSpace(f.Result), "void") {
 		_, err := d.conn.Exec(ctx, "select "+call)
 		return "", err

@@ -9,9 +9,8 @@ import (
 )
 
 var (
-	LeaseNamespace = leaseNamespace
-	TakeLease, _   = advisorystore.LockDutyLease("").SQL()
-	FreeLease, _   = advisorystore.LockDutyLease("").Unlock().SQL()
+	TakeLease, _ = advisorystore.LockDutyLease("").SQL()
+	FreeLease, _ = advisorystore.LockDutyLease("").Unlock().SQL()
 )
 
 const (
@@ -28,10 +27,13 @@ var PeriodBoundary = periodBoundary
 
 var JitterN = &jitterN
 
-var ExclusiveOn = exclusiveOn
-
 func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
 	runLeased(ctx, clock.Real(), nil, nil, name, interval, first, exclusive, pass)
 }
 
 func (l WokenLoop) Run(ctx context.Context, exclusive ExclusiveFunc) { l.run(ctx, exclusive) }
+
+func (f Fence) WithIdleBound(idle time.Duration) Fence {
+	f.idle = idle
+	return f
+}
