@@ -91,6 +91,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
+	sessionMark := flags.String("session-mark", "", "write this word into the origin of every session actor the seed writes: its host, machine, directory, tmux place and pane, and its title, but a Legion session's, which keeps the shape Legion reads (Legion <role> · <KEY>)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
@@ -131,6 +132,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
 		return 2
 	}
+	if strings.ContainsAny(*sessionMark, " \t\n") {
+		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --session-mark takes one word")
+		return 2
+	}
 	if *plan {
 		sizes := seedSizes(*profile, *scale)
 		sizes.inboxReader = model.CanonicalLogin(login)
@@ -145,7 +150,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
-		InboxReader: login, Out: stdout}); err != nil {
+		InboxReader: login, SessionMark: *sessionMark, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -153,7 +158,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// (Scale), whether it brings the database to the current schema itself, where it reports, and the
+// word, if any, it writes into the origin of every session actor (SessionMark, --session-mark).
 type Options struct {
 	DatabaseURL string
 	Profile     string
@@ -161,6 +167,7 @@ type Options struct {
 	Migrate     bool
 	Out         io.Writer
 	InboxReader string
+	SessionMark string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -184,6 +191,7 @@ func Seed(ctx context.Context, options Options) error {
 	if s.expertPress {
 		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
+	s.sessionMark = options.SessionMark
 	out := options.Out
 	if out == nil {
 		out = io.Discard

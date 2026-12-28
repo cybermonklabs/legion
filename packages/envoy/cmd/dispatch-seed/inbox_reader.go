@@ -238,16 +238,13 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		}
 		at := timeAt(k, inboxReaderConversations)
 		root, reply := uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
-		replyAuthor, err := json.Marshal(map[string]string{"kind": "session", "id": session})
-		if err != nil {
-			return err
-		}
+		replyAuthor := sessionActor(session, "", r.sizes.sessionMark)
 		if _, err := tx.Exec(ctx, `
 			insert into messages (id, author, body, created_at, target, in_reply_to)
 			values ($1, $2::jsonb, $3, $4, 'session:' || $5, null),
 			       ($6, $7::jsonb, $8, $9, 'session:' || $5, $1::uuid)
 		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session,
-			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute)); err != nil {
+			reply, replyAuthor, r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute)); err != nil {
 			return fmt.Errorf("the reader's message %s and its reply: %w", root, err)
 		}
 		newest = at.Add(time.Minute)

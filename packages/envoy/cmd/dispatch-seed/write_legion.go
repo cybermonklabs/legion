@@ -15,7 +15,6 @@ import (
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -197,7 +196,7 @@ func (l *legionPlan) actor(plan *seedPlan, position int, event eventRow) (string
 		return "", false
 	}
 	if turn == issueUpdateTurn {
-		return sessionActor(legionDaemonSessionPrefix + plan.projects[legionProject].Key), true
+		return sessionActor(legionDaemonSessionPrefix+plan.projects[legionProject].Key, "", plan.sizes.sessionMark), true
 	}
 	role := legionRoles[min(len(legionRoles)-1, (event.seq-1)/legionRoleStretch)]
 	title := role
@@ -208,8 +207,7 @@ func (l *legionPlan) actor(plan *seedPlan, position int, event eventRow) (string
 }
 
 func (l *legionPlan) titledActor(plan *seedPlan, w int, role, titled string) string {
-	return fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"session_title":%q}}`,
-		legionSessionID(w, role), legionTitle(titled, plan.issues[l.first+w].Key))
+	return sessionActor(legionSessionID(w, role), legionTitle(titled, plan.issues[l.first+w].Key), plan.sizes.sessionMark)
 }
 
 func legionSessionID(w int, role string) string {
@@ -513,12 +511,9 @@ type workflowWrite struct {
 }
 
 func (r *seedRun) writeLegionWorkflow(ctx context.Context, project string) ([]legionTupleCounts, error) {
-	writer, err := json.Marshal(model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project})
-	if err != nil {
-		return nil, fmt.Errorf("encode the daemon's actor: %w", err)
-	}
+	writer := []byte(sessionActor(legionDaemonSessionPrefix+project, "", r.sizes.sessionMark))
 	counts := make([]legionTupleCounts, len(r.legion.issues))
-	err = r.inBatches(ctx, "legion workflow nodes", len(r.legion.issues), legionBatchIssues,
+	err := r.inBatches(ctx, "legion workflow nodes", len(r.legion.issues), legionBatchIssues,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var nodes, tuples [][]any
 			for w := from; w < to; w++ {
