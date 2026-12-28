@@ -946,3 +946,50 @@ func TestATaskForAnotherRoleOfThePodWaitsOnceTheDaemonLetsTheLaunchGo(t *testing
 		t.Fatal("the tester entered a turn in the pod the launch was let go to end")
 	}
 }
+
+func TestATurnAnotherRoleStartsByItselfAfterTheDaemonLetsTheLaunchGoIsNotCut(t *testing.T) {
+	t.Skip("the measured sibling gap (Job daemon-go-5hhk6, 2026-12-28): the turn is cut and told to the relaunched agent, not refused or carried to an outcome; " +
+		"only a fence in the worker closes it, which waits on the coordinator's decision")
+	t.Parallel()
+	rig := newPodUpdateRig(t, heldStartRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.reportsNothingRunning(claim.RoleTester)
+	tester := rig.heldMachine(claim.RoleTester)
+	launch := newDisplacementLaunch(rig, claim.RoleImplementer, true)
+	launch.generation = rig.claimOf(claim.RoleImplementer).Generation + 1
+	var atAct supervise.Claim
+	launch.set(func(l *displacementLaunch) {
+		l.afterGo = func(ctx context.Context) {
+			if err := tester.Handle(ctx, supervise.StreamTurnStart{Claim: rig.tokens[claim.RoleTester]}); err != nil {
+				t.Errorf("the tester's own turn start: %v", err)
+			}
+			testwait.Returns(t, "the tester's decisions in flight to end", tester.Wait)
+			atAct = tester.Claim()
+		}
+	})
+	if err := launch.ask(rig.ctx); err != nil {
+		t.Fatalf("the daemon answered %v, want the launch let go: the tester reports nothing running", err)
+	}
+	launch.want(t, "over the live pod", 1, 1)
+	if atAct.Locator == nil {
+		t.Fatalf("premise: at the act the tester records no process (state %s)", atAct.State)
+	}
+	if err := tester.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *atAct.Locator, Kind: runtime.Gone, Displaced: true, At: time.Now()}}); err != nil {
+		t.Fatalf("the displaced end of the tester's process: %v", err)
+	}
+	testwait.Returns(t, "the tester's decisions in flight to end", tester.Wait)
+	after := rig.claimOf(claim.RoleTester)
+	owed := "none"
+	if p := after.Pending; p != nil {
+		owed = fmt.Sprintf("%s (a relaunch task: %t)", p.ID, p.Relaunch())
+	}
+	t.Logf("after the displaced end the tester is %s at generation %d, owed delivery %s, ended work %+v", after.State, after.Generation, owed, after.EndedWork)
+	if atAct.State == supervise.StateWorking || after.EndedWork.Turn {
+		t.Errorf("the act ended the pod while the tester's own turn ran (the tester was %s at the act), and the claim records the turn as ended work (turn %t, displaced %t, cause %q): the turn was neither refused before it began nor carried to an outcome",
+			atAct.State, after.EndedWork.Turn, after.EndedWork.Displaced, after.EndedWork.Cause)
+	}
+	if atAct.LastTurnStart.IsZero() || !after.LastTurnStart.Equal(atAct.LastTurnStart) || after.State == supervise.StateWorking {
+		t.Errorf("the tester's turn starts: %v at the act, %v after the end (state %s); want the one turn start, received once",
+			atAct.LastTurnStart, after.LastTurnStart, after.State)
+	}
+}
