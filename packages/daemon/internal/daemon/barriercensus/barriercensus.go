@@ -52,6 +52,8 @@ var census = []string{
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
+	"internal/api/retained_review.go server.reportRetainedReview store.TransactScoped(treelock.Exclusive())",
+	"internal/api/review_assignment.go server.reviewAssign store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/conflict_notice.go outbox.conflictRoleMessage store.TransactScoped(treelock.Exclusive())",

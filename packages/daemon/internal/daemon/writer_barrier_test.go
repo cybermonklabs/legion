@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -15,9 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -310,7 +315,149 @@ func reconciled(t *testing.T) (*store.Pool, func(context.Context) error) {
 	return rig.direct, rig.reconcile
 }
 
+func barrierPost(t *testing.T, pool *store.Pool, handler http.Handler, path string, request any, check func(context.Context, pgx.Tx) error) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool, func(ctx context.Context) error {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body)))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if response.Code != http.StatusOK {
+			err := fmt.Errorf("POST %s = %d %s, want 200", path, response.Code, response.Body)
+			t.Error(err)
+			return err
+		}
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, check); err != nil {
+			t.Errorf("POST %s: %v", path, err)
+			return err
+		}
+		return nil
+	}
+}
+
+func reviewAssignmentThroughAPI(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	const key = "CAPTURE-1"
+	rig := newBarrierRig(t)
+	seedAssignedReview(t, rig.pool)
+	sup, _ := newOutboxSupervisor(t, "capture", t.TempDir())
+	grants := credential.New(nil)
+	architect := noticeGrant(t, t.Context(), sup, grants, linkedIssue(t, rig.pool, key), claim.RoleArchitect)
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Supervisor: sup, Project: "capture", DispatchProject: "CAPTURE", Pool: rig.pool,
+		Record: rig.runner.records, Grants: grants, Tokens: outboxTokens{}, GitHubAPI: assignedPullsGitHub(t, assignedHead), Log: quietLogger(),
+	}).Handler
+	request := api.ReviewAssignRequest{GrantID: architect, Issue: key, Repo: "acme/widgets", PullRequest: 42, Head: assignedHead}
+	return barrierPost(t, rig.pool, handler, "/legion/v1/reviews/assign", request, func(ctx context.Context, tx pgx.Tx) error {
+		assignment, err := rig.runner.records.ReviewAssignmentOf(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if assignment == nil || assignment.Repo != request.Repo || assignment.Number != request.PullRequest || assignment.Head != request.Head {
+			return fmt.Errorf("saved review assignment = %+v, want %s#%d at %s", assignment, request.Repo, request.PullRequest, request.Head)
+		}
+		return nil
+	})
+}
+
+func retainedReviewThroughAPI(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	const key = "CAPTURE-1"
+	const generation = 1
+	const entry = 1
+	rig := newBarrierRig(t)
+	issue := record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: "Review the pinned input",
+		Generation: generation, Status: "in_progress", Rank: "U", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+	now := time.Now()
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	var run record.Run
+	writeRecords(t, rig.pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Reviewing}); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, key, generation, key, now, true); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: "barrier-review-plan", GivenBy: "owner", GivenAt: now}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: generation, Task: "input", PlanVersion: 1, State: record.TaskPassed,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: generation, Task: "join", PlanVersion: 1, State: record.TaskRunning,
+				Needs: []string{"input"}, Merges: true, Place: place},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: generation, Task: "input", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: generation, Task: "join", Position: 1, Role: "planner", Type: "planning", Agent: "planner"},
+			{Issue: key, Generation: generation, Task: "join", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, key, generation, "input", ownHead); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, key, generation, "join", ownHead, map[string]string{"input": ownHead}); err != nil {
+			return err
+		}
+		if _, err := records.AdvanceJoinAttempt(ctx, tx, key, generation, "join"); err != nil {
+			return err
+		}
+		task, err := recordtest.TaskOf(ctx, tx, records, key, generation, "join")
+		if err != nil {
+			return err
+		}
+		run, err = records.StartRun(ctx, tx, task, place, record.RunStart{Claim: captureReviewClaim, StartedAt: now,
+			Entry: record.RunEntry{Entry: entry}, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: "join",
+					Step: 2, Kind: record.PlaceStep, Role: "reviewer", Type: "review", Agent: string(captureReviewClaim),
+					Generation: generation, StartedAt: &now}
+			}})
+		return err
+	})
+	sup, _ := newOutboxSupervisor(t, "capture", t.TempDir())
+	reviewer, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: captureReviewClaim, Project: "capture", Tree: key, Issue: key, Role: claim.RoleReviewer,
+		State: supervise.StateReady, Generation: 1, Session: "ses-retained-review", CapabilityHash: []byte("retained-review-fixture"),
+		ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := credential.New(nil)
+	grant, err := grants.Mint(reviewer.Claim())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Supervisor: sup, Project: "capture", DispatchProject: "CAPTURE", Pool: rig.pool,
+		Record: rig.runner.records, Grants: grants, Log: quietLogger(),
+	}).Handler
+	receipt := record.RetainedReviewReceipt{
+		RetainedReviewTarget: record.RetainedReviewTarget{ComparisonID: "CAPTURE-1/1/join/2/1/1/1", InputHead: ownHead, BaseRef: "main"},
+		BaseHead:             ownHead, Result: record.RetainedReviewEqual,
+	}
+	request := api.RetainedReviewRequest{GrantID: grant.ID, RetainedReviewReceipt: receipt}
+	return barrierPost(t, rig.pool, handler, "/legion/v1/reviews/retained-input", request, func(ctx context.Context, tx pgx.Tx) error {
+		saved, err := rig.runner.records.RetainedReview(ctx, tx, run.Ref)
+		if err != nil {
+			return err
+		}
+		if saved == nil || *saved != receipt {
+			return fmt.Errorf("saved retained review = %+v, want %+v", saved, receipt)
+		}
+		return nil
+	})
+}
+
 var writerRows = []writerRow{
+	{name: "API: assign review", prepare: reviewAssignmentThroughAPI},
+	{name: "API: report retained review", prepare: retainedReviewThroughAPI},
 	{name: "intake handler: a GitHub checks fact published to the consumer", prepare: checksThroughTheConsumer},
 	{name: "intake handler: a redelivered applied fact (recordDuplicate)", prepare: duplicateThroughTheConsumer},
 	onBarrierRig("supervise loop: a ClaimFailed", nil, func(ctx context.Context, rig *barrierRig) error {
