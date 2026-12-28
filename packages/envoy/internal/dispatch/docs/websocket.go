@@ -658,9 +658,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		seq:            seq,
 		contentChanged: contentChanged,
 		cursor:         &instance.cursor,
-		resident:       instance.resident,
 		observed:       time.Now(),
 		admission:      instance.senderAdmission(logged.Origin),
+	}
+	// A catch-up counts the rows it reads. The one update that applies them all is smaller.
+	if !remote {
+		class.resident = instance.resident
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		if ranges, err := insertedRanges(logged.Update); err == nil {

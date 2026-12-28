@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"encoding/binary"
 	"math"
 	"runtime"
 	"strings"
@@ -43,11 +44,14 @@ func alternateRows(n int) [][]byte {
 		paragraph.InsertText(txn, 0, run)
 		run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
 	})
-	deletes := docspeer.Transact(doc, func(txn *crdt.Transaction) {
-		for at := n - 1; at > 0; at -= 2 {
-			run.Delete(txn, at, 1)
-		}
-	})
+	// The deletes are written out, since a run this long takes two minutes to delete from one by one:
+	// no items, then one client's ranges, each a clock and a length. The paragraph and its text hold
+	// the first two clocks.
+	deletes := binary.AppendUvarint([]byte{0, 1}, uint64(doc.ClientID()))
+	deletes = binary.AppendUvarint(deletes, uint64(n/2))
+	for at := 1; at < n; at += 2 {
+		deletes = append(binary.AppendUvarint(deletes, uint64(2+at)), 1)
+	}
 	return [][]byte{insert, deletes}
 }
 
@@ -155,11 +159,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			if charge := covers(t, service, id, "after its load", before); charge > reserved {
 				t.Errorf("the load raised the charge from %d to %d", reserved, charge)
 			}
-			if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
-				transact(limitParagraph("x"))
-			}); err != nil {
-				t.Fatalf("edit the document: %v", err)
-			}
+			editOnServer(t, service, id)
 			covers(t, service, id, "after an edit", before)
 		})
 	}
@@ -176,20 +176,34 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		typeCharacters(t, service, server.URL, id, typed)
 		unfolded := covers(t, service, id, "typed", before)
 
-		if _, err := database.Pool.Exec(context.Background(),
-			`update doc_updates set created_at = created_at - interval '1 hour' where artifact_id = $1`, id); err != nil {
-			t.Fatalf("age the stored rows: %v", err)
-		}
-		if attempt := service.tryCompaction(context.Background(), id, false); attempt.try != tryCompacted {
-			t.Fatalf("the fold ended %+v, want the rows folded", attempt)
-		}
-		if folded := covers(t, service, id, "folded", before); folded >= unfolded {
+		foldAgedRows(t, service, id)
+		folded := covers(t, service, id, "folded", before)
+		if folded >= unfolded {
 			t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
+		}
+
+		editOnServer(t, service, id)
+		waitForLandedAppends(t, service, id)
+		foldAgedRows(t, service, id)
+		if stored := storedBytes(t, service, id); stored > 2*typed {
+			t.Fatalf("the second fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
+		}
+		if again := covers(t, service, id, "folded again", before); again >= folded {
+			t.Errorf("the second fold left the charge at %d of %d, want it lower", again, folded)
 		}
 		if service.srv.GetDoc(id) == nil {
 			t.Error("the document closed, want it open throughout")
 		}
 	})
+}
+
+func editOnServer(t *testing.T, service *Service, id string) {
+	t.Helper()
+	if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		transact(limitParagraph("x"))
+	}); err != nil {
+		t.Fatalf("edit the document: %v", err)
+	}
 }
 
 // typeCharacters types n characters one at a time on a page of its own, which then leaves and

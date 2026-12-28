@@ -20,12 +20,11 @@ import (
 // stored rows are known, so one price for each of those bytes has to cover the densest document
 // that TestTheChargeOfAnOpenDocumentCoversItsHeap loads.
 const (
-	roomHeapPerStoredByte = 64
-	roomHeapFixed         = 256 << 10
-	// An open document keeps each item it took on its own, where a fold stores the items of one run
-	// as one. So after a fold the rows alone say too little, and the items are priced as well.
-	roomHeapPerStruct   = 512
-	roomHeapPerTextByte = 8
+	roomHeapPerStoredByte = 96
+	roomHeapFixed         = 512 << 10
+	// An open document keeps each item it took on its own. A fold that applies an earlier fold's row
+	// joins the items of a run, so the rows it leaves say too little, and the items are priced too.
+	roomHeapPerStruct = 512
 )
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
@@ -48,7 +47,7 @@ func roomCharge(stored int64) int64 {
 }
 
 func foldedRoomCharge(stored int64, structs int) int64 {
-	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct+stored*roomHeapPerTextByte)
+	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct)
 }
 
 // reserveRoom counts a socket on room, whose rows hold stored bytes. A document that is not open

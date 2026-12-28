@@ -71,7 +71,8 @@ func markdownRows(t *testing.T, markdown string) [][]byte {
 	})}
 }
 
-// storeRows makes rows the stored history of a document that createDocuments made.
+// storeRows makes rows the stored history of a document that createDocuments made, and reads their
+// size back. Until that read the connection holds the last row, which a measured heap would count.
 func storeRows(t *testing.T, database *store.Store, id string, rows [][]byte) (stored int64) {
 	t.Helper()
 	for index, update := range rows {
@@ -81,7 +82,10 @@ func storeRows(t *testing.T, database *store.Store, id string, rows [][]byte) (s
 		`, id, index+1, update); err != nil {
 			t.Fatalf("store row %d of document %s: %v", index+1, id, err)
 		}
-		stored += int64(len(update))
+	}
+	if err := database.Pool.QueryRow(context.Background(),
+		`select sum(octet_length(update)) from doc_updates where artifact_id = $1`, id).Scan(&stored); err != nil {
+		t.Fatalf("read the size of document %s: %v", id, err)
 	}
 	return stored
 }
@@ -278,7 +282,7 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 			if !service.hasDurableAppend(id) {
 				t.Fatal("the commit is stored already, so unstored text is not what is tested")
 			}
-			return func() {}
+			return func() { service.hooks.releaseFlushHold(id) }
 		}},
 		{"an agent writes to it", func(t *testing.T, service *Service, id string) func() {
 			openWithNoPage(t, service, id)
@@ -431,6 +435,18 @@ func TestADocumentLargerThanTheLimitOpensAlone(t *testing.T) {
 	refuseBusyPage(t, service, server.URL, small, "another document beside the one that takes the whole limit")
 }
 
+// foldAgedRows folds the stored rows of a document as a later pass does, once they are old enough.
+func foldAgedRows(t *testing.T, service *Service, id string) {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update doc_updates set created_at = created_at - interval '1 hour' where artifact_id = $1`, id); err != nil {
+		t.Fatalf("age the stored rows: %v", err)
+	}
+	if attempt := service.tryCompaction(context.Background(), id, false); attempt.try != tryCompacted {
+		t.Fatalf("the fold ended %+v, want the rows folded", attempt)
+	}
+}
+
 func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -459,13 +475,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 		t.Errorf("the first process charges %d after the second stored %d bytes of rows, want at least their %d", raised, stored, roomCharge(stored))
 	}
 
-	if _, err := database.Pool.Exec(context.Background(),
-		`update doc_updates set created_at = created_at - interval '1 hour' where artifact_id = $1`, id); err != nil {
-		t.Fatalf("age the stored rows: %v", err)
-	}
-	if attempt := there.tryCompaction(context.Background(), id, false); attempt.try != tryCompacted {
-		t.Fatalf("the second process's fold ended %+v, want the rows folded", attempt)
-	}
+	foldAgedRows(t, there, id)
 	folded := storedBytes(t, here, id)
 	testwait.Until(t, "the first process to charge less after the second folded the rows", func() (int64, bool) {
 		charge := chargeOf(here, id)
@@ -558,7 +568,9 @@ func createEmptyDocument(t *testing.T, database *store.Store, index int) string 
 // ordinaryMarkdown is at least size bytes of the kinds of block a spec holds.
 func ordinaryMarkdown(size int) string {
 	const section = "## A heading of a section\n\n" +
-		"A paragraph of prose with **a bold run**, `some code` and [a link](https://example.com/page) in it, as long as the ones people write.\n\n" +
+		"A paragraph of prose with **a bold run**, `some code` and [a link](https://example.com/page) in it. " +
+		"The sentences after it hold plain words alone, as most of a spec does. They say what the part is for, who meets it, and what they can do once it is there. " +
+		"A person who reads only this paragraph knows what to expect from the rest, and where to look for more.\n\n" +
 		"- One item of a list, with a few words in it.\n- Another item, with `code` in it.\n\n" +
 		"| Name | Value |\n| --- | --- |\n| one | the first |\n| two | the second |\n\n"
 	return strings.Repeat(section, size/len(section)+1)

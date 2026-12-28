@@ -117,7 +117,7 @@ test("a page whose document a busy server refuses says so and connects by itself
   });
   const verification = await createIssueArtifact(issue.key, {
     content: "How it is checked.\n",
-    name: "Verification",
+    name: "verification.md",
   });
   const rowIssue = await createIssue({
     project: "BUSY",
