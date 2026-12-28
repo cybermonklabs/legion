@@ -39,6 +39,18 @@ def result(label, shard=1, attempt=1, **fields):
             "testResult": {"testActionOutput": [{"name": "test.xml"}], **fields}}
 
 
+def configured(event, config):
+    """The event, for one configuration of its target."""
+    event["id"]["testResult" if "testResult" in event["id"] else "testSummary"]["configuration"] = {"id": config}
+    return event
+
+
+def own_report(seconds):
+    """The test.xml Bazel writes for a runner that writes none: no case of the runner."""
+    return (f'<testsuites><testsuite name="pkg/go_test" tests="1"><testcase name="pkg/go_test" status="run" '
+            f'duration="{seconds}" time="{seconds}"></testcase></testsuite></testsuites>')
+
+
 class CaseTimes(unittest.TestCase):
     def judge(self, files, rows="", bep=None, bep_text=None, dirs=("logs",), last=True):
         with tempfile.TemporaryDirectory() as top:
@@ -533,6 +545,113 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({}, bep=[finished])
         self.assertEqual(status, 0)
         self.assertIn("exit 4: no test in what the caller selected", output)
+
+    def test_a_directorys_layout_comes_from_its_own_paths_not_from_another_directory(self):
+        # Raw bazel-testlogs hold the 3 s retry at the bare path; the 61 s first attempt's test.xml is
+        # missing. ci's layout in another directory says nothing of this one.
+        ci_dir = {"test-reports/pkg/other_test/test.xml": go_report(3, ("TestOther", 3)),
+                  "test-reports/pkg/other_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestOther", 3))}
+        log = {"bazel-testlogs/pkg/go_test/test_attempts/attempt_1.log": "FAIL\n"}
+        for evidence, files in (("raw log", log), ("none", {})):
+            with self.subTest(evidence=evidence):
+                status, output = self.judge(
+                    {"bazel-testlogs/pkg/go_test/test.xml": go_report(3, ("TestFast", 3)), **files, **ci_dir},
+                    dirs=("bazel-testlogs", "test-reports"),
+                    bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="61000"),
+                         result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="3000"),
+                         summary("//pkg:go_test", "FLAKY"), result("//pkg:other_test", 1, status="PASSED"),
+                         result("//pkg:other_test", 2, status="PASSED"), summary("//pkg:other_test", "PASSED")])
+                self.assertEqual(status, 1)
+                self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_a_retry_log_in_cis_layout_says_the_bare_report_is_the_first_attempt(self):
+        # ci keeps the passing retry's test.log under run-1-shard-1-attempt-2/; its test.xml is missing.
+        for retry_millis, expected in (("3000", 0), ("61000", 1)):
+            with self.subTest(retry_millis=retry_millis):
+                status, output = self.judge(
+                    {"failed-tests/pkg/go_test/test.xml": self.broken_report(),
+                     "failed-tests/pkg/go_test/run-1-shard-1-attempt-2/test.log": "PASS\n"},
+                    dirs=("failed-tests", "test-reports"),
+                    bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="61000"),
+                         result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis=retry_millis,
+                                testActionOutput=[]),
+                         summary("//pkg:go_test", "FLAKY")])
+                self.assertEqual(status, expected)
+                self.assertIn("attempt (1, 1, 1) FAILED, failing TestBroken", output)
+                if expected:
+                    self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+                    self.assertIn("attempt (1, 1, 2) ran and left no test.xml", output)
+
+    def test_raw_bazel_testlogs_hold_each_configurations_own_last_attempt(self):
+        # Configuration a passed at once; b failed shard 1, and its 61 s retry's test.xml is missing.
+        # The bare report of shard 1 may be a's first attempt or b's retry, not b's retry alone.
+        for retry_millis, expected in (("61000", 1), ("3000", 0)):
+            with self.subTest(retry_millis=retry_millis):
+                status, output = self.judge(
+                    {"raw-fastbuild/pkg/go_test/shard_1_of_2/test.xml": go_report(3, ("TestFast", 3)),
+                     "raw-fastbuild/pkg/go_test/shard_2_of_2/test.xml": go_report(3, ("TestFast", 3)),
+                     "raw-opt/pkg/go_test/shard_1_of_2/test_attempts/attempt_1.log": "FAIL\n",
+                     "raw-opt/pkg/go_test/shard_2_of_2/test.xml": go_report(3, ("TestFast", 3))},
+                    dirs=("raw-fastbuild", "raw-opt"),
+                    bep=[configured(result("//pkg:go_test", 1, status="PASSED", testAttemptDurationMillis="3000"), "a"),
+                         configured(result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="3000"), "a"),
+                         configured(summary("//pkg:go_test", "PASSED"), "a"),
+                         configured(result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="3000",
+                                           testActionOutput=[]), "b"),
+                         configured(result("//pkg:go_test", 1, attempt=2, status="PASSED",
+                                           testAttemptDurationMillis=retry_millis), "b"),
+                         configured(result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="3000"), "b"),
+                         configured(summary("//pkg:go_test", "FLAKY"), "b")])
+                self.assertEqual(status, expected)
+                if expected:
+                    self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_reports_of_one_attempt_in_two_layouts_share_the_runners_cases(self):
+        # Raw bazel-testlogs and ci's collector both hold shard 2: the raw report has the runner's
+        # cases, ci's copy is Bazel's own. Without the raw report, the attempt time judges shard 2.
+        raw = {"bazel-testlogs/pkg/go_test/shard_1_of_2/test.xml": go_report(3, ("TestFast", 3)),
+               "bazel-testlogs/pkg/go_test/shard_2_of_2/test.xml": go_report(3, ("TestOther", 3))}
+        for millis in ("61000", None):
+            for with_raw, expected in ((True, 0), (False, 1 if millis else 2)):
+                with self.subTest(millis=millis, with_raw=with_raw):
+                    files = {"test-reports/pkg/go_test/run-1-shard-2-attempt-1/test.xml": own_report(61),
+                             **(raw if with_raw else {"bazel-testlogs/pkg/go_test/shard_1_of_2/test.xml":
+                                                     go_report(3, ("TestFast", 3))})}
+                    timing = {} if millis is None else {"testAttemptDurationMillis": millis}
+                    status, output = self.judge(files, dirs=("bazel-testlogs", "test-reports"),
+                                                bep=[result("//pkg:go_test", 1, status="PASSED"),
+                                                     result("//pkg:go_test", 2, status="PASSED", **timing),
+                                                     summary("//pkg:go_test", "PASSED")])
+                    self.assertEqual(status, expected)
+                    if expected:
+                        self.assertIn(slow_tests.OWN_REPORT, output)
+
+    def test_a_loose_reports_conflict_is_judged_by_the_results_it_may_belong_to(self):
+        # ci names configurations by digest only where two share an attempt; the retry of shard 1 ran
+        # in a and b, so its path names neither. c passed at once and has no retry.
+        def ci(shard=1, attempt=1, config=None):
+            path = Path("failed-tests/pkg/go_test")
+            path /= f"run-1-shard-{shard}-attempt-{attempt}" if (shard, attempt) != (1, 1) else ""
+            return str(path / (hashlib.sha256(config.encode()).hexdigest() if config else "") / "test.xml")
+        fast = go_report(3, ("TestFast", 3))
+        files = {ci(config="a"): self.broken_report(), ci(config="b"): self.broken_report(), ci(config="c"): fast,
+                 ci(2, config="a"): fast, ci(2, config="b"): fast, ci(2, config="c"): fast, ci(attempt=2): fast}
+        def ran(shard, config, status, attempt=1):
+            return configured(result("//pkg:go_test", shard, attempt=attempt, status=status,
+                                     testAttemptDurationMillis="3000"), config)
+        for b_shard_2, expected in (("FAILED", 0), ("PASSED", 2)):  # PASSED: b is FLAKY, so b may own the report
+            with self.subTest(b_shard_2=b_shard_2):
+                events = [ran(1, "a", "FAILED"), ran(1, "a", "FAILED", attempt=2), ran(2, "a", "PASSED"),
+                          ran(1, "b", "FAILED"), ran(1, "b", "PASSED", attempt=2), ran(2, "b", b_shard_2),
+                          ran(1, "c", "PASSED"), ran(2, "c", "PASSED"),
+                          configured(summary("//pkg:go_test", "FAILED"), "a"),
+                          configured(summary("//pkg:go_test", "FAILED" if b_shard_2 == "FAILED" else "FLAKY"), "b"),
+                          configured(summary("//pkg:go_test", "PASSED"), "c")]
+                status, output = self.judge(files, dirs=("failed-tests", "test-reports"), bep=events)
+                self.assertEqual(status, expected)
+                self.assertIn("attempt (1, 1, 2) has the statuses FAILED, PASSED", output)
+                if not expected:
+                    self.assertIn("Bazel failed it, so it is named, not judged", output)
 
     def test_an_unreadable_failed_report_does_not_stop_its_sibling_from_being_judged(self):
         encoded = '<?xml version="1.0" encoding="Shift_JIS"?><testsuites></testsuites>'

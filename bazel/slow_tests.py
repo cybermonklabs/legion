@@ -53,6 +53,7 @@ WHOLE = "*"  # the case column of a row for the time of a target whose test.xml 
 MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
+LOG = re.compile(r"test\.log|attempt_\d+\.log")  # its path shows the layout too
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
@@ -224,11 +225,14 @@ def failed_cases(xml, kind):
 
 
 def found_reports(dirs, bep=None):
-    """({target path: {report path below its directory: [each copy]}}, {target path: [directory with
-    test.log and no test.xml]}). ci copies each attempt's report into one of the directories, so a
-    report at the same path under two of them is one report; each copy is read, and the slower time
-    of each case counts. A directory that is absent is unreadable, except with a build event file,
-    which counts the reports each target must have."""
+    """({target path: {(report path below its directory, layout, directory or None): [each copy]}},
+    {target path: [(directory with test.log and no test.xml, layout)]}). Each directory's layout comes
+    from its own reports and logs (layout_of): the target's paths there, else every path there; another
+    directory may hold another tree. ci copies each attempt's report into one of the directories, so a
+    report at the same path under two ci directories is one report; each copy is read, and the slower
+    time of each case counts. In another layout each directory's report is its own. A directory that
+    is absent is unreadable, except with a build event file, which counts the reports each target must
+    have."""
     reports, bare = defaultdict(lambda: defaultdict(list)), defaultdict(list)
     for top in dirs:
         if not Path(top).is_dir():
@@ -237,17 +241,27 @@ def found_reports(dirs, bep=None):
             print(f"slow tests: {top} is no directory; {bep} says which reports each target must have")
             continue
         top = Path(top).resolve()
+        found, logs, seen = defaultdict(list), defaultdict(list), defaultdict(list)
         for directory, subdirectories, files in os.walk(top):
             subdirectories[:] = [name for name in subdirectories if name != "test.outputs"]
             relative = Path(directory).relative_to(top)
             parts = relative.parts
             while parts and ATTEMPT_DIR.fullmatch(parts[-1]):
                 parts = parts[:-1]
-            target = "/".join(parts)
-            for name in sorted(name for name in files if REPORT.fullmatch(name)):
-                reports[target][str(relative / name)].append(Path(directory, name))
+            target, below = "/".join(parts), Path(*relative.parts[len(parts):])
+            for name in sorted(files):
+                if REPORT.fullmatch(name):
+                    found[target].append((str(relative / name), Path(directory, name)))
+                if REPORT.fullmatch(name) or LOG.fullmatch(name):
+                    seen[target].append(str(below / name))
             if "test.log" in files and "test.xml" not in files:
-                bare[target].append(directory)
+                logs[target].append(directory)
+        everywhere = layout_of([path for paths in seen.values() for path in paths])
+        for target in set(found) | set(logs):
+            layout = layout_of(seen[target]) if shows_layout(seen[target]) else everywhere
+            for report, xml in found[target]:
+                reports[target][(report, layout, None if layout == "ci" else str(top))].append(xml)
+            bare[target] += [(directory, layout) for directory in logs[target]]
     return {target: dict(found) for target, found in reports.items() if found}, bare
 
 
@@ -315,38 +329,44 @@ def within(path, target):
 
 
 CI_PATH = re.compile(r"(?:^|/)(?:run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64})(?:/|$)")
-RAW_PATH = re.compile(r"(?:^|/)(?:test_attempts/attempt_\d+\.xml$|shard_\d+_of_\d+/|run_\d+_of_\d+/)")
+RAW_PATH = re.compile(r"(?:^|/)(?:test_attempts/attempt_\d+\.(?:xml|log)$|shard_\d+_of_\d+/|run_\d+_of_\d+/)")
 
 
-def layout_of(reports):
-    """'ci' or 'raw' where the report paths (below their targets) show that layout alone, else None.
-    ci's collector (.github/workflows/ci.yaml) writes the first attempt of run 1, shard 1 at the bare path
-    and each other attempt under run-<r>-shard-<s>-attempt-<a>, or under the configuration's digest;
-    raw bazel-testlogs hold the last attempt at the bare path, earlier ones under test_attempts/, and
-    shards and runs under shard_<n>_of_<m>/ and run_<n>_of_<m>/."""
-    ci = any(CI_PATH.search(report) for report in reports)
-    raw = any(RAW_PATH.search(report) for report in reports)
+def shows_layout(paths):
+    return any(CI_PATH.search(path) or RAW_PATH.search(path) for path in paths)
+
+
+def layout_of(paths):
+    """'ci' or 'raw' where the report and log paths (below their targets) show that layout alone, else
+    None. ci's collector (.github/workflows/ci.yaml) writes the first attempt of run 1, shard 1 at the
+    bare path and each other attempt under run-<r>-shard-<s>-attempt-<a>, or under the configuration's
+    digest; raw bazel-testlogs hold the last attempt at the bare path, earlier ones under test_attempts/,
+    and shards and runs under shard_<n>_of_<m>/ and run_<n>_of_<m>/."""
+    ci = any(CI_PATH.search(path) for path in paths)
+    raw = any(RAW_PATH.search(path) for path in paths)
     return None if ci == raw else "ci" if ci else "raw"
 
 
-def attempts_of(report, keys, layout):
-    """The (run, shard, attempt) keys a report's path may name: one where the path or the layout says,
-    each attempt of its run and shard where neither does, none where it names no attempt Bazel ran."""
+def attempts_of(report, results, layout):
+    """The results a report's path may name, as ((run, shard, attempt), configuration or None for any):
+    one attempt where the path or the layout says, else the first attempt (ci's bare path) and each
+    configuration's last (raw Bazel's); none where it names no attempt Bazel ran."""
     found = re.search(r"(?:^|/)run-(\d+)-shard-(\d+)-attempt-(\d+)(?:/|$)", report)
     if found:
-        return [tuple(map(int, found.groups()))]
+        return [(tuple(map(int, found.groups())), None)]
     if re.search(r"(^|/)[0-9a-f]{64}(/|$)", report):
-        return [(1, 1, 1)]  # ci names a first attempt run in two configurations by its configuration alone
+        return [((1, 1, 1), None)]  # ci names a first attempt run in two configurations by its configuration alone
     run = int(found.group(1)) if (found := re.search(r"(?:^|/)run_(\d+)_of_\d+/", report)) else 1
     shard = int(found.group(1)) if (found := re.search(r"(?:^|/)shard_(\d+)_of_\d+/", report)) else 1
     if found := re.search(r"test_attempts/attempt_(\d+)\.xml$", report):
-        return [(run, shard, int(found.group(1)))]
-    tried = sorted(key[2] for key in keys if key[:2] == (run, shard))
-    if len(tried) <= 1 or layout == "raw":
-        return [(run, shard, tried[-1])] if tried else []
-    if layout == "ci":
-        return [(1, 1, 1)] if (run, shard) == (1, 1) and 1 in tried else []
-    return [(run, shard, attempt) for attempt in tried]  # the first in ci's layout, the last in raw Bazel's
+        return [((run, shard, int(found.group(1))), None)]
+    last = {}  # each configuration's last attempt of this run and shard: its configurations may retry apart
+    for result in results:
+        if result["key"][:2] == (run, shard):
+            last[result["config"]] = max(last.get(result["config"], 0), result["key"][2])
+    raw = [((run, shard, attempt), config) for config, attempt in sorted(last.items())]
+    ci = [((1, 1, 1), None)] if (run, shard) == (1, 1) and last else []
+    return raw if layout == "raw" else ci if layout == "ci" else ci + raw
 
 
 PASSING = {"PASSED", "FLAKY"}
@@ -376,15 +396,12 @@ def judge(dirs, rows, bep=None):
             print(f"slow tests: {len(stale)} target(s) have a test.xml here and no attempt in {bep}; "
                   f"not judged: {', '.join(stale[:5])}")
         reports = {target: found for target, found in reports.items() if target in attempts}
-    run_layout = layout_of([within(report, target) for target, found in reports.items() for report in found])
     for target in sorted(set(reports) | set(attempts) | (set(bare) & set(attempts) if bep else set(bare))):
         found, entry = reports.get(target, {}), attempts.get(target)
         label = entry["label"] if entry else label_of(target)
         row_label = unshard(re.sub(r"^@@?", "", label))
         cached_targets += bool(entry and +entry["cached"])
         results, final = (entry["results"], entry["final"]) if entry else ([], {})
-        here = [within(report, target) for report in found]  # its own paths first; the run's where they say nothing
-        layout = layout_of(here) if any(CI_PATH.search(path) or RAW_PATH.search(path) for path in here) else run_layout
 
         def members(who):
             """The results that who stands for: one result's index, the indices of the results a report no
@@ -403,32 +420,35 @@ def judge(dirs, rows, bep=None):
             return sorted(statuses) if not isinstance(who, int) or failed_itself(results[who]) else []
 
         def key_of(report):
-            """The (run, shard, attempt) keys a report's path may name, and the configuration digest, or None."""
-            report = within(report, target)
-            digest = found_digest.group(1) if (found_digest := re.search(r"(?:^|/)([0-9a-f]{64})(?:/|$)", report)) else None
-            return attempts_of(report, entry["keys"], layout), digest
+            """The results a report's path may name, as attempts_of gives them, and the configuration digest,
+            or None. report is (its path, its directory's layout, ...), as found_reports gives it."""
+            path = within(report[0], target)
+            digest = found_digest.group(1) if (found_digest := re.search(r"(?:^|/)([0-9a-f]{64})(?:/|$)", path)) else None
+            return attempts_of(path, results, report[1]), digest
 
         def owner_of(report):
             """The index of the one result that wrote the report, where its path says; else the indices of the
             results it may belong to (every result, where its path names no attempt of one); None without --bep."""
             if not entry:
                 return None
-            keys, digest = key_of(report)
-            mine = [index for index, result in enumerate(results) if result["key"] in keys and digest in (None, result["hash"])]
+            named, digest = key_of(report)
+            mine = [index for index, result in enumerate(results) if digest in (None, result["hash"]) and
+                    any(key == result["key"] and config in (None, result["config"]) for key, config in named)]
             return mine[0] if len(mine) == 1 else tuple(mine) or tuple(range(len(results)))
 
         owner = {report: owner_of(report) for report in found}
         loose = [report for report, who in owner.items() if not isinstance(who, int)]
         owned = {who for who in owner.values() if isinstance(who, int)}
-        slowest, problems, conflicts = {}, [], []  # problems: (who: as owner_of gives it, reason)
-        statuses = defaultdict(set)  # the statuses Bazel gave each attempt key: a missing one disagrees with none
-        for result in results:
-            statuses[result["key"]].update({result["status"]} - NO_STATUS)
-        loose_keys = [key_of(report)[0] for report in loose] if entry else []
-        for key, seen in sorted(statuses.items()):  # only a report that names no single result is ambiguous
-            if len(seen) > 1 and any(key in keys or not keys for keys in loose_keys):
-                conflicts.append(f"attempt {key} has the statuses {', '.join(sorted(seen))} in its configurations, "
-                                 "and a report of it names no one configuration, so which report is which is unknown")
+        slowest, problems, conflicts = {}, [], {}  # problems: (who: as owner_of gives it, reason)
+        for report in loose:  # only a report that names no single result is ambiguous, among the results it may be
+            seen = defaultdict(set)  # the statuses Bazel gave each attempt key: a missing one disagrees with none
+            for result in members(owner[report]):
+                seen[result["key"]].update({result["status"]} - NO_STATUS)
+            for key, statuses in sorted(seen.items()):
+                if len(statuses) > 1:
+                    conflicts[(owner[report], f"attempt {key} has the statuses {', '.join(sorted(statuses))} in its "
+                                              "configurations, and a report of it names no one configuration, so "
+                                              "which report is which is unknown")] = None
         if failed_summaries := sorted(set(final.values()) - PASSING - NO_STATUS):
             attempts_seen = ", ".join(f"{result['key']}" + (f" in configuration {result['config'][:12]}"
                                       if entry["keys"][result["key"]] > 1 else "") + " " +
@@ -445,12 +465,13 @@ def judge(dirs, rows, bep=None):
                 problems.append((index, f"attempt {result['key']}'s test.xml cannot be told from another's by its path"))
             if result["status"] == "TIMEOUT":
                 problems.append((index, f"attempt {result['key']} timed out, so its report may lack the case that hung"))
-        for directory in bare.get(target, ()):
-            problems.append((owner_of(f"{directory}/test.xml"), f"{directory} holds test.log and no test.xml"))
+        for directory, layout in bare.get(target, ()):
+            problems.append((owner_of((f"{directory}/test.xml", layout)), f"{directory} holds test.log and no test.xml"))
         failed = defaultdict(list)  # (key, configuration) of each owned attempt that failed itself: its failing cases
-        for report, copies in sorted(found.items()):
+        placeholders, usable_owners = [], set()  # Bazel's own reports; who has a report with the runner's cases
+        for report, copies in sorted(found.items(), key=lambda item: str(item[0])):
             who = owner[report]
-            keys = [results[who]["key"]] if isinstance(who, int) else key_of(report)[0] if entry else []
+            keys = sorted({result["key"] for result in members(who)}) if entry else []
             key = keys[0] if len(keys) == 1 else None  # several: the target's cache counts
             cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
                                       +entry["cached"] == entry["keys"])
@@ -464,7 +485,7 @@ def judge(dirs, rows, bep=None):
                 if isinstance(who, int) and failed_itself(results[who]):
                     failed[(results[who]["key"], results[who]["config"])].append(failed_cases(xml, kind))
                 elif entry and not isinstance(who, int) and ((names := failed_cases(xml, kind)) or names is None and failing(who)):
-                    print(f"slow tests: {label}: {within(report, target)} (no one attempt owns it, so its status is unknown)"
+                    print(f"slow tests: {label}: {within(report[0], target)} (no one attempt owns it, so its status is unknown)"
                           + (f", failing {', '.join(dict.fromkeys(names))}" if names else
                              " (Bazel's own report, with no case of the runner)"))
                 kinds[kind] += 1
@@ -481,8 +502,12 @@ def judge(dirs, rows, bep=None):
                         continue
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
-            if own and not usable and entry and not failing(who):  # no case of the runner in any copy: the
-                problems.append((who, f"{own[0]} {OWN_REPORT}"))   # attempt's own time bounds each case in it
+            if own and not usable and entry:  # no case of the runner in this report: the attempt's own time
+                placeholders.append((who, own[0]))  # bounds each case in it, unless another report of who has them
+            usable_owners.update({who} if usable else set())
+        for who, xml in placeholders:
+            if who not in usable_owners and not failing(who):
+                problems.append((who, f"{xml} {OWN_REPORT}"))
         for (key, config), found_names in sorted(failed.items()):
             status = next(result["status"] for result in results if (result["key"], result["config"]) == (key, config))
             where = f" in configuration {config[:12]}" if entry["keys"][key] > 1 else ""
@@ -494,9 +519,9 @@ def judge(dirs, rows, bep=None):
             else:
                 print(f"slow tests: {label}: attempt {key}{where} {status}, and its test.xml names no failing case")
         named = False
-        for reason in conflicts:
-            if failing(None):
-                print(f"slow tests: {label} ({'/'.join(failing(None))}): {reason}; Bazel failed it, so it is named, not judged")
+        for who, reason in conflicts:
+            if failing(who):
+                print(f"slow tests: {label} ({'/'.join(failing(who))}): {reason}; Bazel failed it, so it is named, not judged")
                 named = True
             else:
                 unreadable.append(f"{label}: {reason}")
