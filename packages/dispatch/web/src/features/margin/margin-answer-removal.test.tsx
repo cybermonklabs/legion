@@ -126,13 +126,13 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
 
 test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
   await onAnswerOut(async ({ needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+    await waitFor(() => expect(needsYou()).toBeNull());
   });
 });
 
 test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
   await onAnswerOut(async ({ land, listedAgain, needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+    await waitFor(() => expect(needsYou()).toBeNull());
     await land();
     await waitFor(() => expect(listedAgain()).toBe(true));
     for (const _ of [0, 1, 2, 3]) await nextFrame();
@@ -142,7 +142,7 @@ test("an answered margin ask stays out of Needs you while its issue's asks are r
 
 test("an answered margin ask stays out of Needs you when only the older read of every ask still holds it open", async () => {
   await onAnswerOut(async ({ land, landDocumentAsks, listedAgain, needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+    await waitFor(() => expect(needsYou()).toBeNull());
     await land();
     await waitFor(() => expect(listedAgain()).toBe(true));
     await nextFrame();

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -710,6 +710,58 @@ test("a change of an issue's tab keeps the margin's read of the shown document's
     view.unmount();
     getAsk.mockRestore();
     getIssue.mockRestore();
+    listIssueAsks.mockRestore();
+  }
+});
+
+test("an open question stays in Needs you while the asks of another document of the issue are read", async () => {
+  const user = userEvent.setup();
+  const notes = {
+    ...specArtifact,
+    id: "artifact-notes",
+    name: "launch-notes.md",
+    primary: false,
+    ref_key: "CORE-1/launch-notes",
+    slug: "launch-notes",
+  };
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], { ...issue, artifacts: [specArtifact, notes] });
+  seedMarginAsks(queryClient, [askRow(unanchoredAsk)]);
+  queryClient.setQueryData(["user-state"], {});
+  for (const document of [specArtifact, notes]) {
+    queryClient.setQueryData(issueMarginCommentsKey(issue.key, document.id), []);
+  }
+  const getAsk = answerAskThreads(unanchoredAsk);
+  const notesAsks = Promise.withResolvers<IssueAskRow[]>();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(notesAsks.promise);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Link to={buildIssuePath({ key: issue.key, kind: "artifact", slug: notes.slug })}>
+            Open the notes
+          </Link>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(
+      within(screen.getByTestId("margin-sheet")).getByRole("tab", { name: "Comments" })
+    );
+    await user.click(screen.getByRole("link", { name: "Open the notes" }));
+    await waitFor(() =>
+      expect(listIssueAsks).toHaveBeenCalledWith(issue.key, "all", notes.id, true)
+    );
+    expect(card).toBeInTheDocument();
+  } finally {
+    notesAsks.resolve([askRow(unanchoredAsk)]);
+    view.unmount();
+    getAsk.mockRestore();
     listIssueAsks.mockRestore();
   }
 });
