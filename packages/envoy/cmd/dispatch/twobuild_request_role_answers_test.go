@@ -116,8 +116,9 @@ func TestTheEarlierBuildAnswersAsOnItsOwnSchemaOnceTheKeysAreFilled(t *testing.T
 		if answer := pair.rolled.request(t, rolloutRequest{method: http.MethodGet, path: "/api/v1/issues/{issue}"}); answer.status != http.StatusInternalServerError {
 			t.Errorf("the %s answers %s, want 500", pair.rolled.builds.previousName(), answer)
 		}
-		testwait.Eventually(t, "the refused statement in the log", func() bool {
-			return strings.Contains(pair.rolled.process.Output.String()[logged:], "SQLSTATE 42702")
+		testwait.Until(t, "the refused statement in the log", func() (string, bool) {
+			log := pair.rolled.process.Output.String()[logged:]
+			return log, slices.ContainsFunc(refusedStatements(log), func(line string) bool { return strings.Contains(line, "42702") })
 		})
 	})
 }

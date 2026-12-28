@@ -36,6 +36,9 @@ func newRoleStates(t *testing.T, builds *twoBuilds) *roleStates {
 	fill := func(project, name string) *rolloutSide {
 		side := &rolloutSide{builds: builds, process: previous, ids: map[string]string{}, named: map[string]string{}}
 		for _, request := range writesOfEachKind(t, name) {
+			if request.path == "/api/v1/priorities" {
+				continue // A priority belongs to no project, so everybody reads its name.
+			}
 			request.path = strings.ReplaceAll(request.path, "/"+rolloutProject+"/", "/"+project+"/")
 			request.body = strings.ReplaceAll(request.body, `"`+rolloutProject+`"`, `"`+project+`"`)
 			side.send(t, request)
@@ -88,13 +91,14 @@ func (s *roleStates) comments(t *testing.T, p *dispatchProcess) func() {
 	}
 }
 
-// showsHidden answers each read that shows login a text of the hidden project. A word that the request sent does not count.
+// showsHidden answers each read that shows login a text of the hidden project, with that text.
 func (s *roleStates) showsHidden(t *testing.T, login string) []string {
 	t.Helper()
 	var shows []string
 	for _, path := range s.reads {
-		if answer := s.builds.previous().send(t, http.MethodGet, path, "", asUser(login)); strings.Contains(string(answer.body), roleHiddenWord) {
-			shows = append(shows, path)
+		body := string(s.builds.previous().send(t, http.MethodGet, path, "", asUser(login)).body)
+		if at := strings.Index(body, roleHiddenWord); at >= 0 {
+			shows = append(shows, fmt.Sprintf("%s: …%s…", path, body[max(0, at-300):min(len(body), at+100)]))
 		}
 	}
 	return shows
@@ -186,8 +190,8 @@ func TestTheEarlierBuildShowsNothingHiddenOnThisReleasesSchema(t *testing.T) {
 			"(build_step = 1 or (select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch))",
 			"while the policies are switched on, the " + builds.previousName() + " writes as"},
 		{"a step that the function does not know gets the owner's role", "when build_step = 1 then 'none'", "when build_step <> 2 then 'none'", "while nothing is hidden, a call with step 3 answers none"},
-		{"only private projects count", "and not exists (select from public.people where member_kind = 'restricted')", "", "while a person is limited, the " + builds.previousName() + " writes as"},
-		{"private projects do not count", "and not exists (select from public.projects where visibility = 'private')", "", "while a project is private, the " + builds.previousName() + " shows a hidden row"},
+		{"only private projects count", "and not exists (select from public.people where member_kind is distinct from 'full')", "", "while a person is limited, the " + builds.previousName() + " writes as"},
+		{"private projects do not count", "and not exists (select from public.projects where visibility is distinct from 'public')", "", "while a project is private, the " + builds.previousName() + " shows a hidden row"},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
 			states.nameRole(t, changedRoleFunction(t, control.from, control.to))
