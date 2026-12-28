@@ -365,6 +365,8 @@ func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 
 			s.unreadAt = 0
 			s.readCI()
+			s.step("CI can be read at every head")
+			s.rig.owe(t, s.rig.issue)
 			for try := 0; !s.settle("", 0); try++ {
 				if try == 5 {
 					s.fail("no settle got through at the end")
