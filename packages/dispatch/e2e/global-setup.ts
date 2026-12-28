@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import * as nodeModule from "node:module";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
@@ -214,6 +215,10 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  // e2e/layout-shard-run.sh turns on Node's compile cache. Node writes it at exit unless asked,
+  // and the workers start before this process exits, so write now what this process compiled
+  // (Playwright, the config and the specs): each worker then reads it rather than compiling it.
+  if (nodeModule.getCompileCacheDir?.() !== undefined) nodeModule.flushCompileCache();
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);

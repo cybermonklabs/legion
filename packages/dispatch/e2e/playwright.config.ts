@@ -399,9 +399,12 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
-  build: process.env[supervisedStackVariable]
-    ? { external: ["**/packages/contracts/dist/**"] }
-    : undefined,
+  // contracts/dist is built JavaScript, so Node loads it as it is. Playwright's transform of it is
+  // the runner's largest load at startup (about 0.65 s of a layout shard's serial start).
+  build:
+    process.env[supervisedStackVariable] || process.env.DISPATCH_E2E_LAYOUT_SHARD === "1"
+      ? { external: ["**/packages/contracts/dist/**"] }
+      : undefined,
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
