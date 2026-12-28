@@ -141,23 +141,25 @@ func readerLogin(t *testing.T, tx pgx.Tx) string {
 
 func readerSweep(t *testing.T, tx pgx.Tx, login string) (shown, refused []string) {
 	t.Helper()
-	return readerSearch(t, tx, login, plantedWords)
+	return readerSearch(t, tx, login, plantedWords, nil)
 }
 
 func readerShows(t *testing.T, tx pgx.Tx, login, words string) []string {
 	t.Helper()
-	shown, _ := readerSearch(t, tx, login, words)
+	shown, _ := readerSearch(t, tx, login, words, nil)
 	return shown
 }
 
-// readerSearch reads, as the login, every column that it may read of every table, partition and view. It answers the
-// columns in which one of the words shows, and the views that refuse the login although it may read them.
-func readerSearch(t *testing.T, tx pgx.Tx, login, words string) (shown, refused []string) {
+// readerSearch reads, as the login, every column that it may read of every table, partition and view, or of those that are
+// named. It answers the columns in which one of the words shows, and the views that refuse the login although it may read
+// them.
+func readerSearch(t *testing.T, tx pgx.Tx, login, words string, named []string) (shown, refused []string) {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `select c.relname::text, c.relkind = 'v', array_agg(a.attname::text order by a.attnum), array_agg(a.atttypid = 'bytea'::regtype order by a.attnum)
 		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
 		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f') and has_column_privilege($1, c.oid, a.attnum, 'select')
-		group by c.relname, c.relkind order by c.relname`, login)
+			and ($2::text[] is null or c.relname = any ($2::text[]))
+		group by c.relname, c.relkind order by c.relname`, login, named)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,8 +502,7 @@ func TestEveryColumnOfTheReadLoginIsJudged(t *testing.T) {
 	unjudged := func(columns []readerColumn) []string {
 		var names []string
 		for _, column := range columns {
-			key := slices.ContainsFunc(rowSecurityStoredColumns(RowSecurityClasses, column.Table), func(key RowSecurityColumn) bool { return key.Name == column.Column })
-			if column.Readable && column.text() && !column.Closed && !key && !readerKey.MatchString(column.Column) && !slices.Contains(rows, column.name()) && !judged[column.name()] && !judged[column.Column] {
+			if !column.Closed && !slices.Contains(rows, column.name()) && readerReason(t, column) == "" {
 				names = append(names, column.name())
 			}
 		}
@@ -614,175 +615,270 @@ func TestTheReadLoginReadsNoLinkOfAnAgentThatLeftForAPrivateProject(t *testing.T
 	}
 }
 
-func TestTheReadLoginReadsARowThatNamesAnAgentOnlyOfAPublicProject(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedReaderRows(t, database)
-	tx := readerTx(t, database)
-	login := readerLogin(t, tx)
-	columns := readerColumns(t, tx)
-	readerExec(t, tx, `set local session_replication_role = replica`)
-	publishReaderRows(t, tx, plantedAgent{}, columns)
-	readerExec(t, tx, `insert into public.agent_sessions (id, project_key, owner, parties) values ('public-agent', 'PUB', null, null),
-		('private-agent', '`+plantedProject+`', null, null), ('projectless-agent', null, 'session:projectless-agent', '{}')`)
-	agents := []struct {
-		id    string
-		shown bool
-	}{
-		{"public-agent", true}, {"private-agent", false}, {"projectless-agent", false}, {"unknown-agent", false},
-		{"legion-daemon:PUB", true}, {"legion-daemon:" + plantedProject, false}, {"legion-daemon:GONE", false},
-	}
-	readerExec(t, tx, readerRules(t)+readerNames(t))
+// readerFill puts one name into one column, in rows whose other columns name only what is public.
+type readerFill struct {
+	// set holds NAME where the name goes.
+	set string
+	// names says of each name whether the login reads the row that has it.
+	names map[string]bool
+	// follow says that the row's stored keys come from the column.
+	follow bool
+	// unasked takes the question for the column out of the rule of the table. The login then reads the row with probe.
+	unasked func(rule string) string
+	probe   string
+}
 
-	type way struct{ table, column, set string }
-	var ways []way
+// readerFills lists for each column that stays open and can name an agent, a project or an issue the ways to fill it.
+func readerFills(columns []readerColumn) map[string][]readerFill {
+	const unknown = "unknown-agent"
+	agents := map[string]bool{"public-agent": true, "private-agent": false, "projectless-agent": false, unknown: false}
+	namedAgents := maps.Clone(agents)
+	maps.Copy(namedAgents, map[string]bool{"legion-daemon:PUB": true, "legion-daemon:" + plantedProject: false, "legion-daemon:GONE": false})
+	roles := map[string]bool{"reviewer": true, "legion-pub-pub-2-tester": true, "legion-pub-controller": true, "legion-vellum-vellum-7-tester": false, "legion-vellum-controller": false}
+	forPrivate := strings.NewReplacer("exists (select from public.agent_sessions agent", "not exists (select from public.agent_sessions agent", "home.visibility = 'public'))", "home.visibility = 'private'))").Replace
+	noRule := func(string) string { return "true" }
+
+	fills := map[string][]readerFill{"agent_sessions.id": {{set: `id = id`, names: agents, unasked: noRule, probe: "private-agent"}}}
+	add := func(table, column string, fill readerFill) {
+		fills[table+"."+column] = append(fills[table+"."+column], fill)
+	}
 	for table, nodes := range readerNamedNodes {
 		for _, node := range nodes {
-			ways = append(ways, way{table, node[1], node[0] + ` = 'session', ` + node[1] + ` = 'AGENT'`},
-				way{table, node[1], node[0] + ` = 'artifact', ` + node[1] + ` = 'agent/AGENT/notes'`})
+			for kind, id := range map[string]string{"session": "NAME", "artifact": "agent/NAME/notes", "page": "session/NAME"} {
+				add(table, node[1], readerFill{set: node[0] + ` = '` + kind + `', ` + node[1] + ` = '` + id + `'`, names: namedAgents, unasked: forPrivate, probe: unknown})
+			}
+			add(table, node[1], readerFill{set: node[0] + ` = 'role', ` + node[1] + ` = 'NAME'`, names: roles, unasked: noRule, probe: "legion-vellum-controller"})
 		}
 	}
 	for table, column := range readerNamedAgents {
-		set := column + ` = 'AGENT'`
-		if table == "artifacts" {
-			set = strings.ReplaceAll("session_id = "+readerPlants["artifacts.session_id"], plantedID, "AGENT")
+		set := column + ` = 'NAME'`
+		if plant := readerPlants[table+"."+column]; plant != "" {
+			set = column + " = " + strings.ReplaceAll(plant, plantedID, "NAME")
 		}
-		ways = append(ways, way{table, column, set})
+		add(table, column, readerFill{set: set, names: namedAgents, unasked: forPrivate, probe: unknown})
 	}
 	for table, column := range readerNamedAddresses {
-		ways = append(ways, way{table, column, column + ` = 'agent/AGENT/notes#b-1'`})
+		add(table, column, readerFill{set: column + ` = 'agent/NAME/notes#b-1'`, names: namedAgents, unasked: forPrivate, probe: unknown})
 	}
-	roles := []way{}
-	for table, nodes := range readerNamedNodes {
-		for _, node := range nodes {
-			roles = append(roles, way{table, node[1], node[0] + ` = 'role', ` + node[1] + ` = 'AGENT'`})
-			ways = append(ways, way{table, node[1], node[0] + ` = 'page', ` + node[1] + ` = 'session/AGENT'`})
+	keys := readerKeyRows(RowSecurityClasses)
+	for _, column := range columns {
+		table, quoted := RowSecurityClasses[column.Table], pgx.Identifier{column.Column}.Sanitize()
+		if table.agentOwned() && column.Column == "session_id" && fills[column.name()] == nil {
+			add(column.Table, column.Column, readerFill{set: quoted + ` = 'NAME'`, names: agents, follow: true, probe: unknown})
 		}
-	}
-	seen := func(way way, agent string) (rows int) {
-		t.Helper()
-		readerExec(t, tx, `savepoint named`)
-		defer readerExec(t, tx, `rollback to savepoint named; reset role`)
-		if err := setReaderRows(t, tx, way.table, strings.ReplaceAll(way.set, "AGENT", agent)); err != nil {
-			t.Fatalf("name %s in %s: %v", agent, way.table, err)
+		fill := readerFill{set: quoted + " = " + plantedValue(column), names: map[string]bool{"PUB": true, plantedProject: false}, probe: plantedProject}
+		if strings.Contains(fill.set, plantedIssue) {
+			fill.names, fill.probe = map[string]bool{"PUB-1": true, plantedIssue: false}, plantedIssue
 		}
-		readerExec(t, tx, `set local role `+login)
-		if err := tx.QueryRow(t.Context(), `select count(*) from public.`+way.table+` where `+way.column+` like '%'||$1||'%'`, agent).Scan(&rows); err != nil {
-			t.Fatalf("read %s: %v", way.table, err)
-		}
-		return rows
-	}
-	for _, way := range ways {
-		for _, agent := range agents {
-			if rows := seen(way, agent.id); (rows > 0) != agent.shown {
-				t.Errorf("the login reads %d rows of %s with %s for %s, want some = %v", rows, way.table, way.set, agent.id, agent.shown)
+		fill.set = strings.ReplaceAll(fill.set, fill.probe, "NAME")
+		switch {
+		case slices.Contains(table.keyedColumns(), column.Column):
+			fill.follow = true
+			if readerPlants[column.name()] == "" {
+				fill.set += " where " + quoted + " is not null"
 			}
+		case column.Column == table.secondProject(), slices.Contains(readerNamedIssues[column.Table], column.Column):
+			own := pgx.Identifier{column.Table, column.Column}.Sanitize()
+			fill.unasked = strings.NewReplacer("coalesce("+own+" = any(", "coalesce(null = any(", "coalesce(substring("+own+" from ", "coalesce(substring(null from ").Replace
+		case slices.Contains(keys, column.name()):
+			fill.unasked = noRule
+		default:
+			continue
 		}
+		add(column.Table, column.Column, fill)
 	}
-	for _, way := range roles {
-		for role, shown := range map[string]bool{"reviewer": true, "legion-pub-pub-2-tester": true, "legion-pub-controller": true, "legion-vellum-vellum-7-tester": false, "legion-vellum-controller": false} {
-			if rows := seen(way, role); (rows > 0) != shown {
-				t.Errorf("the login reads %d rows of %s with %s for %s, want some = %v", rows, way.table, way.set, role, shown)
-			}
-		}
-	}
-
-	forPrivate := strings.NewReplacer("exists (select from public.agent_sessions agent", "not exists (select from public.agent_sessions agent", "home.visibility = 'public'))", "home.visibility = 'private'))")
-	asked := map[string]bool{}
-	for _, way := range ways {
-		if !asked[way.table] {
-			asked[way.table] = true
-			rule, err := readerPredicate(RowSecurityClasses, way.table, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			readerExec(t, tx, `alter policy `+readLoginPolicy+` on public.`+way.table+` using (`+forPrivate.Replace(rule)+`)`)
-		}
-		if rows := seen(way, "unknown-agent"); rows == 0 {
-			t.Errorf("control: with a rule of %s that asks for a private agent, the row with %s stays hidden", way.table, way.set)
-		}
-	}
+	return fills
 }
 
-// TestTheReadLoginReadsNoRowThatNamesAHiddenProject: a column with the key of a project or an issue stays open to the login
-// only because its rule asks for that project, or because the row's stored keys, as the server computes them, hold it.
-func TestTheReadLoginReadsNoRowThatNamesAHiddenProject(t *testing.T) {
+// readerReason says why neither an agent nor the key of another project can be put into a column that the read login keeps,
+// or why the login reads none of the column. It is empty where nobody has said so.
+func readerReason(t *testing.T, column readerColumn) string {
+	t.Helper()
+	switch {
+	case !column.Readable:
+		return "no migration lets the login read it"
+	case readerReadsNoRow(t, column.Table):
+		return "the login reads no row of its table"
+	case !column.text() && !column.json() && column.Type != "bytea":
+		return "a number, a time, a yes or no, or a random id"
+	case slices.ContainsFunc(rowSecurityStoredColumns(RowSecurityClasses, column.Table), func(key RowSecurityColumn) bool { return key.Name == column.Column }):
+		return "what the server stores to say who may read the row"
+	case readerKey.MatchString(column.Column) && !column.Closed:
+		return "an issue that a foreign key keeps in the row's own project"
+	}
+	for held, names := range readerOtherText {
+		if fields := strings.Fields(names); slices.Contains(fields, column.name()) || slices.Contains(fields, column.Column) {
+			return held
+		}
+	}
+	return readerOpenValues[column.name()]
+}
+
+// readerRelations gives for each table the relations in which its rows show: itself, its partitions, and each view that
+// reads one of these.
+func readerRelations(t *testing.T, tx pgx.Tx) map[string][]string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `with recursive above(relation, reader) as (
+			select inhparent, inhrelid from pg_inherits
+			union select d.refobjid, r.ev_class from pg_depend d join pg_rewrite r on r.oid = d.objid
+				where d.classid = 'pg_rewrite'::regclass and d.refclassid = 'pg_class'::regclass and r.ev_class <> d.refobjid
+		), shows(held, relation) as (
+			select oid, oid from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and not relispartition
+			union select shows.held, above.reader from shows join above on above.relation = shows.relation
+		)
+		select held.relname::text, array_agg(c.relname::text order by c.relname) from shows join pg_class held on held.oid = shows.held
+			join pg_class c on c.oid = shows.relation group by held.relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relations := map[string][]string{}
+	var table string
+	var shown []string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &shown}, func() error { relations[table] = slices.Clone(shown); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return relations
+}
+
+// followKeys gives the rows of the table the stored keys that the classes derive from their columns.
+func followKeys(t *testing.T, tx pgx.Tx, classes RowSecurityList, table string) {
+	t.Helper()
+	expected, err := RowSecurityExpectedKeys(classes, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set, keys []string
+	for _, key := range RowSecurityColumns(classes, table) {
+		set, keys = append(set, pgx.Identifier{key.Name}.Sanitize()), append(keys, "expected.key_"+key.Name)
+	}
+	readerExec(t, tx, `update public.`+pgx.Identifier{table}.Sanitize()+` t set (`+strings.Join(set, ", ")+`) = (select `+strings.Join(keys, ", ")+` from (`+expected+`) expected)`)
+}
+
+// withoutTarget is the class list in which the stored keys of the table no longer come from one of its columns.
+func withoutTarget(column readerColumn) (classes RowSecurityList, found bool) {
+	table := RowSecurityClasses[column.Table]
+	targets := slices.DeleteFunc(slices.Clone(table.Targets), func(target RowSecurityParent) bool {
+		return slices.ContainsFunc(columnNamed.FindAllStringSubmatch(target.On, -1), func(named []string) bool { return named[1] == column.Column })
+	})
+	found = len(targets) != len(table.Targets)
+	table.Targets = targets
+	classes = maps.Clone(RowSecurityClasses)
+	classes[column.Table] = table
+	return classes, found
+}
+
+// TestTheReadLoginJudgesEachColumnByItself fills one column of the catalog at a time, so that no other column of the row can
+// hide it. A column that is closed shows nothing until it is granted back. One that stays open shows its row with a public
+// name and not with a hidden one. The test names each column that it does not fill, with the reason.
+func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedReaderRows(t, database)
 	tx := readerTx(t, database)
 	login := readerLogin(t, tx)
 	columns := readerColumns(t, tx)
+	relations := readerRelations(t, tx)
 	readerExec(t, tx, `set local session_replication_role = replica`)
 	publishReaderRows(t, tx, plantedAgent{}, columns)
-	readerExec(t, tx, readerRules(t))
-	asked, held := 0, 0
-	for _, column := range columns {
-		table, relation, quoted := RowSecurityClasses[column.Table], "public."+pgx.Identifier{column.Table}.Sanitize(), pgx.Identifier{column.Column}.Sanitize()
-		if table.Unkeyed || len(table.CustomKeyColumns) != 0 || readerReadsNoRow(t, column.Table) {
-			continue
+	readerExec(t, tx, `insert into public.agent_sessions (id, project_key, owner, parties) values ('public-agent', 'PUB', null, null),
+			('private-agent', '`+plantedProject+`', null, null), ('projectless-agent', null, 'session:projectless-agent', '{}');
+		insert into public.issues (key, project_key, number, title, created_by, rank)
+			values ('PUB-1', 'PUB', 1, 'A public issue', '{"kind":"user","id":"owner"}', '00000001')`)
+	readerExec(t, tx, readerRules(t)+readerNames(t))
+
+	// read fills the column with name and answers how many rows with the name the login reads, and in which columns of any
+	// relation it finds the name.
+	read := func(column readerColumn, fill readerFill, name string, classes RowSecurityList, unasked bool) (rows int, shown []string) {
+		t.Helper()
+		relation := "public." + pgx.Identifier{column.Table}.Sanitize()
+		readerExec(t, tx, `savepoint fill`)
+		defer readerExec(t, tx, `rollback to savepoint fill; release savepoint fill`)
+		if err := setReaderRows(t, tx, column.Table, strings.ReplaceAll(fill.set, "NAME", name)); err != nil {
+			t.Errorf("fill %s with %s: %v", column.name(), name, err)
+			return 0, nil
 		}
-		named := column.Column == table.secondProject() || slices.Contains(readerNamedIssues[column.Table], column.Column)
-		if !named && !slices.Contains(table.keyedColumns(), column.Column) {
-			continue
+		if classes != nil {
+			followKeys(t, tx, classes, column.Table)
 		}
-		value := plantedValue(column)
-		if readerPlants[column.name()] == "" && !named {
-			value += " where " + quoted + " is not null"
-		}
-		readerExec(t, tx, `savepoint named`)
-		if err := setReaderRows(t, tx, column.Table, quoted+" = "+value); err != nil {
-			t.Fatalf("name the private project in %s: %v", column.name(), err)
-		}
-		rows := func() (count int) {
-			t.Helper()
-			readerExec(t, tx, `savepoint read; set local role `+login)
-			if err := tx.QueryRow(t.Context(), `select count(*) from `+relation+` where `+quoted+`::text ~ '`+plantedProject+`'`).Scan(&count); err != nil {
-				t.Fatalf("read %s: %v", column.name(), err)
-			}
-			readerExec(t, tx, `rollback to savepoint read`)
-			return count
-		}
-		if named {
-			asked++
-			if count := rows(); count != 0 {
-				t.Errorf("the login reads %d rows with the private project in %s", count, column.name())
-			}
+		if unasked {
 			rule, err := readerPredicate(RowSecurityClasses, column.Table, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			own := pgx.Identifier{column.Table, column.Column}.Sanitize()
-			unasked := strings.NewReplacer("coalesce("+own+" = any(", "coalesce(null = any(", "coalesce(substring("+own+" from ", "coalesce(substring(null from ").Replace(rule)
-			readerExec(t, tx, `alter policy `+readLoginPolicy+` on `+relation+` using (`+unasked+`)`)
-			if rows() == 0 {
-				t.Errorf("control: with a rule that does not ask for %s the login reads no row that names the private project", column.name())
+			readerExec(t, tx, `alter policy `+readLoginPolicy+` on `+relation+` using (`+fill.unasked(rule)+`)`)
+		}
+		readerExec(t, tx, `savepoint reading; set local role `+login)
+		if err := tx.QueryRow(t.Context(), `select count(*) from `+relation+` where strpos(`+pgx.Identifier{column.Column}.Sanitize()+`::text, $1) > 0`, name).Scan(&rows); err != nil {
+			t.Errorf("read %s: %v", column.name(), err)
+		}
+		readerExec(t, tx, `rollback to savepoint reading; release savepoint reading`)
+		shown, _ = readerSearch(t, tx, login, strings.ToLower(name), relations[column.Table])
+		return rows, shown
+	}
+
+	closed, open, targets := 0, 0, []string{}
+	unfilled := map[string][]string{}
+	fills := readerFills(columns)
+	for _, column := range columns {
+		name := column.name()
+		if column.Readable && !readerReadsNoRow(t, column.Table) && (column.Closed && !column.vector() || len(fills[name]) > 0) {
+			if column.Closed {
+				closed++
+				readerExec(t, tx, `savepoint fill`)
+				err := setReaderRows(t, tx, column.Table, pgx.Identifier{column.Column}.Sanitize()+" = "+plantedValue(column))
+				if shown, _ := readerSearch(t, tx, login, plantedWords, relations[column.Table]); len(shown) > 0 {
+					t.Errorf("with a hidden name in %s alone the login finds it in %q", name, shown)
+				}
+				readerExec(t, tx, readerGrant(name))
+				if shown, _ := readerSearch(t, tx, login, plantedWords, relations[column.Table]); !slices.Contains(shown, name) {
+					t.Errorf("control: with %s granted back the login finds the name in %q (%v)", name, shown, err)
+				}
+				readerExec(t, tx, `rollback to savepoint fill; release savepoint fill`)
+				continue
 			}
-			readerExec(t, tx, `rollback to savepoint named`)
+			open++
+			for _, fill := range fills[name] {
+				classes := RowSecurityClasses
+				if !fill.follow {
+					classes = nil
+				}
+				for named, public := range fill.names {
+					rows, shown := read(column, fill, named, classes, false)
+					if public && rows == 0 {
+						t.Errorf("the login does not read the row of %s with %s, which names only what is public", column.Table, strings.ReplaceAll(fill.set, "NAME", named))
+					}
+					if !public && len(shown) > 0 {
+						t.Errorf("with %s in %s the login finds it in %q", strings.ReplaceAll(fill.set, "NAME", named), column.Table, shown)
+					}
+				}
+				if rows, _ := read(column, fill, fill.probe, nil, fill.unasked != nil); rows == 0 {
+					t.Errorf("control: with %s left out of the rule the login reads no row of %s with %s", name, column.Table, strings.ReplaceAll(fill.set, "NAME", fill.probe))
+				}
+				if less, found := withoutTarget(column); fill.follow && found {
+					targets = append(targets, name)
+					if _, shown := read(column, fill, fill.probe, less, false); !slices.Contains(shown, name) {
+						t.Errorf("control: with stored keys that do not come from %s the login finds the name in %q", name, shown)
+					}
+				}
+			}
 			continue
 		}
-		held++
-		expected, err := RowSecurityExpectedKeys(RowSecurityClasses, column.Table)
-		if err != nil {
-			t.Fatal(err)
+		reason := readerReason(t, column)
+		if column.vector() {
+			reason = "the meaning of a text as numbers, in which no word can be found"
 		}
-		var set, keys []string
-		for _, key := range RowSecurityColumns(RowSecurityClasses, column.Table) {
-			set, keys = append(set, pgx.Identifier{key.Name}.Sanitize()), append(keys, "expected.key_"+key.Name)
+		if reason == "" {
+			t.Errorf("the test neither fills %s nor has a reason why not", name)
 		}
-		if rows() == 0 {
-			t.Errorf("control: before the stored keys follow %s the login reads no row that names the private project", column.name())
-		}
-		readerExec(t, tx, `update `+relation+` t set (`+strings.Join(set, ", ")+`) = (select `+strings.Join(keys, ", ")+` from (`+expected+`) expected)`)
-		if count := rows(); count != 0 {
-			t.Errorf("the login reads %d rows with the private project in %s although their stored keys follow it", count, column.name())
-		}
-		readerExec(t, tx, `rollback to savepoint named`)
+		unfilled[reason] = append(unfilled[reason], name)
 	}
-	if asked == 0 || held == 0 {
-		t.Fatalf("the rule asks for %d columns and the stored keys hold %d: the test found none", asked, held)
+	if !slices.Contains(targets, "issue_filings.root_key") {
+		t.Errorf("control: no rule was tried without issue_filings.root_key, only without %q", targets)
 	}
-	t.Logf("the rule asks for the project of %d columns, and the stored keys hold it for %d", asked, held)
+	t.Logf("filled one at a time: %d closed columns and %d open ones, %d of them also with a rule that keeps the row's other targets", closed, open, len(targets))
+	for _, reason := range slices.Sorted(maps.Keys(unfilled)) {
+		t.Logf("not filled, %s: %s", reason, strings.Join(unfilled[reason], " "))
+	}
 }
 
 // TestTheReadLoginReadsNoHiddenNameInATextOfDispatch writes texts that Dispatch itself writes on a public issue, and lets
