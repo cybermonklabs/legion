@@ -18,6 +18,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
 # gazelle:build_tags intake_image
+# gazelle:build_tags testhooks
 # gazelle:exclude intake_root_test.go
 # gazelle:exclude intake_inventory_test.go
 

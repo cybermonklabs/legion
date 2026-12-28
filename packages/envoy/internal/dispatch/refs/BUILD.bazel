@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# gazelle:build_tags testhooks
-
 # The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
 # configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
 # by hand, so no CI run reports their skips as a pass.
