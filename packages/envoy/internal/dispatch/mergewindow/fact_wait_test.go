@@ -1,0 +1,201 @@
+package mergewindow_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+)
+
+// factWaitRig is a verdictRig on a clock the test moves, which starts now.
+func factWaitRig(t *testing.T) *verdictRig {
+	t.Helper()
+	r := newVerdictRig(t)
+	r.h.Clock = clocktest.New(r.h.Clock.Now().UTC().Truncate(time.Microsecond))
+	r.h.Evaluator.Clock = r.h.Clock
+	return r
+}
+
+// later moves the clock on by d, with GitHub read then, and runs a pass.
+func (r *verdictRig) later(d time.Duration) time.Time {
+	r.h.Clock.Advance(d)
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+	return r.h.Pass()
+}
+
+func (r *verdictRig) requireNoRun(t *testing.T, step, head string) {
+	t.Helper()
+	if run, ok := r.h.GitHub.LatestCheckRun(head); ok {
+		t.Fatalf("%s: the head has the check run %+v, want none", step, run)
+	}
+}
+
+func (r *verdictRig) requireRun(t *testing.T, step, head, conclusion, title string) mergewindowtest.PostedCheckRun {
+	t.Helper()
+	run, ok := r.h.GitHub.LatestCheckRun(head)
+	if !ok || run.Conclusion != conclusion || !strings.HasPrefix(run.Title, title) {
+		t.Fatalf("%s: the head's check run is %+v (posted %t), want %s titled %q", step, run, ok, conclusion, title)
+	}
+	return run
+}
+
+func (r *verdictRig) requireNotJudged(t *testing.T, step string, n int, fact string) {
+	t.Helper()
+	if v, ok := r.verdict(t, n); !ok || v.Kind != mergewindow.NotJudged || len(v.Unread) == 0 || !strings.HasPrefix(v.Unread[0], fact) {
+		t.Fatalf("%s: #%d's verdict is %+v (judged %t), want Not judged on %q", step, n, v, ok, fact)
+	}
+}
+
+// A fact Dispatch has not read writes nothing to the check run until it has been missing for
+// GitHubReadBound: a head with no check run gets none, a posted one stays, and the pass asks to run
+// again at the moment the fact reaches the bound. Then the window posts Not judged. It holds for
+// each kind of fact: the pull request's own, another pull request's, the conflict worker's answer
+// and the merge bot's facts.
+//
+// Fails where only a peer's fact waits: the window posts Not judged in the first pass.
+func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
+	t.Parallel()
+	const bound = mergewindow.GitHubReadBound
+
+	t.Run("the pull request's own fact, at a head with no check run", func(t *testing.T) {
+		t.Parallel()
+		r := factWaitRig(t)
+		r.issue("ACME-1", "ACME", 1, "0010")
+		head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
+		r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
+		r.h.Approve(1, head)
+		start := r.h.Clock.Now()
+		r.h.Pass()
+		r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+		r.requireNoRun(t, "the first pass", head)
+		if due := r.later(bound - time.Second); due.IsZero() || due.After(start.Add(bound)) {
+			t.Errorf("the pass a second before the bound asks to run again at %s, want no later than %s, when the fact reaches it", due, start.Add(bound))
+		}
+		r.requireNoRun(t, "a second before the bound", head)
+		r.later(time.Second)
+		r.requireRun(t, "at the bound", head, "failure", "Not judged: the checks of #1")
+	})
+
+	t.Run("the pull request's own fact, read in time", func(t *testing.T) {
+		t.Parallel()
+		r := factWaitRig(t)
+		r.issue("ACME-1", "ACME", 1, "0010")
+		head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
+		r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
+		r.h.Approve(1, head)
+		r.h.Pass()
+		r.h.Settle(1, head)
+		r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+		r.pass(true)
+		r.requireRun(t, "once its checks are read", head, "success", freeTitle(1))
+		if posted := r.h.Posted(); len(posted) != 1 {
+			t.Errorf("the window posted %+v, want the success alone", posted)
+		}
+	})
+
+	t.Run("the merge bot's facts, at a head with a check run", func(t *testing.T) {
+		t.Parallel()
+		r := factWaitRig(t)
+		r.issue("ACME-1", "ACME", 1, "0010")
+		head := r.open(1, "ACME-1", true, "s.txt")
+		r.pass(true)
+		before := r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+		r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
+		r.later(time.Second)
+		r.requireNotJudged(t, "with the bot's facts unread", 1, "the merge bot's groups")
+		if after := r.requireRun(t, "with the bot's facts unread", head, "success", freeTitle(1)); after.ID != before.ID {
+			t.Errorf("the check run changed from %+v to %+v", before, after)
+		}
+		r.later(bound)
+		r.requireRun(t, "at the bound", head, "failure", "Not judged: the merge bot's groups")
+	})
+
+	t.Run("the conflict worker's answer", func(t *testing.T) {
+		t.Parallel()
+		r := factWaitRig(t)
+		r.issue("ACME-1", "ACME", 1, "0010")
+		r.issue("ACME-2", "ACME", 2, "0020")
+		worker := r.h.Evaluator.Worker
+		down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+		t.Cleanup(down.Close)
+		r.h.Evaluator.Worker = conflicts.NewClient(down.URL, down.Client())
+		top := r.open(1, "ACME-1", true, "s.txt")
+		low := r.open(2, "ACME-2", true, "s.txt")
+		r.pass(true)
+		r.requireRun(t, "with the worker down", top, "success", freeTitle(1))
+		r.requireNotJudged(t, "with the worker down", 2, "the conflict of #2 with #1")
+		r.requireNoRun(t, "with the worker down", low)
+		r.h.Evaluator.Worker = worker
+		r.later(time.Minute)
+		r.requireRun(t, "with the worker back", low, "failure", "Held by #1")
+	})
+}
+
+// The bound counts for each fact, not for each head. On a busy repository a different peer has
+// just been pushed at each pass, so a head can lack one fact or another for as long as pushes come,
+// while no fact is missing for long.
+//
+// Fails where the bound counts from the head's first missing fact: the third push posts Not judged.
+func TestTheBoundCountsForEachFactAlone(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	r.issue("ACME-1", "ACME", 3, "0050")
+	subject := r.open(1, "ACME-1", true, "s.txt")
+	opened := map[int]string{}
+	for n := 2; n <= 5; n++ {
+		key := fmt.Sprintf("ACME-%d", n)
+		r.issue(key, "ACME", 1, fmt.Sprintf("001%d", n))
+		opened[n] = r.open(n, key, true, fmt.Sprintf("other%d.txt", n))
+	}
+	r.pass(true)
+	before := r.requireRun(t, "the first pass", subject, "success", freeTitle(1))
+
+	for n := 2; n <= 5; n++ {
+		if n > 2 {
+			apart := r.h.Commit(opened[n-1], "leaves the subject's file again", map[string]string{fmt.Sprintf("other%d.txt", n-1): "again\n"})
+			r.h.Push(n-1, apart)
+			r.h.Settle(n-1, apart)
+			r.h.Approve(n-1, apart)
+		}
+		r.h.PushUnread(n, r.h.Commit(opened[n], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
+		r.h.Pass()
+		r.requireNotJudged(t, fmt.Sprintf("the push of #%d", n), 1, fmt.Sprintf("the checks of #%d", n))
+		r.later(10 * time.Minute)
+		if after := r.requireRun(t, fmt.Sprintf("ten minutes after the push of #%d", n), subject, "success", freeTitle(1)); after.ID != before.ID {
+			t.Fatalf("the push of #%d changed the check run from %+v to %+v", n, before, after)
+		}
+	}
+	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
+	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the checks of #5")
+}
+
+// Where a ruleset requires the window's check, a missing fact is posted at once: a success left
+// standing there would let GitHub merge.
+func TestARequiredCheckDoesNotWaitForAFact(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	r.h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.open(1, "ACME-1", true, "s.txt")
+	r.pass(true)
+	r.requireRun(t, "the first pass", head, "success", freeTitle(1))
+	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
+	r.later(time.Second)
+	r.requireRun(t, "with the bot's facts unread", head, "failure", "Not judged: the merge bot's groups")
+}
+
+type botWithNoFacts struct{ mergewindow.BotView }
+
+func (botWithNoFacts) Facts(context.Context, mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
+	return nil, errors.New("canceling statement due to statement timeout")
+}

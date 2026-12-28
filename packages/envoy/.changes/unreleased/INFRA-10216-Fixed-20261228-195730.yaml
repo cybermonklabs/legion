@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The `merge-window` check no longer fails as `Not judged` for a fact that Dispatch reads a moment later. While each fact that a verdict lacks has been missing for less than 15 minutes, Dispatch leaves the posted check run as it is, or posts none; only facts of another pull request had that time before. The time counts for each fact, not for each head, so a busy repository no longer uses it up. Where a ruleset requires the check, nothing waits.
+  A merge that lands just before Dispatch reads a repository no longer counts as a force push. It used to drop the changed-file list of every pull request on that branch, which left their code owners unread for up to an hour. Dispatch now asks GitHub whether the new tip contains the old one.
+time: 2026-12-28T19:57:30Z
+custom:
+  Issue: INFRA-10216

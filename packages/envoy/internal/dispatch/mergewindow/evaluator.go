@@ -72,8 +72,11 @@ type Evaluator struct {
 	CIGate         []string
 	Labels         LabelWrites
 	LabelBudget    time.Duration
-	Events         *events.Broker
-	leaseMu        sync.Mutex
+	// FactWait is how long a fact may be missing before a head that lacks it is posted Not judged
+	// (waitForFacts): GitHubReadBound where it is 0, and at once where it is negative.
+	FactWait time.Duration
+	Events   *events.Broker
+	leaseMu  sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -83,6 +86,7 @@ type Evaluator struct {
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
 	botInputs        map[string]string
+	missingSince     map[string]map[string]time.Time
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
@@ -239,7 +243,7 @@ type passCost struct {
 	heads, questions, answered, failed  int
 	created, patched, deferred, refused int
 
-	kept, withheld int
+	kept, withheld, waiting int
 
 	askBy       time.Time
 	againstHeld int
@@ -315,7 +319,7 @@ func (m *member) logPass() {
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
 		"unanswered", cost.failed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
-		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
+		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
 		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
 }
@@ -413,7 +417,7 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 }
 
 type publication struct {
-	peerWake      time.Time
+	factWake      time.Time
 	resultsUnread bool
 	*member
 	journal          publicationJournal
@@ -598,9 +602,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 				}
 			}
 		}
-	} else if !peerWake.IsZero() {
-		keepPeerReadPublications(s, evaluation, decisionAt)
 	}
+	factWake := sooner(peerWake, e.waitForFacts(s, evaluation, decisionAt))
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
 	if e.OnEvaluation != nil {
@@ -616,7 +619,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, peerWake: peerWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -637,7 +640,7 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	due, wake, retry := p.due, p.peerWake, e.clock().Now().Add(passRetryAfter(p.state.failures))
+	due, wake, retry := p.due, p.factWake, e.clock().Now().Add(passRetryAfter(p.state.failures))
 	if p.resultsUnread {
 		wake = sooner(wake, retry)
 	}
@@ -1105,13 +1108,9 @@ func falseFirst(a, b bool) int {
 	return -1
 }
 
-func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (creates, patches []change, kept, withheld int) {
+func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (creates, patches []change, kept, withheld, waiting int) {
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
-		if ok && v.keepForPeerRead {
-			kept++
-			continue
-		}
 		numbers := stays[v.Head]
 		if v.Kept || len(numbers) > 0 {
 			if !ok {
@@ -1128,6 +1127,10 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
+		if len(v.waitsFor) > 0 {
+			waiting++
+			continue
+		}
 		if unread[v.Head] && v.Conclusion != "failure" {
 			continue
 		}
@@ -1142,7 +1145,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			patches = append(patches, change{verdict: v, summary: sum, capWait: capWait, row: row})
 		}
 	}
-	return creates, patches, kept, withheld
+	return creates, patches, kept, withheld, waiting
 }
 
 func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow) {
@@ -1168,7 +1171,7 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 			log = log.With("queue_position", p.groupPosition(v.Head))
 		}
 		log.Info("dispatch: merge window: computed the check-run plan", "head", v.Head,
-			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept || recorded && v.keepForPeerRead,
+			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept, "waits_for", v.waitsFor,
 			"posted_verdicts_read", rows != nil, "recorded_check_run_id", row.id,
 			"recorded_conclusion", row.conclusion, "recorded_title", row.title, "recorded_confirmed", row.confirmed)
 	}
@@ -1187,7 +1190,7 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	}
 	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
-	p.creates, p.patches, p.cost.kept, p.cost.withheld = planPosts(verdicts, rows, unread, stays)
+	p.creates, p.patches, p.cost.kept, p.cost.withheld, p.cost.waiting = planPosts(verdicts, rows, unread, stays)
 	p.left = len(p.creates) + len(p.patches)
 	p.logPlan(verdicts, rows)
 	return true

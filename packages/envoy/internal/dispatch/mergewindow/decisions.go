@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -76,23 +77,67 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 	return wake, nil
 }
 
-func keepPeerReadPublications(s Snapshot, e Evaluation, now time.Time) {
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
-		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
-		return
-	}
-	for i := range e.Heads {
-		h := &e.Heads[i]
-		keep, pending := true, false
-		for _, v := range h.PullRequests {
-			if now.Before(v.PeerReadUntil) {
-				pending = true
-			} else {
-				keep = keep && (v.Kind == Free || v.Kind == Queued)
+// waitForFacts marks each head of v whose verdict only lacks facts that have been missing for less
+// than FactWait (waitsFor), so that the pass writes nothing to its check run (planPosts), and answers
+// the first moment one of those facts reaches it. A fact is missing from the first decision of this
+// process that could not read it, whichever heads it has kept from a verdict since. Where a ruleset
+// requires the window's check, no head waits: GitHub could merge on the success that stands there.
+func (e *Evaluator) waitForFacts(s Snapshot, v Evaluation, now time.Time) time.Time {
+	e.mu.Lock()
+	prior, missing := e.missingSince[s.Repo], map[string]time.Time{}
+	for _, h := range v.Heads {
+		for _, p := range h.PullRequests {
+			for _, fact := range p.Unread {
+				if since, known := prior[fact]; known {
+					missing[fact] = since
+				} else {
+					missing[fact] = now
+				}
 			}
 		}
-		h.keepForPeerRead = keep && pending
 	}
+	if e.missingSince == nil {
+		e.missingSince = map[string]map[string]time.Time{}
+	}
+	e.missingSince[s.Repo] = missing
+	e.mu.Unlock()
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
+		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
+		return time.Time{}
+	}
+	wait := cmp.Or(e.FactWait, GitHubReadBound)
+	var wake time.Time
+	for i := range v.Heads {
+		h := &v.Heads[i]
+		facts := h.onlyLacks()
+		if slices.ContainsFunc(facts, func(fact string) bool { return now.Sub(missing[fact]) >= wait }) {
+			continue
+		}
+		h.waitsFor = facts
+		for _, fact := range facts {
+			wake = sooner(wake, missing[fact].Add(wait))
+		}
+	}
+	return wake
+}
+
+// onlyLacks is the facts not read that alone make h Not judged, none where h passes, where one of
+// its pull requests is held, which is a verdict of its own, or where no fact is named.
+func (h HeadVerdict) onlyLacks() []string {
+	if h.Conclusion != "failure" {
+		return nil
+	}
+	var facts []string
+	for _, p := range h.PullRequests {
+		switch p.Kind {
+		case Held:
+			return nil
+		case NotJudged:
+			facts = append(facts, p.Unread...)
+		}
+	}
+	slices.Sort(facts)
+	return slices.Compact(facts)
 }
 
 func decisionsOf(s Snapshot, e Evaluation) []decision {

@@ -30,6 +30,7 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 	for _, factsUnread := range []bool{false, true} {
 		t.Run(fmt.Sprintf("current facts unread %t", factsUnread), func(t *testing.T) {
 			x := newPair(t)
+			x.h.Evaluator.FactWait = -1
 			h := x.h
 			h.Approve(2, x.q)
 			h.Pass()

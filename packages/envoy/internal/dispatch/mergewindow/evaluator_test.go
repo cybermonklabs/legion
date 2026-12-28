@@ -712,6 +712,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
 			w := &writes{h: h}
@@ -956,6 +957,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
 			w := &writes{h: h}
@@ -1309,6 +1311,7 @@ type gapWindow struct {
 func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	g := &gapWindow{h: h, w: &writes{h: h}, start: time.Now().UTC().Truncate(time.Second), held: strings.Repeat("a", 40)}
 	g.read = g.start.Add(-readAge)
 	g.bound = g.read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
@@ -1546,7 +1549,7 @@ func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 }
 
 func replica(e *mergewindow.Evaluator) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build}
+	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build, FactWait: e.FactWait}
 }
 
 func TestCompleteSnapshotCannotHideStaleSuccess(t *testing.T) {
@@ -1780,6 +1783,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 
 func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	entered := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req conflicts.Request
