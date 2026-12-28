@@ -12,6 +12,7 @@ import {
   visitAgents,
 } from "./agent-workspace";
 import { publishAgentStreamFrame } from "./api";
+import { designFindings } from "./design-audits";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -322,6 +323,53 @@ test("from 768 px the two pills keep one row and a long to-do is cut, and below 
     expect(narrow.first.width).toBeLessThan(wide.first.width / 2);
     expect(narrow.second.y).toBe(narrow.first.y);
     expect(wide.second.width).toBe(narrow.second.width);
+  } finally {
+    await context.close();
+  }
+});
+
+test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44 px press", async ({
+  browser,
+}) => {
+  const [left, right] = await seedWorkspaceAgents(2);
+  if (left === undefined || right === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [left, right]) await publishLongTurn(id);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_280 });
+    await page.goto(liveAddress(left, right));
+    const view = sidePane(page, "left");
+    await expectLongTurn(view);
+    await publishAgentStreamFrame(left.id, {
+      entries: Array.from({ length: 16 }, (_, index) => ({
+        content: `Step ${index}`,
+        status: index < 12 ? "completed" : "pending",
+      })),
+      kind: "plan",
+      seq: 2,
+      v: 1,
+    });
+    await publishAgentStreamFrame(left.id, {
+      kind: "subagents",
+      seq: 3,
+      subagents: Array.from({ length: 12 }, (_, index) => ({
+        id: `S${index}`,
+        state: index < 3 ? "running" : "completed",
+        title: `Part ${index}`,
+      })),
+      v: 1,
+    });
+    const pills = view.getByTestId("agent-activity-pills");
+    const todo = pills.getByRole("button", { name: /^12\/16 done/ });
+    const subagents = pills.getByRole("button", { name: "12 subagents · 3 running", exact: true });
+    await expect(todo).toBeVisible();
+    await expect(subagents).toBeVisible();
+    const [first, second] = [await todo.boundingBox(), await subagents.boundingBox()];
+    expect(second?.y ?? 0, "the pills wrap").toBeGreaterThan(first?.y ?? 0);
+    expect(await designFindings(page, '[data-testid="agent-activity-pills"]', "presses")).toEqual(
+      []
+    );
   } finally {
     await context.close();
   }
