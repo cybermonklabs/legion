@@ -11,6 +11,8 @@ vet does a package's dependencies. A code rule reports only in packages/envoy's 
 (nogo_config.bzl).
 
 A vet test reads nogo's findings under each requested platform and tag set.
+A package whose files name none of a set's tags in a build constraint has one lint with and without
+them (patches/rules_go-nogo-tags.patch).
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
 Bazel does not link their binaries.
 
@@ -352,13 +354,21 @@ def _nogo_findings_impl(ctx):
         fail("%s: no nogo ran on the package" % ctx.label)
     return [DefaultInfo(files = depset([findings]), runfiles = ctx.runfiles(files = [findings]))]
 
+_findings_tags = transition(
+    implementation = lambda settings, attr: {_TAGS: sorted(attr.gotags)},
+    inputs = [],
+    outputs = [_TAGS],
+)
+
 nogo_findings = go_rule(
     _nogo_findings_impl,
     attrs = {
+        "gotags": attr.string_list(doc = "The build tags the package is linted under."),
         "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
         "importpath": attr.string(mandatory = True),
         "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
         "_nogo": attr.label(default = "//bazel/go:nogo", cfg = "exec"),
     },
+    cfg = _findings_tags,
     doc = "What //bazel/go:nogo reports on a package, for a test of nogo itself.",
 )

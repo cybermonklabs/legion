@@ -26,11 +26,12 @@ build:ci --rewind_lost_inputs
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
-# The lint of a package has one key in all configurations that give it the same program, sources, tags,
-# platform, imports and facts: its command names the output directory as bazel-out/cfg. The lint's two
-# actions alone take this, so every other action keeps the key that its cached results have.
+# The lint of a package has one key in all configurations that give it the same program, sources, platform,
+# imports and facts, and the same of the build tags its sources name (rules_go-nogo-tags.patch): its
+# command names the output directory as bazel-out/cfg. The lint's actions alone take this, so every other
+# action keeps the key that its cached results have.
 build:ci --experimental_output_paths=strip
-build:ci "--modify_execution_info=(?!RunNogo$|ValidateNogo$).*=-supports-path-mapping"
+build:ci "--modify_execution_info=(?!RunNogo$|ValidateNogo$|LintTags$).*=-supports-path-mapping"
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 test:ci --test_timeout=60,300,900,4200

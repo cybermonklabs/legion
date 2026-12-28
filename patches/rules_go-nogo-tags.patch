@@ -1,0 +1,185 @@
+Lint a package once for all builds whose tags differ only in tags that no file of the package names.
+
+nogo reads the build tags only to choose the package's files, and its command named every tag of the
+build, so each tag set linted every package again, other modules' packages among them. The lint now
+reads its tags from a file that holds those the package's own build constraints name. The compile's
+command does not change.
+
+diff --git a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
+--- a/go/private/actions/compilepkg.bzl
++++ b/go/private/actions/compilepkg.bzl
+@@ -211,8 +211,18 @@
+     inputs_transitive = [sdk.headers, sdk.tools, go.stdlib.libs, headers]
+     outputs = [out_lib, out_export, out_imports]
+ 
+-    shared_args = go.builder_args(go)
+-    shared_args.add_all(sources, before_each = "-src")
++    # Always use atomic mode as the "runtime/coverage" APIs require it.
++    cover_mode = "atomic" if cover and go.coverdata else None
++    package_args = dict(
++        sources = sources,
++        cover_mode = cover_mode,
++        archives = archives,
++        recompile_internal_deps = recompile_internal_deps,
++        importpath = importpath or go.label.name,
++        importmap = importmap,
++        testfilter = testfilter,
++    )
++    shared_args = _package_args(go, go.builder_args(go), **package_args)
+ 
+     compile_args = go.tool_args(go)
+     compile_args.add("-pack", go.toolchain._pack)
+@@ -232,32 +242,16 @@
+         expand_directories = False,
+     )
+ 
+-    if cover and go.coverdata:
+-        # Always use atomic mode as the "runtime/coverage" APIs require it.
+-        cover_mode = "atomic"
+-        shared_args.add("-cover_mode", cover_mode)
++    if cover_mode:
+         compile_args.add("-cover_format", go.mode.cover_format)
+         compile_args.add_all(cover, before_each = "-cover")
+ 
+-    shared_args.add_all(archives, before_each = "-arc", map_each = _archive)
+-    if recompile_internal_deps:
+-        shared_args.add_all(recompile_internal_deps, before_each = "-recompile_internal_deps")
+-    if importpath:
+-        shared_args.add("-importpath", importpath)
+-    else:
+-        shared_args.add("-importpath", go.label.name)
+-    if importmap:
+-        shared_args.add("-p", importmap)
+-    shared_args.add("-package_list", sdk.package_list)
+-
+     compile_args.add("-lo", out_lib)
+     compile_args.add("-o", out_export)
+     compile_args.add("-imports", out_imports)
+     if out_cgo_export_h:
+         compile_args.add("-cgoexport", out_cgo_export_h)
+         outputs.append(out_cgo_export_h)
+-    if testfilter:
+-        shared_args.add("-testfilter", testfilter)
+ 
+     link_mode_flag = link_mode_arg(go.mode)
+ 
+@@ -322,7 +316,8 @@
+     if have_nogo:
+         _run_nogo(
+             go,
+-            shared_args = shared_args,
++            # The lint reads its build tags from a file (_lint_tags). A build without tags names none here.
++            shared_args = _package_args(go, go.builder_args(go, tags = False), **package_args) if go.mode.tags else shared_args,
+             sources = sources,
+             cgo_go_srcs = cgo_go_srcs,
+             archives = archives,
+@@ -334,6 +329,64 @@
+             resource_set = _nogo_resource_set(sources, is_external_pkg, importpath),
+         )
+ 
++def _package_args(go, args, *, sources, cover_mode, archives, recompile_internal_deps, importpath, importmap, testfilter):
++    """Adds what the compile and the lint of a package are both told of it."""
++    args.add_all(sources, before_each = "-src")
++    if cover_mode:
++        args.add("-cover_mode", cover_mode)
++    args.add_all(archives, before_each = "-arc", map_each = _archive)
++    if recompile_internal_deps:
++        args.add_all(recompile_internal_deps, before_each = "-recompile_internal_deps")
++    args.add("-importpath", importpath)
++    if importmap:
++        args.add("-p", importmap)
++    args.add("-package_list", go.sdk.package_list)
++    if testfilter:
++        args.add("-testfilter", testfilter)
++    return args
++
++# Go reads a build tag only from a //go:build or a // +build line of a source file. A tag counts as named
++# when its letters stand anywhere on such a line: a tag that is kept for nothing costs a second lint of the
++# package, and one that is dropped wrongly would leave a file out of the lint.
++_LINT_TAGS = """
++out=$1 tags=$2 named=
++shift 2
++lines=$(grep -ahE '(go:|[+])build' -- "$@") || [ "$?" -eq 1 ] || exit 1
++IFS=,
++for tag in $tags; do
++  case $lines in *"$tag"*) named=$named${named:+,}$tag ;; esac
++done
++printf '%s' "${named:+-tags
++$named
++}" > "$out"
++"""
++
++def _lint_tags(go, sources, sibling):
++    """Writes the build's tags that a source of the package names, as arguments of the lint.
++
++    The lint reads the tags only to choose the package's files, so builds whose tags differ, and whose
++    files name none of the tags they differ in, run one lint of the package.
++    """
++    out = go.actions.declare_file(sibling.basename + ".tags", sibling = sibling)
++    if not go.mode.tags:
++        go.actions.write(out, "")
++        return out
++    args = go.actions.args()
++    args.add(out)
++    args.add_joined(go.mode.tags, join_with = ",")
++    args.add_all(sources)
++    go.actions.run_shell(
++        inputs = sources,
++        outputs = [out],
++        mnemonic = "LintTags",
++        command = _LINT_TAGS,
++        arguments = [args],
++        use_default_shell_env = True,
++        execution_requirements = SUPPORTS_PATH_MAPPING_REQUIREMENT,
++        progress_message = "Reading the build tags that %{label} names",
++    )
++    return out
++
+ def _run_nogo(
+         go,
+         shared_args,
+@@ -350,7 +403,12 @@
+     """Runs nogo on Go source files, including those generated by cgo."""
+     sdk = go.sdk
+ 
+-    inputs_direct = (sources + [sdk.package_list] +
++    # The builder puts the lines of a -param file in the argument's place.
++    tags = _lint_tags(go, sources, out_facts)
++    tags_args = go.actions.args()
++    tags_args.add(tags, format = "-param=%s")
++
++    inputs_direct = (sources + [sdk.package_list, tags] +
+                      [archive.data.facts_file for archive in archives if archive.data.facts_file] +
+                      [archive.data.export_file for archive in archives])
+     inputs_transitive = [sdk.tools, sdk.headers, go.stdlib.libs]
+@@ -387,7 +445,7 @@
+         outputs = outputs,
+         mnemonic = "RunNogo",
+         executable = go.toolchain._builder,
+-        arguments = ["nogo", shared_args, nogo_args],
++        arguments = ["nogo", tags_args, shared_args, nogo_args],
+         env = go.env_for_path_mapping,
+         toolchain = GO_TOOLCHAIN_LABEL,
+         execution_requirements = SUPPORTS_PATH_MAPPING_REQUIREMENT,
+diff --git a/go/private/context.bzl b/go/private/context.bzl
+--- a/go/private/context.bzl
++++ b/go/private/context.bzl
+@@ -238,7 +238,7 @@
+ def _dirname(file):
+     return file.dirname
+ 
+-def _builder_args(go, command = None):
++def _builder_args(go, command = None, tags = True):
+     args = go.actions.args()
+     args.use_param_file("-param=%s")
+     if command:
+@@ -262,7 +262,8 @@
+ 
+     mode = go.mode
+     args.add("-installsuffix", installsuffix(mode))
+-    args.add_joined("-tags", mode.tags, join_with = ",")
++    if tags:
++        args.add_joined("-tags", mode.tags, join_with = ",")
+     return args
+ 
+ def _tool_args(go):
