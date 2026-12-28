@@ -497,8 +497,8 @@ of the topic, only those of a field that needs a role topic (`keep_for`, `connec
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
-refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.` or
-`notifications.envoy.github_rate.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
+refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
+`notifications.envoy.github_rate.` or `notifications.envoy.list.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
 `legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
