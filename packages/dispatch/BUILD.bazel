@@ -183,6 +183,28 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_known_misses_test",
+    size = "small",
+    srcs = ["e2e/stub/known-misses.test.ts"],
+    bun_args = ["e2e/stub/known-misses.test.ts"],
+    data = [
+        "e2e/configurations.ts",
+        "e2e/harness-broker.ts",
+        "e2e/harness-embedder.ts",
+        "e2e/harness-github-events.ts",
+        "e2e/harness-ports.ts",
+        "e2e/harness-processes.ts",
+        "e2e/harness-real-broker.ts",
+        "e2e/harness-signin.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/stub/known-misses.ts",
+        "e2e/stub/origin.ts",
+    ],
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
