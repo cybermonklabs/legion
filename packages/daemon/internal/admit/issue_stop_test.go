@@ -264,8 +264,6 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 					}
 				}
 				leaf := issue(t, rig.pool, closedLeaf)
-				// The leaf's change carries a task commit no merge contains yet, so the controller's own done
-				// keeps it verifying here while Dispatch shows it done (workflow/engine_dispatch.go:101-110).
 				inTx(t, rig.pool, func(tx pgx.Tx) {
 					const head = "9999999999999999999999999999999999999999"
 					if _, err := tx.Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
@@ -281,8 +279,6 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 						closedLeaf, got.Phase, got.Status, got.DispatchStatus)
 				}
 				rig.personMove(stopped, "backlog", stopped == ownerRoot)
-				// The grandchild closed here is an inactive intermediate above the open issue beneath it, also
-				// when a person reopened it to icebox: the stop passes through it and leaves it unmarked (R36).
 				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: "",
 					mirrorReopened: stopped, mirrorClosed: "", mirrorOlder: stopped}
 				mirrored = mirrorOf(t, rig.pool, slices.Sorted(maps.Keys(want))...)

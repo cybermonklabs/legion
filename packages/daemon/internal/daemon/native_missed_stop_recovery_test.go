@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// nativeRecoveryBoard adds to the board the native issue worker reads the issue's event log, page by
-// page from its first event, and its row as Dispatch shows it now (the snapshot the test sets). A set
-// pageErr fails each read of the log, as an unreachable Dispatch does.
 type nativeRecoveryBoard struct {
 	*nativeStopBoard
 	log      map[string][]json.RawMessage
@@ -44,7 +41,6 @@ func (b *nativeRecoveryBoard) EventsPage(_ context.Context, issue string, after 
 	return dispatch.EventPage{Events: events[after:], Last: int64(len(events))}, nil
 }
 
-// nativeRecoverySnapshots answers the workflow snapshot the test sets, as Dispatch shows the issue now.
 type nativeRecoverySnapshots struct {
 	dispatch.TaskIssueClient
 	snapshot *dispatch.WorkflowSnapshot
@@ -81,7 +77,7 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		stop    json.RawMessage
-		back    json.RawMessage // a return to work at 3 with no todo
+		back    json.RawMessage
 		status  string
 		labels  []string
 		stopped bool
@@ -159,7 +155,6 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 				stored := map[int64]json.RawMessage{1002: tc.stop, 1003: edit, 1004: moved}
 				read := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3}
 				if late {
-					// Dispatch shows the root back at work with its label before the worker reads it.
 					edit = event(4, person, "in_progress", labelled, []string{"title"}, nil)
 					snapshot = dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 4}
 					log = []json.RawMessage{log[0], tc.stop, tc.back, edit}
@@ -252,13 +247,13 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 	}
 	for _, tc := range []struct {
 		name      string
-		recorded  int64 // the root's applied sequence
-		readmit   int64 // the sequence of the move that opened its current run, 0 for its first run
+		recorded  int64
+		readmit   int64
 		log       []json.RawMessage
-		reload    bool // the read is a reload, not the last edit
+		reload    bool
 		wantStop  bool
 		readAgain bool
-		deliver   int64 // the sequence of a notice delivered after the read, 0 for none
+		deliver   int64
 	}{
 		{name: "a notice after the run began stops it once", recorded: 1, log: []json.RawMessage{edit(1, "in_progress", "title"), notice(2), edit(3, "in_progress", "title")},
 			wantStop: true, readAgain: true},

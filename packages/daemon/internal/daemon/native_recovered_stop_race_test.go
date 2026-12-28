@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// racingRecoveryBoard is a nativeRecoveryBoard whose events page runs a step before it answers, as
-// another worker's write that commits while the issue worker reads the issue's log.
 type racingRecoveryBoard struct {
 	*nativeRecoveryBoard
 	during func()

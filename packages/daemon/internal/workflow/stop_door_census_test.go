@@ -14,29 +14,6 @@ import (
 	"testing"
 )
 
-// authorizedStopDoors is an inventory: each call in this package's production source that can
-// impose a stop or take the holding leave, named by the function that makes it, with how many such
-// calls were reviewed. A holding leave whose holds argument is the literal true is named with it.
-// The private mutator applyStop, which ApplyStop wraps, is a door of its own: a call of it imposes
-// the stop without the public door.
-// The census fails on a door it does not list, so a new door cannot land without review. It reads
-// call sites only and proves no authority decision: a listed door that stops for any writer passes.
-//
-// The authority of each door is shown by behaviour tests, each driving a refused writer's real fact
-// through intake.ApplyFact and the engine beside the authorized writer's control on the same rig
-// (stop_door_authority_test.go): labelRemoved by
-// TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel; the status leave of dispatchIssue by
-// TestOnlyAPersonOrTheControllerHoldsWhatIsBeneathAMoveOutOfTheWorkflow; managingParentPark by
-// TestOnlyTheParkDispatchNamesForTheManagingParentHoldsWhatIsBeneathTheChild; verificationPark by
-// TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped; and stopReached by
-// TestAStopOfAnotherProjectWithNoOrAnOlderSourceSequenceChangesNothing, whose refused arms stop at
-// stopReached's sequence gate, before its stopLeaving and ApplyStop doors. A stop naming an issue
-// this project does not record marks nothing (TestAStopFromAnotherProjectWalksBeneathNoRecipientItDoesNotLeave,
-// stop_reached_replay_test.go): each open issue beneath takes its own notice.
-//
-// This is the stop part of E6's (f4630431) workflow/close_judge_doors_test.go:272-279 and its
-// planted control at :355-377. The rest of that census classified the writes of done for the
-// final close, which is held with the close decision and not ported.
 var authorizedStopDoors = map[string]int{
 	"apply: dispatchIssue":                                1, // the one handler of a Dispatch issue fact
 	"apply: stopReached":                                  1, // the one handler of another project's stop
