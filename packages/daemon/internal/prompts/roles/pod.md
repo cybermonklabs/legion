@@ -61,7 +61,7 @@
   Leave the copy, the claim and its error in place.
   Send GraphQL calls one at a time, in scripts and parallel tool calls too: start each only after the previous one returns.
   `gh api graphql` and `gh pr` commands send GraphQL calls.
-  Look up git objects and commits with `git cat-file` in the clone after one `git fetch`, never through GitHub's API.
+  Find and read git objects and commits with `git cat-file` in the clone after one `git fetch`, never through GitHub's API.
   Before a batch of more than 200 GitHub calls, write its count and reason in the task's Dispatch thread, and run at most 3 of its REST calls in parallel; a subagent reports them to its caller before it starts.
   Count the batch's pages and its subagents' calls, and each aliased field or `nodes(ids:)` ID in a GraphQL query, as one call each.
   When GitHub answers 403 or 429 with a `Retry-After` header or the words `secondary rate limit`, make no GitHub call until the wait passes.
