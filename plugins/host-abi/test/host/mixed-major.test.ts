@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostAbiClient, HostAbiError } from "../../src/client";
-import { startHostAbiServer, type HostAbiServer } from "../../src/server";
+import { type HostAbiServer, startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR } from "../../src/types";
 
 const FIXTURE = join(import.meta.dir, "..", "fixtures", "client-call.ts");
@@ -109,7 +109,7 @@ describe("mixed major versions", () => {
 async function callFromChild(
   socketPath: string,
   session: string,
-  extra?: Record<string, string>,
+  extra?: Record<string, string>
 ): Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }> {
   const proc = Bun.spawn(["bun", "run", FIXTURE], {
     env: {

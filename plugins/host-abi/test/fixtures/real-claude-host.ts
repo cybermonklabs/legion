@@ -1,34 +1,34 @@
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
-import { join } from "node:path";
 
-const claudeBin = process.env["CLAUDE_BIN"];
+const claudeBin = process.env.CLAUDE_BIN;
 if (!claudeBin) {
   process.stderr.write("real-claude-host: CLAUDE_BIN is required\n");
   process.exit(1);
 }
 
-const socketDir = process.env["HOST_ABI_DIR"];
+const socketDir = process.env.HOST_ABI_DIR;
 if (!socketDir) {
   process.stderr.write("real-claude-host: HOST_ABI_DIR is required\n");
   process.exit(1);
 }
 
-const sessionList = process.env["HOST_ABI_SESSIONS"] ?? "session-a,session-b";
+const sessionList = process.env.HOST_ABI_SESSIONS ?? "session-a,session-b";
 const sessions = sessionList
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
 
 const versionResult = spawnSync(claudeBin, ["--version"], {
-  env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/tmp" },
+  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/tmp" },
   timeout: 5000,
   encoding: "utf8",
 });
 if (versionResult.status !== 0) {
   process.stderr.write(
-    `real-claude-host: ${claudeBin} --version failed: ${versionResult.stderr}\n`,
+    `real-claude-host: ${claudeBin} --version failed: ${versionResult.stderr}\n`
   );
   process.exit(1);
 }
@@ -45,7 +45,7 @@ const hostProc = Bun.spawn(
   [claudeBin, "--print", "say ok", "--allow-dangerously-skip-permissions"],
   {
     env: {
-      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: "/tmp",
       ANTHROPIC_API_KEY: "sk-ant-test-fixture-live",
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockApi.port}`,
@@ -54,7 +54,7 @@ const hostProc = Bun.spawn(
     stdout: "pipe",
     stderr: "pipe",
     stdin: "pipe",
-  },
+  }
 );
 
 const hostPid = hostProc.pid;
@@ -62,9 +62,7 @@ const hostPid = hostProc.pid;
 try {
   process.kill(hostPid, 0);
 } catch {
-  process.stderr.write(
-    `real-claude-host: Claude Code PID ${hostPid} is not alive\n`,
-  );
+  process.stderr.write(`real-claude-host: Claude Code PID ${hostPid} is not alive\n`);
   process.exit(1);
 }
 
@@ -91,13 +89,13 @@ for (const session of sessions) {
 }
 
 process.stdout.write(
-  JSON.stringify({
+  `${JSON.stringify({
     hostPid,
     socketPath: server.socketPath,
     sessions,
     version,
     binary: claudeBin,
-  }) + "\n",
+  })}\n`
 );
 
 const { promise, resolve } = Promise.withResolvers<void>();

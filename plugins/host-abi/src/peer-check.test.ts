@@ -29,7 +29,7 @@ describe("isDescendantOf", () => {
   test("current process is a descendant of its parent", () => {
     const ppid = readPpid(process.pid);
     expect(ppid).toBeDefined();
-    expect(isDescendantOf(process.pid, ppid!)).toBe(true);
+    expect(isDescendantOf(process.pid, ppid as number)).toBe(true);
   });
 
   test("non-existent process is not a descendant of anything", () => {
@@ -55,7 +55,6 @@ describe("processExists", () => {
 });
 
 describe("peercred buffer parsers (controlled bytes)", () => {
-
   test("parseLinuxUcred reads pid, uid, gid from a 12-byte ucred buffer", () => {
     const buf = new ArrayBuffer(12);
     const view = new DataView(buf);
@@ -65,9 +64,9 @@ describe("peercred buffer parsers (controlled bytes)", () => {
 
     const creds = parseLinuxUcred(buf);
     expect(creds).toBeDefined();
-    expect(creds!.pid).toBe(42);
-    expect(creds!.uid).toBe(1000);
-    expect(creds!.gid).toBe(100);
+    expect(creds?.pid).toBe(42);
+    expect(creds?.uid).toBe(1000);
+    expect(creds?.gid).toBe(100);
   });
 
   test("parseLinuxUcred rejects pid <= 0", () => {
@@ -97,9 +96,9 @@ describe("peercred buffer parsers (controlled bytes)", () => {
 
     const creds = parseDarwinXucred(buf, 999);
     expect(creds).toBeDefined();
-    expect(creds!.pid).toBe(999);
-    expect(creds!.uid).toBe(501);
-    expect(creds!.gid).toBe(20);
+    expect(creds?.pid).toBe(999);
+    expect(creds?.uid).toBe(501);
+    expect(creds?.gid).toBe(20);
   });
 
   test("parseDarwinXucred returns gid=0 when ngroups is 0", () => {
@@ -107,11 +106,11 @@ describe("peercred buffer parsers (controlled bytes)", () => {
     const view = new DataView(buf);
     view.setUint32(4, 501, true);
     view.setInt16(8, 0, true);
-    view.setUint32(12, 0xDEAD, true);
+    view.setUint32(12, 0xdead, true);
 
     const creds = parseDarwinXucred(buf, 42);
     expect(creds).toBeDefined();
-    expect(creds!.gid).toBe(0);
+    expect(creds?.gid).toBe(0);
   });
 
   test("parseDarwinXucred rejects undersized buffer", () => {
@@ -124,12 +123,12 @@ describe("peercred buffer parsers (controlled bytes)", () => {
     const view = new DataView(buf);
     view.setUint32(4, 501, true);
     view.setInt16(8, 1, true);
-    view.setUint8(10, 0xFF);
-    view.setUint8(11, 0xFF);
+    view.setUint8(10, 0xff);
+    view.setUint8(11, 0xff);
     view.setUint32(12, 42, true);
 
     const creds = parseDarwinXucred(buf, 1);
     expect(creds).toBeDefined();
-    expect(creds!.gid).toBe(42);
+    expect(creds?.gid).toBe(42);
   });
 });
