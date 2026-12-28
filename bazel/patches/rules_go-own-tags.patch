@@ -3,7 +3,18 @@ Build a third-party package without the build tags that the main repository decl
 diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
 --- a/go/private/actions/archive.bzl
 +++ b/go/private/actions/archive.bzl
-@@ -37,6 +37,10 @@
+@@ -13,6 +13,10 @@
+ # limitations under the License.
+ 
+ load(
++    "@bazel_skylib//lib:structs.bzl",
++    "structs",
++)
++load(
+     "//go/private:context.bzl",
+     "validate_nogo",
+ )
+@@ -37,6 +41,10 @@
      "cgo_configure",
  )
  
@@ -14,7 +25,7 @@ diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
  def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False):
      """See go/toolchains.rst#archive for full documentation."""
  
-@@ -82,10 +86,13 @@
+@@ -82,10 +90,13 @@
      direct = source.deps
  
      files = []
