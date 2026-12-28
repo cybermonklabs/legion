@@ -38,27 +38,30 @@ type newMaps struct {
 type comparison struct {
 	registryPaths
 	newMaps
-	Head string
-	Main string
+	Head         string
+	Main         string
+	PatchesBases []string
 }
 
 func (c comparison) MarshalJSON() ([]byte, error) {
 	if c.Main != "" {
 		return json.Marshal(struct {
 			registryPaths
-			Head string `json:"head"`
-			Main string `json:"main"`
+			Head         string   `json:"head"`
+			Main         string   `json:"main"`
+			PatchesBases []string `json:"patches_bases,omitempty"`
 			newMaps
-		}{c.registryPaths, c.Head, c.Main, c.newMaps})
+		}{c.registryPaths, c.Head, c.Main, c.PatchesBases, c.newMaps})
 	}
 	return json.Marshal(struct {
 		registryPaths
-		Base     string          `json:"base,omitempty"`
-		Head     string          `json:"head,omitempty"`
-		BaseTree string          `json:"base_tree,omitempty"`
-		HeadTree string          `json:"head_tree,omitempty"`
-		Logs     json.RawMessage `json:"logs,omitempty"`
-	}{c.registryPaths, c.Base, c.Head, c.BaseTree, c.HeadTree, c.Logs})
+		Base         string          `json:"base,omitempty"`
+		Head         string          `json:"head,omitempty"`
+		BaseTree     string          `json:"base_tree,omitempty"`
+		HeadTree     string          `json:"head_tree,omitempty"`
+		Logs         json.RawMessage `json:"logs,omitempty"`
+		PatchesBases []string        `json:"patches_bases,omitempty"`
+	}{c.registryPaths, c.Base, c.Head, c.BaseTree, c.HeadTree, c.Logs, c.PatchesBases})
 }
 
 type projection struct {
@@ -84,6 +87,12 @@ type gitRepo struct {
 func (r gitRepo) command(args ...string) *exec.Cmd {
 	cmd := exec.Command(r.git, append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
 	cmd.Env = append(r.env[:len(r.env):len(r.env)], "GIT_NO_LAZY_FETCH=1")
+	return cmd
+}
+
+func (r gitRepo) fetching(args ...string) *exec.Cmd {
+	cmd := r.command(args...)
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=0")
 	return cmd
 }
 
@@ -122,9 +131,7 @@ func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	args := []string{"cat-file", "blob", rev + ":" + path}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
-	out, err := cmd.Output()
+	out, err := r.fetching(args...).Output()
 	if err != nil {
 		return nil, false, gitError(args, err)
 	}
@@ -144,6 +151,53 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		}
 	}
 	return out, nil
+}
+
+func (r gitRepo) patchesBase(m addedMap, main string) (string, error) {
+	if !oid.MatchString(m.PatchesBase) {
+		return "", nil
+	}
+	if found, err := r.commit(m.PatchesBase); err != nil || found != m.PatchesBase {
+		return "", nil
+	}
+	_, err := r.read("merge-base", "--is-ancestor", m.PatchesBase, main)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return m.PatchesBase, nil
+}
+
+type fileAt struct{ rev, path string }
+
+func (r gitRepo) moduleMergeSums(m addedMap, span endpoints, patchesBase string, sums map[string][]byte) error {
+	files := []fileAt{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+	if patchesBase != "" {
+		files = append(files, fileAt{patchesBase, "go.work.sum"})
+	}
+	for _, source := range m.Sources {
+		files = append(files, fileAt{span.before, path.Join(source, "go.sum")})
+		if patchesBase != "" {
+			files = append(files, fileAt{patchesBase, path.Join(source, "go.sum")})
+		}
+	}
+	for _, f := range files {
+		raw, present, err := r.file(f.rev, f.path)
+		if err != nil {
+			return err
+		}
+		if present && len(raw) > 0 {
+			if raw[len(raw)-1] != '\n' {
+				raw = append(raw, '\n')
+			}
+			key := sha256.Sum256(raw)
+			sums[hex.EncodeToString(key[:])] = raw
+		}
+	}
+	return nil
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -385,39 +439,22 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			for _, m := range read {
-				patchesBase := ""
-				if oid.MatchString(m.PatchesBase) {
-					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
-						commits[found], patchesBase = true, found
-					}
+				patchesBase, err := r.patchesBase(m, span.main)
+				if err != nil {
+					return data, err
 				}
-				if m.Kind != "module_merge" {
-					continue
-				}
-				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
 				if patchesBase != "" {
-					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
+					commits[patchesBase] = true
+					entry.PatchesBases = append(entry.PatchesBases, patchesBase)
 				}
-				for _, source := range m.Sources {
-					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
-					if patchesBase != "" {
-						reads = append(reads, [2]string{patchesBase, path.Join(source, "go.sum")})
-					}
-				}
-				for _, at := range reads {
-					raw, present, err := r.file(at[0], at[1])
-					if err != nil {
+				if m.Kind == "module_merge" {
+					if err := r.moduleMergeSums(m, span, patchesBase, sums); err != nil {
 						return data, err
-					}
-					if present && len(raw) > 0 {
-						if raw[len(raw)-1] != '\n' {
-							raw = append(raw, '\n')
-						}
-						key := sha256.Sum256(raw)
-						sums[hex.EncodeToString(key[:])] = raw
 					}
 				}
 			}
+			slices.Sort(entry.PatchesBases)
+			entry.PatchesBases = slices.Compact(entry.PatchesBases)
 		}
 		entries = append(entries, entry)
 	}
@@ -440,8 +477,7 @@ func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error 
 		ids = append(ids, "--shallow "+commit, commit)
 	}
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
+	cmd := r.fetching(args...)
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	cmd.Stdout, cmd.Stderr = out, os.Stderr
 	if err := cmd.Run(); err != nil {
