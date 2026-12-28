@@ -833,8 +833,10 @@ the inbox prefix, so its account can also hold an entry for another CONNECT user
 read the records of other programs that the role service asks for, and store its
 notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
 `envoy_fanout`, which holds the key of the wakes. Of `envoy_role_groups` it writes the two groups'
-records alone, to put back a spoiled value. Its login lasts at most 10 minutes
-(`natsgrant.MailLoginLife`). Under an account layout its user sits in `ROLE`.
+records alone, to put back a spoiled value. It deletes a key of the leases, the succession or the groups
+with a purge of that key's values, which leaves no marker, so it may purge those three streams and the
+mailboxes'. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
+user sits in `ROLE`.
 
 List at most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's
 NATS reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
