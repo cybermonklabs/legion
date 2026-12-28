@@ -606,7 +606,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakePacer.SetBoot(bootID)
 	}
 	if workflow != nil && workflow.answers != nil {
-		s.enableAnswers(cfg, plan, st, environ)
+		s.enableAnswers(cfg, plan, st, environ, workflow.answers.incoming.Restored)
 	}
 	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
 	defer endStarting()

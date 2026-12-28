@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/answerrunner"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 // newAnswerRunnerCommand serves the shared socket in the sidecar. The main command context handles
@@ -23,12 +24,12 @@ func newAnswerRunnerCommand(stderr io.Writer) *cobra.Command {
 	socket := cmd.Flags().String("socket", "", "absolute path of the shared Unix socket")
 	memoryWatch := cmd.Flags().Bool("memory-watch", true, "watch the runner's memory (set false only for the memory-watch negative control)")
 	cmd.Args = func(cmd *cobra.Command, args []string) error {
-		if err := noArguments(cmd, args); err != nil {
+		if err := clicmd.NoArguments(cmd, args); err != nil {
 			return err
 		}
 		return answerSocketArgument(*socket)
 	}
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		if err := answerrunner.Serve(ctx, *socket, func(format string, args ...any) {
 			fmt.Fprintf(stderr, "legion answer-runner: "+format+"\n", args...)
 		}, answerrunner.WithMemoryWatch(*memoryWatch)); err != nil {
@@ -54,7 +55,7 @@ func newAnswerRelayCommand(stdout, stderr io.Writer) *cobra.Command {
 			return err
 		}
 		if len(args) == 0 || cmd.ArgsLenAtDash() != 0 || !filepath.IsAbs(args[0]) {
-			return usageError{fmt.Errorf("-- must be followed by an absolute program path and its arguments")}
+			return clicmd.UsageError{Err: fmt.Errorf("-- must be followed by an absolute program path and its arguments")}
 		}
 		return nil
 	}
@@ -64,7 +65,7 @@ func newAnswerRelayCommand(stdout, stderr io.Writer) *cobra.Command {
 			fmt.Fprintf(cmd.ErrOrStderr(), "legion answer-relay: %v\n", err)
 		}
 		if code != 0 {
-			return exitCode(code)
+			return clicmd.ExitCode(code)
 		}
 		return nil
 	}
@@ -74,7 +75,7 @@ func newAnswerRelayCommand(stdout, stderr io.Writer) *cobra.Command {
 // answerSocketArgument rejects a socket path that is absent or depends on a container's cwd.
 func answerSocketArgument(socket string) error {
 	if !filepath.IsAbs(socket) {
-		return usageError{fmt.Errorf("--socket must name an absolute path")}
+		return clicmd.UsageError{Err: fmt.Errorf("--socket must name an absolute path")}
 	}
 	return nil
 }

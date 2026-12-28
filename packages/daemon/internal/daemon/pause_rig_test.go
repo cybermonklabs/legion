@@ -328,11 +328,41 @@ type pauseEnvoy struct {
 	held       map[string]bool
 	goneTopics map[string]bool
 	sent       []pauseEnvoyPublish
+	direct     []pauseDirectSend
+	storeDirect func(pauseDirectSend) error
+	sendStatus  int
+	sendReply  string
+	holder     map[string]string
+}
+
+type pauseDirectSend struct {
+	Target  string `json:"target_session"`
+	Source  string `json:"source_session"`
+	Text    string `json:"message"`
+	Key     string `json:"idempotency_key"`
+	Handoff *bool  `json:"handoff"`
+	Live    bool   `json:"connected_only"`
+}
+
+func (e *pauseEnvoy) sentDirect() []pauseDirectSend {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.direct)
+}
+
+func (e *pauseEnvoy) registered(token claim.Token, session string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.holder == nil {
+		e.holder = make(map[string]string)
+	}
+	e.holder[string(token)] = session
+	e.held[notify.RoleTopicPrefix+string(token)] = true
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	topic, message, key, payload string
+	at                           time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -347,10 +377,46 @@ func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
 func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if holder := e.holder[strings.TrimPrefix(r.URL.Path, "/v1/roles/")]; holder != "" {
+			_, _ = fmt.Fprintf(w, `{"holder":%q,"holder_state":"live"}`, holder)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"no holder","reason":"unclaimed"}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		var body pauseDirectSend
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.direct = append(e.direct, body)
+		if e.storeDirect != nil {
+			if err := e.storeDirect(body); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		if e.sendStatus != 0 {
+			w.WriteHeader(e.sendStatus)
+			_, _ = io.WriteString(w, `{"error":"send refused"}`)
+			return
+		}
+		if e.sendReply != "" {
+			_, _ = io.WriteString(w, e.sendReply)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, body.Target)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 		var body struct {
 			Topic   string `json:"topic"`
 			Message string `json:"message"`
+			Key     string `json:"dedupe_key"`
+			Payload string `json:"payload"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -368,8 +434,8 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
-		_, _ = io.WriteString(w, `{}`)
+		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, key: body.Key, payload: body.Payload, at: e.clock.Now()})
+		_, _ = fmt.Fprintf(w, `{"holder":%q}`, e.holder[strings.TrimPrefix(body.Topic, notify.RoleTopicPrefix)])
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
 	default:

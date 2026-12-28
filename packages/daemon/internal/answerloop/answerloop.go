@@ -28,7 +28,6 @@ import (
 
 type Store interface {
 	AgentConversation(ctx context.Context, session string) (store.AgentConversation, bool, error)
-	RoleConversations(ctx context.Context, token claim.Token) ([]store.AgentConversation, error)
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
@@ -168,6 +167,7 @@ type Config struct {
 	AppID func(ctx context.Context, issue string, role claim.Role) string
 	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
 	Paused          func() bool
+	PauseStopped    func(context.Context, claim.Token, string) (bool, error)
 	Now             func() time.Time
 	Sleep           func(ctx context.Context, d time.Duration) error
 	Rand            func() float64
@@ -318,11 +318,22 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 			"targetSession", h.TargetSession, "roleToken", h.RoleToken, "topic", h.OriginalTopic)
 		return true, nil
 	}
+	if outsideAnswerLoop(conv.Role, conv.Token, h) {
+		l.cfg.Log.Info("answers: the controller is outside the answer loop", "session", conv.Session, "event", h.Envelope.EventID)
+		return true, nil
+	}
 	verdict, err := Classify(ctx, h, conv, l.cfg.Dispatch)
 	if err != nil {
 		return false, err
 	}
-	released := l.cfg.Gate.Released(conv.Token, conv.Session)
+	pausedStop := false
+	if l.cfg.PauseStopped != nil && l.paused() {
+		pausedStop, err = l.cfg.PauseStopped(ctx, conv.Token, conv.Session)
+		if err != nil {
+			return false, fmt.Errorf("check the pause stop of %s: %w", conv.Session, err)
+		}
+	}
+	released := pausedStop || l.cfg.Gate.Released(conv.Token, conv.Session)
 	switch {
 	case verdict.Delivery != nil && released:
 		return false, l.wakeAgent(ctx, conv, verdict.Delivery.Identity, wakeMessage(*verdict.Delivery), nil, "the loop's own answer to the agent")
@@ -356,7 +367,7 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 	q, inserted, err := l.cfg.Store.ReceiveQuestion(ctx, store.AnswerQuestion{
 		ID: QuestionID(l.cfg.Project, origin.Identity, string(conv.Token)), Project: l.cfg.Project, Identity: origin.Identity,
 		Session: conv.Session, Token: conv.Token, Issue: conv.Issue, Role: conv.Role, Kind: string(origin.Kind),
-		MayAskNothing: origin.MayAskNothing, Handoff: raw, Wake: held != nil,
+		MayAskNothing: origin.MayAskNothing, Handoff: raw, Wake: pausedStop || held != nil,
 		HoldsDecision: held != nil, DecisionRelayed: held != nil && held.Relayed, ReceivedAt: now,
 	})
 	if err != nil {
@@ -413,18 +424,13 @@ func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
 	return env.DedupeKey, fmt.Sprintf("%s sent you, in %s, while you were stopped:\n%s", sender, where, words)
 }
 
-func answeredNote(o Origin) string {
-	return fmt.Sprintf("\n\nThe Legion daemon already answered the question in this message for you, from your conversation, which holds the answer, "+
-		"and posted that answer in your name in %s (%s): do not answer it again.", o.Where, o.Ref)
-}
-
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
 	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
 		IdempotencyKey: d.Identity, LiveOnly: true,
 	})
 	switch {
-	case errors.Is(err, notify.ErrRefused), errors.Is(err, ErrDelegationRefused):
+	case errors.Is(err, notify.ErrRefused) && !errors.Is(err, ErrDelegationRefused):
 		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: delivery was refused",
 			"delivery", d.Identity, "session", conv.Session, "error", err)
 		return true, nil
@@ -443,25 +449,21 @@ func (l *Loop) replyEnvoy(session string) Envoy {
 	return l.cfg.Envoy
 }
 
+func outsideAnswerLoop(role claim.Role, token claim.Token, h intake.Handoff) bool {
+	return role == claim.RoleController || token.IsController() || claim.Token(h.RoleToken).IsController()
+}
+
 func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {
-	var conv store.AgentConversation
-	if token, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
-		role, err := l.cfg.Store.RoleConversations(ctx, claim.Token(token))
-		if err != nil {
-			return store.AgentConversation{}, false, err
-		}
-		if len(role) == 0 {
-			return store.AgentConversation{}, false, nil
-		}
-		conv = role[0]
-	} else {
-		found, ok, err := l.cfg.Store.AgentConversation(ctx, h.TargetSession)
-		if err != nil || !ok {
-			return store.AgentConversation{}, false, err
-		}
-		conv = found
+	// The listener resolved the role before it recorded this delivery. A later
+	// registration cannot transfer that attempt or grant access to its history.
+	conv, ok, err := l.cfg.Store.AgentConversation(ctx, h.TargetSession)
+	if err != nil || !ok || conv.Project != l.cfg.Project {
+		return store.AgentConversation{}, false, err
 	}
-	return conv, conv.Project == l.cfg.Project, nil
+	if token, role := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); role && (token != h.RoleToken || token != string(conv.Token)) {
+		return store.AgentConversation{}, false, fmt.Errorf("hand-off for %s names a different role than its recorded conversation", h.TargetSession)
+	}
+	return conv, true, nil
 }
 
 func (l *Loop) logState(q store.AnswerQuestion, reason Reason) {

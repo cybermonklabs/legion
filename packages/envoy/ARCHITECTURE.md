@@ -157,6 +157,7 @@ The three share one module, which pins their dependency versions, and one image;
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
+  A Legion daemon's direct wake and its interrupted question with completed calls belong to one saved conversation. The listener checks the connected session's role before storage and excludes those messages from unread mail copied to a successor.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.

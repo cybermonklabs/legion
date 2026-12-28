@@ -369,6 +369,14 @@ func newRig(t *testing.T) *rig {
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
+		case req.Path == "/v1/messages/send" && req.Body["connected_only"] == true:
+			target := fmt.Sprint(req.Body["target_session"])
+			if held || (holder != "" && holder != target) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, target)
+			return
 		case req.Path == "/v1/messages/publish" && held:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))

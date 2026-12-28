@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, environ []string) {
+func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, environ []string, restored func(error)) {
 	s.recorder.Mirror = agenthistory.NewMirror(agenthistory.MirrorConfig{
 		BaseURL: cfg.EnvoyURL, Token: p.listener.bearer, Project: p.project, Answering: true,
 		Store: st, Clock: agenthistory.RealClock{}, Log: s.log, Transport: p.listener.transport,
@@ -25,11 +25,13 @@ func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, 
 	s.supervisor.deps.Registered = s.recorder.Registered
 	backfill := agenthistory.Backfill{Project: p.project, Store: st, Now: p.clock.Now, Log: s.log}
 	restore := s.restoreRegistry
-	s.restoreRegistry = func(ctx context.Context) {
-		restore(ctx)
-		if err := backfillStoppedSessions(ctx, cfg, p, environ, backfill); err != nil && ctx.Err() == nil {
-			s.log.Error("legion daemon could not backfill conversation history", "error", err)
+	s.restoreRegistry = func(ctx context.Context) error {
+		err := restore(ctx)
+		if err == nil {
+			err = backfillStoppedSessions(ctx, cfg, p, environ, backfill)
 		}
+		restored(err)
+		return err
 	}
 }
 

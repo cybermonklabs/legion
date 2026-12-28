@@ -426,7 +426,7 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claim
 }
 
 func pausable(c supervise.Claim) bool {
-	return !c.Gone() && !claim.IsController(c.Role, c.Issue, c.Tree)
+	return !c.RunsNothing() && !claim.IsController(c.Role, c.Issue, c.Tree)
 }
 
 func stopTokens(stops []store.PauseStopClaim) []string {

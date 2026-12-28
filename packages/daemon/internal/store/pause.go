@@ -475,7 +475,7 @@ func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopCl
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
-		where project = $1 and not retired and state <> all($2) order by token`, project, goneStates())
+		where project = $1 and not retired and state <> all($2) order by token`, project, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
 	}

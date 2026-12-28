@@ -76,7 +76,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		replayRecords := workflow.consumers.Records()
 		replayRecords.Held = workflow.admission.HoldsIssue
 		if workflow.answers != nil {
-			replayRecords.Handoff = workflow.answers.loop.Receive
+			replayRecords.Handoff = workflow.answers.incoming.Receive
 		}
 		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
 		if err != nil {

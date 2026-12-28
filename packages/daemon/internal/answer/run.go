@@ -284,6 +284,9 @@ func (r *run) offer(ctx, parent context.Context) (omprpc.State, ending) {
 	if err != nil {
 		return omprpc.State{}, r.broke(ctx, parent, "get_state", err)
 	}
+	if state.SessionID != r.req.Agent.Session {
+		return omprpc.State{}, faulted(OmpFailed, "Oh My Pi resumed session %q, not the addressed session %q", state.SessionID, r.req.Agent.Session)
+	}
 	return state, ending{}
 }
 

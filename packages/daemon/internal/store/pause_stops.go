@@ -390,3 +390,19 @@ func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Tim
 	}
 	return moved, nil
 }
+
+// This supervisor records a pause suspension and its stop together. An
+// independent exit suspends the same claim with a different source.
+func (s *Store) PauseStoppedSession(ctx context.Context, token claim.Token, session string) (bool, error) {
+	return ReadOnly(ctx, s.pool, "identify a pause-stopped conversation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var held bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from claims c
+			join project_pause_stops s on s.claim = c.token
+			join project_pauses p on p.id = s.pause_id
+			where c.token = $1 and c.session = $2 and c.state = 'suspended' and c.locator is null
+			and p.ended_at is null and s.ended_as = 'stopped' and c.suspended_by = $3
+		)`, string(token), session, string(supervise.SuspendedByReleased)).Scan(&held)
+		return held, err
+	})
+}

@@ -2,15 +2,31 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -401,5 +417,780 @@ func noRowLeft(t *testing.T, r *pauseDaemonRig, issue string, kinds ...string) {
 				t.Fatalf("the outbox holds row %d (%s) of %s after the held role message ended, want none of %q left", id, what, issue, kinds)
 			}
 		}
+	}
+}
+
+func TestPausedAnswerWakeStaysWithTheStoppedSessionUntilResume(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		t.Run(string(role), func(t *testing.T) { pausedAnswerWake(t, role) })
+	}
+}
+
+func pausedAnswerWake(t *testing.T, role claim.Role) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.token(issue, role)
+	active := r.running(issue, role, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), active)
+	r.envoy.gone(worker)
+	trace := r.traced()
+	r.boot()
+	check := func(session string, want bool) {
+		t.Helper()
+		held, err := r.st.PauseStoppedSession(r.ctx, worker, session)
+		if err != nil || held != want {
+			t.Fatalf("pause stop for %s = %t (%v), want %t", session, held, err, want)
+		}
+	}
+	check(active.Session, false)
+	r.pauseProject()
+	stopped := r.awaitState(worker, supervise.StateSuspended, "the pause stops the running agent")
+	if stopped.ProjectReleased() || stopped.Session != active.Session {
+		t.Fatalf("want a pause stop of %s, not a release or replacement: %+v", active.Session, stopped)
+	}
+	check(stopped.Session, true)
+	check("older-session", false)
+	before := len(r.rt.launchesOf(worker))
+	stamp := r.clock.Now().UTC()
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
+		Session: stopped.Session, Project: r.project, Issue: issue, Role: role, Token: worker,
+		Harness: runtime.BackendOmp, Location: stopped.SessionFile, StartedAt: stamp, RecordedAt: stamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gate := newAnswerGate(nil, func(token claim.Token) (supervise.ClaimView, bool) {
+		return r.machine(token).View(), true
+	})
+	box := &outbox{pool: r.pool, records: r.records, project: r.project, dispatchProject: r.cfg.Project}
+	cfg := answerloop.Config{
+		Project: r.project, Store: r.st, Gate: gate, Now: r.dueNow, Log: quietLogger(),
+		Paused: func() bool { return r.state().Paused != nil }, PauseStopped: r.st.PauseStoppedSession,
+		Wakes:     releasedWakes{outbox: box, now: r.dueNow, log: quietLogger()},
+		Decisions: routedDecisions{outbox: box, now: r.dueNow, log: quietLogger()},
+	}
+	want := "The check completed while you were stopped."
+	topic := "notifications.role." + string(worker)
+	h := intake.Handoff{Project: r.project, OriginalTopic: topic, TargetSession: stopped.Session, RoleToken: string(worker),
+		Envelope: intake.HandoffEnvelope{Source: "github", EventID: "check-completed", DedupeKey: "check-key", Topic: topic, Payload: want}}
+	posted := make(chan string, 2)
+	if role == claim.RoleArchitect {
+		want = "Selected: B"
+		h.Envelope.Source, h.Envelope.EventID, h.Envelope.DedupeKey = "dispatch", "dispatch-34", "dispatch-34"
+		h.Envelope.Payload = fmt.Sprintf(`{"id":34,"type":"ask.answered","issue_key":%q,"actor":{"kind":"user","id":"person@example.com"},
+			"payload":{"id":"pause-decision","kind":"question","issue_key":%q,"answer":{"selected":["B"],"text":"Use B. Why not A?"}}}`, issue, issue)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/asks/pause-decision":
+				_, _ = fmt.Fprintf(w, `{"ask":{"id":"pause-decision","issue_key":%q,"author":{"kind":"session","id":%q}},"replies":[]}`, issue, stopped.Session)
+			case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues/"+issue+"/comments":
+				var post struct {
+					Actor dispatch.Actor `json:"actor"`
+					AskID string         `json:"ask_id"`
+					Body  string         `json:"body"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&post); err != nil || post.AskID != "pause-decision" || post.Actor.Kind != "session" || post.Actor.ID != stopped.Session {
+					t.Errorf("wrong reply on the paused ask: %+v, %v", post, err)
+				}
+				posted <- post.Body
+				w.WriteHeader(http.StatusCreated)
+			default:
+				t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		}))
+		t.Cleanup(server.Close)
+		cfg.Dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+	}
+	loop, err := answerloop.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if dropped, err := loop.Receive(r.ctx, h, raw); dropped || err != nil {
+			t.Fatalf("original delivery or retry lost: dropped=%t err=%v", dropped, err)
+		}
+	}
+	if role == claim.RoleArchitect {
+		open, err := r.st.OpenQuestions(r.ctx, r.project)
+		if err != nil || len(open) != 1 || !open[0].HoldsDecision || open[0].Session != stopped.Session {
+			t.Fatalf("want one mixed decision in the stopped session: %+v, %v", open, err)
+		}
+		// Resume at the durable boundary after the model appended its answer.
+		q := open[0]
+		q.State, q.ReplyKind, q.ReplyText = store.QuestionAppended, string(answer.Answered), "A failed the checks."
+		if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(r.ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); loop.Run(ctx) }()
+		t.Cleanup(func() { stop(); <-done })
+		r.eventually("the answer posted to the original ask before the resume", func() bool {
+			stored, found, err := r.st.Question(r.ctx, q.ID)
+			return err == nil && found && stored.State == store.QuestionPosted
+		})
+		if len(posted) != 1 || !strings.HasPrefix(<-posted, q.ReplyText) {
+			t.Fatal("the mixed decision's answer did not post once before resume")
+		}
+	}
+	r.awaitLanePass(trace, issue, record.OutboxKindAgentMessage)
+	const rows = `select count(*) from outbox where issue = $1 and kind = 'agent_message'`
+	if n := r.count(rows, issue); n != 1 || len(r.envoy.publishedTo(worker)) != 0 || len(r.envoy.sentDirect()) != 0 || len(r.rt.launchesOf(worker)) != before {
+		t.Fatalf("wake not held once during the pause: rows=%d published=%d launches=%d", n, len(r.envoy.publishedTo(worker)), len(r.rt.launchesOf(worker))-before)
+	}
+	var row int64
+	var created time.Time
+	if err := r.pool.QueryRow(r.ctx, `select id, created_at from outbox where issue = $1 and kind = 'agent_message'`, issue).Scan(&row, &created); err != nil {
+		t.Fatal(err)
+	}
+	key := record.OutboxPublishKey(row, created)
+	// A resumed architect also receives a catch-up notice from the workflow.
+	// Look for the held row itself and any copy of its payload on the role.
+	publishedToRole := func() bool {
+		return slices.ContainsFunc(r.envoy.publishedTo(worker), func(p pauseEnvoyPublish) bool {
+			return p.key == key || strings.Contains(p.message, want) || strings.Contains(p.message, "pause-decision") || strings.Contains(p.message, "Why not A?")
+		})
+	}
+	r.resumeProject()
+	check(stopped.Session, false)
+	r.awaitLaunch(worker, before+1)
+	r.ready(worker)
+	if got := r.claim(worker).Session; got != stopped.Session {
+		t.Fatalf("resume replaced %s with %s", stopped.Session, got)
+	}
+	r.envoy.registered(worker, "different-holder")
+	r.makeDue(record.OutboxKindAgentMessage, issue)
+	r.awaitLanePass(trace, issue, record.OutboxKindAgentMessage)
+	if publishedToRole() || len(r.envoy.sentDirect()) != 0 || r.count(rows, issue) != 1 {
+		t.Fatal("the daemon sent a held message before its original session held the role")
+	}
+	r.envoy.registered(worker, stopped.Session)
+	r.makeDue(record.OutboxKindAgentMessage, issue)
+	r.eventually("the held delivery to finish after the role registers", func() bool {
+		return r.count(rows, issue) == 0
+	})
+	r.settled(worker)
+	sent := r.envoy.sentDirect()
+	if len(sent) != 1 || sent[0].Target != stopped.Session || strings.Count(sent[0].Text, want) != 1 || sent[0].Key != key ||
+		sent[0].Source != "legion-daemon:"+r.cfg.Project || sent[0].Handoff == nil || *sent[0].Handoff ||
+		publishedToRole() || len(r.rt.launchesOf(worker)) != before+1 {
+		t.Fatalf("resume did not address the original session exactly once: direct=%+v role=%+v", sent, r.envoy.publishedTo(worker))
+	}
+	if role == claim.RoleArchitect && (!strings.Contains(sent[0].Text, "pause-decision") || strings.Contains(sent[0].Text, "Why not A?") || len(posted) != 0) {
+		t.Fatalf("resume lost the decision or repeated the answered question: %+v", sent)
+	}
+	if !sent[0].Live {
+		t.Fatal("the wake did not require a connected session")
+	}
+	t.Logf("resume delivered once to %s from %s: %s", sent[0].Target, sent[0].Source, sent[0].Text)
+}
+
+func TestPauseCatchUpDoesNotTakeAnAlreadyQueuedSession(t *testing.T) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	prior := r.running(issue, claim.RoleArchitect, supervise.StateQueued)
+	prior.Locator = nil
+	r.seed(r.root(issue, phase.Implementing), prior, r.running(issue, claim.RoleImplementer, supervise.StateIdle))
+	r.boot()
+	if c := r.claim(prior.Token); c.State != supervise.StateQueued || c.Session != prior.Session || c.Locator != nil {
+		t.Fatalf("need an already queued supervised session before the pause: %+v", c)
+	}
+	held := r.pauseProject()
+	r.awaitState(r.token(issue, claim.RoleImplementer), supervise.StateSuspended, "a running peer stops for this pause")
+	if n := r.count(`select count(*) from claims where token = $1 and not retired and session = $2`, string(prior.Token), prior.Session); n != 1 {
+		t.Fatalf("expected the original non-over queued claim, got %d", n)
+	}
+	stopped, err := r.st.PauseStoppedSession(r.ctx, prior.Token, prior.Session)
+	if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2`, held.ID, string(prior.Token)); n != 0 || err != nil || stopped {
+		t.Fatalf("catch-up claimed an already queued session: stops=%d paused=%t err=%v", n, stopped, err)
+	}
+}
+
+func TestAnOldWakeNeverReachesTheReplacementSession(t *testing.T) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	current := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	current.Session = "replacement-session"
+	r.seed(r.root(issue, phase.Implementing), current)
+	r.envoy.registered(current.Token, current.Session)
+	r.boot()
+	if got := r.claim(current.Token).Session; got != current.Session {
+		t.Fatalf("want the replacement registered before the row runs: %s", got)
+	}
+	id := r.enqueue(issue, record.AgentMessage{Claim: current.Token, Role: current.Role, Session: "earlier-session", Text: "Only for the earlier session."})
+	attempts := heldRowAttempts(t, r, id)
+	r.eventually("the outbox to try the old session's wake", func() bool { return attempts() != 0 })
+	if got := attempts(); got < 1 || len(r.envoy.publishedTo(current.Token)) != 0 || len(r.envoy.sentDirect()) != 0 {
+		t.Fatalf("the replacement took the old session's wake: attempts=%d role=%+v direct=%+v", got, r.envoy.publishedTo(current.Token), r.envoy.sentDirect())
+	}
+}
+
+func TestRestorationGateRejectsAHandOffAfterFailedBackfill(t *testing.T) {
+	r := newPauseRig(t)
+	sup, _ := r.supervisor()
+	p := plan{project: "legion", clock: supervise.RealClock{}, answers: answersReads{backfillDSN: "postgres://[invalid"}}
+	s := &supervision{supervisor: sup, log: quietLogger(), restoreRegistry: func(context.Context) error { return nil }}
+	gate := intake.NewHandoffGate(func(context.Context, intake.Handoff, []byte) (bool, error) {
+		t.Fatal("failed backfill made a missing history conclusive")
+		return true, nil
+	})
+	s.enableAnswers(config.Config{}, p, r.st, nil, gate.Restored)
+	if err := s.restoreRegistry(r.ctx); err == nil || !strings.Contains(err.Error(), "open the conversation store") {
+		t.Fatalf("the controlled invalid DSN did not fail backfill: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, time.Second)
+	defer cancel()
+	if dropped, err := gate.Receive(ctx, intake.Handoff{}, nil); dropped || err == nil || !strings.Contains(err.Error(), "open the conversation store") {
+		t.Fatalf("a failure to restore should keep the original handoff open: %t, %v", dropped, err)
+	}
+}
+
+func TestPauseDoesNotClaimAnAgentsOwnExitAfterRestart(t *testing.T) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	active := r.running(issue, claim.RoleArchitect, supervise.StateWorking)
+	peer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), active, peer)
+	r.boot()
+	held := r.pauseProject()
+	r.awaitState(peer.Token, supervise.StateSuspended, "the pause stops the idle peer")
+	const open = `select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_at is null`
+	if r.claim(active.Token).State != supervise.StateWorking || r.count(open, held.ID, string(active.Token)) != 1 {
+		t.Fatal("need an open pause stop of an agent still in its turn")
+	}
+	r.handle(active.Token, supervise.RequestExit{Claim: active.Token, Generation: active.Generation, Session: active.Session, Reason: "the agent finished its work"})
+	r.awaitState(active.Token, supervise.StateSuspended, "the agent's own exit commits before the pause retries")
+	check := func(stage string) {
+		t.Helper()
+		for _, c := range []supervise.Claim{peer, active} {
+			if got := r.claim(c.Token); got.Session != c.Session || got.State != supervise.StateSuspended {
+				t.Fatalf("%s: lost suspended session %s: %+v", stage, c.Session, got)
+			}
+			paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session)
+			if err != nil || paused != (c.Token == peer.Token) {
+				t.Errorf("%s: wrong pause attribution for %s: paused=%t err=%v", stage, c.Role, paused, err)
+			}
+		}
+	}
+	check("after natural exit")
+	r.restart()
+	r.eventually("the rebooted daemon to settle the outstanding stop", func() bool {
+		return r.count(open, held.ID, string(active.Token)) == 0
+	})
+	check("after restart")
+}
+
+func TestAbandonedSessionFinishesItsWakeAndPassesItsDecision(t *testing.T) {
+	testUndeliverableWake(t, true)
+}
+
+func TestRefusedSessionWakePassesItsDecision(t *testing.T) {
+	testUndeliverableWake(t, false)
+}
+
+func testUndeliverableWake(t *testing.T, abandoned bool) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	target := worker.Session
+	if abandoned {
+		worker.Abandoned = supervise.AbandonedSession{Session: target, SessionFile: worker.SessionFile, At: r.clock.Now(), Why: "fresh session requested"}
+		worker.Session, worker.SessionFile = "replacement-session", "/sessions/replacement-session.jsonl"
+	} else {
+		r.envoy.sendStatus = http.StatusForbidden
+	}
+	r.seed(r.root(issue, phase.Implementing), worker)
+	r.envoy.registered(worker.Token, worker.Session)
+	r.boot()
+	r.controllerUp()
+	r.envoy.registered(r.controller(), r.claim(r.controller()).Session)
+	decision := &record.AgentMessageDecision{ID: "dispatch:paused-choice", Asker: "user:person@example.com", Text: "Proceed with B.", Ref: "dispatch://" + issue + "/ask/paused-choice"}
+	for range 2 {
+		id := r.enqueue(issue, record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: target, Text: "Act on the saved decision.", Decision: decision})
+		attempts := heldRowAttempts(t, r, id)
+		r.eventually("the daemon to try the decision", func() bool { return attempts() != 0 })
+		if attempts() != -1 {
+			t.Fatalf("undeliverable wake still retrying: abandoned=%t rows=%v", abandoned, r.outboxRows(issue))
+		}
+	}
+	if count := r.count(`select count(*) from processed_events where source = 'agent-decision' and event_id = $1`, decision.ID); count != 1 {
+		t.Fatalf("the undelivered decision was passed %d times", count)
+	}
+	if abandoned && len(r.envoy.sentDirect()) != 0 {
+		t.Fatal("the replacement received a wake for an abandoned session")
+	}
+	if !abandoned && len(r.envoy.sentDirect()) != 2 {
+		t.Fatal("both rows must reach the listener's permanent refusal")
+	}
+	passed := func() int {
+		n := 0
+		for _, publication := range r.envoy.publishedTo(r.controller()) {
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(publication.payload), &notice); err != nil || notice.AgentDecision == nil {
+				continue
+			}
+			if d := notice.AgentDecision; d.ID == decision.ID && d.Session == target && d.Ref == decision.Ref && strings.Contains(d.Text, decision.Text) {
+				n++
+			}
+		}
+		return n
+	}
+	r.eventually("the controller to receive the undelivered decision", func() bool { return passed() > 0 })
+	if n := passed(); n != 1 {
+		t.Fatalf("two rows passed the same decision %d times", n)
+	}
+	t.Logf("abandoned=%t: the controller received one decision for %s", abandoned, target)
+}
+
+func TestTemporarySessionLossKeepsTheDecisionUntilTheSameSessionReturns(t *testing.T) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), worker)
+	r.envoy.registered(worker.Token, worker.Session)
+	r.boot()
+	decision := &record.AgentMessageDecision{ID: "dispatch:temporary", Text: "Choose B.", Ref: "dispatch://" + issue + "/ask/temporary"}
+	var id int64
+	for i, response := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusConflict, ""},
+		{http.StatusNotFound, ""},
+		{0, fmt.Sprintf(`{"recipient":%q,"state":"stopped"}`, worker.Session)},
+		{0, `{"recipient":"successor","state":"connected","recipient_state":"live"}`},
+		{0, ""},
+	} {
+		r.envoy.mu.Lock()
+		r.envoy.sendStatus, r.envoy.sendReply = response.status, response.body
+		r.envoy.mu.Unlock()
+		if i == 0 {
+			id = r.enqueue(issue, record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: worker.Session, Text: "Act on B.", Decision: decision})
+		} else if r.makeDue(record.OutboxKindAgentMessage, issue) != 1 {
+			t.Fatal("lost the pending session wake")
+		}
+		attempts := heldRowAttempts(t, r, id)
+		r.eventually("a stored result for this attempt", func() bool { return attempts() == -1 || attempts() > i })
+		if done := attempts() == -1; done != (response.status == 0 && response.body == "") {
+			t.Fatalf("session wake finished=%t after status %d and body %s", done, response.status, response.body)
+		}
+		sent := r.envoy.sentDirect()
+		if len(sent) != i+1 || sent[i].Key != sent[0].Key || sent[i].Target != worker.Session {
+			t.Fatalf("session or delivery key changed: %+v", sent)
+		}
+	}
+	if r.count(`select count(*) from processed_events where source = 'agent-decision' and event_id = $1`, decision.ID) != 0 {
+		t.Fatal("temporary absence passed on the original session's decision")
+	}
+}
+
+func TestAnEarlierAbandonmentSurvivesTwoReplacements(t *testing.T) {
+	testReplacementAfterWake(t, "queued")
+}
+
+func TestAnAcceptedWakeIsNotRelayedAfterRestart(t *testing.T) {
+	testReplacementAfterWake(t, "recorded")
+}
+
+func TestDelayedDecisionAfterTwoReplacements(t *testing.T) {
+	testReplacementAfterWake(t, "delayed")
+}
+
+func TestStoredWakeBeforeNoticeCommit(t *testing.T) {
+	testReplacementAfterWake(t, "stored")
+}
+
+func TestUnstoredWakeAfterLostResponse(t *testing.T) {
+	testReplacementAfterWake(t, "unstored")
+}
+
+func TestMissingWakeStreamIdentityDoesNotProveAbsence(t *testing.T) {
+	testReplacementAfterWake(t, "legacy")
+}
+
+func TestReplacedWakeStreamDoesNotProveAbsence(t *testing.T) {
+	testReplacementAfterWake(t, "replaced")
+}
+
+func TestTruncatedWakeStreamDoesNotProveAbsence(t *testing.T) {
+	testReplacementAfterWake(t, "truncated")
+}
+
+func testReplacementAfterWake(t *testing.T, boundary string) {
+	unknown := boundary == "legacy" || boundary == "replaced" || boundary == "truncated"
+	accepted := boundary == "recorded" || boundary == "stored"
+	interrupted := boundary == "stored" || boundary == "unstored" || unknown
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	original := worker.Session
+	r.seed(r.root(issue, phase.Implementing), worker)
+	decision := &record.AgentMessageDecision{ID: "dispatch:pending", Asker: "user:person@example.com", Text: "Keep B.", Ref: "dispatch://" + issue + "/ask/pending"}
+	message := record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: original, Text: "Act on B.", Decision: decision}
+	var delivered jetstream.Consumer
+	if interrupted {
+		js := workflowJetStream(t, r.cfg.NatsURLs[0])
+		topic := "notifications.agent." + original
+		r.envoy.registered(worker.Token, original)
+		r.envoy.sendStatus = http.StatusServiceUnavailable
+		r.envoy.storeDirect = func(body pauseDirectSend) error {
+			// The response is lost in both runs. Read the original recipient's
+			// consumer before stopping the daemon, including a different key.
+			envelope := intake.HandoffEnvelope{Source: "agent", SourceSession: body.Source, EventID: "unrelated", Topic: topic,
+				DedupeKey: "agent." + original + ".unrelated", PayloadSummary: body.Text}
+			for _, event := range []string{"unrelated", "original"} {
+				if event == "original" {
+					if boundary == "unstored" || unknown {
+						break
+					}
+					envelope.EventID, envelope.DedupeKey = event, "agent."+body.Target+"."+body.Key
+				}
+				raw, err := json.Marshal(envelope)
+				if err != nil {
+					return err
+				}
+				if _, err := js.Publish(r.ctx, topic, raw); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		r.boot()
+		var err error
+		delivered, err = js.CreateConsumer(r.ctx, "ENVOY_NOTIFICATIONS", jetstream.ConsumerConfig{
+			FilterSubject: topic, DeliverPolicy: jetstream.DeliverNewPolicy, AckPolicy: jetstream.AckExplicitPolicy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if boundary == "recorded" {
+		// Fail only the completion transaction, after the listener's response
+		// and the separate worker notice transaction have both committed.
+		if _, err := r.pool.Exec(r.ctx, `create function interrupt_completion() returns trigger language plpgsql as $$
+		begin
+			if old.kind='agent_message' and exists (select from claims where token=old.payload->>'claim' and abandoned_session is null) then
+				raise exception 'interrupted after listener acceptance';
+			end if;
+			return old;
+		end $$`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(r.ctx, `create trigger interrupt_completion before delete on outbox for each row execute function interrupt_completion()`); err != nil {
+			t.Fatal(err)
+		}
+		r.envoy.registered(worker.Token, original)
+		r.boot()
+	}
+	var id int64
+	if boundary != "delayed" {
+		id = r.enqueue(issue, message)
+	}
+	if interrupted {
+		r.eventually("lost response before notice commit", func() bool {
+			return r.count(`select count(*) from outbox where id=$1 and attempts>0 and first_publish is not null and not first_publish ? 'notice_recorded'`, id) == 1
+		})
+		r.d.stop()
+		sent := r.envoy.sentDirect()
+		if len(sent) != 1 || sent[0].Target != original || sent[0].Key == "" {
+			t.Fatalf("wrong first send: %+v", sent)
+		}
+		want := []string{"unrelated"}
+		if accepted {
+			want = append(want, "original")
+		}
+		for _, event := range want {
+			item, err := delivered.Next(jetstream.FetchMaxWait(3 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got intake.HandoffEnvelope
+			if err := json.Unmarshal(item.Data(), &got); err != nil || got.EventID != event || got.Topic != "notifications.agent."+original || got.SourceSession != dispatch.DaemonSession(r.cfg.Project) ||
+				(got.DedupeKey == "agent."+original+"."+sent[0].Key) != (event == "original") || got.PayloadSummary != message.Text {
+				t.Fatalf("wrong consumer receipt: %+v %v", got, err)
+			}
+			if err := item.DoubleAck(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("pre-marker consumer %s acknowledged %s key %s", got.Topic, event, got.DedupeKey)
+		}
+		if unknown {
+			// Keep the actual messages. Mutate only the saved receipt cursor
+			// to represent the information still present after each failure.
+			if _, err := r.pool.Exec(r.ctx, `update outbox set first_publish = case $2::text
+				when 'legacy' then first_publish - 'stream_created' - 'stream_seq'
+				when 'replaced' then first_publish || jsonb_build_object('stream_created','previous-stream')
+				else first_publish || jsonb_build_object('stream_seq',9000000000) end where id=$1`, id, boundary); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rebindHeldPorts(t, &r.cfg)
+	} else if boundary == "recorded" {
+		r.eventually("durable listener receipt before row completion", func() bool {
+			return r.count(`select count(*) from outbox where id=$1 and first_publish->>'notice_recorded'='true'`, id) == 1
+		})
+		r.d.stop()
+		sent := r.envoy.sentDirect()
+		if len(sent) != 1 || sent[0].Target != original || r.count(`select count(*) from outbox where id=$1 and first_publish->>'dedupe_key'=$2 and payload->>'session'=$3`, id, sent[0].Key, original) != 1 {
+			t.Fatalf("need acceptance of this row by its original session: %+v", sent)
+		}
+		var recipient string
+		if err := r.pool.QueryRow(r.ctx, `select first_publish->>'notice_recipient' from outbox where id=$1`, id).Scan(&recipient); err != nil || recipient != original || recipient != sent[0].Target {
+			t.Fatalf("persisted notice recipient %q, expected %q: %v", recipient, original, err)
+		}
+		t.Logf("durable notice_recorded=true on row %d recipient %s key %s", id, recipient, sent[0].Key)
+		rebindHeldPorts(t, &r.cfg)
+	} else if n := r.count(`select count(*) from outbox where id=$1 and attempts=0 and lease_token='' and first_publish is null`, id); boundary != "delayed" && n != 1 {
+		t.Fatal("A's row was already claimed")
+	}
+	replace := func(next string) {
+		t.Helper()
+		worker.Abandoned = supervise.AbandonedSession{Session: worker.Session, SessionFile: worker.SessionFile, At: r.clock.Now(), Why: "fresh session requested"}
+		worker.Session, worker.SessionFile = next, "/sessions/"+next+".jsonl"
+		if err := r.st.PutClaim(r.ctx, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("ses_second")
+	if !accepted {
+		replace("ses_third")
+	}
+	if boundary == "delayed" {
+		box := &outbox{pool: r.pool, records: r.records, project: r.project, dispatchProject: r.cfg.Project}
+		wakes := releasedWakes{outbox: box, now: r.dueNow, log: quietLogger()}
+		for range 2 {
+			if err := wakes.Wake(r.ctx, answerloop.Wake{Key: "mixed-after-post", Issue: issue, Role: worker.Role, Token: worker.Token, Session: original, Text: message.Text, Decision: decision}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.pool.QueryRow(r.ctx, `select id from outbox where kind='agent_message' and issue=$1 and payload->>'session'=$2`, issue, original).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("delayed wake for %s queued after A to B to C, row %d", original, id)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update outbox set lease_token='', lease_until=null, attempts=0, next_at=now()-interval '1 minute' where id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	r.envoy.registered(worker.Token, worker.Session)
+	r.boot()
+	r.controllerUp()
+	r.envoy.registered(r.controller(), r.claim(r.controller()).Session)
+	got := r.claim(worker.Token)
+	if got.Session != worker.Session || got.Abandoned.Session != worker.Abandoned.Session {
+		t.Fatalf("replacement was not persisted: %+v", got)
+	}
+	attempts := heldRowAttempts(t, r, id)
+	r.eventually("claim the original session's pending wake", func() bool { return attempts() != 0 })
+	count := r.count(`select count(*) from processed_events where source='agent-decision' and event_id=$1`, decision.ID)
+	publications := func() int {
+		n := 0
+		for _, post := range r.envoy.publishedTo(r.controller()) {
+			var notice record.Notice
+			if json.Unmarshal([]byte(post.payload), &notice) == nil && notice.AgentDecision != nil && notice.AgentDecision.Session == original && notice.AgentDecision.ID == decision.ID {
+				n++
+			}
+		}
+		return n
+	}
+	if unknown {
+		want := "incomplete notification history"
+		if boundary == "replaced" {
+			want = "notification stream was replaced"
+		}
+		var why string
+		if err := r.pool.QueryRow(r.ctx, `select last_error from outbox where id=$1 and attempts>0 and first_publish is not null`, id).Scan(&why); err != nil {
+			t.Fatalf("lost uncertain wake: %v", err)
+		}
+		if !strings.Contains(why, want) || count != 0 || publications() != 0 || len(r.envoy.sentDirect()) != 1 {
+			t.Fatalf("%s history: %q decisions=%d publications=%d sends=%d", boundary, why, count, publications(), len(r.envoy.sentDirect()))
+		}
+		t.Logf("%s history: original wake pending, no relay or resend: %s", boundary, why)
+		return
+	}
+	if attempts() != -1 {
+		t.Fatalf("after A to B to C the original decision is still retrying: attempts=%d", attempts())
+	}
+	if accepted {
+		if count != 0 || publications() != 0 || len(r.envoy.sentDirect()) != 1 {
+			t.Fatalf("accepted wake relayed after restart: decisions=%d sends=%d", count, len(r.envoy.sentDirect()))
+		}
+		t.Log("accepted wake completed after restart with one direct send and zero decision relays")
+		return
+	}
+	wantDirect := 0
+	if interrupted {
+		wantDirect = 1
+	}
+	if count != 1 || len(r.envoy.sentDirect()) != wantDirect {
+		t.Fatalf("after A to B to C got %d decision passes, direct sends=%d", count, len(r.envoy.sentDirect()))
+	}
+	r.eventually("the original decision to reach the controller", func() bool { return publications() != 0 })
+	if got := publications(); got != 1 {
+		t.Fatalf("original decision published %d times", got)
+	}
+	if interrupted {
+		t.Log("lost response without a matching receipt: one controller decision, no additional send")
+	} else {
+		t.Log("after A to B to C, one decision pass for A, zero direct sends")
+	}
+}
+
+// The answer callback supplies the missing-exit fault. The real answer loop,
+// gate, question store and controller outbox handle both incoming questions.
+type exitFixture struct{ answerloop.Tool }
+
+func (exitFixture) Facts(context.Context, string) (answerloop.IssueFacts, error) {
+	return answerloop.IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}, nil
+}
+
+func (f exitFixture) Open(context.Context, ghtool.Agent, string) (answerloop.Tool, error) {
+	return f, nil
+}
+
+func (exitFixture) Close() error { return nil }
+
+func TestOneControllerNoticePerUnresolvedRunnerExit(t *testing.T) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.released(issue, claim.RoleArchitect)
+	r.seed(r.root(issue, phase.Implementing), worker, r.running(issue, claim.RoleImplementer, supervise.StateIdle))
+	file := t.TempDir() + "/session.jsonl"
+	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := r.clock.Now().UTC()
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{Session: worker.Session, Project: r.project, Issue: issue,
+		Role: worker.Role, Token: worker.Token, Harness: runtime.BackendOmp, Location: file, StartedAt: stamp, RecordedAt: stamp}); err != nil {
+		t.Fatal(err)
+	}
+	r.boot()
+	r.controllerUp()
+	r.envoy.registered(r.controller(), r.claim(r.controller()).Session)
+	var starts int
+	question := func(event string) *answerGate {
+		t.Helper()
+		gate := newAnswerGate(r.st, func(token claim.Token) (supervise.ClaimView, bool) { return r.machine(token).View(), true })
+		gate.remoteAnswers, gate.exits = true, r.st
+		loop, err := answerloop.New(answerloop.Config{
+			Project: r.project, Store: r.st, Gate: gate, Issues: exitFixture{}, Tools: exitFixture{}, Now: r.dueNow, Log: quietLogger(),
+			Answers: config.Answers{Bounds: config.AnswerBounds{DailyUSD: 50}},
+			PassOn: controllerPassOn{pool: r.pool, records: r.records, now: r.dueNow, log: quietLogger()},
+			Answer: func(context.Context, answer.Request) (answer.Reply, error) {
+				starts++
+				return answer.Reply{}, answer.ErrRunnerExitUnknown
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		topic := "notifications.agent." + worker.Session
+		h := intake.Handoff{Project: r.project, OriginalTopic: topic, TargetSession: worker.Session, RoleToken: string(worker.Token),
+			Envelope: intake.HandoffEnvelope{Source: "agent", SourceSession: "ses_asker", EventID: event, DedupeKey: event, Topic: topic, PayloadSummary: "Which answer for " + event + "?"}}
+		raw, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dropped, err := loop.Receive(r.ctx, h, raw); dropped || err != nil {
+			t.Fatalf("incoming %s: dropped=%t err=%v", event, dropped, err)
+		}
+		ctx, stop := context.WithCancel(r.ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); loop.Run(ctx) }()
+		defer func() { stop(); <-done }()
+		id := answerloop.QuestionID(r.project, event, string(worker.Token))
+		r.eventually("the blocked question to be retained for the controller", func() bool {
+			q, found, err := r.st.Question(r.ctx, id)
+			return err == nil && found && q.State == store.QuestionPassedOn && q.PassReason == string(answer.RunnerExitUnknown)
+		})
+		if err := gate.CheckLaunch(r.ctx, worker); !errors.Is(err, answer.ErrRunnerExitUnknown) {
+			t.Fatalf("automatic launch escaped the unresolved runner exit: %v", err)
+		}
+		return gate
+	}
+	notices := func() int {
+		n := 0
+		for _, post := range r.envoy.publishedTo(r.controller()) {
+			var notice record.Notice
+			if json.Unmarshal([]byte(post.payload), &notice) == nil && notice.Question != nil && notice.Question.Claim == string(worker.Token) && notice.Reason == string(answer.RunnerExitUnknown) {
+				n++
+			}
+		}
+		return n
+	}
+	question("runner-first")
+	r.eventually("the first missing-exit notice to reach the controller", func() bool { return notices() == 1 })
+	r.restart()
+	if r.claim(r.controller()).Session != "ses_controller" {
+		t.Fatal("the restarted controller lost its registered session")
+	}
+	gate := question("runner-second")
+	r.eventually("both questions' notice transactions to finish", func() bool {
+		return r.count(`select count(*) from outbox where issue=$1 and payload->>'reason'=$2`, issue, string(answer.RunnerExitUnknown)) == 0
+	})
+	if marks := r.count(`select count(*) from processed_events where source=$1`, store.QuestionPassedSource); marks != 2 || starts != 1 || notices() != 1 {
+		t.Fatalf("one unresolved invocation across restart: retained=%d starts=%d controller notices=%d", marks, starts, notices())
+	}
+	if err := gate.clearRunnerExitFence(r.ctx, worker.Token); err != nil {
+		t.Fatal(err)
+	}
+	question("runner-next-invocation")
+	r.eventually("a distinct missing exit to get its own notice", func() bool { return notices() == 2 })
+	if starts != 2 {
+		t.Fatalf("after explicit clearance: %d starts, want two", starts)
+	}
+	t.Log("two questions across restart: one blocked invocation, one controller notice; a second invocation received its own notice after clearance")
+}
+
+func TestSessionWakeRecordsItsOwedNoticeBeforeDeletion(t *testing.T) {
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), worker)
+	r.envoy.registered(worker.Token, worker.Session)
+	r.boot()
+	// Sequence advances survive rollback. Only the first marker write fails.
+	// The audit records the actual worker event and permits every deletion.
+	for _, ddl := range []string{
+		`create sequence notice_write_attempt`,
+		`create table notice_witness (kind text, recipient text, publish_key text)`,
+		`create function fail_first_marker() returns trigger language plpgsql as $$
+		begin
+			if tg_op='DELETE' then
+				if old.kind='agent_message' then
+					insert into notice_witness values ('deleted',old.first_publish->>'notice_recipient',old.first_publish->>'dedupe_key');
+				end if;
+				return old;
+			elsif tg_op='INSERT' and new.kind='worker_event' then
+				insert into notice_witness select 'event', e->>'session', null from jsonb_array_elements(new.payload->'events') e
+					where e->>'notice'='agent_message';
+			elsif tg_op='UPDATE' and new.kind='agent_message' and new.first_publish ? 'notice_recorded' and not old.first_publish ? 'notice_recorded' then
+				if nextval('notice_write_attempt')=1 then raise exception 'first marker write interrupted'; end if;
+			end if;
+			return new;
+		end $$`,
+		`create trigger first_marker before insert or delete or update of first_publish on outbox for each row execute function fail_first_marker()`,
+	} {
+		if _, err := r.pool.Exec(r.ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := r.enqueue(issue, record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: worker.Session, Text: "Apply the saved decision."})
+	r.eventually("deletion of the sent row", func() bool { return r.count(`select count(*) from outbox where id=$1`, id) == 0 })
+	sent := r.envoy.sentDirect()
+	if len(sent) != 1 || sent[0].Target != worker.Session || sent[0].Key == "" {
+		t.Fatalf("expected one original direct send, got %+v", sent)
+	}
+	writes := r.count(`select case when is_called then last_value else 0 end from notice_write_attempt`)
+	deleted := r.count(`select count(*) from notice_witness where kind='deleted'`)
+	matched := r.count(`select count(*) from notice_witness where kind='deleted' and recipient=$1 and publish_key=$2`, worker.Session, sent[0].Key)
+	events := r.count(`select count(*) from notice_witness where kind='event' and recipient=$1`, worker.Session)
+	t.Logf("marker writes=%d deletes=%d marked deletes=%d worker events=%d original sends=%d recipient=%s key=%s", writes, deleted, matched, events, len(sent), worker.Session, sent[0].Key)
+	if writes != 2 || deleted != 1 || matched != 1 || events != 1 {
+		t.Fatal("the row was deleted without its owed worker notice")
 	}
 }

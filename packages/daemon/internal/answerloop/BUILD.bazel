@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
 
 go_library(
     name = "answerloop",
@@ -39,6 +39,7 @@ go_test(
         "engine_test.go",
         "loop_test.go",
         "pause_test.go",
+        "registered_architect_live_test.go",
         "released_test.go",
         "rig_test.go",
         "websearch_test.go",
@@ -50,7 +51,7 @@ go_test(
     embed = [":answerloop"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
-    services = ["postgres"],
+    services = ["postgres_bun"],
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/agenthistory",
@@ -80,4 +81,12 @@ go_test(
         "//packages/daemon/internal/workerevent",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_tagged_inner(
+    name = "answer_proof_binary",
+    of = "answerloop_test",
+    tag = "e2e",
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

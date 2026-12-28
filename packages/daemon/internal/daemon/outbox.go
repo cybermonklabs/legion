@@ -109,6 +109,7 @@ type outbox struct {
 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
 	heardSpelling           func(repo string) string
 	streamAt                func(ctx context.Context) (intake.StreamPoint, error)
+	wakeHistory             func() *intake.Consumers
 	podEnded                func(context.Context, []string)
 	prepareHandover         func(context.Context, intake.Handover) (intake.Handover, error)
 	now                     func() time.Time
@@ -254,6 +255,14 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 		return "", nil, "", fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
 	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
+	if row.Kind == record.OutboxKindAgentMessage && r.streamAt != nil {
+		point, err := r.streamAt(ctx)
+		if err != nil {
+			return "", nil, "", fmt.Errorf("record stream position before wake %d: %w", row.ID, err)
+		}
+		composed.StreamCreated = point.Created.UTC().Format(time.RFC3339Nano)
+		composed.StreamSeq = point.Seq
+	}
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
@@ -876,6 +885,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 }
 
 func messageRefused(kind record.OutboxKind, err error) bool {
+	if kind == record.OutboxKindAgentMessage && errors.Is(err, notify.ErrRefused) {
+		return true
+	}
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
 }

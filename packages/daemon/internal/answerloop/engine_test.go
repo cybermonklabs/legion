@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -43,6 +47,7 @@ type engineRig struct {
 	routes    string
 	engine    *answer.Engine
 	starts    atomic.Int64
+	beforeStart func(*exec.Cmd)
 }
 
 func newEngineRig(t *testing.T, replies ...string) *engineRig {
@@ -83,6 +88,9 @@ func newEngineRigWithBounds(t *testing.T, bounds func(*config.AnswerBounds), rep
 	}
 	counted := func(cmd *exec.Cmd) (func(), error) {
 		e.starts.Add(1)
+		if e.beforeStart != nil {
+			e.beforeStart(cmd)
+		}
 		return procgroup.NoReaper(cmd)
 	}
 	e.engine, err = answer.New(answer.Config{OMP: host, Dir: engineDir, Answers: e.cfg.Answers, Environ: []string{"PATH=/usr/bin:/bin"}, Start: counted})
@@ -133,12 +141,15 @@ func (e *engineRig) agentSessionFor(name, projectKey, issue string, role claim.R
 	sessions := filepath.Join(e.dir, name, "sessions")
 	environ := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 	pointer := e.cfg.Answers.ConversationStore.DSNFile
+	args := []string{"--mode", "rpc"}
 	if pointer != "" {
 		environ = append(environ, ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
 			ompsessions.DSNFileVariable+"="+pointer, "OMP_SESSION_SQL_CREATE_TABLE=1")
+	} else {
+		args = append(args, "--session-dir", sessions)
 	}
 	client, err := omprpc.Start(omprpc.Spec{
-		Path: e.omp, Args: append([]string{"--mode", "rpc", "--session-dir", sessions}, offFlags...),
+		Path: e.omp, Args: append(args, offFlags...),
 		Env: environ, Dir: work, Start: procgroup.NoReaper,
 	})
 	if err != nil {
@@ -180,6 +191,7 @@ func (e *engineRig) agentSessionFor(name, projectKey, issue string, role claim.R
 	if err != nil || state.SessionID == "" {
 		t.Fatalf("the agent's Oh My Pi named no session: %+v, %v", state, err)
 	}
+	client.Close()
 	if pointer != "" {
 		conn, err := ompsessions.Connect(ctx, pointer)
 		if err != nil {
@@ -323,6 +335,21 @@ func TestStoppedArchitectAnswersInItsOriginalThread(t *testing.T) {
 			e.cfg.Issues = issuesFunc(func(string) IssueFacts {
 				return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
 			})
+			var delegated atomic.Int32
+			writes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-9/comments" ||
+					r.Header.Get("Authorization") != "Bearer fixture-session-"+session {
+					t.Errorf("unexpected stopped-session authorization for %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				delegated.Add(1)
+				e.dispatch.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer writes.Close()
+			e.cfg.ReplyDispatch = func(actor string) Dispatch {
+				return dispatch.New(writes.URL, dispatchtest.Contract, dispatch.BearerTransport("fixture-session-"+actor, nil))
+			}
 			e.restart()
 			e.ask["ask"].(map[string]any)["author"] = map[string]any{"kind": "session", "id": session}
 			handoff := dispatchHandoff(session, bare("comment.created", person, new("LEGION-9"),
@@ -340,6 +367,9 @@ func TestStoppedArchitectAnswersInItsOriginalThread(t *testing.T) {
 			posts := e.dispatch.posts()
 			if elapsed > 4*time.Minute || q.State != store.QuestionPosted || len(posts) != 1 || e.starts.Load() != 1 || len(e.rec.wakes) != 0 {
 				t.Fatalf("stopped architect: %v, state %s, posts %s, answer processes %d, wakes %v", elapsed, q.State, describe(posts), e.starts.Load(), e.rec.wakes)
+			}
+			if delegated.Load() != 1 {
+				t.Fatalf("stopped-session authorization: %d writes, want one with the architect's identity", delegated.Load())
 			}
 			post := posts[0]
 			if post.Method != "POST" || post.Path != "/api/v1/issues/LEGION-9/comments" || post.Body["ask_id"] != askID ||
@@ -371,6 +401,39 @@ func TestStoppedArchitectAnswersInItsOriginalThread(t *testing.T) {
 			}
 			t.Logf("%s session %s: posted once at %s after %v, no wake", backend, session, post.Path, elapsed)
 		})
+	}
+}
+
+func TestAWrongResumedConversationCannotReceiveTheQuestion(t *testing.T) {
+	e := newEngineRig(t, agentNoted, agentNoted, replyCall("toolu_other", "answered", "Wrong conversation"))
+	session, _ := e.agentSession()
+	other, file := e.agentSessionIn("replacement")
+	e.beforeStart = func(cmd *exec.Cmd) {
+		for i, word := range cmd.Args {
+			switch word {
+			case "--resume":
+				cmd.Args[i+1] = other
+			case "--session-dir":
+				cmd.Args[i+1] = filepath.Dir(file)
+			}
+		}
+	}
+	var detail string
+	answerSession := e.answer
+	e.answer = func(req answer.Request) (answer.Reply, error) {
+		reply, err := answerSession(req)
+		detail = reply.Detail
+		return reply, err
+	}
+	before := len(e.endpoint.requestBodies())
+	const question = "Which conversation was addressed?"
+	e.receive(messageHandoff(session, "m-mismatch", 1, question))
+	e.drain()
+	if len(e.endpoint.requestBodies()) != before || strings.Contains(fileContent(t, file), question) {
+		t.Fatal("a question for a different session reached the model or the resumed history")
+	}
+	if q := e.only(); e.starts.Load() != 1 || q.PassReason != string(answer.OmpFailed) || !strings.Contains(detail, other) || !strings.Contains(detail, session) {
+		t.Fatalf("wrong-session resume: %d starts, %s/%s, %s", e.starts.Load(), q.State, q.PassReason, detail)
 	}
 }
 

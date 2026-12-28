@@ -49,6 +49,8 @@ type answering struct {
 	start  procgroup.Starter
 	engine *answer.Engine
 
+	incoming *intake.HandoffGate
+
 	// serve binds the existing API submission service before closing reviewReady.
 	reviewReady chan struct{}
 	reviews     api.StoppedApprovalSubmitter
@@ -110,7 +112,7 @@ func (a *answering) run(ctx context.Context, connError func(error) error) error 
 	defer stop()
 	group, running := errgroup.WithContext(running)
 	group.Go(func() error {
-		if err := a.handoffs.Run(pg.Worker(running, pg.ClassSupervise), a.loop.Receive); err != nil {
+		if err := a.handoffs.Run(pg.Worker(running, pg.ClassSupervise), a.incoming.Receive); err != nil {
 			return fmt.Errorf("the answer loop's hand-offs stopped: %w", connError(err))
 		}
 		return nil
@@ -170,6 +172,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 		return nil, fmt.Errorf("the answer loop: %w", err)
 	}
 	a.loop = loop
+	a.incoming = intake.NewHandoffGate(loop.Receive)
 	a.engine = engine
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	s.answerGate.engine = engine
@@ -222,7 +225,7 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 				return cfg.GitHubApps.Review.AppID
 			}
 		},
-		Answer: runAnswer, Paused: paused, Now: time.Now, Log: w.log,
+		Answer: runAnswer, Paused: paused, PauseStopped: st.PauseStoppedSession, Now: time.Now, Log: w.log,
 	}
 	if cfg.DispatchTokenBroker {
 		loop.ReplyDispatch = func(session string) answerloop.Dispatch {
@@ -607,6 +610,15 @@ func (p controllerPassOn) PassOn(ctx context.Context, q store.AnswerQuestion, re
 		fresh, err := p.records.MarkProcessed(ctx, tx, store.QuestionPassedSource, q.ID)
 		if err != nil || !fresh {
 			return err
+		}
+		if reason == answerloop.Reason(answer.RunnerExitUnknown) {
+			// Keep the individual question in state, but report the missing
+			// exit only once for the lifetime of this runner reservation.
+			marked, err := tx.Exec(ctx, `update answer_runner_writes set notice_question = $2
+				where claim_token = $1 and notice_question is null`, string(q.Token), q.ID)
+			if err != nil || marked.RowsAffected() == 0 {
+				return err
+			}
 		}
 		calls, err := store.AnswerToolCallArgsTx(ctx, tx, []string{q.ID})
 		if err != nil {

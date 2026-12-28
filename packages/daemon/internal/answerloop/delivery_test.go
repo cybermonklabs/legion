@@ -72,26 +72,24 @@ type rejectedAnswerSender struct {
 
 func (s rejectedAnswerSender) Send(context.Context, notify.Message) error { return s.err }
 
-func TestKeepingAnAnswerDropsOnlyPermanentDelegationRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-		drop bool
-	}{
-		{"policy refused the sender", ErrDelegationRefused, true},
-		{"broker unavailable", errors.New("broker unavailable"), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t)
-			r.conversation("ses_asker", testerToken, 0)
-			r.loop.cfg.ReplyEnvoy = func(string) Envoy { return rejectedAnswerSender{err: tc.err} }
-			h := answerHandoff("ses_asker", "ses_tester", "evt-9", "agent.ses_asker.k9",
-				"Plum.\n\n"+intake.AnswerMarker+"k9 -->")
-			dropped, err := r.loop.Receive(r.ctx, h, nil)
-			if dropped != tc.drop || (tc.drop && err != nil) || (!tc.drop && !errors.Is(err, tc.err)) {
-				t.Errorf("Receive = (%t, %v); want dropped = %t, and only an outage returned for retry", dropped, err, tc.drop)
+func TestARefusedSenderLeavesTheAskersHandoffUnacknowledged(t *testing.T) {
+	for _, failure := range []error{ErrDelegationRefused, errors.New("broker unavailable")} {
+		r := newRig(t)
+		r.conversation("ses_asker", testerToken, 0)
+		const key = "agent.ses_asker.k9"
+		answer := "Plum.\n\n" + intake.AnswerMarker + "k9 -->"
+		h := answerHandoff("ses_asker", "ses_tester", "evt-9", key, answer)
+		r.loop.cfg.ReplyEnvoy = func(session string) Envoy {
+			if session != "ses_tester" {
+				t.Fatalf("tried to delegate a different session %s", session)
 			}
-		})
+			return rejectedAnswerSender{err: failure}
+		}
+		for attempt := 1; attempt <= 2; attempt++ {
+			if dropped, err := r.loop.Receive(r.ctx, h, nil); dropped || !errors.Is(err, failure) || len(r.listener.posts()) != 0 || r.answerCount() != 0 {
+				t.Fatalf("sender refusal was acknowledged or retried as the daemon on attempt %d: dropped=%t, error=%v", attempt, dropped, err)
+			}
+		}
 	}
 }
 

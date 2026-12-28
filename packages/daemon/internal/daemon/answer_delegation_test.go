@@ -246,8 +246,26 @@ func TestAnswerDelegationRefusalAndTimeoutSendNothing(t *testing.T) {
 					t.Error("trade failure must report the session and safe code but not token material")
 				}
 			}
+			boot := upstream.received()
+			if len(boot) == 0 {
+				t.Fatal("no authenticated Dispatch boot reads")
+			}
+			for _, req := range boot {
+				if req.method != http.MethodGet {
+					t.Fatalf("unexpected Dispatch write before the reply: %s %s", req.method, req.target)
+				}
+			}
+			beforeEnvoy := len(listener.received())
 			err = client.ReplyToMessage(t.Context(), "message-id", 1, session, "answer")
-			check("Dispatch", err, 1, len(upstream.received()))
+			writes := upstream.received()[len(boot):]
+			check("Dispatch", err, 0, len(writes))
+			if len(writes) == 1 {
+				got := writes[0]
+				if got.method != http.MethodPost || got.target != "/api/v1/messages/message-id/reply" {
+					t.Fatalf("unexpected delegated call: %s %s", got.method, got.target)
+				}
+				requireDPoP(t, upstream.URL, listenerRequest{method: got.method, path: got.target, header: got.header}, fixtureToken)
+			}
 			if tc.code != "" {
 				var transportErr *dispatch.TransientError
 				if !errors.As(err, &transportErr) {
@@ -255,7 +273,7 @@ func TestAnswerDelegationRefusalAndTimeoutSendNothing(t *testing.T) {
 				}
 			}
 			err = loop.ReplyEnvoy(session).Send(t.Context(), notify.Message{Target: "ses_asker", SourceSession: session, Text: "answer"})
-			check("Envoy", err, 1, len(listener.received()))
+			check("Envoy", err, beforeEnvoy, len(listener.received()))
 		})
 	}
 }

@@ -44,6 +44,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
+func TestQueuedControllerWorkNeverEntersTheModel(t *testing.T) {
+	r := newRig(t)
+	token := claim.ControllerToken(project)
+	const session = "ses_controller"
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{Token: token, Session: session, Role: claim.RoleController,
+		Project: project, Harness: runtime.BackendOmp, Location: "/sessions/controller.jsonl", StartedAt: testNow, RecordedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	h := messageHandoff(session, "controller-message", 1, "Which release?")
+	h.RoleToken = string(token)
+	raw, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := r.loop.Receive(r.ctx, h, raw); err != nil || !dropped || len(r.questions()) != 0 {
+		t.Fatalf("controller received a direct question: dropped=%t err=%v", dropped, err)
+	}
+	q := store.AnswerQuestion{ID: QuestionID(project, "legacy-controller", string(token)), Identity: "legacy-controller", Session: session,
+		Token: token, Project: project, Role: claim.RoleController, Kind: string(KindMessage), Handoff: raw, ReceivedAt: testNow}
+	if _, created, err := r.st.ReceiveQuestion(r.ctx, q); err != nil || !created {
+		t.Fatalf("seed queued controller row: created=%t, error=%v", created, err)
+	}
+	r.restart()
+	r.drain()
+	if got := r.only(); got.State != store.QuestionDropped || r.answerCount() != 0 || len(r.dispatch.posts()) != 0 || len(r.rec.wakes) != 0 || len(r.rec.passed) != 0 {
+		t.Fatalf("queued controller work survived intake: state=%s, calls=%d", got.State, r.answerCount())
+	}
+}
+
 func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -181,6 +210,24 @@ func TestA8DoesNotAnswerItsOwnReplyEditResolutionOrNotice(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestRoleHandoffKeepsTheSessionChosenBeforeAReplacementRegistered(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_addressed", testerToken, 0)
+	h := envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_addressed", "evt-1", "publish.original", "Which fruit did you test?")
+	r.conversation("ses_replacement", testerToken, 10)
+	r.receive(h)
+	r.drain()
+	r.restart()
+	r.receive(h)
+	r.drain()
+	q := r.only()
+	posts := r.listener.posts()
+	if q.Session != "ses_addressed" || q.State != store.QuestionPosted || q.Deliveries != 2 || r.answerCount() != 1 ||
+		len(posts) != 1 || posts[0].Body["source_session"] != "ses_addressed" || posts[0].Body["in_reply_to"] != "evt-1" {
+		t.Fatalf("addressed A but registered B before consumption: question %s, session %s, deliveries %d, replies %s", q.State, q.Session, q.Deliveries, describe(posts))
 	}
 }
 
@@ -1013,13 +1060,13 @@ func directPost(session, owner, id string, eventID int64, attempt int, body stri
 		h.OriginalTopic = notify.RoleTopicPrefix + string(testerToken)
 		h.Envelope.Topic = h.OriginalTopic
 	}
-	return h, "/api/v2/comments/" + id + "/direct-replies"
+	return h, "/api/v2/comments/" + id + "/replies"
 }
 
 func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRoute(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
-	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
+	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/replies$`)
 	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
 	var mu sync.Mutex
 	stored := map[string]string{}
@@ -1120,7 +1167,7 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			t.Errorf("%s: its question = %+v (found %t), the reply stored for its attempt %q; want the question posted and its answer stored", row.name, q, ok, kept)
 		}
 	}
-	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
+	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/replies"); comment != 1 || direct != 0 {
 		t.Errorf("the document mention's answer went %d times to the comment reply route and %d times to the direct-reply route; want once to the comment reply route", comment, direct)
 	}
 	if posts := postsTo(r, "/api/v1/messages/m-1/reply"); posts != 1 {
@@ -1347,9 +1394,10 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 			t.Fatalf("Dispatch posts = %s, passed on %+v; want none", describe(posts), r.rec.passed)
 		}
 		publishes := r.listener.posts()
-		if len(publishes) != 1 || publishes[0].Path != "/v1/messages/publish" || publishes[0].Body["topic"] != "notifications.role."+string(testerToken) ||
-			publishes[0].Body["dedupe_key"] != "legion-answer:"+r.only().ID || publishes[0].Body["handoff"] != false {
-			t.Fatalf("listener posts = %s; want one publish to the tester's role topic", describe(publishes))
+		if len(publishes) != 1 || publishes[0].Path != "/v1/messages/send" || publishes[0].Body["target_session"] != "ses_tester" ||
+			publishes[0].Body["source_session"] != "legion-daemon:LEGION" || publishes[0].Body["connected_only"] != true ||
+			publishes[0].Body["idempotency_key"] != "legion-answer:"+r.only().ID || publishes[0].Body["handoff"] != false {
+			t.Fatalf("listener posts = %s; want one direct send to the original tester", describe(publishes))
 		}
 		var payload forwardPayload
 		if err := json.Unmarshal([]byte(publishes[0].Body["payload"].(string)), &payload); err != nil {
@@ -1688,7 +1736,7 @@ func TestTwoForwardedQuestionsThatDifferOnlyInWhatTheyAskHaveDifferentDigests(t 
 	}
 	var forwards []request
 	for _, post := range r.listener.posts() {
-		if post.Path == "/v1/messages/publish" {
+		if post.Path == "/v1/messages/send" && post.Body["connected_only"] == true {
 			forwards = append(forwards, post)
 		}
 	}
@@ -2196,6 +2244,62 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 	}
 }
 
+type interruptedController struct{}
+
+func (interruptedController) PassOn(context.Context, store.AnswerQuestion, Reason, Origin) error {
+	return errors.New("interrupted before the controller received the refusal")
+}
+
+func TestControllerRetryNeverRepostsATerminalRefusal(t *testing.T) {
+	for _, row := range []struct {
+		code   string
+		status int
+		posts  int
+		reason Reason
+	}{
+		{"REPLY_FORBIDDEN", http.StatusForbidden, 1, ReasonPostRefused},
+		{"ACTOR_SESSION_MISMATCH", http.StatusForbidden, 1, ReasonPostRefused},
+		{"NOT_FOUND", http.StatusNotFound, 4, ReasonPostNoRoute},
+	} {
+		t.Run(row.code, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			server := newStandIn(t, func(w http.ResponseWriter, req request) {
+				w.Header().Set("Content-Type", "application/json")
+				if req.Path == "/api/v1/messages/first/reply" {
+					w.WriteHeader(row.status)
+					message := "reply refused"
+					if row.status == http.StatusNotFound {
+						message = "no route for POST " + req.Path
+					}
+					_, _ = fmt.Fprintf(w, `{"code":%q,"error":%q}`, row.code, message)
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"answer"}`))
+			})
+			r.cfg.Dispatch = dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("fixture", nil))
+			r.cfg.Sleep = func(context.Context, time.Duration) error { return nil }
+			r.restart()
+			r.loop.cfg.PassOn = interruptedController{}
+			r.receive(messageHandoff("ses_tester", "first", 1, "Which fruit?"))
+			r.scheduleOnce()
+			q := r.only()
+			if q.State != store.QuestionAppended || q.PassReason != string(row.reason) || len(server.posts()) != row.posts {
+				t.Fatalf("terminal refusal not recorded before interruption: %s/%s, %d posts", q.State, q.PassReason, len(server.posts()))
+			}
+			r.restart()
+			r.receive(messageHandoff("ses_tester", "second", 1, "Which tree?"))
+			r.drain()
+			posts := server.posts()
+			if len(posts) != row.posts+1 || posts[row.posts].Path != "/api/v1/messages/second/reply" ||
+				len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(row.reason) || r.answerCount() != 2 {
+				t.Fatalf("refused answer was posted again or blocked the next question: %s, controller %+v", describe(posts), r.rec.passed)
+			}
+		})
+	}
+}
+
 func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -2659,4 +2763,77 @@ func TestAnEnvoyReplyAnsweredWithAnOutageIsKeptForARetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The listener's holder changes after the gate check, as the loop loads
+// completed tool results. Check the recipient before any post is accepted.
+type switchForwardStore struct {
+	Store
+	switchHolder func()
+}
+
+func (s switchForwardStore) AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error) {
+	calls, err := s.Store.AnswerToolCalls(ctx, question)
+	if err == nil && len(calls) != 0 {
+		s.switchHolder()
+	}
+	return calls, err
+}
+
+func TestInterruptedAnswerCannotFollowAChangedRole(t *testing.T) {
+	r := newRig(t)
+	const original, successor = "ses_tester", "ses_successor"
+	r.conversation(original, testerToken, 0)
+	var switched bool
+	r.holder = original
+	r.cfg.Store = switchForwardStore{r.st, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !switched && r.gate.Running(testerToken, original) {
+			r.holder, switched = successor, true
+		}
+	}}
+	r.answer = func(req answer.Request) (answer.Reply, error) {
+		zero := 0
+		if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: req.Question.ID, Seq: 1,
+			Tool: store.ToolDispatch, Args: []string{"comment", "--issue", "LEGION-12", "--body", "Done."}, StartedAt: testNow}); err != nil {
+			t.Error(err)
+		}
+		if err := r.st.FinishAnswerToolCall(r.ctx, req.Question.ID, 1, "private result 914", &zero, testNow); err != nil {
+			t.Error(err)
+		}
+		r.gate.set(r.gate.started, original, true)
+		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.Ended, Calls: 1}, nil
+	}
+	r.restart()
+	r.receive(messageHandoff(original, "m-99", 1, "Private question 914?"))
+	r.drain()
+	requests := r.listener.posts()
+	if !switched || len(requests) == 0 {
+		t.Fatal("the forward missed the holder switch")
+	}
+	for _, req := range requests {
+		if req.Path == "/v1/messages/publish" || req.Body["target_session"] == successor {
+			t.Fatalf("the successor received the interrupted question and tool result: %v", req.Body["payload"])
+		}
+		if req.Path != "/v1/messages/send" || req.Body["target_session"] != original || req.Body["connected_only"] != true {
+			t.Fatalf("the interrupted question was not bound to the original live session: %+v", req)
+		}
+	}
+	if r.only().ForwardDelivered {
+		t.Fatal("the listener refused the former holder but the question was marked delivered")
+	}
+	r.mu.Lock()
+	r.holder = original
+	r.mu.Unlock()
+	r.restart()
+	r.drain()
+	posts := r.listener.posts()
+	last := posts[len(posts)-1]
+	if !r.only().ForwardDelivered || r.answerCount() != 1 || len(posts) != len(requests)+1 || last.Body["target_session"] != original ||
+		last.Body["idempotency_key"] != requests[0].Body["idempotency_key"] || !strings.Contains(fmt.Sprint(last.Body["payload"]), "private result 914") ||
+		!strings.Contains(fmt.Sprint(last.Body["payload"]), "Private question 914?") {
+		t.Fatalf("original forward did not recover once with the same key, question and tools: %s", describe(posts))
+	}
+	t.Log("successor copies=0, original received question and tool result once after reclaim")
 }

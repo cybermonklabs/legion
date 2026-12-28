@@ -48,7 +48,7 @@ type supervision struct {
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
 	recorder                agenthistory.Recorder
-	restoreRegistry         func(context.Context)
+	restoreRegistry         func(context.Context) error
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 	afterPauseHoldsRead     func()
 	afterMachinesRead       func()
@@ -260,13 +260,17 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	recorder := registryRecorder(cfg, p, st, log)
-	restoreRegistry := func(ctx context.Context) {
+	restoreRegistry := func(ctx context.Context) error {
 		// A session registered while the restore runs starts after this read, so no session the
 		// restore dates at the read can rank above it.
 		read := supervisionOf.recorder
 		readAt := read.Now()
 		read.Now = func() time.Time { return readAt }
-		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
+		claims, err := recordedClaims(ctx, st, p.project)
+		if err != nil {
+			return err
+		}
+		return read.Restore(ctx, p.project, claims)
 	}
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
@@ -441,7 +445,12 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	go func() {
 		defer s.wg.Done()
 		if s.restoreRegistry != nil {
-			s.restoreRegistry(s.supervisor.ctx)
+			if err := s.restoreRegistry(s.supervisor.ctx); err != nil {
+				if s.supervisor.ctx.Err() == nil {
+					s.log.Error("conversation history could not be restored; the daemon will not advertise answering", "error", err)
+				}
+				return
+			}
 		}
 		if mirror := s.recorder.Mirror; mirror != nil {
 			mirror.Run(s.supervisor.ctx)
