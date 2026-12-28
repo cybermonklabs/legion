@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const searchBacklogMeasureEnv = "DISPATCH_SEARCH_BACKLOG_MEASURE"
+
 func insertSearchFileVersion(artifact string, number int, text string) []searchItemsStatement {
 	return []searchItemsStatement{searchItemsSQL(`
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
@@ -70,12 +72,16 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 // A write starts every quarter second, whether or not the ones before it have arrived, so the
 // moments that the worker spends on a backlog file have their share of the writes.
 //
+// It takes two minutes, so it runs only where DISPATCH_SEARCH_BACKLOG_MEASURE is 1.
+//
 // Negative control: a backlog lane that ends its turn with no pause (store's fileTextBacklogPausePerMiB)
 // fails.
 //
 //nolint:paralleltest // it times each write, and a parallel test's load would be in that time.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog(t *testing.T) {
-	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
+	if os.Getenv(searchBacklogMeasureEnv) != "1" {
+		t.Skipf("set %s=1 to time each kind of write beside a backlog of files, two minutes of wall clock", searchBacklogMeasureEnv)
+	}
 	run := newSearchLatencyRun(t)
 	body := serviceLogOf(filetext.TextLimit)
 	sha := files.SHA256(body)

@@ -67,3 +67,6 @@ create table file_text_backlog_turn (
 );
 
 insert into file_text_backlog_turn default values;
+
+grant select (artifact_id) on public.file_text_search_owed to dispatch_reader;
+grant select (one, next_at) on public.file_text_backlog_turn to dispatch_reader;
