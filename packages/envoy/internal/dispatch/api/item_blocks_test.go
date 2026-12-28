@@ -838,7 +838,7 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 		t.Fatalf("before an edit: the pinned read lists %d edges, want the one mention (pinned and unpinned are one target)", len(read.Edges))
 	}
 	requireUnpinned("before an edit", "Beta.")
-	requireNotFound("a pin past the revision", blockRef+"@v2", "no revision 2 of comment "+x.ID)
+	requireNotFound("a pin past the revision", blockRef+"@v2", "no revision 2 of comment "+x.ID+"; its current revision is 1")
 
 	requireEdit(t, "reword", editCommentAs(t, handler, x.ID, "Alpha.\n\nBeta, reworded.", nil, nil))
 	requirePin("after the reword", blockRef+"@v1", "Beta.", "changed", 0, "Beta, reworded.")
