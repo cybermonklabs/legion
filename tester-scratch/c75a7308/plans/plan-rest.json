@@ -1,0 +1,73 @@
+{
+ "head": "c75a7308b349b9ac117e0598d5f144d96d154b7d",
+ "tree": "83988ea3d2233eecbea741369756f6d42c393075",
+ "positive": [
+  {
+   "label": "pos-cmd-dispatch",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAControllersClaimWakesItsPendingFeedAfterDispatchsSharedConnectionIsReplaced",
+    "TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring",
+    "TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed",
+    "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox",
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain",
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut",
+    "TestALostOutboxConnectionLeavesDispatchReady",
+    "TestAProcessReportsASilentNATSCutWithinSeconds",
+    "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
+    "TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther",
+    "TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt",
+    "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished",
+    "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+    "TestAnAcknowledgedSendIsObservedInTheSendHistogram",
+    "TestOnlyTheOutboxsConnectionTakesDispatchsInbox",
+    "TestShutdownWaitsForTheOutboxToReleaseThePublisherHold",
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-roles",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "edited-api",
+   "pkg": "internal/dispatch/api",
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"
+   ]
+  },
+  {
+   "label": "edited-cmd",
+   "pkg": "cmd/dispatch",
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
+    "TestHealthzReportsAnUnstampedCommitAsNull"
+   ]
+  }
+ ],
+ "controls": []
+}
