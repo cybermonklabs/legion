@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The read-only Dispatch login no longer reads which agent wrote or holds a row, nor the key of a private
+  project on a public row. Each column in which one of them can stand answers `permission denied`, or its row
+  is left out where it names a hidden one: a public issue under a private parent is missing, and so is a
+  status comment that Dispatch wrote about a private child. The stored bytes of a live document are closed,
+  because they say who made each comment mark. The view `events_reader` names an agent only where one of its
+  projects is known and none of them is private. The login also loses the merge bot's groups and queue reads,
+  which list pull requests of many projects in one row, the events that copy such a group, and the stored
+  issue claims of pull requests.
+time: 2026-12-28T00:20:00Z
+custom:
+  Issue: INFRA-10022

@@ -299,6 +299,13 @@ The three share one module, which pins their dependency versions, and one image;
   Every login can read the names, bounds and constraints of all tables, so a project that is private, or whose privacy preparation stands, has no partition: its vectors stand in the default partition.
   `DropMeaningVectorPartition` takes the partition away before a project turns private, and `MeaningVectorNamesHoldKey` says whether a name still holds the key.
 
+- The operators' read-only login (`dispatch_reader`) reads which row stands in which public issue, and when, and not which agent wrote it, because an agent of a private project can write in a public one.
+  Each column in which an agent or the key of another project can stand is closed to it, whether or not the row at hand names a hidden one.
+  A few such columns stay, because the operators or the login's own rules need them; there the whole row goes where it names a hidden one, so a public issue under a private parent is missing.
+  So does a comment or a message that Dispatch itself wrote and that names one, with every copy of its words; what a person or an agent typed stays.
+  The view `events_reader` is the one place where the login reads who wrote: it judges the agent of each event by the project that is stored for the agent and by the project on the event's actor, and names no agent of which neither is known.
+  The login's user can set the settings that carry a request's viewer, so no rule and no view of the login asks for them.
+
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
   Retries attach only verified source identities and retain protection already copied.
   An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -17,9 +18,10 @@ const (
 
 // ReadLoginSQL renders what restricts the read login on the named tables, or on all of them when nil. A table with
 // policies gets one more, which only narrows what the login reads. A table of the server's own work without row
-// security is taken from the login: to switch row security on there would hide its rows from every request too. The dump
-// login may still hold the limited role from an older grants Job, so the policy lets it through. Neither login's role
-// has to exist, since the grants Job makes them. ReadLoginSQL refuses a table that no migration has given its keys.
+// security is taken from the login: to switch row security on there would hide its rows from every request too. So is
+// each of readerWithheld. The dump login may still hold the limited role from an older grants Job, so the policy lets it
+// through. Neither login's role has to exist, since the grants Job makes them. ReadLoginSQL refuses any other table that
+// no migration has given its keys.
 func ReadLoginSQL(tables []string) (string, error) {
 	return readLoginSQL(RowSecurityClasses, tables)
 }
@@ -45,11 +47,15 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 		if table.View {
 			return "", fmt.Errorf("read login: public.%s is a view, not a policy table", name)
 		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		if slices.Contains(readerWithheld, name) {
+			withheld = append(withheld, relation)
+			continue
+		}
 		predicate, err := readerPredicate(classes, name, "")
 		if err != nil {
 			return "", err
 		}
-		relation := pgx.Identifier{"public", name}.Sanitize()
 		switch {
 		case classes.policied(name):
 			fmt.Fprintf(&sql, "create policy %s on %s as restrictive for select to %s\n\tusing ((select coalesce(pg_catalog.pg_has_role(current_user, pg_catalog.to_regrole('%s')::oid, 'USAGE'), false)) or (%s));\n", readLoginPolicy, relation, readLimitedRole, readDumpRole, predicate)
@@ -65,11 +71,21 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 	return sql.String(), nil
 }
 
-// readerNamedNodes lists the columns by which a row names a graph node, by kind and id.
+// readerWithheld are the tables that the login loses although their class gives them keys. One row of the merge bot's two
+// lists the pull requests of many projects, so no key can say who may read it, and it stores none. The two of the pull
+// request items hold what the server works out other rows' keys from, for no reader.
+var readerWithheld = []string{"merge_bot_groups", "merge_bot_queue_reads", "pull_request_item_heads", "pull_request_items"}
+
+// readerWithheldEvent is the type of the events that copy a row of merge_bot_groups. The package that writes them imports
+// this one, so the name stands here too.
+const readerWithheldEvent = "merge_bot.group_recorded"
+
+// readerNamedNodes lists the columns by which a row names a graph node, by kind and id. A row of graph_nodes names itself.
 var readerNamedNodes = map[string][][2]string{
 	"ask_block_refs":     {{"to_kind", "to_id"}},
 	"block_refs":         {{"to_kind", "to_id"}},
 	"comment_block_refs": {{"to_kind", "to_id"}},
+	"graph_nodes":        {{"kind", "id"}},
 	"graph_tuples":       {{"from_kind", "from_id"}, {"to_kind", "to_id"}},
 	"message_block_refs": {{"to_kind", "to_id"}},
 	"refs":               {{"from_kind", "from_id"}, {"to_kind", "to_id"}},
@@ -85,13 +101,7 @@ func commandBarTable(name string) bool { return strings.HasPrefix(name, "going_"
 // for the node that may be read, and not whether a kept one exists: the login's own policy hides a kept node, so that
 // question always answers no. The graph stores a lens's finding as a block whose id starts with the lens's, and a
 // reference to it says lens_block.
-func readerKeptPredicate(name, alias string) string {
-	column := func(name string) string {
-		if alias == "" {
-			return pgx.Identifier{name}.Sanitize()
-		}
-		return pgx.Identifier{alias, name}.Sanitize()
-	}
+func readerKeptPredicate(name string, column func(string) string) string {
 	if name == "graph_nodes" {
 		return " and " + column("visibility") + " <> 'author'"
 	}
@@ -128,15 +138,14 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if commandBarTable(name) {
 		return "false", nil
 	}
+	relation := cmp.Or(alias, name)
+	column := func(name string) string { return pgx.Identifier{relation, name}.Sanitize() }
 	if name == "projects" {
-		column := pgx.Identifier{"visibility"}.Sanitize()
-		if alias != "" {
-			column = pgx.Identifier{alias, "visibility"}.Sanitize()
-		}
-		return column + " = 'public'", nil
+		return column("visibility") + " = 'public'", nil
 	}
+	const projects = "array(select reader_project.key from public.projects reader_project where reader_project.visibility = 'public')"
 	predicate, err := RowSecurityPredicate(classes, name, alias, RowSecurityViewer{
-		Projects:  "array(select reader_project.key from public.projects reader_project where reader_project.visibility = 'public')",
+		Projects:  projects,
 		Open:      "false",
 		Parties:   "array[]::text[]",
 		Anonymous: true,
@@ -144,7 +153,12 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read login: public.%s: %w", name, err)
 	}
-	return predicate + readerKeptPredicate(name, alias), nil
+	ruled := cmp.Or(table.PartitionOf, name)
+	if ruled == "events" {
+		predicate += " and " + column("type") + " <> '" + readerWithheldEvent + "'"
+	}
+	return predicate + readerKeyPredicate(table, ruled, projects, column) + readerKeptPredicate(ruled, column) +
+		readerAgentPredicate(ruled, projects, column) + readerPostPredicate(ruled, projects, column), nil
 }
 
 // CheckPolicyRole refuses attributes, memberships, owned objects and explicit privileges on the policy-only role.

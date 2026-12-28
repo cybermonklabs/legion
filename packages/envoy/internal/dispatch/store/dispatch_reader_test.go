@@ -428,6 +428,31 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 const readerLiveCheck = `select (select count(*) from information_schema.table_privileges where grantee = 'dispatch_reader')::text
 	|| '|' || (select count(*) > 0 from information_schema.column_privileges where grantee = 'dispatch_reader')::text`
 
+// operatorsReads are what the operators read with the login, each in the form in which they send it.
+var operatorsReads = []string{
+	"select max(heartbeat_at), now() from public.server_processes",
+	"select pg_database_size(current_database())",
+	"select max(version), max(applied_at) from public.schema_migrations",
+	"select type, count(*) from public.events group by type limit 1",
+	"select * from public.issues limit 1",
+	"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+	"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
+	"select email, name, sub, member_kind, signed_in_at, confirmed_at, signin_epoch from public.people limit 1",
+	"select issuer, subject, state, github_user_id, github_login, access_expires_at, refresh_expires_at from public.github_connections limit 1",
+	"select person, issuer, subject, created_at, consumed_at from public.github_pending_links limit 1",
+	"select login, origin, device_label, created_at from public.push_subscriptions limit 1",
+	"select ok, error, read_at from public.legion_reads order by read_at desc, id desc limit 1",
+	"select from_kind, from_id, kind, to_kind, to_id from public.graph_edges limit 1",
+	"select count(*) from public.meaning_vectors",
+	"select exists (select from public.embeddings where kind = 'issue' and embedding is not null and model is distinct from 'x')",
+	"select repo, number, head_sha, state, merged_at from public.pull_request_heads order by event_at desc limit 5",
+	"select issue_key, verdict, created_at from public.check_results order by created_at desc limit 5",
+	"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
+	"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
+	"select * from public.answer_agreements limit 1",
+	"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
+}
+
 func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
@@ -437,29 +462,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
 	readerSQL(t, tx, "revoke usage on schema public from public")
-	for _, query := range []string{
-		"select max(heartbeat_at), now() from public.server_processes",
-		"select pg_database_size(current_database())",
-		"select max(version), max(applied_at) from public.schema_migrations",
-		"select type, count(*) from public.events group by type limit 1",
-		"select * from public.issues limit 1",
-		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
-		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
-		"select email, name, sub, member_kind, signed_in_at, confirmed_at, signin_epoch from public.people limit 1",
-		"select issuer, subject, state, github_user_id, github_login, access_expires_at, refresh_expires_at from public.github_connections limit 1",
-		"select person, issuer, subject, created_at, consumed_at from public.github_pending_links limit 1",
-		"select login, origin, device_label, created_at from public.push_subscriptions limit 1",
-		"select ok, error, read_at from public.legion_reads order by read_at desc, id desc limit 1",
-		"select from_kind, from_id, kind, to_kind, to_id from public.graph_edges limit 1",
-		"select count(*) from public.meaning_vectors",
-		"select exists (select from public.embeddings where kind = 'issue' and embedding is not null and model is distinct from 'x')",
-		"select repo, number, head_sha, state, merged_at from public.pull_request_heads order by event_at desc limit 5",
-		"select issue_key, verdict, created_at from public.check_results order by created_at desc limit 5",
-		"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
-		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
-		"select * from public.answer_agreements limit 1",
-		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
-	} {
+	for _, query := range operatorsReads {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
 		}
