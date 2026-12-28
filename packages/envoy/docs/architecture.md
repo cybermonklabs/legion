@@ -270,7 +270,7 @@ No Dispatch build sends these requests yet.
 `<identity>` is the listener's machine id as `bus.ListenerSpelling` spells it, which is also the machine id of Dispatch's grant.
 `packages/contracts/src/envoy-dispatch-endpoints.ts` declares each request and answer, and `listenerwire` holds the Go types that it generates.
 Each endpoint runs the code of the route it stands beside, with the rights that the route gives Dispatch's own principal.
-The two differ where Dispatch would act for good on the route's answer: the endpoint alone judges an item of a private project, and alone keeps from a daemon a message that holds anything of one; and for the target of a send and for a removal it answers `unavailable` where the known-session record cannot be read or written.
+The two differ where Dispatch would act for good on the route's answer: the endpoint alone judges an item of a private project, and alone keeps from a daemon a message that holds anything of one; and for the target of a send and for a removal it answers `unavailable` where the known-session record cannot be read or written, and it names no session unknown before it has asked the bucket's leader for that record.
 
 | Subject | Request | Answer |
 |---------|---------|--------|
@@ -291,11 +291,16 @@ A repeat of the removal writes the record, and answers the topics asked for.
 The endpoint takes the record's topics from the interest row on the bucket's leader, since a replica that is one write behind still names the removed ones.
 For a session that has no registration, a removal writes no known-session record, so a publish can still count the session as a recipient until that record ends.
 So where a session stops after its removal failed, a repeat answers `removed` and the record keeps the topic, as after `POST /v1/interests/unsubscribe`.
+The record also keeps it, until the session's next full registration, where the listener's copy of the records was behind, as after a reconnect, or where two removals of one session ran at once.
 
 The resolve does the send route's part of a stored send, before Dispatch stores the message.
 It answers `connected`, `no_receiver` or `stopped` for a message that Dispatch may store; `handed_off` for one that a Legion daemon now has; `unknown` for a session that no store knows; and `refused` for a delivery mode that the session does not take.
 It hands off and reports the wake under the message's dedupe key, so a repeat of the request, or the listener's later decision about the stored copy, makes no second one.
 One look at the known-session records answers both what they hold and whether they could be read, so a refill that ends meanwhile makes no session `unknown`.
+Where neither the entry nor that look finds the session, the listener reads its record from the bucket's leader, since a copy is served for up to two minutes after a lost connection and can lack a session that registered and stopped elsewhere meanwhile.
+A leader that does not answer makes the answer `unavailable`.
+A listener that found no such bucket has no leader to ask, and answers `unknown`.
+That read ends with the time of the entry's read, 1 s for a message and 2 s for a session to read, so the answer comes no later than without it.
 A message whose `project` is named is an item of a private project, and the listener reads the session's entry for it from the bucket's leader, since its own copy can still name a project that the session's token has lost.
 Where that entry does not name the project, the answer is `outside_projects`, and nothing is probed, handed off or woken.
 The projects of the known-session record do not count, since they are an earlier token's.

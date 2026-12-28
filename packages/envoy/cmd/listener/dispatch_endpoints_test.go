@@ -618,7 +618,7 @@ func TestAPanicEndsItsRequestAlone(t *testing.T) {
 	logs := rig.harness.logs.String()
 	if lines := linesIn(logs, "listener panicked on a request to an endpoint for Dispatch", map[string]any{
 		"level": "ERROR", "endpoint": native.DispatchEndpointSendsResolve, "session_id": target,
-	}); len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["stack"]), "liveSessionEntry") {
+	}); len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["stack"]), "readDispatchTarget") {
 		t.Errorf("the panic is logged as %v, want one ERROR line with the stack of the read that panicked", lines)
 	}
 	if strings.Contains(logs, words) || strings.Contains(fmt.Sprint(got), words) {

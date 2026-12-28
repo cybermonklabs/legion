@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -37,9 +38,17 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	if project != nil {
 		readEntry, read = readSessionEntry, d.sessions.RefreshFromLeader
 	}
+	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
+	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
 	target, recordErr := sendTargetOf(d, sessionID, entry, state, err)
-	if recordErr != nil && !errors.Is(err, bus.ErrRefused) {
+	if errors.Is(err, bus.ErrRefused) {
+		return target, err
+	}
+	if errors.Is(err, nats.ErrKeyNotFound) && recordErr == nil && !target.recorded && !d.known.BucketMissing() {
+		target.known, target.recorded, recordErr = d.known.Read(ctx, sessionID)
+	}
+	if recordErr != nil {
 		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, recordErr)
 	}
 	return target, err
