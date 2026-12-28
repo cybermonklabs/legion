@@ -4,15 +4,19 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 )
+
+const owedCopiesTimeout = 5 * time.Second
 
 func (startup *startupState) openOutboxPools() *store.Pool {
 	if !startup.runner.allows(jobOutboxPublisher) {
@@ -37,9 +41,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
 	broker, met, runner := startup.broker, startup.met, &startup.runner
+	logCopiesOwedBeforeIntents(ctx, database)
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
-		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), holder (a fallback copy whose role forward its holder's resolution held pending, with nothing sent), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
+		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
@@ -65,7 +70,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
-		deps.Metrics = met
 	}
 	running := outbox.New(deps)
 	if natsClient != nil {
@@ -83,6 +87,20 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		}
 		running.Run(ctx)
 	})
+}
+
+func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
+	ctx, cancel := context.WithTimeout(ctx, owedCopiesTimeout)
+	defer cancel()
+	owed, err := graphcensus.CopiesOwedBeforeIntents(ctx, database)
+	if err != nil {
+		slog.Warn("dispatch: read what a build before the delivery intents still owes", "error", err)
+		return
+	}
+	if owed != (graphcensus.CopiesOwed{}) {
+		slog.Error("dispatch: a build before the delivery intents still owes copies of comments: its fallback copies are never sent, and its comment events go out as ordinary copies, so a session that already has the mention can see the comment twice",
+			"fallback_copies", owed.FallbackCopies, "comment_events", owed.CommentEvents)
+	}
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {

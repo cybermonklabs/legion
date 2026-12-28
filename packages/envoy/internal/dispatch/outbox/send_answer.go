@@ -39,7 +39,7 @@ type sendVerdict struct {
 	delay   time.Duration
 }
 
-func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, what string, attrs ...any) sendVerdict {
+func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...any) sendVerdict {
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
@@ -51,9 +51,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 		deps.countPublishFailure("refused")
 		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
-	case forward != nil && forward.err != nil:
-		deps.countPublishFailure("holder")
-	case forwardUnanswered(forward != nil, err):
+	case forwardUnanswered(true, err):
 		deps.countPublishFailure("unanswered")
 	case !lostToContextEnd(ctx, err):
 		deps.countPublishFailure("failed")

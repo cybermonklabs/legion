@@ -65,17 +65,14 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	want := newWanted()
 	for _, item := range items {
 		if item.owner != "" {
-			_, _ = selectEventDestinations(item, want)
+			_, _ = eventDestinations(item, want)
 		}
 	}
 	found, err := loadLookups(ctx, deps.Store.Pool, want)
 	if err != nil {
 		return nil, err
 	}
-	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
-	if resolved == nil {
-		resolved = map[string]roleResolution{}
-	}
+	resolved := map[string]roleResolution{}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
@@ -84,7 +81,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			result = append(result, answer)
 			continue
 		}
-		selected, selectErr := selectEventDestinations(item, found)
+		selected, selectErr := eventDestinations(item, found)
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}
