@@ -1056,7 +1056,7 @@ run_tests() {
   for t in "$@"; do
     printf '%s\t%s\t%s\n' "$name" "$t" "$(test_verdict "$out/$name.test.log" "$t")" >>"$verdicts"
   done
-  [[ $name == base-* ]] || ((rc == 0)) || skipped+=("$name: the test binary exited $rc")
+  ((rc == 0)) || skipped+=("$name: the test binary exited $rc")
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
 }
 
