@@ -2706,7 +2706,10 @@ first offers the message to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no
 record of the session within the gone horizon). The offer publishes a hand-off
-(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. A message
+(`listenerwire.LegionHandoff`) on `notifications.legion.<project>.agents.<session>`. An event of
+Dispatch that was forwarded to the session as a role's holder is not offered
+(`forwardsDispatchEvent`), so the agent reads it in its place among its other mail when it is back,
+and only its wake is reported. A message
 handed off logs INFO `listener agent handed off to its legion daemon`, counts `handed_off`,
 reports no wake, and is
 acknowledged. A hand-off whose publish failed logs ERROR `listener legion hand-off failed`,
