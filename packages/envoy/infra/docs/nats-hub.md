@@ -1068,6 +1068,11 @@ while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothi
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
 and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that grants Dispatch its reply prefix adds the subscribe
+`_INBOX_envoy.dispatch.<machine id>.>` (`natsgrant.DispatchReplyPrefix`) to `DispatchPermissions`
+alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
+a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1718,7 +1723,6 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
-No rollback of a stack that has applied a step goes below this release.
 
 ### The held render
 

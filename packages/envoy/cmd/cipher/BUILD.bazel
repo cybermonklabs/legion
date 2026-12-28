@@ -404,6 +404,7 @@ go_test(
         "redact_core_test.go",
         "refusal_line_test.go",
         "register_draining_test.go",
+        "register_no_credential_test.go",
         "release_command_test.go",
         "relogin_linux_test.go",
         "relogin_refused_linux_test.go",

@@ -1,10 +1,13 @@
 import type { DocumentConnection } from "@legion/proof-editor/transport";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { pressThroughReads } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -116,11 +119,13 @@ function KeptEditEntry({
 }: {
   readonly entry: KeptEntry;
   readonly login: string | undefined;
-  readonly onApply: (() => Promise<void>) | undefined;
+  readonly onApply: ((press: WritePress) => Promise<void>) | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [applying, setApplying] = useState(false);
   const applyHeld = useHeldThroughAnswer(applying);
+  const [discarding, setDiscarding] = useState(false);
+  const discardHeld = useHeldThroughAnswer(discarding);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const { copy, status } = useCopyFeedback();
   const { insertedText, insertsText } = entry.summary;
@@ -130,6 +135,23 @@ function KeptEditEntry({
       : status === "copied"
         ? "Copied"
         : "";
+  const discard = async (press: WritePress) => {
+    try {
+      const { discardPendingEdits } = await loadKeptStore(login);
+      await discardPendingEdits(entry.keys);
+      await pressThroughReads(queryClient, press, () =>
+        invalidateWaitingForPaused(queryClient, ["kept-edits"])
+      );
+    } catch (error) {
+      setRefusal(
+        `These edits are still here: the browser refused to discard them. ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    } finally {
+      notifyManager.schedule(() => setDiscarding(false));
+    }
+  };
   return (
     <li className="space-y-1" data-testid="kept-edit">
       <p className={`text-xs ${textSecondaryOnSurface}`}>Edits saved {savedRange(entry)}</p>
@@ -172,7 +194,7 @@ function KeptEditEntry({
             {...heldPress(applyHeld, () => {
               setApplying(true);
               setRefusal(undefined);
-              void onApply().catch((error: unknown) => {
+              void onApply(pressOfWrite()).catch((error: unknown) => {
                 console.error("Could not apply kept edits to the document", error);
                 setApplying(false);
                 setRefusal("These edits could not be applied.");
@@ -185,26 +207,14 @@ function KeptEditEntry({
         )}
         <button
           className={secondaryButtonCompact}
-          onClick={() =>
-            void (async () => {
-              setRefusal(undefined);
-              try {
-                const { discardPendingEdits } = await loadKeptStore(login);
-                await discardPendingEdits(entry.keys);
-              } catch (error) {
-                setRefusal(
-                  `These edits are still here: the browser refused to discard them. ${
-                    error instanceof Error ? error.message : String(error)
-                  }`
-                );
-                return;
-              }
-              await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
-            })()
-          }
+          {...heldPress(discardHeld, () => {
+            setDiscarding(true);
+            setRefusal(undefined);
+            void discard(pressOfWrite());
+          })}
           type="button"
         >
-          Discard
+          {discardHeld ? "Discarding…" : "Discard"}
         </button>
       </div>
     </li>
@@ -417,11 +427,13 @@ export function KeptEditsPanel({
   if (grouped.length === 0) {
     return null;
   }
-  const apply = async (entry: KeptEntry): Promise<void> => {
+  const apply = async (entry: KeptEntry, press: WritePress): Promise<void> => {
     const { applyKeptRows } = await loadKeptStore(login);
     await applyKeptRows(entry.keys, { deleteCount: answerDeleteCount, login });
     applied();
-    await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+    await pressThroughReads(queryClient, press, () =>
+      queryClient.invalidateQueries({ queryKey: ["kept-edits"] })
+    );
   };
   const name = recorded?.name ?? dispatchName.data ?? "A removed document";
   return (
@@ -449,7 +461,7 @@ export function KeptEditsPanel({
                 entry={entry}
                 key={entry.keys.map((key) => key.join(":")).join(" ")}
                 login={login}
-                onApply={entry.applies ? () => apply(entry) : undefined}
+                onApply={entry.applies ? (press) => apply(entry, press) : undefined}
               />
             ))}
           </ul>
