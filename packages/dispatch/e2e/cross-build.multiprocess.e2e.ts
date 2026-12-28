@@ -2044,7 +2044,7 @@ async function openEarlierPageOnA(
     );
   }
   const [installedA, installedB] = await Promise.all([installedSchema("a"), installedSchema("b")]);
-  const a = schemaNumbers(installedA, builds.a);
+  const a = { ...schemaNumbers(installedA, builds.a), creatable: 23 };
   const b = schemaNumbers(installedB, builds.b);
   const earlier = schemaNumbers(manifestOf("b"), `${builds.b}'s page`);
   const fleet = {
