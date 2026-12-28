@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -98,11 +100,65 @@ type unreadForwardNotices struct {
 	unread bool
 }
 
-func (r *unreadForwardNotices) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (r *unreadForwardNotices) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	if r.unread && subject == keptForwardNotices {
-		return bus.StoredMessage{}, bus.ErrUnavailable
+		return bus.StoredMessage{}, searched, bus.ErrUnavailable
 	}
-	return r.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+	return r.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
+}
+
+type forwardReads struct {
+	KeptLaneReader
+	answered []uint64
+}
+
+func (r *forwardReads) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	stored, crossed, err := r.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
+	if subject == keptForwardNotices && err == nil {
+		r.answered = append(r.answered, stored.Sequence)
+	}
+	return stored, crossed, err
+}
+
+func TestTheForwardReadDoesNotGoOnFromTheExpiryReadsSearch(t *testing.T) {
+	ctx := context.Background()
+	lanes := startKeptLanes(t)
+	rig := newRoleRigOn(t, lanes.reads.URL(), lanes.client, testnats.Connect(t, lanes.reads.URL()))
+	reads := &forwardReads{KeptLaneReader: lanes.client}
+	deps := rig.deps()
+	deps.KeptLanes = reads
+	outbox := holding(t, deps)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const forwardedFirst, expiredOne, expiredTwo, forwardedLast = "forward-search-first", "forward-search-expired-one", "forward-search-expired-two", "forward-search-last"
+	routed := []string{forwardedFirst, expiredOne, expiredTwo, forwardedLast}
+	for i, role := range routed {
+		rig.routedEvent(t, "T-"+strconv.Itoa(i+1), role, alice)
+	}
+	outbox.scan(ctx, unfenced{})
+	copies := map[string]bus.StoredMessage{}
+	for _, role := range routed {
+		lane := keptLane(t, lanes.client, role)
+		if len(lane) != 1 {
+			t.Fatalf("role %s's lane holds %d copies, want the scan's one", role, len(lane))
+		}
+		copies[role] = lane[0]
+	}
+	forward(t, lanes.client, forwardedFirst, "ses_forward_search_first", copies[forwardedFirst])
+	first, err := lanes.client.LastStoredMessage(ctx, bus.KeptForwardedSubject(forwardedFirst))
+	if err != nil {
+		t.Fatalf("read back role %s's forward notice: %v", forwardedFirst, err)
+	}
+	expire(t, lanes.client, expiredOne, copies[expiredOne])
+	expire(t, lanes.client, expiredTwo, copies[expiredTwo])
+	forward(t, lanes.client, forwardedLast, "ses_forward_search_last", copies[forwardedLast])
+
+	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry read failed")
+	}
+	outbox.readKeptForwards(ctx, unfenced{})
+	if len(reads.answered) == 0 || reads.answered[0] != first.Sequence {
+		t.Fatalf("the forward read answered the notices at %v, want role %s's at %d first, which the expiry read's search crossed", reads.answered, forwardedFirst, first.Sequence)
+	}
 }
 
 // TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered holds a forward notice - a listener's

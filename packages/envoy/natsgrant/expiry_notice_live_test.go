@@ -49,7 +49,7 @@ func TestAListenersUserStoresAForwardNoticeDispatchReadsBack(t *testing.T) {
 	outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
 	require.NoError(t, err, "Dispatch's user connects")
 	t.Cleanup(outbox.Close)
-	stored, err := outbox.NextStoredMessage(ctx, bus.KeptForwardedSubjectPrefix+">", 1)
+	stored, _, err := outbox.NextKeptMessage(ctx, bus.KeptForwardedSubjectPrefix+">", 0, bus.KeptSearch{})
 	require.NoError(t, err, "Dispatch's user reads the notice")
 	var read bus.KeptCopyForwarded
 	require.NoError(t, json.Unmarshal(stored.Data, &read))
