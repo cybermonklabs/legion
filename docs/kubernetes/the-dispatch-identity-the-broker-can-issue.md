@@ -188,7 +188,8 @@ An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service ac
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.
 See the item on moving the daemon's pods in [Operator configuration](operator-configuration.md#operator-configuration).
 
-A pane's trade also takes the name from another machine of the pane's person, while that machine last claimed it through a pane's trade (`samePersonHolder`, `packages/envoy/internal/cipher/oauth/pane_sessions.go`).
+A person's own principal can take the name from a Dispatch sign-in of that person (`SignInOfPerson`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`).
+A pane's trade can take it from another machine, if the name belongs to the pane's person and that machine last claimed it through a pane's trade (`samePersonHolder`, `packages/envoy/internal/cipher/oauth/pane_sessions.go`).
 
 `BROKER_SESSION_HANDOVERS` also permits a registered pod's account to take a retained name.
 The session and the account's principal must match the declaration's `session` and `to`.
@@ -201,7 +202,7 @@ It moves no grant, request, login or withheld secret, and an enrollment never ta
 A committed handover logs at INFO as `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares`.
 The line names the session, the replaced principal and the new principal.
 
-A person's sign-in is admitted under a live name its machine's Google account holds, without taking it (`actingMachine`, the same file).
+A person's sign-in is admitted under a live name its machine's Google account holds, without taking it (`actingMachine`, `packages/envoy/internal/cipher/oauth/exchange.go`).
 The actor token of the trade must prove a machine of that account, and that machine's own trade under the name must be granted at that trade: its entry and the session its entry fixes, the Dispatch hold of the person its entry names, and that person's sight of its project.
 The account keeps holding the name, and the person's claim carries its hold forward.
 The admission is account-wide: every person whose sign-in proves a machine of that account is admitted the same way, and none of them can exclude another or the machine.
@@ -211,11 +212,11 @@ Where that hold or project cannot be decided, the trade is refused `temporarily_
 An enrollment is never admitted this way.
 
 A claim holds the name for `oauthstore.SessionRetention`, 90 days past the issued token's expiry.
-This also applies to a pair's take and a handover (`BindSession`, `BindExchangeSession`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`).
+This also applies to each transfer above (`BindSession`, `BindExchangeSession`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`).
 A name an entry fixes is held for that entry with no expiry.
 The broker reserves it for the entry unless another principal holds it (`ReserveSessions`, the same file).
 The entry's own exchange takes it from any other holder.
-Neither a pair, a handover nor an admission takes or reaches a fixed or reserved name.
+No other transfer, and no admission, takes or reaches a fixed or reserved name.
 
 A resource server reads such a token back with `POST /v1/oauth/introspect` (`packages/envoy/internal/cipher/api/handlers_introspect.go`).
 It authenticates with its own Kubernetes service-account token, or, on a machine that holds no Kubernetes token, with that machine's own Google identity token, of an account the broker lists in `BROKER_API_ACCOUNTS` (`<caller>=system:serviceaccount:<namespace>:<name>`, or `<caller>=google:<service account email>`).
