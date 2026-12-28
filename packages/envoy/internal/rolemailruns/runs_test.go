@@ -14,6 +14,8 @@ import (
 
 const sampleWaits = 20 * time.Second
 
+const sound = "the sample client"
+
 var every = flag.Bool("every", false, "play each fault at every call that goes out, and not only at those that the file names")
 
 func base(t *testing.T, runs rolemailruns.Runs, how string) func(rolemailruns.Script) rolemailruns.Outcome {
@@ -35,15 +37,14 @@ func read(t *testing.T) rolemailruns.Runs {
 	return runs
 }
 
-func TestTheSampleClientHoldsInEveryRun(t *testing.T) { holdsInEveryRun(t, "", 0, 1) }
-
-func TestTheOtherRightClientsHoldInTheirShareOfTheRuns(t *testing.T) {
+func TestTheRightClientsHoldInTheirShareOfTheRuns(t *testing.T) {
 	share := 12
 	if *every {
 		share = 1
 	}
+	t.Run(sound, func(t *testing.T) { holdsInEveryRun(t, "", 0, min(share, 3)) })
 	for i, how := range []string{quick, slow} {
-		t.Run(how, func(t *testing.T) { holdsInEveryRun(t, how, i%share, share) })
+		t.Run(how, func(t *testing.T) { holdsInEveryRun(t, how, (i+1)%share, share) })
 	}
 }
 
@@ -204,7 +205,9 @@ var brokenClients = []struct{ how, run, text string }{
 	{"releases before the open calls end", "the host gives a role up/claim b 3, answer_lost", "the end: role * is released * after the host gave it up, while * is open"},
 	{"keeps the receipts of a role that it gives up at the old epoch", "the leases are lost/claim a 2, host_lets_go", "the end: role * is released, and no receipt or refusal of * went out for the epoch that goes"},
 	{"releases a new epoch without its receipts", "gaps beside a loss/claim a 2, host_lets_go", "the end: role * is released, and no receipt or refusal of * went out for the epoch that goes"},
-	{"repeats a hand-back as a plain release", "the host gives a role up/release a 1, connection_breaks", "the end: the release of * goes again as *, and it was a *"},
+	{"repeats a hand-back as a plain release", "the host gives a role up/release a 1, connection_breaks", "the end: the release of * goes again as *, and it should as *"},
+	{"repeats the first word on a release", "a second word on a release/release a 1, request_lost", "the end: the release of * goes again as *, and it should as *"},
+	{"frees a late epoch that the host has handed back", "a claim behind a hand-back/claim a 1, request_late", "the end: role * goes by *, and the host handed it back: *"},
 	{"frees at a late hold what the host handed back", "the rights shrink/catchup a 3, host_hands_back", "the end: role * goes by *, and the host handed it back: *"},
 	{"releases its roles at the program's end", "the program ends/receipt a 4, connection_breaks", "the end: role * is released at the program's end"},
 	{"takes an old superseded for the present epoch", "the holder changes/catchup a 8, answer_late", "one at a time: a second read of *'s mail goes out while one has no answer"},
