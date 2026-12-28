@@ -112,8 +112,6 @@ type issueStateCheck struct {
 }
 
 type issueStatePreparation struct {
-	// reading is true while an attempt can only read the checks of the closes. It takes no
-	// dependency lock, which every project's closes wait on, so a refusal is judged again under it.
 	reading  bool
 	deferred []docs.CloseSnapshot
 	failures map[string]int
@@ -379,8 +377,6 @@ func issueStateReadError(key string, err error) error {
 	return err
 }
 
-// dependencyProjects is the project of each step whose write takes the dependency locks, sorted.
-// A dry run and an attempt that reads the checks write no step.
 func (run *issueStateRun) dependencyProjects(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
 ) ([]string, error) {

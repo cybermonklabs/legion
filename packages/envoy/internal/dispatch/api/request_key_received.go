@@ -17,8 +17,6 @@ type receivingBodies struct {
 	bodies map[receivingKey][]*receivingBody
 }
 
-// receivingKey is one body's key: a step's key is its own within its invocation, and a plain key
-// has no invocation.
 type receivingKey struct{ login, invocation, key string }
 
 type receivingBody struct {

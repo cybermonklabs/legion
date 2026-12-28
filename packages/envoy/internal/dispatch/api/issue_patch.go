@@ -173,22 +173,18 @@ type issueWriteResult struct {
 type preparedIssueWrite func() (issueWriteResult, error)
 
 type issueWriteTransaction struct {
-	tx          pgx.Tx
-	ledger      *docs.Ledger
-	documentCtx context.Context
-	plan        issueWritePlan
-	projected   map[string][]model.Ask
-	named       string
-	reason      *string
-	chains      map[string][]string
-	reopening   map[string]bool
-	// dependencies is each project whose dependency lock the transaction holds, sorted.
+	tx           pgx.Tx
+	ledger       *docs.Ledger
+	documentCtx  context.Context
+	plan         issueWritePlan
+	projected    map[string][]model.Ask
+	named        string
+	reason       *string
+	chains       map[string][]string
+	reopening    map[string]bool
 	dependencies []string
 }
 
-// explain gives the event of an issue that the write moves the write's reason, and names the
-// issue the reason was given on where that is another one. Without a reason it names no issue: the
-// event store's public view leaves an event out by its reason, and would show that key.
 func (joined *issueWriteTransaction) explain(payload *model.IssueEventPayload) {
 	if joined == nil || joined.reason == nil {
 		return

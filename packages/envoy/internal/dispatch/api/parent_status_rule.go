@@ -50,8 +50,6 @@ func (rule ParentStatusRule) holds(project string) bool {
 	return listed
 }
 
-// locksDependencies reports whether a write of an issue of project takes the dependency locks for
-// its status or its parent.
 func (rule ParentStatusRule) locksDependencies(project string, closes, reparents bool) bool {
 	return reparents || closes && rule.holds(project)
 }
