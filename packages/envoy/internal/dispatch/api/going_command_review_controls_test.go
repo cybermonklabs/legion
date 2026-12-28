@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1176,4 +1177,98 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	if replayed(again) {
 		t.Errorf("the reversal after a new sign-in replayed an answer: %s", again.Body.String())
 	}
+}
+
+func TestAReversalWhoseWriteConflictsRunsAgainUnderItsKey(t *testing.T) {
+	t.Parallel()
+	w := newCookieCommandWitness(t, storetest.Open(t), true)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the setup row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+	patch := "/api/v2/issues/" + issue
+	fault := armTestConflict(t, w.alice, http.MethodPatch, patch, "40001", "every", store.CommitConflict, 1, "")
+
+	const key = "one-row-reversal"
+	before := tableDigests(t, w.db)
+	requireWriteConflict(t, keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key), key)
+	if after := tableDigests(t, w.db); !maps.Equal(after, before) {
+		for table, digest := range after {
+			if before[table] != digest {
+				t.Errorf("the reversal that conflicted changed %s", table)
+			}
+		}
+	}
+	conflicted := 0
+	for _, attempt := range readTestAttempts(t, w.alice, http.MethodPatch, patch) {
+		if attempt.CaseID == fault {
+			conflicted++
+		}
+	}
+	if conflicted != maxWriteAttempts {
+		t.Errorf("the write of the reversal conflicted %d times, want %d", conflicted, maxWriteAttempts)
+	}
+
+	clearTestConflict(t, w.alice, fault)
+	requireCommandStatus(t, "the reversal sent again", keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key), http.StatusOK)
+	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
+}
+
+func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
+	t.Parallel()
+	w := newCookieCommandWitness(t, storetest.Open(t), true)
+	last := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	first := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished log")
+	path, client := w.propose(t, "Publish both titles", e4Rename(t, last, "Published chart"), e4Rename(t, first, "Published log"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the setup rows",
+		w.review(t, path, plan, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0, 1})
+	fault := armTestConflict(t, w.alice, http.MethodPatch, "/api/v2/issues/"+last, "40001", "every", store.CommitConflict, 1, "")
+
+	const key = "two-row-reversal"
+	requireWriteConflict(t, keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key), key)
+	e4IssueTitle(t, w.alice, first, "", "Unpublished log")
+	e4IssueTitle(t, w.alice, last, "", "Published chart")
+
+	clearTestConflict(t, w.alice, fault)
+	done := keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key)
+	requireCommandStatus(t, "the reversal sent again", done, http.StatusOK)
+	if undo := decodeBody[goingplan.Undo](t, done); len(undo.Lines) != 2 {
+		t.Fatalf("the reversal sent again answers %d rows, want both: %s", len(undo.Lines), done.Body)
+	}
+	e4IssueTitle(t, w.alice, last, "", "Unpublished chart")
+	for _, issue := range []string{first, last} {
+		var edits int
+		if err := w.db.Pool.QueryRow(t.Context(), `select count(*) from events
+			where issue_key = $1 and type = 'issue.updated' and actor->'act'->>'run' = $2`, issue, plan.Run).
+			Scan(&edits); err != nil || edits != 2 {
+			t.Errorf("%s has %d edits of the command, want its change and one reversal (%v)", issue, edits, err)
+		}
+	}
+}
+
+func clearTestConflict(t *testing.T, handler http.Handler, id string) {
+	t.Helper()
+	if clear := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+id, nil, "alice"); clear.Code != http.StatusNoContent {
+		t.Fatalf("clear the conflict: %d %s", clear.Code, clear.Body)
+	}
+}
+
+func tableDigests(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select tablename, query_to_xml(format(
+		'select md5(string_agg(r::text, chr(10) order by r::text)) from public.%I r', tablename), true, false, '')::text
+		from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("read the tables: %v", err)
+	}
+	digests := make(map[string]string)
+	var table, digest string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &digest}, func() error { digests[table] = digest; return nil }); err != nil {
+		t.Fatalf("read the tables: %v", err)
+	}
+	return digests
 }

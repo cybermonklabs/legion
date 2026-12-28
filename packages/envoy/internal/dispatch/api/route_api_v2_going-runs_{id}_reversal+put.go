@@ -19,11 +19,15 @@ var _ = declareRow(func(s *server) routeRow {
 		AuthorizeBeforeGoingRun: s.authorizeGoingReversalKey,
 		AuthorizeRequestKey:     s.authorizeGoingPlanKey,
 		AuthorizeStoredSuccess:  s.authorizeStoredGoingReversal,
+		KeyResumes:              true,
 		IDs:                     &idRoute{Reason: "reversal names only a run the current signed-in person owns"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
-			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}},
+			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
+			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
+			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
+			documentServiceDownRefusal, envoyUnreachableRefusal},
 	}
 })

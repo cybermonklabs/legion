@@ -244,6 +244,9 @@ type routeRow struct {
 	Reread                  keyedReread
 	AnswerHoldsSecret       bool
 	DocumentOwner           documentOwnerKind
+	// KeyResumes says that a request sent again under its key runs again after a write of it
+	// committed, since the route finds what it has done and does the rest.
+	KeyResumes bool
 }
 
 func (row routeRow) handler() http.HandlerFunc {
@@ -258,6 +261,7 @@ func (row *routeRow) keyed(r *http.Request) keyedRoute {
 	if row.Recovery.when == nil || row.Recovery.when(r) {
 		keyed = row.Recovery.keyed
 	}
+	keyed.resumes = keyed.resumes || row.KeyResumes
 	keyed.reread = row.Reread
 	keyed.authorizeStoredSuccess = row.AuthorizeStoredSuccess
 	return keyed

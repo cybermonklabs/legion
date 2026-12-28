@@ -68,7 +68,7 @@ its body is read off the connection and discarded, hashed on the way, and once i
 The first still running is `KEY_IN_FLIGHT`;
 a different body is `KEY_REUSED`, whether the first has answered or not;
 a first that answered meanwhile is judged by the route's replay and recovery rules;
-one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes and Define do;
+one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes and Define do, or finishes its work under the key, as a command run's reversal does;
 and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`, whose retry runs the request.
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
@@ -170,6 +170,8 @@ the key is released and the next attempt runs the request again, unless the requ
 A `403 ISSUE_CREATE_SCOPE_REQUIRED` wrote nothing, and the grant it lacked can be turned on while the key is kept, so a repeat under the same key creates the issue once the credential or the project's outage grant allows it.
 Define is another exception: a 5xx that its answering attempt gives once that attempt's write begins, other than `503 WRITE_CONFLICT`, is stored as its key's answer; a repeat replays it unless a recovery point committed, and then answers from that point.
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
+The reversal of a command run (`PUT /api/v2/going-runs/{id}/reversal`) needs neither: each row keeps its receipt in the transaction that reverses it, so a repeat runs again and reverses only the rows that have none.
+It passes on a 5xx of a row's write with its code and `Retry-After`, and the same key finishes the reversal.
 `503 CHECK_STATES_UNSETTLED` is also stored by the layer (`storedAnswer` in `api/request_keys.go`): a `test` handoff whose wait for its issue's check states ran out, which recorded nothing (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), is Dispatch's verdict rather than an outage, so a repeat under the key, such as the one a client sends after its attempt fell silent, is answered that refusal again and never writes the handoff once the states settle later; the caller writes the handoff again under a new key.
 `dispatch handoff-write` reports `CHECK_STATES_UNSETTLED` and exits 1 rather than retrying into a later settle.
 This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.

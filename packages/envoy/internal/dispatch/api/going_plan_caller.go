@@ -268,7 +268,7 @@ func (a *AgentListener) callApprovedRowOn(ctx context.Context, request agentwire
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	answer, _ := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
 	settling, stop := settlingCall(ctx)
 	defer stop()
 	landings, err = goingplan.Landings(settling, pool, request.Run)
@@ -432,19 +432,19 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 	return approval, nil
 }
 
-func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
+func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, http.Header) {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
-		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, nil
 	}
 	if len(call.Body) != 0 {
 		r.Header.Set("Content-Type", "application/json")
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.goingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}, out.header
 }
 
 func goingWriteRoute(method, pattern string) bool {

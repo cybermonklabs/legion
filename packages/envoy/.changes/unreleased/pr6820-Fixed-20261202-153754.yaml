@@ -32,6 +32,8 @@ body: |-
   A pull request's kept row no longer takes the issue of a second spelling of its repository
   without an event. An answer that Dispatch kept for a key keeps the client's `Vary` names.
   A `SELECT ... INTO`, which creates a table, counts as a write.
+  The reversal of a command run passes on a server error of one of its writes. It no longer answers
+  `409 GOING_PLAN_CHANGED` there, and the same idempotency key then reverses the rows that are left.
 time: 2026-12-02T15:37:54Z
 custom:
     Issue: pr6820

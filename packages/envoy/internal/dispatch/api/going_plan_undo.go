@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -181,6 +182,10 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
 	case err != nil:
+		var refusal *apiError
+		if errors.As(err, &refusal) && refusal.code.Status() >= http.StatusInternalServerError {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		s.writeHandlerError(w, r, err)
 	default:
 		WriteJSON(w, http.StatusOK, undone)
@@ -370,8 +375,11 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
+			answer, header := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
+			switch {
+			case answer.Status >= http.StatusInternalServerError:
+				refused = goingReversalServerError(l.Row, answer, header)
+			case goingAnswerCode(answer) != apicode.IssueChanged.Name():
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			}
 		}
@@ -397,6 +405,22 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 	}
 	return line, false, errorf(apicode.GoingPlanChanged, "the item changed during reversal; try again")
+}
+
+// goingReversalServerError passes on a server error of the write that reverses a row, with its code
+// and Retry-After: it says nothing about the row, so the reversal can be sent again. It wraps no
+// error of that write, which has already made its own attempts.
+func goingReversalServerError(row int, answer agentwire.CallAnswer, header http.Header) error {
+	code, name := apicode.InternalError, goingAnswerCode(answer)
+	for _, known := range apicode.All() {
+		if known.InV2() && known.Name() == name && known.Status() == answer.Status {
+			code = known
+			break
+		}
+	}
+	refusal := errorf(code, "the write that reverses row %d failed; try again", row)
+	refusal.retryAfter, _ = strconv.Atoi(header.Get("Retry-After"))
+	return refusal
 }
 
 func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRouteMutation) error {
