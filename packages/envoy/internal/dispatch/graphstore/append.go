@@ -145,11 +145,16 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 	at := tupleArrayCount + 2
 	markParam := "$" + strconv.Itoa(at+appendedNodeArrays)
 	baseParam, sentinelParam := "$"+strconv.Itoa(at+appendedNodeArrays+1), "$"+strconv.Itoa(at+appendedNodeArrays+2)
+	const genericUnnestRows = 10
+	nodeLimit := ""
+	if write.cause != nil && len(nodes) < genericUnnestRows {
+		nodeLimit = "\n\t\t\tlimit " + strconv.Itoa(len(nodes))
+	}
 	counted(b.QueueBuilt("append graph tuples", `
 		with written as (
 			select kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position
 			from unnest(`+arrayList(at, "text", "text", "text", "text", "text", "text", "timestamptz", "jsonb", "bigint", "integer")+`)
-				with ordinality as node(kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position)
+				with ordinality as node(kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position)`+nodeLimit+`
 		),
 		held as materialized (
 			select written.*, prior.source_event

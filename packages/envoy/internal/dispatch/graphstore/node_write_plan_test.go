@@ -162,6 +162,57 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
 }
 
+func TestSmallCausedAppendsReuseTheirPlan(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'person', 'plan-seed-' || i, 'person', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+		from generate_series(1, 2500) i
+	`); err != nil {
+		t.Fatalf("seed graph nodes: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze graph nodes: %v", err)
+	}
+	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
+	who := model.Actor{Kind: "user", ID: "alice"}
+	const executions = 12
+	runInOneTransaction(t, database, "reuse the plan for a two-node append", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local plan_cache_mode = auto`); err != nil {
+			return err
+		}
+		for i := range executions {
+			nodes := make([]Node, 2)
+			for index := range nodes {
+				nodes[index] = PersonNode(fmt.Sprintf("plan-reuse-%d-%d", i, index), who, at, NoEvent)
+			}
+			write := PlanUncaused(nodes, nil)
+			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+				QueueNodes(batch, write)
+				QueueCaused(batch, write, 9700001+int64(i))
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		var generic, custom int64
+		if err := tx.QueryRow(ctx, `
+			select coalesce(sum(generic_plans), 0)::bigint, coalesce(sum(custom_plans), 0)::bigint
+			from pg_prepared_statements
+			where statement ~ '^[[:space:]]*with written as' and strpos(statement, 'insert into graph_tuples') > 0
+		`).Scan(&generic, &custom); err != nil {
+			return err
+		}
+		if generic+custom != executions || generic <= custom {
+			return fmt.Errorf("the append used %d generic and %d custom plans across %d writes, want most writes to reuse the generic plan", generic, custom, executions)
+		}
+		t.Logf("the append used %d generic and %d custom plans", generic, custom)
+		return nil
+	})
+}
+
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes, graph_tuples`); err != nil {
