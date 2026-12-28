@@ -123,7 +123,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: storetest.Request(t, rig.database), System: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: storetest.RequestAsReleased(t, rig.database), System: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
 		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
 	})

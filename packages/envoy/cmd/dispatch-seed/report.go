@@ -12,15 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (r *seedRun) buildTermStatistics(ctx context.Context) error {
-	if err := buildEverySearchTermStats(ctx, r.database.Pool); err != nil {
-		return err
-	}
+	api.RefreshEverySearchTermStats(ctx, r.database.Pool)
 	var built int
 	if err := r.database.Pool.QueryRow(ctx, `select count(*) from search_term_totals`).Scan(&built); err != nil {
 		return err

@@ -141,36 +141,43 @@ func openTextSearchStore(t *testing.T) *Store {
 func TestATextSearchFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTextSearchStore(t)
-	for _, reader := range []struct {
-		name   string
-		viewer Viewer
-		want   []string
-	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
-		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
-		{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
-		{"a limited member who is a party of one", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned"}},
-		{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
-		{"no viewer", Viewer{}, nil},
-	} {
-		for _, table := range textSearchTables {
-			t.Run(reader.name+"/"+table.name, func(t *testing.T) {
-				want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool {
-					return !slices.ContainsFunc(textSearchProtections, func(protection textSearchProtection) bool {
-						return protection.label == label && protection.held(table)
+	every := []string{"copied", "hidden", "open", "owned", "unfilled"}
+	for _, state := range []struct{ name, visibility string }{{"one project private", "private"}, {"everything public", "public"}} {
+		changeRow(t, database, `update projects set visibility = $1 where key = 'SEEDB'`, state.visibility)
+		for _, reader := range []struct {
+			name   string
+			viewer Viewer
+			want   []string
+		}{
+			{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, every},
+			{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
+			{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
+			{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
+			{"a limited member who is a party of one", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned"}},
+			{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
+			{"no viewer", Viewer{}, nil},
+		} {
+			if reader.viewer.Open && state.visibility == "public" {
+				reader.want = every
+			}
+			for _, table := range textSearchTables {
+				t.Run(state.name+"/"+reader.name+"/"+table.name, func(t *testing.T) {
+					want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool {
+						return !slices.ContainsFunc(textSearchProtections, func(protection textSearchProtection) bool {
+							return protection.label == label && protection.held(table)
+						})
+					})
+					readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
+						if got := table.labels(t, tx, table.matching("null", "null")); !slices.Equal(got, want) {
+							t.Errorf("%s gives %v, want %v", table.function, got, want)
+						}
+						policed := "(select " + table.key + " from public." + table.name + " where search @@ plainto_tsquery('english', 'astrolabium'))"
+						if got := table.labels(t, tx, policed); !slices.Equal(got, want) {
+							t.Errorf("the same search of %s under its policy gives %v, want %v", table.name, got, want)
+						}
 					})
 				})
-				readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
-					if got := table.labels(t, tx, table.matching("null", "null")); !slices.Equal(got, want) {
-						t.Errorf("%s gives %v, want %v", table.function, got, want)
-					}
-					policed := "(select " + table.key + " from public." + table.name + " where search @@ plainto_tsquery('english', 'astrolabium'))"
-					if got := table.labels(t, tx, policed); !slices.Equal(got, want) {
-						t.Errorf("the same search of %s under its policy gives %v, want %v", table.name, got, want)
-					}
-				})
-			})
+			}
 		}
 	}
 }

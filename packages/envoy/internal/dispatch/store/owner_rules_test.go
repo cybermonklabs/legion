@@ -204,7 +204,7 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil {
 				return err
 			}
-			if role == RequestRole {
+			if IsRequestRole(role) {
 				t.Fatal("system transaction became request role")
 			}
 			return nil

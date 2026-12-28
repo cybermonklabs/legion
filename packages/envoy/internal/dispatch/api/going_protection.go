@@ -14,6 +14,7 @@ import (
 
 type goingCopyProtection struct {
 	projects []string
+	agents   []string
 	required bool
 	parties  []string
 	unfilled []displaymodel.SearchProtection
@@ -37,6 +38,7 @@ func (p *goingCopyProtection) add(source displaymodel.SearchProtection) {
 
 func (p *goingCopyProtection) join(other *goingCopyProtection) {
 	p.projects = append(p.projects, other.projects...)
+	p.agents = append(p.agents, other.agents...)
 	p.unfilled = append(p.unfilled, other.unfilled...)
 	if other.required {
 		p.addParties(other.parties)
@@ -52,13 +54,18 @@ func (p *goingCopyProtection) addParties(parties []string) {
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
 }
 
-func (p *goingCopyProtection) addProject(project string) bool {
-	p.projects = append(p.projects, project)
-	return true
+func (p *goingCopyProtection) addAgent(agent contracts.DispatchWorkflowActor) {
+	if agent.Kind == "session" {
+		p.projects = append(p.projects, agent.Projects()...)
+		p.agents = append(p.agents, agent.Sessions()...)
+	}
 }
 
 func (p *goingCopyProtection) addAgents(answer []byte) error {
-	_, _, err := contracts.RedactDispatchActors(answer, "", p.addProject)
+	agents, err := contracts.FindDispatchAgents(answer)
+	for _, agent := range agents.Named() {
+		p.addAgent(agent)
+	}
 	return err
 }
 
@@ -121,19 +128,20 @@ func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Quer
 	if len(p.unfilled) != 0 {
 		return nil, &goingUnfilledSources{sources: p.unfilled}
 	}
-	if len(p.projects) == 0 {
+	if len(p.projects)+len(p.agents) == 0 {
 		return nil, nil
 	}
 	var projects []string
 	if err := store.AsOwnerIn(ctx, q, store.OwnerFindsCopiedProjects, func(q store.Queryer) error {
-		return q.QueryRow(ctx, copiedProjectsQuery, p.projects).Scan(&projects)
+		return q.QueryRow(ctx, copiedProjectsQuery, p.projects, p.agents).Scan(&projects)
 	}); err != nil {
 		return nil, fmt.Errorf("find the projects of a run's copy: %w", err)
 	}
 	return projects, nil
 }
 
-const copiedProjectsQuery = `select coalesce(array_agg(p.key order by p.key), '{}') from public.projects p where p.key = any($1::text[])`
+const copiedProjectsQuery = `select coalesce(array_agg(p.key order by p.key), '{}') from public.projects p
+	where p.key = any(coalesce($1::text[], '{}') || array(select s.project_key from public.agent_sessions s where s.id = any($2::text[]) and s.project_key is not null))`
 
 const goingCopiedAssignments = `
 	copied_project_keys = array(select distinct project from unnest(coalesce(copied_project_keys, '{}') || $2::text[]) project order by project),

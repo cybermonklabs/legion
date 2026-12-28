@@ -610,6 +610,8 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 	switch fill.progress {
 	case "agent_sessions":
 		places = []string{`select t.actor ->> 'id' as place`, `select t.actor -> 'act' ->> 'session'`}
+	case "agent_sessions_projects":
+		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.id`)
 	case "session_titles_writer":
 		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.session_id and p.created_at = t.titled_at`)
 	case "search_records":
@@ -642,6 +644,9 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 			cross join lateral (values (case when t.actor ->> 'kind' = 'session' then t.actor ->> 'id' end), (t.actor -> 'act' ->> 'session')) writer(session)
 			where writer.session <> '' and not exists (select from public.agent_sessions held
 				where held.id = writer.session and (held.project_key is not null or held.owner = 'session:' || writer.session))`
+	case "agent_sessions_projects":
+		statement = `select count(*) from public.agent_sessions t where t.project_key is null and exists (select from public.events e
+			join public.projects known on known.key = e.actor ->> 'project' where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.id)`
 	case "session_titles_writer":
 		statement = `select count(*) from public.session_titles t where exists (select from public.events e
 			where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.session_id and e.created_at = t.titled_at

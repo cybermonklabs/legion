@@ -280,6 +280,61 @@ func TestARunKeepsTheProjectOfASourceFromBeforeTheKeys(t *testing.T) {
 	requireRunsOncePrivate(t, rig, runs)
 }
 
+// TestARunKeepsTheProjectThatAnOldWriterNotedElsewhere: the key fill is paused, and the message itself notes no project.
+// The control stores the keys of such a message without its writer's session, and then a run copies it.
+func TestARunKeepsTheProjectThatAnOldWriterNotedElsewhere(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	runner := newSourceRunner(t, rig)
+	seedExec(t, rig.database, "the pause of the key fill", `update key_fill_control set paused = true`)
+	const copied, alone = "9e000000-0000-4000-8000-000000000011", "9e000000-0000-4000-8000-000000000012"
+	withoutTriggers(t, rig.database, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify, created_at)
+			select n, 'issue.updated', jsonb_build_object('kind', 'session', 'id', 'ses-old') || noted, '{}', false, '2020-01-01'::timestamptz + n * interval '1 second'
+			from (values (1, '{}'::jsonb), (2, jsonb_build_object('project', $1::text))) entry (n, noted)`, privateTestProject)
+		return err
+	})
+	for _, id := range []string{copied, alone} {
+		withoutTriggers(t, rig.database, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `insert into messages (id, target, author, body)
+				values ($1, 'session:ses-reader', '{"kind":"session","id":"ses-old"}', 'The direct launch message.')`, id)
+			return err
+		})
+	}
+	ctx := store.WithSystemWork(t.Context())
+	keep := func(run sourceRun, source displaymodel.SearchProtection) {
+		t.Helper()
+		var protection goingCopyProtection
+		protection.add(source)
+		if err := rig.served.fillGoingSources(ctx, &protection); err != nil {
+			t.Fatalf("fill the message: %v", err)
+		}
+		if err := keepGoingCopyProtection(ctx, rig.served.deps.Store.Pool, keepGoingRunProtection, run.id, protection); err != nil {
+			t.Fatalf("keep a copy of the message: %v", err)
+		}
+	}
+
+	seedExec(t, rig.database, "the keys of the message alone", `update messages set body = body where id = $1`, alone)
+	requireSourceProject(t, rig.database, "messages", alone, "")
+	control := runner.start(t)
+	owner := "session:ses-old"
+	keep(control, store.SourceOf("messages", alone, displaymodel.SearchProtection{Owner: &owner, TargetProjectKeys: []string{}}))
+	if got := control.copied(t); len(got) != 0 {
+		t.Errorf("control: the run names the projects %v, want none", got)
+	}
+	control.end(t)
+
+	run := runner.start(t)
+	keep(run, store.SourceOf("messages", copied, displaymodel.SearchProtection{}))
+	run.write(t, "The run read an old message.")
+	if got := run.copied(t); !slices.Equal(got, []string{privateTestProject}) {
+		t.Errorf("the run that copied the message names the projects %v, want the one that its writer noted", got)
+	}
+	requireSourceProject(t, rig.database, "messages", copied, privateTestProject)
+	run.end(t)
+	requireRunsOncePrivate(t, rig, []keptRun{{"a message of an old writer", run, false}})
+}
+
 // TestARunKeepsNoCopyOfASourceThatCannotBeFilled: a transaction that holds the source ends the step with an error, and
 // the same step succeeds once it has ended.
 func TestARunKeepsNoCopyOfASourceThatCannotBeFilled(t *testing.T) {

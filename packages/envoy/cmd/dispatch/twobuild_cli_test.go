@@ -653,7 +653,11 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	for _, in := range intents {
 		if in.legacy != "" {
 			var after string
-			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(k)::text from request_keys k where idempotency_key = $1`, in.key).Scan(&after); err != nil || after != in.legacy {
+			if err := database.Pool.QueryRow(t.Context(), `
+				select jsonb_object_agg(stored.name, stored.value)::text
+				from request_keys k cross join jsonb_each(to_jsonb(k)) stored(name, value)
+				where k.idempotency_key = $1 and $2::jsonb ? stored.name
+			`, in.key, in.legacy).Scan(&after); err != nil || after != in.legacy {
 				t.Fatalf("%s legacy row changed during migration: %s -> %s (%v)", in.name, in.legacy, after, err)
 			}
 		}

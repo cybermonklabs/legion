@@ -205,10 +205,6 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		lastSeqs[deliveries[index].owner]++
 		deliveries[index].seq = lastSeqs[deliveries[index].owner]
 	}
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
 	columns := append(slices.Clone(eventColumns), "published_destinations")
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -226,7 +222,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 			}
 			rows := make([][]any, 0, to-from)
 			for _, planned := range deliveries[from:to] {
-				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
+				payload, err := r.deliveryPayload(ctx, tx, planned)
 				if err != nil {
 					return err
 				}
@@ -306,10 +302,10 @@ func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map
 	return lastSeqs, rows.Err()
 }
 
-func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (any, error) {
+func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery) (any, error) {
 	switch planned.eventType {
 	case "comment.created":
-		return commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
+		return commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID)
 	case "message.created", "message.answered":
 		return messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
 	default:
@@ -317,16 +313,12 @@ func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delive
 	}
 }
 
-func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers bool) (model.CommentEventPayload, error) {
-	answers := "null::text"
-	if hasAnswers {
-		answers = "answers::text"
-	}
+func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string) (model.CommentEventPayload, error) {
 	var comment model.Comment
 	var author, anchor []byte
 	if err := tx.QueryRow(ctx, `
 		select id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text,
-		       turn, created_at, `+answers+`
+		       turn, created_at, answers::text
 		from comments where id = $1
 	`, id).Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor,
 		&comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.CreatedAt, &comment.Answers); err != nil {
