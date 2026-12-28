@@ -1,0 +1,109 @@
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+work = Path(__file__).resolve().parent
+saved = Path('/path/to/recovery/<LOCAL_INPUT_01>')
+prior = saved / 'interleave-hj8pmtl6/preview'
+latest = saved / 'return55-ifvztm59/preview'
+manager = '<BUILD_CLUSTER_CONTEXT>'
+worker = '<BUILD_CLUSTER_CONTEXT>'
+env = dict(os.environ, KUBECONFIG='/path/to/recovery/<LOCAL_INPUT_03>')
+
+def kubectl(context, *args):
+    return subprocess.check_output(['kubectl', '--context', context, '-n', 'builds', *args], env=env, text=True, timeout=460)
+
+def record(name, body):
+    (work / name).write_text(json.dumps(body, indent=2) + '\n')
+
+source = dict(line.split() for line in (work / 'candidate.source').read_text().splitlines()[:4])
+log = (work / 'preview-build.log').read_text()
+assert re.findall(r'^LEGION_REMOTE_TEST_EXIT=(\d+)$', log, re.M)[-1] == '0'
+assert re.search(fr'^PREVIEW-BUILT source_tree={source["tree"]} revision_patch={source["patch"]} files=[1-9][0-9]+$', log, re.M)
+object_name, generation, sha256 = re.findall(r'^legion-remote-test: .* --artifacts: stored as (gs://<BUILD_BUCKET>/<OBJECT> generation (\d+), sha256 ([a-f0-9]{64})$', log, re.M)[-1]
+assert '/20261228T180821Z-710e9549fe16-edc7/' in object_name
+meta = subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', f'{object_name}#{generation}', '--format=value(generation)'], env=env, text=True).strip()
+assert generation == meta
+archive = {'tree': source['tree'], 'patch': source['patch'], 'object': object_name,
+           'generation': generation, 'sha256': sha256, 'native_binding': None}
+record('archive-receipt.json', archive)
+
+session = json.loads((work / 'preview-build-dry.job.json').read_text())['metadata']['labels']['preview.internal.example/omp-session']
+job = json.loads(subprocess.check_output(['yq', '-o=json', '.', str(prior / 'runtime.yaml')], text=True))
+metadata = job['metadata']
+metadata['generateName'] = 'dispatch-preview-' + source['tree'][:10] + '-'
+metadata['labels']['preview.internal.example/omp-session'] = session
+assert metadata['labels']['owner'] == 'infra-9221-conversationdelivery'
+assert not (work / 'manager.json').exists(), 'An already-created preview must be recovered before another create'
+existing = json.loads(kubectl(manager, 'get', 'jobs', '-l', 'owner=infra-9221-conversationdelivery', '-o', 'json'))
+assert existing['kind'] == 'List' and isinstance(existing['items'], list) and not existing['items']
+template = job['spec']['template']
+template['metadata']['labels']['preview.internal.example/omp-session'] = session
+assert template['metadata']['annotations']['preview.internal.example/cluster'] == 'dispatch'
+spec = template['spec']
+assert spec['automountServiceAccountToken'] is False and not spec.get('hostNetwork')
+assert len(spec['containers']) == 1
+serve = spec['containers'][0]
+assert serve['name'] == 'serve' and len(serve['args']) == 5 and '@sha256:' in serve['image']
+serve['args'][0] = (latest / 'start.sh').read_text()
+serve['args'][4] = (latest / 'synthetic-seed.ts').read_text()
+assert 'DISPATCH_E2E_REAL_BROKER=0' in serve['args'][0]
+assert '127.0.0.1:8766' in serve['args'][4]
+values = {'ARCHIVE_OBJECT': object_name, 'ARCHIVE_GENERATION': generation, 'ARCHIVE_SHA256': sha256,
+          'COMMIT': source['tree'], 'PATCH_DIGEST': source['patch']}
+for variable in serve['env']:
+    if variable['name'] in values:
+        variable['value'] = values.pop(variable['name'])
+assert not values, values
+record('runtime.json', job)
+job_file = str(work / 'runtime.json')
+admitted = json.loads(kubectl(manager, 'create', '--dry-run=server', '-f', job_file, '-o', 'json'))
+assert admitted['spec']['managedBy'] == 'kueue.x-k8s.io/multikueue'
+record('runtime-admitted.json', admitted)
+created = json.loads(kubectl(manager, 'create', '-f', job_file, '-o', 'json'))
+record('manager.json', created)
+job_name = created['metadata']['name']
+print('Preview Job', job_name, 'manager UID', created['metadata']['uid'], flush=True)
+print(kubectl(worker, 'wait', '--for=create', 'job/' + job_name, '--timeout=420s'), flush=True)
+worker_job = json.loads(kubectl(worker, 'get', 'job', job_name, '-o', 'json'))
+uid = worker_job['metadata']['uid']
+record('worker.json', worker_job)
+assert worker_job['metadata']['labels']['owner'] == 'infra-9221-conversationdelivery'
+service = (latest / 'service-template.yaml').read_text().replace('JOB_NAME', job_name).replace('JOB_UID', uid).replace('OWNER_LABEL', 'infra-9221-conversationdelivery')
+(work / 'service.yaml').write_text(service)
+service_file = str(work / 'service.yaml')
+service_admitted = json.loads(kubectl(worker, 'create', '--dry-run=server', '-f', service_file, '-o', 'json'))
+assert service_admitted['spec']['type'] == 'ClusterIP'
+assert service_admitted['spec']['selector'] == {'batch.kubernetes.io/controller-uid': uid}
+assert [ref['uid'] for ref in service_admitted['metadata']['ownerReferences']] == [uid]
+assert not service_admitted['spec'].get('externalIPs')
+record('service-admitted.json', service_admitted)
+service_created = json.loads(kubectl(worker, 'create', '-f', service_file, '-o', 'json'))
+record('service-created.json', service_created)
+print('Preview Service', job_name, 'UID', service_created['metadata']['uid'], flush=True)
+label = 'batch.kubernetes.io/controller-uid=' + uid
+print(kubectl(worker, 'wait', '--for=create', 'pods', '-l', label, '--timeout=420s'), flush=True)
+pods = json.loads(kubectl(worker, 'get', 'pods', '-l', label, '-o', 'json'))['items']
+assert len(pods) == 1 and [ref['uid'] for ref in pods[0]['metadata']['ownerReferences']] == [uid]
+pod = pods[0]
+name = pod['metadata']['name']
+record('pod.json', pod)
+args = ['kubectl', '--context', worker, '-n', 'builds', 'logs', '-f', 'pod/' + name, '-c', 'serve', '--pod-running-timeout=5m']
+with (work / 'serve.log').open('x') as out:
+    process = subprocess.Popen(args, text=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for line in process.stdout:
+            out.write(line)
+            out.flush()
+            if line.startswith('PREVIEW-SERVING '):
+                print(line.rstrip(), flush=True)
+                break
+        else:
+            raise RuntimeError('The preview did not report a serving process. Read serve.log.')
+    finally:
+        process.terminate()
+        process.wait()
+print(kubectl(worker, 'get', 'pod', name, '-o', 'jsonpath={.metadata.uid}'), flush=True)

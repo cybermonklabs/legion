@@ -1,0 +1,41 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+work = Path(__file__).resolve().parent
+saved = Path('/path/to/recovery/<LOCAL_INPUT_01>')
+kube = '/path/to/recovery/<LOCAL_INPUT_03>'
+manager = '<BUILD_CLUSTER_CONTEXT>'
+launch = '/path/to/recovery/<LOCAL_INPUT_02>'
+env = {key: val for key, val in os.environ.items() if key not in {
+    'GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'UV_PROJECT_ENVIRONMENT',
+    'DOCKER_CONFIG', 'KUBECONFIG', 'PYTHONPATH', 'VIRTUAL_ENV',
+}}
+env.update(TMPDIR=str(Path(kube).parent), KUBECONFIG=kube)
+source = dict(line.split() for line in (work / 'candidate.source').read_text().splitlines()[:4])
+assert hashlib.sha256((work / 'candidate.patch').read_bytes()).hexdigest() == source['patch']
+pin, _ = json.loads((work / 'inputs.json').read_text())
+assert pin.startswith('candidate.patch=') and pin.endswith('@' + source['patch'])
+command = (saved / 'return55-ifvztm59/preview/build-command.sh').read_text().replace('$RT_INPUTS/source.patch', '$RT_INPUTS/candidate.patch')
+script = (f"BASE={source['base']}\nTREE={source['tree']}\nSHA={source['patch']}\n"
+          + ((saved / 'restore-w11.sh').read_text() + command).replace('/work/task58-proof', '/work/tmp/task58-preview-source'))
+args = ['bash', launch, '--ref', '710e9549fe167dffc22a7cd1a9e511a89e06555e',
+        '--owner', '<OPERATOR>', '--project', 'infra-9221', '--class', 'build-nosandbox',
+        '--namespace', 'builds', '--mem', '8Gi', '--artifacts', '/work/runtime',
+        '--browser', '--title', 'Conversation task 58 isolated synthetic preview build',
+        '--input', 'integrated.patch=<INTEGRATED_PATCH_INPUT>',
+        '--input', pin, '--sh', script]
+manifest = work / 'preview-build-dry.job.json'
+assert not manifest.exists() and not (work / 'preview-build.log').exists(), 'Recover the existing submission first'
+subprocess.run([*args, '--dry-run', '--out', str(work / 'preview-build-dry.log')], env=env, check=True)
+job = json.loads(manifest.read_text())
+for labels in (job['metadata']['labels'], job['spec']['template']['metadata']['labels']):
+    assert labels.get('owner') == '<OPERATOR>' and labels.get('preview.internal.example/omp-session'), labels
+admitted = subprocess.check_output(['kubectl', '--context', manager, '-n', 'builds', 'create',
+                                    '--dry-run=server', '-f', str(manifest),
+                                    '-o', 'jsonpath={.spec.managedBy}'], env=env, text=True)
+assert admitted == 'kueue.x-k8s.io/multikueue', admitted
+print(f'Server admission: {admitted}', flush=True)
+os.execvpe(args[0], [*args, '--out', str(work / 'preview-build.log')], env)

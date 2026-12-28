@@ -1,0 +1,99 @@
+import { mkdirSync } from "node:fs";
+import { baseUrl, createProject, createIssue, createAsk, answerAsk, createComment, createIssueArtifact, editArtifact, userHeaders } from "./api";
+import { runDispatch } from "./dispatch-cli";
+
+if (new URL(baseUrl).origin !== "<LOOPBACK_ORIGIN>") throw new Error("Refusing a non-loopback preview");
+const first = { login: "alice" };
+const second = { login: "bob" };
+const agent = { as: "agent" } as const;
+const home = "/work/run/private-agent";
+mkdirSync(home, { recursive: true, mode: 0o700 });
+const project = "CORE";
+await createProject({ key: project, name: "Core" }, first);
+const issue = await createIssue({ project, assignee: "bob", title: "Write the saved rows through an ordinary conversation",
+  spec: ":::callout{#summary kind=\"note\"}\nThe saved rows survive a reload.\n:::\n" }, first);
+const key = issue.key;
+const question = "Which rows should stay visible after reload?";
+const ask = await createAsk(key, { question }, first);
+const ordinary = await createAsk(key, { question: "What happens if the export is empty?" }, first);
+await answerAsk(ask.id, { selected: [], expected_edited_at: null, text: "Keep ten rows visible. Keep ten rows in their saved order after the issue reloads." }, second);
+const parent = await createComment(key, { body: "Keep the export count visible beside the saved rows." }, first);
+const reply = await createComment(key, { body: "The export count must use those same ten saved rows.", reply_to: parent.id }, second);
+const source = `dispatch://${key}/ask/${ask.id}`;
+async function cli(args: string[]) {
+  const run = await runDispatch(args, home);
+  if (run.code !== 0) throw new Error(`The ${args[0]} command failed: ${run.code}`);
+}
+async function read(path: string) {
+  const res = await fetch(baseUrl + path, { headers: await userHeaders("bob") });
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return await res.json();
+}
+for (const words of ["Keep ten saved rows after reload", "Keep the export count equal to the saved row count"]) {
+  await cli(["requirement", "--issue", key, "--under", source, "--text", words]);
+}
+const reqs = (await read(`/api/v2/issues/${key}/conversation-nodes`)).nodes;
+if (reqs.length !== 2 || reqs.some(n => !n.ref || n.parent?.id !== ask.id || n.state !== "proposed")) throw new Error("Missing two linked proposals");
+await cli(["check", "--issue", key, "--under", source, "--serves", reqs[0].ref, "--serves", reqs[1].ref, "--text", "Count the visible rows after reloading the issue", "--negative-control", "Seed an eleventh row and require the count check to fail"]);
+const plan = await createIssueArtifact(key, { name: "plan.md", content: `:::plan_task{#t-saved-rows serves="${reqs[0].ref}"}\nImplement the saved row count chosen in the conversation\n:::\n` });
+if (!issue.primary_artifact_id) throw new Error("Missing source document");
+await editArtifact(issue.primary_artifact_id,{ ops: [{ op: "insert", after: "end", markdown: `## Decisions\n\n:::decision{#d-export from_ask="${source}"}\n### Show saved exports first\n\nA saved export remains available after reload.\n:::\n` }] },agent);
+const conversation = await read(`/api/v2/issues/${key}/tree?view=conversation`);
+const saved = conversation.nodes.filter(n => n.authored);
+if (saved.length !== 3 || !saved.every(n => n.authored.state === "proposed" && n.authored.parent.id === ask.id)) throw new Error("The preview has not loaded the saved proposals");
+if (!conversation.nodes.some(n => n.id === ordinary.id) || !conversation.nodes.some(n => n.parent?.id === parent.id && n.id === reply.id)) throw new Error("The ordinary question or reply is missing");
+console.log("PREVIEW-SEEDED " + JSON.stringify({ key, ask: ask.id, other: ordinary.id, comment: parent.id, reply: reply.id, plan: plan.artifact.slug, proposals:saved.map(n=>n.authored.ref) }));
+
+const prompt = "Which saved rows stay in the export?";
+const two = await createIssue({project, title:"Keep the published rows in their saved order", force:true,
+  spec:`# Saved order\n\n:::ask{#a2 urgency="med" multiple="false"}\n${prompt}\n:::\n`}, agent);
+if (!two.primary_artifact_id) throw new Error("The second document is missing");
+async function waitForStored<T>(description: string, find: () => Promise<T | undefined>): Promise<T> {
+  const deadline = performance.now() + 15_000;
+  let attempts = 0;
+  do {
+    attempts += 1;
+    const value = await find();
+    if (value !== undefined) {
+      console.log(`PREVIEW-PROJECTED ${description} after ${attempts} read(s)`);
+      return value;
+    }
+    await Bun.sleep(100);
+  } while (performance.now() < deadline);
+  throw new Error(`Missing ${description} after ${attempts} reads`);
+}
+const asked = await waitForStored<{ id: string }>("open agent question a2", async () => {
+  const questions = await read(`/api/v1/issues/${two.key}/asks?state=all`);
+  return questions.find((q) => q.id && q.block_id === "a2" && q.question === prompt && q.state === "open");
+});
+await answerAsk(asked.id, { selected: [], expected_edited_at: null, text: "Export only the published rows. Preserve their saved order." }, second);
+await editArtifact(two.primary_artifact_id, { ops:[{op:"replace", find:prompt,
+  with:`::::ask{#a2 urgency="med" multiple="false"}\n${prompt}\n\n:::reading{#r3}\nOnly published rows are exported. Keep their saved order.\n:::\n::::`}]}, agent);
+const under = `dispatch://${two.key}/ask/${asked.id}`;
+const nodes = `/api/v2/issues/${two.key}/conversation-nodes`;
+await cli(["requirement", "--issue", two.key, "--under", under, "--text", "Export published rows in saved order."]);
+const req = (await read(nodes)).nodes.find((n) => n.kind === "requirement");
+if (!req?.ref) throw new Error("Missing export requirement");
+const negative = "Reverse the saved order and check that the comparison fails.";
+await cli(["check", "--issue", two.key, "--under", under, "--serves", req.ref, "--text", "Reload an export and compare the order of its published rows.", "--negative-control", negative]);
+const check = (await read(nodes)).nodes.find((n) => n.kind === "check");
+if (!check?.ref) throw new Error("Missing export check");
+async function submit(path: string, body: unknown, status: number) {
+  const res = await fetch(baseUrl + path, { method:"POST", headers:{ ...await userHeaders("alice"), "Content-Type":"application/json" }, body:JSON.stringify(body) });
+  if (res.status !== status) throw new Error(`Synthetic review ${path} returned ${res.status}: ${await res.text()}`);
+  return await res.text();
+}
+for (const { ref } of [req, check]) {
+  const node = (await read(nodes)).nodes.find((candidate) => candidate.ref === ref);
+  if (!node?.revision) throw new Error("Missing current proposal revision");
+  await submit(`/api/v1/issues/${two.key}/nodes/${encodeURIComponent(ref)}/settle`, { revision: node.revision }, 200);
+}
+const result=JSON.parse(await submit(`/api/v1/issues/${two.key}/results`, {check:check.ref,verdict:"pass",role:"implementer",commit:"a".repeat(40),observed:"The synthetic export preserved the saved order.", negative_control:negative},201));
+const proof = await read(`/api/v2/issues/${two.key}/tree?view=conversation`);
+const reading = await waitForStored<{ id: string }>("reading under the answered question", async () => {
+  const conversation = await read(`/api/v2/issues/${two.key}/tree?view=conversation`);
+  return conversation.nodes.find((n) => n.supertag === "reading" && n.parent?.id === asked.id);
+});
+const approved = proof.nodes.filter((n) => n.authored?.state === "settled" && n.parent?.id === asked.id);
+if (!reading || !result.result.id || approved.length !== 2) throw new Error("Missing stored reading, settled proposals or result");
+console.log("PREVIEW-READING " + JSON.stringify({ key:two.key, ask:asked.id, reading:reading.id, approved:approved.map(n=>n.authored.ref), result:result.result.id }));

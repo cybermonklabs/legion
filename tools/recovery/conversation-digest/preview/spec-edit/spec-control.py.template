@@ -1,0 +1,65 @@
+import datetime
+import http.client
+import http.cookies
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+work = Path(__file__).resolve().parent
+saved = Path('/path/to/recovery/<LOCAL_INPUT_08>')
+env = dict(os.environ, KUBECONFIG='/path/to/recovery/<LOCAL_INPUT_03>')
+
+def kcapture(_manager, *args):
+    return subprocess.check_output(['kubectl', '--context', '<BUILD_CLUSTER_CONTEXT>', '-n', 'builds', *args], env=env, text=True, timeout=25)
+
+def write(path, content):
+    Path(path).write_text(content)
+
+readback = {'json': json, 'datetime': datetime, 'http': http, 'kcapture': kcapture, 'write': write}
+exec(compile((saved / 'private-readback.py').read_text(), 'private-readback.py', 'exec'), readback)
+port = int(sys.argv[1])
+preview = json.loads((work / 'manager.json').read_text())
+job = preview['metadata']['name']
+archive = json.loads((work / 'archive-receipt.json').read_text())
+evidence = readback['readPrivate'](port, job, archive['tree'], work)
+assert evidence['invalid_host'] == 421 and evidence['invalid_origin'] == 403 and evidence['signed_html'] == 200
+profile = work / 'chrome-spec-control'
+profile.mkdir(mode=0o700)
+site = job + '.preview.internal.example'
+chrome = '/path/to/recovery/<LOCAL_INPUT_09>'
+assert Path(chrome).is_file()
+browser_script = work / 'spec-control.mjs'
+assert browser_script.is_file()
+with (work / 'chromium-spec-control.log').open('x') as log:
+    process = subprocess.Popen([chrome, '--headless=new', '--no-sandbox', '--disable-gpu',
+                                '--disable-background-networking', '--disable-sync', '--no-proxy-server',
+                                '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+                                f'--user-data-dir={profile}',
+                                f'--host-resolver-rules=MAP {site}:80 127.0.0.1:{port}, MAP * ~NOTFOUND',
+                                'about:blank'], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        active = profile / 'DevToolsActivePort'
+        deadline = time.monotonic() + 15
+        while not active.exists() and time.monotonic() < deadline and process.poll() is None:
+            time.sleep(0.1)
+        assert active.is_file(), 'Chromium did not start, see chromium-spec-control.log'
+        cdp = active.read_text().splitlines()[0]
+        assert cdp.isdigit()
+        check = subprocess.run(['node', str(browser_script), cdp], cwd=work, text=True,
+                               capture_output=True, timeout=100)
+        (work / 'spec-control.log').write_text(check.stdout + check.stderr)
+        print(check.stdout + check.stderr, end='')
+        check.check_returncode()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+record = {'port': port, 'archive_generation': archive['generation'], **evidence['lifetime']}
+(work / 'preview-lifetime.json').write_text(json.dumps(record, indent=2) + '\n')
+print(json.dumps(record))

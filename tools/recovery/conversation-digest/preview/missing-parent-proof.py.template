@@ -1,0 +1,81 @@
+import http.client
+from http.cookies import SimpleCookie
+import json
+from pathlib import Path
+from urllib.parse import urlencode
+
+proof = Path(__file__).resolve().parent
+lifetime = json.loads((proof / 'preview-lifetime.json').read_text())
+port = lifetime['port']
+host = f"{lifetime['job']}.preview.internal.example:{port}"
+origin = 'http://' + host
+
+class Viewer:
+    def __init__(self, login):
+        self.cookies = SimpleCookie()
+        status, _ = self.call('/auth/_dev/signin?' + urlencode({'login': login, 'next': '/'}))
+        assert status == 302 and self.cookies, (login, status)
+
+    def call(self, path, body=None):
+        headers = {'Host': host, 'Connection': 'close'}
+        if self.cookies:
+            headers['Cookie'] = '; '.join(key + '=' + cookie.value for key, cookie in self.cookies.items())
+        if body is not None:
+            headers.update({'Origin': origin, 'Content-Type': 'application/json'})
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=12)
+        connection.request('GET' if body is None else 'POST', path, body=None if body is None else json.dumps(body), headers=headers)
+        response = connection.getresponse()
+        content = response.read()
+        for key, value in response.getheaders():
+            if key.lower() == 'set-cookie':
+                self.cookies.load(value)
+        connection.close()
+        return response.status, json.loads(content) if content.startswith((b'{', b'[')) else None
+
+    def success(self, path, body=None, expected=200):
+        status, data = self.call(path, body)
+        assert status == expected, (path, status, data)
+        return data
+
+alice, bob = Viewer('alice'), Viewer('bob')
+health = alice.success('/healthz')
+assert health['commit'] == '3f2bb4c899cd591913ae3d6f34b2430e00413b7b'
+anchor_check = alice.success('/api/v2/issues/CORE-1/tree?view=conversation')
+assert sum('authored' in node for node in anchor_check['nodes']) == 3
+created = alice.success('/api/v1/issues', {'project': 'CORE', 'title': 'Source and control validation fixture', 'force': True,
+    'spec': ':::callout{#summary kind="note"}\nKeep the two visible rows.\n:::\n'}, expected=201)
+issue = created['key']
+assert issue.startswith('CORE-') and issue not in {'CORE-1', 'CORE-2'}, created
+question = alice.success(f'/api/v1/issues/{issue}/asks', {'question': 'Which rows remain visible?'}, expected=201)
+ask = question['id']
+answer = 'Keep both visible rows after a reload.'
+bob.success(f'/api/v1/asks/{ask}/answer', {'selected': [], 'expected_edited_at': None, 'text': answer})
+source = f'dispatch://{issue}/ask/{ask}'
+ops = f'/api/v2/issues/{issue}/node-operations'
+nodes = f'/api/v2/issues/{issue}/conversation-nodes'
+requirement = {'op': 'create', 'kind': 'requirement', 'text': answer}
+accepted = alice.success(ops, {'ops': [{**requirement, 'under': source}]})['nodes'][0]
+check = {'op': 'create', 'kind': 'check', 'under': source, 'serves': [accepted['address']],
+         'text': 'Reload and count the two visible rows.'}
+control_text = 'Add a third visible row and require the check to fail.'
+checked = alice.success(ops, {'ops': [{**check, 'fields': {'negative_control': control_text}}]})['nodes'][0]
+before = bob.success(nodes)['nodes']
+assert {node['ref'] for node in before} == {accepted['address'], checked['address']}, before
+assert all(node['parent']['id'] == ask for node in before), before
+refusals = {}
+for name, operation, expected in (
+    ('omitted requirement parent', requirement, 'NODE_NEEDS_SOURCE'),
+    ('omitted check control', check, 'NEGATIVE_CONTROL_REQUIRED'),
+    ('blank check control', {**check, 'fields': {'negative_control': ' \t '}}, 'NEGATIVE_CONTROL_REQUIRED'),
+):
+    status, data = alice.call(ops, {'ops': [operation]})
+    assert status == 400 and data['code'] == expected, (name, status, data)
+    refusals[name] = {'status': status, 'code': data['code']}
+after = bob.success(nodes)['nodes']
+assert after == before, (before, after)
+result = {'tree': health['commit'], 'issue': issue, 'answer_parent': ask, 'answer_author': 'bob',
+          'accepted': [accepted, checked], 'refusals': refusals, 'before_after_count': len(after)}
+with (proof / 'missing-parent-proof.json').open('x') as file:
+    json.dump(result, file, indent=2)
+    file.write('\n')
+print(json.dumps(result, indent=2))
