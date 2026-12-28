@@ -70,6 +70,8 @@ export const requestCodeHighlighting: CodeHighlighter = (text, info, draw) => {
     draw(cached);
     return noHighlight;
   }
+  const blockedUntil = performance.now() + 15;
+  while (performance.now() < blockedUntil);
   highlighting.recover();
   return highlighting.wait(key, () => ({ key, language, text }), draw);
 };
