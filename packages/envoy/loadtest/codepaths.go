@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -835,8 +836,8 @@ func parseOutageCores(s string) (low, high float64, err error) {
 }
 
 func runCodepaths(args []string) error {
-	fs := newCommandFlagSet("codepaths", "", "")
-	step := fs.String("step", "", "the load step directory; each file flag defaults to its file there")
+	fs := flag.NewFlagSet("codepaths", flag.ExitOnError)
+	step := fs.String("step", "", "the replay step directory; each file flag defaults to its file there")
 	cpuPath := fs.String("cpu", "", "the window's CPU profile (default <step>/cpu.pprof)")
 	heapStartPath := fs.String("heap-start", "", "the heap profile at the window's start (default <step>/heap-start.pprof)")
 	heapEndPath := fs.String("heap-end", "", "the heap profile at the window's end (default <step>/heap-end.pprof, else <step>/heap.pprof)")
@@ -849,13 +850,10 @@ func runCodepaths(args []string) error {
 	notesPath := fs.String("residual-notes", "", "a markdown file whose list lines are what the replay does not reproduce")
 	out := fs.String("out", "", "the directory that receives CODEPATHS.md and codepaths.json (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads profiles from a load step, including a replay. Writes CODEPATHS.md and codepaths.json, comparing CPU and memory by code path with the outage.")
+		fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
 		fs.PrintDefaults()
 	}
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	if *out == "" || fs.NArg() != 0 {
 		fs.Usage()
 		return fmt.Errorf("name -out, and no argument")

@@ -1,12 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "ignore": [
-    "docs/research/**",
-    "**/testdata/**",
-    "**/fixtures/**",
-    "**/__fixtures__/**",
-    "**/__recordings__/**"
-  ],
+  "ignore": ["**/testdata/**", "**/fixtures/**", "**/__fixtures__/**", "**/__recordings__/**"],
   "workspaces": {
     ".": {
       "entry": [
@@ -31,7 +25,6 @@
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        "e2e/dispatch-claimant-delivery.ts",
         "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
@@ -40,12 +33,15 @@
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
         "e2e/lib/dispatch-session-settings.ts",
+        "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",
         "e2e/lib/nats-stream.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
         "e2e/lib/h2-settings.ts",
         "github-apps/create.ts",
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
         "semantic-line-breaks.ts",
         "sessions/message-wait.ts"
       ]
@@ -141,13 +137,13 @@
     },
     "packages/pi-legion": {
       "entry": [
+        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
         "scripts/skill-scenarios/served-parsers.ts",
-        "test/host-stop-pane.ts",
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {

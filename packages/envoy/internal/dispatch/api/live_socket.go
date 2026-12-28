@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -69,7 +68,6 @@ type liveSocket struct {
 	subs         map[string]*liveSub
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
-	delivery     *events.LiveDelivery
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -375,16 +373,11 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:
-			frame.live = false
 			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
 		default:
 		}
-		var wire any = frame.wire
-		if frame.live {
-			wire = liveDeliveredFrame{frame: frame.wire, event: frame.position, created: frame.createdAt}
-		}
-		if !socket.writeFrame(ctx, wire) {
+		if !socket.writeFrame(ctx, frame.wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position
@@ -407,11 +400,6 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.closeForCaller(ctx)
 		return false
 	}
-	var delivered int64
-	var created time.Time
-	if fresh, ok := frame.(liveDeliveredFrame); ok {
-		frame, delivered, created = fresh.frame, fresh.event, fresh.created
-	}
 	var relayMillis int64
 	var measured bool
 	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
@@ -429,9 +417,6 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.endReads(0)
 		return false
 	}
-	if delivered != 0 {
-		socket.delivery.Delivered(events.DeliveredSocket, delivered, created, socket.delivery.Now())
-	}
 	if measured && socket.relayLatency != nil {
 		socket.relayLatency.Observe(float64(relayMillis) / 1000)
 	}
@@ -439,11 +424,8 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, signedIn, err := s.optionalActor(r)
-	authTimeOf(r.Context()).observe()
-	liveUpgradeResolved(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, signedIn, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
@@ -452,15 +434,15 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+		return
+	}
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	var answered http.Header
-	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
-		answered = http.Header{tokenExpiresHeader: expires}
-	}
-	conn, err := upgrader.Upgrade(w, r, answered)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -470,7 +452,6 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.caller = actor
 	socket.read, _ = r.Context().Value(liveSocketReadKey{}).(liveSocketRead)
 	socket.beforePick = s.liveWriterBeforePick
-	socket.delivery = s.deps.Events.Delivery()
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
 		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
@@ -587,9 +568,6 @@ func (s *server) rotateLiveSockets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) shutLiveSockets(w http.ResponseWriter, r *http.Request, hook string) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hook})
 }
 

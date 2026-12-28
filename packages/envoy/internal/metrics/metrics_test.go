@@ -86,6 +86,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	}
 }
 
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
+	}
+}
+
 func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	var value atomic.Uint64
 	r := New()
@@ -167,29 +205,6 @@ func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 	}
 	if text := string(r.Text("envoy_test_stamp")); text != "# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 2\n" || calls.Load() != 2 {
 		t.Fatalf("a read of one family made %d calls in all and reads %q", calls.Load(), text)
-	}
-}
-
-// A read by prefix writes each metric whose name starts with the prefix, of every kind, exactly as
-// a scrape writes it, and leaves out every other metric without calling its function.
-func TestAReadByPrefixWritesEveryMetricOfThePrefixAndCallsNoOther(t *testing.T) {
-	t.Parallel()
-	r := New()
-	r.NewCounter("envoy_test_total", "Calls the test counts").Inc([2]string{"kind", "a"})
-	r.NewHistogram("envoy_test_seconds", "Waits the test times", []float64{1}).Observe(0.5)
-	r.NewGaugeFunc("envoy_test_held", "Rows the test holds", func() int64 { return 3 })
-	r.NewCounter("other_test_total", "Calls of another family").Inc()
-	var otherCalls atomic.Int64
-	r.NewGaugeFunc("other_test_held", "Rows of another family", func() int64 { otherCalls.Add(1); return 1 })
-	want := "# HELP envoy_test_total Calls the test counts\n# TYPE envoy_test_total counter\nenvoy_test_total{kind=\"a\"} 1\n" +
-		"# HELP envoy_test_seconds Waits the test times\n# TYPE envoy_test_seconds histogram\n" +
-		"envoy_test_seconds_bucket{le=\"1\"} 1\nenvoy_test_seconds_bucket{le=\"+Inf\"} 1\nenvoy_test_seconds_sum 0.5\nenvoy_test_seconds_count 1\n" +
-		"# HELP envoy_test_held Rows the test holds\n# TYPE envoy_test_held gauge\nenvoy_test_held 3\n"
-	if text := string(r.TextWithPrefix("envoy_test_")); text != want || otherCalls.Load() != 0 {
-		t.Fatalf("the read of envoy_test_ called the other family's function %d times and reads %q; want no call and %q", otherCalls.Load(), text, want)
-	}
-	if text := string(r.TextWithPrefix("absent_")); text != "" {
-		t.Errorf("the read of a prefix no metric has reads %q, want nothing", text)
 	}
 }
 

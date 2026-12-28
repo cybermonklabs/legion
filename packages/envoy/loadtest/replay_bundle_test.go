@@ -51,9 +51,9 @@ func writeTestBundle(t *testing.T, dir string) {
 	t.Helper()
 	key := "PRJ-1"
 	at := archiveFixtureStart
-	actor := servedActor{Kind: "session", ID: "s1", Origin: &servedActorOrigin{SessionTitle: "archive fixture"}}
-	event := replayEvent{servedEvent: servedEvent{ID: 5, IssueKey: &key, Seq: 1, Type: "message.created",
-		Actor: actor, CreatedAt: at.Add(time.Minute)}, Payload: json.RawMessage(`{"id":"m1","body":"synthetic"}`)}
+	actor := replayActor{Kind: "session", ID: "s1", Origin: &replayOrigin{SessionTitle: "archive fixture"}}
+	event := replayEvent{ID: 5, IssueKey: &key, Project: "PRJ", Seq: 1, Type: "message.created",
+		Actor: actor, CreatedAt: at.Add(time.Minute), Payload: json.RawMessage(`{"id":"m1","body":"synthetic"}`)}
 	encode := func(v any) []byte {
 		t.Helper()
 		b, err := json.Marshal(v)
@@ -63,8 +63,7 @@ func writeTestBundle(t *testing.T, dir string) {
 		return b
 	}
 	st := replayState{Project: "PRJ", At: at, Until: at.Add(2 * time.Minute), Issues: []replayIssue{
-		{servedIssue: servedIssue{Key: "PRJ-1", Number: 1, Title: "synthetic"}, Exists: true, Artifacts: []replayArtifact{
-			{servedArtifact: servedArtifact{ID: "d1", Kind: "doc"}, Version: 1, TextPath: "docs/d1.md", TextVersion: 1}}},
+		{Key: "PRJ-1", Number: 1, Exists: true, Title: "synthetic", Artifacts: []replayArtifact{{ID: "d1", Kind: "doc", Version: 1, TextPath: "docs/d1.md", TextVersion: 1}}},
 	}}
 	stateJSON := encode(st)
 	rosterJSON := encode([]replayRosterEntry{{SessionID: "s1", Source: "window"}})
@@ -129,10 +128,9 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 // TestReplayDecodePayloadNamesTheEvent: a payload its handler cannot read is refused by event id
 // and type.
 func TestReplayDecodePayloadNamesTheEvent(t *testing.T) {
-	var payload struct {
+	if _, err := decodePayload[struct {
 		N int `json:"n"`
-	}
-	if err := decodePayload(replayEvent{servedEvent: servedEvent{ID: 7, Type: "comment.created"}, Payload: json.RawMessage(`{"n":"x"}`)}, &payload); err == nil ||
+	}](replayEvent{ID: 7, Type: "comment.created", Payload: json.RawMessage(`{"n":"x"}`)}); err == nil ||
 		!strings.Contains(err.Error(), "event 7 (comment.created): ") {
 		t.Errorf("decodePayload error %v", err)
 	}

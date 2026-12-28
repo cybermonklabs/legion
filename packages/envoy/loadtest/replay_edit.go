@@ -17,8 +17,6 @@ type replayEditOp struct {
 	Find     string  `json:"find,omitempty"`
 	With     *string `json:"with,omitempty"`
 	After    string  `json:"after,omitempty"`
-	Before   string  `json:"before,omitempty"`
-	Block    string  `json:"block,omitempty"`
 	Markdown string  `json:"markdown,omitempty"`
 }
 
@@ -339,7 +337,7 @@ func scanMarkdown(text string) *mdDoc {
 		case code[i]:
 			rendered.WriteString(line + " ")
 		case strings.HasPrefix(trimmed, ":::"):
-			if closesTypedBlock(trimmed) {
+			if trimmed == ":::" {
 				directive = max(0, directive-1)
 			} else {
 				directive++
@@ -354,10 +352,6 @@ func scanMarkdown(text string) *mdDoc {
 	}
 	d.rendered = rendered.String()
 	return d
-}
-
-func closesTypedBlock(trimmed string) bool {
-	return strings.HasPrefix(trimmed, ":::") && strings.Trim(trimmed, ":") == ""
 }
 
 func (d *mdDoc) plain(i int) []bool {

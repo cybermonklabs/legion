@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"slices"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -12,24 +11,6 @@ type MountedRoute struct {
 	Method  string
 	Pattern string
 }
-
-func (route MountedRoute) TestHook() bool {
-	return testHookMounts()[route]
-}
-
-var testHookMounts = sync.OnceValue(func() map[MountedRoute]bool {
-	served := &server{deps: Deps{TestHooksEnabled: true}}
-	out := map[MountedRoute]bool{}
-	for _, declaration := range routeRegistry {
-		if !declaration.TestHook {
-			continue
-		}
-		for _, route := range testHookRoutes(served, declaration) {
-			out[MountedRoute{Method: route.Method, Pattern: route.Pattern}] = true
-		}
-	}
-	return out
-})
 
 func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute

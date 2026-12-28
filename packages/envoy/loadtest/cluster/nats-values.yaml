@@ -13,14 +13,14 @@ config:
     enabled: true
     fileStore:
       pvc:
-        size: __NATS_CLAIM__
+        size: 20Gi
         storageClassName: __STORAGE_CLASS__
         merge:
           metadata:
             labels:
               app.kubernetes.io/part-of: dispatch-loadtest
               dispatch-loadtest/run: __RUN_ID__
-      maxSize: 1510Gi
+      maxSize: 18Gi
     memoryStore:
       enabled: false
   monitor:
@@ -67,7 +67,7 @@ podTemplate:
     metadata:
       labels:
         dispatch-loadtest/role: nats
-        theorem.dev/omp-session: __OMP_SESSION__
+        loadtest-billing-label: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
@@ -97,7 +97,7 @@ natsBox:
       metadata:
         labels:
           dispatch-loadtest/role: nats-box
-          theorem.dev/omp-session: __OMP_SESSION__
+          loadtest-billing-label: __OMP_SESSION__
         annotations:
           cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
       spec:

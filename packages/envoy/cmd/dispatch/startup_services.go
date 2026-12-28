@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -40,10 +40,10 @@ func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 }
 
 func (startup *startupState) prepareServices() {
-	boot, dataDir := startup.boot, startup.dataDir
+	boot, dataDir, runner := startup.boot, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 	}
 
@@ -70,6 +70,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
+	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
@@ -132,7 +133,8 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
-	go receipts.Run(ctx)
+	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
+	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
@@ -163,6 +165,7 @@ func (startup *startupState) configureRuntime() {
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -204,19 +207,6 @@ func (startup *startupState) configureRuntime() {
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
 	built.Metrics = met
-	database.Pool.ObserveAcquires(met)
-	liveDelivery := events.NewLiveDelivery(met, clock.Real())
-	broker.TimeDelivery(liveDelivery)
-	stamps, stopStamps := context.WithCancel(context.Background())
-	sender := &commitStampSender{pool: database.Pool}
-	var stamping sync.WaitGroup
-	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
-	stamping.Go(func() { liveDelivery.SendCommits(stamps, sender.send) })
-	stopCommitStamps := func() {
-		stopStamps()
-		stamping.Wait()
-		sender.close()
-	}
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
@@ -226,11 +216,10 @@ func (startup *startupState) configureRuntime() {
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
+	startup.gitHubConditional = gitHubConditional
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
-	startup.liveDelivery = liveDelivery
-	startup.stopCommitStamps = stopCommitStamps
 	startup.shares = shares
 }
 
@@ -245,6 +234,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
+	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
@@ -294,10 +284,10 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
-	built.TestRouteHooks = boot.TestRouteHooks
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL

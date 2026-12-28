@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // sizingCensus runs the store census with its growth pass over database, as
@@ -922,8 +923,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindSession},
 		},
 	}, {
-		// The outbox's fallback pass: the copy it publishes to ses_copy's own topic, and that
-		// session's node, which the copy's row is the first to name.
+		// The outbox's fallback pass: the copies it publishes to ses_copy's own topic and on
+		// Dispatch's form to ses_copy_form, and each session's node, which the copy's row is the
+		// first to name.
 		Name: fallbackDrive, Sites: []string{"outbox/mentions.go#recordFallbackCopies"},
 		Database: database, Drive: func(t *testing.T) { publishAFallbackCopy(t, database) },
 		Counts: map[StoredKind][]string{
@@ -934,11 +936,22 @@ func seededDrives(database *store.Store) []StoreDrive {
 	}}
 }
 
+// writeTheStore runs every drive of the store's writers: the ones over the history
+// seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
+// (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
+// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// import this one (ImportedDrives). It holds them to driving every site the
+// register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
+// itself and not a copy of what it writes. It answers how many tuples of each kind each drive
+// appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
+// drive says count each kind it appends; and it logs, for every listed site, what each drive that
+// runs it appended.
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t), copiedFrameDrives(t))
+		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1086,19 +1099,26 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 }
 
 // publishAFallbackCopy holds the comment's copy for the session ses_copy as a fallback row, as a
-// batch holds one back for a mention it waits on no longer (outbox's holdFallbackCopy), and runs
-// the outbox until its fallback pass has published it. No attempt of the comment names ses_copy,
-// which the pass reads as a mention that delivered nothing, so the copy goes.
+// batch holds one back for a mention it waits on no longer (outbox's holdFallbackCopy), and one for
+// ses_copy_form recorded on Dispatch's form (native.DispatchAgentSubject), and runs the outbox
+// until its fallback pass has published both. No attempt of the comment names either session,
+// which the pass reads as a mention that delivered nothing, so each copy goes.
 func publishAFallbackCopy(t *testing.T, database *store.Store) {
 	t.Helper()
+	form, err := native.DispatchAgentSubject(contracts.NoProject, "ses_copy_form")
+	if err != nil {
+		t.Fatalf("build Dispatch's form of ses_copy_form: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-		select (e.payload->>'id')::uuid, $1, e.id, 'ses_copy' from events e where e.type = 'comment.created'
-	`, contracts.LegacyAgentSubject("ses_copy")); err != nil {
-		t.Fatalf("hold the comment's copy for ses_copy: %v", err)
+		select (e.payload->>'id')::uuid, held.destination, e.id, held.session
+		from events e cross join (values ($1::text, 'ses_copy'), ($2::text, 'ses_copy_form')) held (destination, session)
+		where e.type = 'comment.created'
+	`, contracts.LegacyAgentSubject("ses_copy"), form); err != nil {
+		t.Fatalf("hold the comment's copies for ses_copy and ses_copy_form: %v", err)
 	}
-	runTheOutbox(t, database, "publish the held copy",
-		`select exists (select 1 from comment_fallback_copies where published and settled_at is not null)`)
+	runTheOutbox(t, database, "publish the held copies",
+		`select count(*) = 2 from comment_fallback_copies where published and settled_at is not null`)
 }
 
 // runTheOutbox runs the real outbox over database (outbox.New, Run), every role held by
@@ -1186,8 +1206,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
-		// sizer, and the copy the fallback pass published to ses_copy.
-		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 1},
+		// sizer, and the copies the fallback pass published to ses_copy and ses_copy_form.
+		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 2},
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
 		// a text.
@@ -1196,10 +1216,10 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// The comment is alice's first, the delivery records ses_sized and the published copy
-		// ses_copy, and the message.created event is the first to address the role sizer, which
-		// takes a page with it.
-		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 2}, "role": {tuples: 2, writes: 1},
+		// The comment is alice's first, the delivery records ses_sized and the published copies
+		// ses_copy and ses_copy_form, and the message.created event is the first to address the
+		// role sizer, which takes a page with it.
+		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 3}, "role": {tuples: 2, writes: 1},
 		"page": {tuples: 3, writes: 1},
 		// The comment and the message each move alice's read_through on their thread (migrations
 		// 0095 and 0097's triggers), so she takes part in two threads and each is a read mark; the

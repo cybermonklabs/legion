@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,8 +15,7 @@ import (
 )
 
 type Broker struct {
-	stream   *Stream[model.Event]
-	delivery atomic.Pointer[LiveDelivery]
+	stream *Stream[model.Event]
 }
 
 const brokerBuffer = 64
@@ -74,6 +72,8 @@ const ownerClosedAtJSON = `coalesce((
 				select to_jsonb(to_char(c.at, 'YYYY-MM-DD"T"HH24:MI:SS') || rtrim(rtrim(to_char(c.at, '.US'), '0'), '.') || 'Z')
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
+
+var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
 
 func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended func(model.Event)) error {
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
@@ -146,22 +146,26 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+			from issue
+			`+store.IssueLastEventOnConflict("stored")+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
 		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
-	`, args...).Query(func(rows pgx.Rows) error {
+	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
-		if _, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
-			return struct{}{}, row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision)
-		}); err != nil {
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
-		commitStamps.Add(rows.Conn(), appendedEvent{id: event.ID, delivery: b.Delivery()})
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
 			if err != nil {
@@ -514,19 +518,6 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-func (b *Broker) TimeDelivery(delivery *LiveDelivery) { b.delivery.Store(delivery) }
-
-func (b *Broker) Delivery() *LiveDelivery {
-	if b == nil {
-		return nil
-	}
-	return b.delivery.Load()
-}
-
-func (b *Broker) Publish(committed ...model.Event) {
-	for _, event := range committed {
-		b.stream.Publish(event)
-	}
-}
+func (b *Broker) Publish(e model.Event) { b.stream.Publish(e) }
 
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

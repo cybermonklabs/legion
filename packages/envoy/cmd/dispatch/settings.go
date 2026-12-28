@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -67,6 +70,38 @@ func orderedSettings(groups []settingGroup) []setting {
 		rows = append(rows, group.Settings...)
 	}
 	return rows
+}
+
+func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		value, set := env.lookup(pool.Setting)
+		if !set {
+			continue
+		}
+		raw := strings.TrimSpace(value)
+		n, err := strconv.Atoi(raw)
+		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
+			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
+			continue
+		}
+		*pool.Size = new(n)
+	}
+	return sizes
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	for _, refused := range sizes.Refusals(set) {
+		problems.invalid(refused.Setting, refused)
+	}
+	var names []string
+	for _, pool := range sizes.Settings() {
+		names = append(names, pool.Setting)
+	}
+	if problems.has(names...) {
+		return 0
+	}
+	return store.ConnectionsFor(set, sizes)
 }
 
 var removedSettings = []removedSetting{
@@ -338,6 +373,8 @@ func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
 	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
 }
 
+var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
 func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
 	if raw == "" {
@@ -346,9 +383,27 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 	if natsDisabled {
 		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
-	cancels, err := mergecancel.ParseEntries(raw)
-	if err != nil {
-		return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: %w", err)
+	var cancels []mergecancel.Entry
+	seen := map[mergecancel.Entry]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(value)
+		owner, rest, _ := strings.Cut(entry, "/")
+		name, workflow, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
+		}
+		repo := strings.ToLower(owner + "/" + name)
+		if err := conflicts.CheckRepo(repo); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: repository %q: %w", owner+"/"+name, err)
+		}
+		if !workflowFile.MatchString(workflow) {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: workflow %q of entry %q: must be a workflow's file name ending .yaml or .yml, with no directory", workflow, entry)
+		}
+		parsed := mergecancel.Entry{Repo: repo, Workflow: workflow}
+		if !seen[parsed] {
+			cancels = append(cancels, parsed)
+			seen[parsed] = true
+		}
 	}
 	return cancels, nil
 }

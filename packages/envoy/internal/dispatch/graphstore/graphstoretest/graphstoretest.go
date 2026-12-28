@@ -11,7 +11,7 @@ func WriteFunctions() []string {
 	return []string{"Write", "WriteState", "WriteArms", "WriteArmsUncaused", "Caused",
 		"QueueWrite", "QueueNodes", "QueueCaused",
 		"QueueAuthored", "QueueReached", "QueueSessionRecorded",
-		"Retarget", "QueueFrameTuple", "WriteRun", "FillScopes", "RewriteCopiedRunFrames"}
+		"Retarget", "QueueFrameTuple", "WriteRun", "FillScopes"}
 }
 
 func NamesAsAWord(text string, names ...string) bool {

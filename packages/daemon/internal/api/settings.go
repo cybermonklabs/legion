@@ -80,7 +80,6 @@ type Settings struct {
 	RepositoryRenames                       []RepositoryRenameSettings `json:"repository_renames"`
 	Hooks                                   []HookSettings             `json:"hooks"`
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
-	maxFixAttemptsShown                     bool
 	reviewRoundCapShown                     bool
 }
 
@@ -88,14 +87,9 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
-		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
 		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
-	if s.maxFixAttemptsShown {
-		maxFixAttempts := maxFixAttemptsStandIn
-		out.MaxFixAttempts = &maxFixAttempts
-	}
 	if s.reviewRoundCapShown {
 		reviewRoundCap := reviewRoundCapStandIn
 		out.ReviewRoundCap = &reviewRoundCap
@@ -223,7 +217,6 @@ type PluginsSettings struct {
 }
 
 type ProjectSettings struct {
-	SlackChannels   []string             `json:"slack_channels"`
 	Memory          MemorySettings       `json:"memory"`
 	Experiments     []ExperimentSettings `json:"experiments"`
 	ProductionCheck string               `json:"production_check"`
@@ -384,7 +377,6 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for key, project := range cfg.Projects {
 		entry := ProjectSettings{
-			SlackChannels: stringsOf(project.SlackChannels),
 			Memory: MemorySettings{
 				Mode:         project.Memory.Mode,
 				ConfigFiles:  stringsOf(project.Memory.ConfigFiles),

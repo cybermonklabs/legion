@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"math/rand/v2"
-	"net"
+	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -102,22 +101,33 @@ type eventHead struct {
 }
 
 func (h *eventHead) read(ctx context.Context) (int64, error) {
+	var id int64
+	err := h.query(ctx, `select coalesce(max(id), 0) from events`, nil, &id)
+	return id, err
+}
+
+func (h *eventHead) readStale(ctx context.Context, rows int) (head, since int64, err error) {
+	err = h.query(ctx, `select coalesce((select max(id) from events), 0),
+		coalesce((select id from events order by id desc offset $1 limit 1), 0)`, []any{rows}, &head, &since)
+	return head, since, err
+}
+
+func (h *eventHead) query(ctx context.Context, sql string, args []any, into ...any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.conn == nil {
 		c, err := pgx.Connect(ctx, h.url)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		h.conn = c
 	}
-	var id int64
-	if err := h.conn.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+	if err := h.conn.QueryRow(ctx, sql, args...).Scan(into...); err != nil {
 		h.conn.Close(context.Background())
 		h.conn = nil
-		return 0, err
+		return err
 	}
-	return id, nil
+	return nil
 }
 
 func (h *eventHead) close() {
@@ -139,16 +149,17 @@ func checkStaleBacklog(ctx context.Context, pgURL string) error {
 	if err := conn.QueryRow(ctx, `select count(*) from events`).Scan(&rows); err != nil {
 		return fmt.Errorf("-live-stale: count the event log: %w", err)
 	}
-	if rows < staleBacklog {
-		return fmt.Errorf("-live-stale: the event log holds %d rows, fewer than the %d a stale socket goes back over; extend the seed with stack.sh seed --min-events 13000", rows, staleBacklog)
+	if rows <= staleBacklog {
+		return fmt.Errorf("-live-stale: the event log holds %d rows; more than %d are needed to resume with %d rows above the cursor; extend the seed with stack.sh seed --min-events 13000", rows, staleBacklog, staleBacklog)
 	}
 	return nil
 }
 
 type refetcher struct {
-	a      *api
-	routes []route
-	issues []seedIssue
+	a         *api
+	routes    []route
+	issues    []seedIssue
+	eventHead string
 }
 
 func (r refetcher) do(ctx context.Context, socket int) *refetchRec {
@@ -158,7 +169,7 @@ func (r refetcher) do(ctx context.Context, socket int) *refetchRec {
 	var wg sync.WaitGroup
 	for _, rt := range r.routes {
 		wg.Go(func() {
-			res := r.a.call(ctx, "GET", rt.render(is, is.Project), who{person: viewerName(socket)}, nil)
+			res := r.a.call(ctx, "GET", rt.render(is, is.Project, r.eventHead), who{person: viewerName(socket)}, nil)
 			mu.Lock()
 			defer mu.Unlock()
 			out.Bytes += int64(len(res.body))
@@ -176,145 +187,20 @@ func viewerName(socket int) string { return "viewer-" + strconv.Itoa(socket) }
 
 type liveSockets struct {
 	url          string
-	dialer       websocket.Dialer
-	marked       sync.Once
+	dialer       *websocket.Dialer
 	nonce        int64
 	retry        time.Duration
 	seed         uint64
 	resume       bool
 	stale        int
 	head         func(context.Context) (int64, error)
+	staleHead    func(ctx context.Context, rows int) (head, since int64, err error)
 	refetch      func(ctx context.Context, socket int) *refetchRec
 	restartBegun func() bool
 	frame        func(liveFrame)
 	bytes        atomic.Int64
-	open         atomic.Int64
-	reconnected  atomic.Int64
-	standing     int
 	mu           sync.Mutex
 	recs         []reconnectRec
-	socks        []*liveSocket
-}
-
-type liveSocket struct {
-	life   liveLife
-	close  context.CancelFunc
-	sent   func()
-	dialed func(start, end int64, status int, err error)
-	opened func(closed int)
-}
-
-type liveLife struct {
-	subscribed, closed int64
-}
-
-type upgradeWriteMark struct{}
-
-func markUpgradeWrites(d *websocket.Dialer) {
-	tcp := &net.Dialer{}
-	tlsDialer := &tls.Dialer{NetDialer: tcp, Config: d.TLSClientConfig}
-	mark := func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			wrote, _ := ctx.Value(upgradeWriteMark{}).(*atomic.Bool)
-			if err != nil || wrote == nil {
-				return conn, err
-			}
-			return writeMarkedConn{Conn: conn, wrote: wrote}, nil
-		}
-	}
-	d.NetDialContext = mark(tcp.DialContext)
-	d.NetDialTLSContext = mark(tlsDialer.DialContext)
-}
-
-type writeMarkedConn struct {
-	net.Conn
-	wrote *atomic.Bool
-}
-
-func (c writeMarkedConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	if err == nil {
-		c.wrote.Store(true)
-	}
-	return n, err
-}
-
-func (s *liveSockets) stand(ctx context.Context, wg *sync.WaitGroup) {
-	s.start(ctx, wg, &liveSocket{})
-}
-
-func (s *liveSockets) replace(ctx context.Context, wg *sync.WaitGroup, sent func(), dialed func(start, end int64, status int, err error), opened func(closed int)) {
-	s.start(ctx, wg, &liveSocket{sent: sent, dialed: dialed, opened: opened})
-}
-
-func (s *liveSockets) start(ctx context.Context, wg *sync.WaitGroup, sock *liveSocket) {
-	sockCtx, cancel := context.WithCancel(ctx)
-	sock.close = cancel
-	s.mu.Lock()
-	i := len(s.socks)
-	s.socks = append(s.socks, sock)
-	s.mu.Unlock()
-	wg.Go(func() {
-		defer cancel()
-		s.run(sockCtx, i)
-	})
-}
-
-func (s *liveSockets) viewer(i int) int {
-	if s.standing == 0 {
-		return i
-	}
-	return i % s.standing
-}
-
-func (s *liveSockets) socket(i int) *liveSocket {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if i < len(s.socks) {
-		return s.socks[i]
-	}
-	return nil
-}
-
-func (s *liveSockets) subscribed(i int, at int64) {
-	s.mu.Lock()
-	sock := s.socks[i]
-	if sock.life.closed != 0 {
-		s.mu.Unlock()
-		return
-	}
-	sock.life.subscribed = at
-	var ends []context.CancelFunc
-	closed := 0
-	if sock.opened != nil {
-		now := time.Now().UnixNano()
-		for j := i - s.standing; j >= 0 && s.socks[j].life.closed == 0; j -= s.standing {
-			old := s.socks[j]
-			old.life.closed = now
-			ends = append(ends, old.close)
-			if old.life.subscribed != 0 {
-				closed++
-			}
-		}
-	}
-	s.mu.Unlock()
-	if sock.opened != nil {
-		sock.opened(closed)
-	}
-	for _, end := range ends {
-		end()
-	}
-}
-
-func (s *liveSockets) lives() []liveLife {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]liveLife, len(s.socks))
-	for i, sock := range s.socks {
-		out[i] = sock.life
-	}
-	return out
 }
 
 func (s *liveSockets) reconnects() []reconnectRec {
@@ -324,71 +210,42 @@ func (s *liveSockets) reconnects() []reconnectRec {
 }
 
 func (s *liveSockets) run(ctx context.Context, i int) {
-	s.marked.Do(func() { markUpgradeWrites(&s.dialer) })
 	var lastID int64
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
-	jitter := s.jitter(i)
-	sock := s.socket(i)
-	once := sock != nil && sock.dialed != nil
-	viewer := viewerName(s.viewer(i))
+	jitter := rand.New(rand.NewPCG(s.seed, uint64(i)))
+	header := http.Header{"X-Dispatch-User": {viewerName(i)}}
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
 		rec := reconnectRec{Socket: i}
 		if reconnect {
-			head, err := s.head(ctx)
+			stale := staleDue && s.restartBegun()
+			var err error
+			if stale {
+				rec.Head, rec.Since, err = s.staleHead(ctx, staleBacklog)
+			} else {
+				rec.Head, err = s.head(ctx)
+			}
 			if err != nil {
 				failed++
 				sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 				continue
 			}
-			rec.Head = head
 			switch {
-			case staleDue && s.restartBegun():
-				rec.Kind, rec.Since = reconnectStale, max(0, head-staleBacklog)
+			case stale:
+				rec.Kind = reconnectStale
 			case lastID > 0:
 				rec.Kind, rec.Since = reconnectLastID, lastID
 			default:
 				rec.Kind = reconnectNoID
 			}
 		}
-		header, err := personHeader(ctx, s.url, viewer)
-		if err != nil {
-			if once {
-				if ctx.Err() == nil {
-					now := time.Now().UnixNano()
-					sock.dialed(now, now, 0, err)
-				}
-				return
-			}
-			failed++
-			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
-			continue
-		}
-		dialCtx, wrote := ctx, (*atomic.Bool)(nil)
-		if once {
-			wrote = new(atomic.Bool)
-			dialCtx = context.WithValue(ctx, upgradeWriteMark{}, wrote)
-		}
 		start := time.Now()
-		conn, resp, err := s.dialer.DialContext(dialCtx, s.url, header)
-		if once && wrote.Load() {
-			sock.sent()
-		}
-		if once && ctx.Err() == nil {
-			status := 0
-			if resp != nil {
-				status = resp.StatusCode
-			}
-			sock.dialed(start.UnixNano(), time.Now().UnixNano(), status, err)
-		}
+		conn, resp, err := s.dialer.DialContext(ctx, s.url, header)
 		if err != nil {
 			if resp != nil {
 				_ = resp.Body.Close()
-			}
-			if once {
-				return
 			}
 			failed++
 			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
@@ -404,12 +261,6 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 					return
 				}
 				started = true
-				s.open.Add(1)
-				if opened {
-					s.reconnected.Add(1)
-				} else if sock != nil {
-					s.subscribed(i, at)
-				}
 				if !reconnect {
 					return
 				}
@@ -423,31 +274,23 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				rec.Complete = replayComplete
 				if !rec.Complete && s.refetch != nil {
 					refetched = make(chan *refetchRec, 1)
-					go func() { refetched <- s.refetch(ctx, s.viewer(i)) }()
+					go func() { refetched <- s.refetch(ctx, i) }()
 				}
 			},
 			func(f liveFrame) {
 				lastID = max(lastID, f.id)
 				f.replay = tally.add(f)
-				f.socket = i
 				s.frame(f)
 			})
 		stop()
 		_ = conn.Close()
 		s.bytes.Add(n)
 		sockEnd = time.Now()
-		if started {
-			s.open.Add(-1)
-		}
 		if !started {
-			if once {
-				return
-			}
 			failed++
 			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
-		once = false
 		attempt = 0
 		if reconnect {
 			rec.ReplayFrames, rec.ReplayBytes = tally.frames, tally.bytes
@@ -464,10 +307,6 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		opened = true
 		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
-}
-
-func (s *liveSockets) jitter(i int) *rand.Rand {
-	return rand.New(rand.NewPCG(s.seed, instanceStream(socketJitterStreams, i)))
 }
 
 func (s *liveSockets) nextDelay(attempt *int, jitter *rand.Rand) time.Duration {

@@ -41,7 +41,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 			}
 			next := r.clock.Now().Add(windowReadinessSweepInterval)
 			duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
-				if err := r.SweepGitHubReadiness(ctx); err != nil && ctx.Err() == nil {
+				if err := r.sweepGitHubReadiness(ctx); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window readiness sweep", "error", err)
 				}
 			})
@@ -50,14 +50,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 	})
 }
 
-// SweepGitHubReadiness runs one readiness sweep of each repository WithGitHubReadiness names, one
-// after another, each within windowReadinessSweepTimeout: it reads every open pull request of the
-// repository, records the GitHub readiness of each, and records the repository's coverage
-// (merge_window_repositories.github_readiness_complete_at) only when it read and recorded all of
-// them. It logs each repository's census and answers every repository's failure joined, an
-// incomplete read as errReadinessIncomplete. Run's sweep loop calls it under the sweep lease every
-// windowReadinessSweepInterval; a caller that runs no Run, a test harness, may call it directly.
-func (r *WindowReconcile) SweepGitHubReadiness(ctx context.Context) error {
+func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	var errs []error
 	for _, full := range r.readiness {
 		repo, err := settingRepo(full)
@@ -338,9 +331,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var settlement []byte
 	var checkVersion *int64
 	var policyAt *time.Time
-	checkHead := ""
-	if o != nil && o.HeadChecks != nil {
-		checkHead = o.Head
+	observed := ""
+	if o != nil {
+		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
@@ -348,7 +341,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
@@ -360,6 +353,10 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			return false, tx.Commit(ctx)
 		}
 		o = held
+	}
+	checkHead := ""
+	if o != nil && o.HeadChecks != nil {
+		checkHead = o.Head
 	}
 	if o != nil {
 		if policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
@@ -374,7 +371,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			fence.applyChecks(o, recent)
 		}
-		if !newerHeld && !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
 			o.HeadChecks = nil
 		}
 	}
@@ -383,10 +380,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
 	var checksUnchanged bool
-	checkedHead := checkHead
-	if newerHeld {
-		checkedHead = ""
-	}
 	err = tx.QueryRow(ctx, `
 		with checks as materialized (
 			select $3 = '' or $4::bigint is not distinct from (
@@ -397,7 +390,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
 				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
 		)
-		select unchanged from checks`, repo.full, p.Number, checkedHead, checkVersion, o, fence).Scan(&checksUnchanged)
+		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
 	if err != nil {
 		return false, err
 	}

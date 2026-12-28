@@ -173,10 +173,10 @@ func (f *loopSeedCheckFlags) resolve() error {
 }
 
 func runLoopSeedCheck(args []string) error {
-	fs := newCommandFlagSet("loop-seed-check", "-plan <file> (-pg <url> | -pg-file <file>)", "Compares the written spec loop seed with its plan over Postgres. Prints each check and exits 1 if any check fails.")
+	fs := flag.NewFlagSet("loop-seed-check", flag.ExitOnError)
 	var f loopSeedCheckFlags
 	f.register(fs)
-	if err := parseCommandFlags(fs, args); err != nil {
+	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 
@@ -191,7 +191,7 @@ func runLoopSeedCheck(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, f.pg)
+	conn, err := connectWithoutStatementTimeout(ctx, f.pg)
 	if err != nil {
 		return err
 	}

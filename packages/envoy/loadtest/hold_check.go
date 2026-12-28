@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+var holdParts = []string{"queued", "locked", "committed", "released", "held"}
+
 func (s stepData) holdMs() map[string]map[string]uint64 {
 	if s.sum.Rooms == nil || s.sum.Rooms.Batches == nil {
 		return nil
@@ -16,7 +18,7 @@ func (s stepData) holdMs() map[string]map[string]uint64 {
 	return s.sum.Rooms.Batches.HoldMs
 }
 
-func holdPartsTable(md *markdown, steps []stepData, table tableDefinition) {
+func holdPartsTable(md *markdown, steps []stepData) {
 	served := false
 	for _, s := range steps {
 		served = served || s.holdMs() != nil
@@ -24,18 +26,19 @@ func holdPartsTable(md *markdown, steps []stepData, table tableDefinition) {
 	if !served {
 		return
 	}
-	table.heading(md)
+	md.line("\n## Store wait parts\n")
 	md.line("Each browser update a room append stored, from dispatch_rooms.hold_ms in the window: queued, from its classification to the start of the append that stored it; locked, from that start (or the classification, if later) to the answer of the append's opening pipeline (a room-appends connection, the document's advisory lock, begin, the gate's read); committed, from there to the commit's answer. Released: once per releaser wait that ends in a release, for the oldest held commit position it waited for, from the last commit that position waited for to the end of the wait (the positions let go with it add none). Held: once per held commit position let go, from the offer of its first message to its release. Each cell is p50 / p95 / p99 as the upper bound of the bucket it falls in (1, 2, 5, 10, 20, 50 ... 10,000 ms, then more), with the count.\n")
-	table.header(md)
+	columns := append([]string{"step"}, holdParts...)
+	md.header(columns...)
 	for _, s := range steps {
 		parts := s.holdMs()
 		if parts == nil {
-			md.emptyRow(s.label(), len(table.columns))
+			md.emptyRow(s.label(), len(columns))
 			continue
 		}
 		cells := []string{s.label()}
-		for _, part := range table.columns[1:] {
-			cells = append(cells, holdPartText(parts[part.header]))
+		for _, part := range holdParts {
+			cells = append(cells, holdPartText(parts[part]))
 		}
 		md.row(cells...)
 	}
@@ -116,7 +119,7 @@ func holdLimitText(ms float64) string {
 	return num(ms, 0) + " ms"
 }
 
-func holdCheckTable(md *markdown, steps []stepData, table tableDefinition) {
+func holdCheckTable(md *markdown, steps []stepData) {
 	withEditors := false
 	for _, s := range steps {
 		withEditors = withEditors || s.sum.Editors != nil
@@ -124,12 +127,17 @@ func holdCheckTable(md *markdown, steps []stepData, table tableDefinition) {
 	if !withEditors {
 		return
 	}
-	table.heading(md)
+	md.line("\n## Hold check\n")
 	md.line("The hold check's judgments for each step with editors. 1: the hold's own part (Store wait parts, released) p95 at most %s and p99 at most %s, by the upper bound of each one's bucket. 2: for each marker edit, its delivery delay to another editor minus its own store wait (from its send to the commit of its row, which the durable probe reads), p95 at most %s and p99 at most %s over a step's paired markers. 3: delivery p95 at most %s and p99 at most %s, and the longest store wait under %s. A step whose editors sent under %s of their target rate, judgment 2 under %s paired markers, judgment 3 with no store wait measured, and judgments 2 and 3 with a marker the probe never found whose delivery cannot be told cannot pass: a judgment that would pass reads UNKNOWN, and one that fails on what was measured reads FAIL. A marker delivered to another editor but never found fails judgments 2 and 3: an editor read an edit the store never held. A marker neither found nor delivered measures neither judgment; the cell counts it after the verdict. A judgment with nothing measured (no parts served, no paired marker, no delivery) reads UNKNOWN.\n",
 		holdLimitText(holdPartP95Ms), holdLimitText(holdPartP99Ms), holdLimitText(holdPartP95Ms), holdLimitText(holdPartP99Ms),
 		holdLimitText(holdDeliveryP95Ms), holdLimitText(holdDeliveryP99Ms), holdLimitText(holdStoreWaitMs),
 		num(100*holdMinSentShare, 0)+"%", num(holdMinPairedMarkers, 0))
-	table.header(md)
+	columns := []string{"step", "editors sent of target",
+		fmt.Sprintf("1: hold's own part p95 ≤ %s, p99 ≤ %s", num(holdPartP95Ms, 0), holdLimitText(holdPartP99Ms)),
+		fmt.Sprintf("2: delivery − own store wait p95 ≤ %s, p99 ≤ %s", num(holdPartP95Ms, 0), holdLimitText(holdPartP99Ms)),
+		fmt.Sprintf("3: delivery p95 ≤ %s, p99 ≤ %s, longest store wait < %s",
+			holdLimitText(holdDeliveryP95Ms), holdLimitText(holdDeliveryP99Ms), holdLimitText(holdStoreWaitMs))}
+	md.header(columns...)
 	for _, s := range steps {
 		e := s.sum.Editors
 		if e == nil {

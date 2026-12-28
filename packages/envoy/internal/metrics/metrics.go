@@ -77,6 +77,7 @@ type Counter struct {
 }
 
 type counterEntry struct {
+	labels    [][2]string
 	formatted string
 	value     atomic.Int64
 }
@@ -107,13 +108,28 @@ func (c *Counter) Declare(labels ...[2]string) {
 	c.entry(labels)
 }
 
+// Samples returns each declared or counted series at its current count, for a gauge mirroring the
+// counter's series (Registry.NewGaugeSetFunc).
+func (c *Counter) Samples() []GaugeSample {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	samples := make([]GaugeSample, 0, len(c.series))
+	for _, e := range c.series {
+		samples = append(samples, GaugeSample{Labels: e.labels, Value: e.value.Load()})
+	}
+	return samples
+}
+
 func (c *Counter) entry(labels [][2]string) *counterEntry {
 	key := labelKey(labels)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.series[key]
 	if !ok {
-		e = &counterEntry{formatted: labelFormat(labels)}
+		e = &counterEntry{labels: slices.Clone(labels), formatted: labelFormat(labels)}
 		c.series[key] = e
 		c.names = addNames(c.names, labels)
 	}
@@ -364,13 +380,6 @@ func (r *Registry) Handler() http.Handler {
 
 func (r *Registry) Text(names ...string) []byte {
 	return r.render(func(name string) bool { return slices.Contains(names, name) })
-}
-
-// TextWithPrefix is the exposition text of every metric whose name starts with prefix, exactly as
-// /metrics serves them, and evaluates no function of any other metric: what a reader that reads
-// every series of a family by its prefix is handed of it.
-func (r *Registry) TextWithPrefix(prefix string) []byte {
-	return r.render(func(name string) bool { return strings.HasPrefix(name, prefix) })
 }
 
 func (r *Registry) render(keep func(name string) bool) []byte {

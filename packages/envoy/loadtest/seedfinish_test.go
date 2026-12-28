@@ -1,21 +1,14 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
-	"log"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {
@@ -90,72 +83,14 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	}
 }
 
-type fakeSeedDB struct {
-	counts     map[string][]int64
-	keyed      bool
-	termTotals bool
-	ran        []string
-}
-
-type fakeRow struct{ v any }
-
-func (r fakeRow) Scan(dest ...any) error {
-	switch d := dest[0].(type) {
-	case *int64:
-		*d = r.v.(int64)
-	case *bool:
-		*d = r.v.(bool)
-	default:
-		return fmt.Errorf("fakeRow: cannot scan into %T", d)
+func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
+	db := storetest.Open(t)
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1ms"}); err != nil {
+		t.Fatalf("seed-finish waited for work that a migrated database does not owe: %v", err)
 	}
-	return nil
-}
-
-func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
-	db.ran = append(db.ran, sql)
-	switch sql {
-	case sqlRequestKeysTable:
-		return fakeRow{db.keyed}
-	case sqlSearchTermTotalsTable:
-		return fakeRow{db.termTotals}
+	var recorder bool
+	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
+		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
 	}
-	if strings.HasPrefix(sql, "select to_regclass(") {
-		return fakeRow{false}
-	}
-	seq := db.counts[sql]
-	if len(seq) > 1 {
-		db.counts[sql] = seq[1:]
-	}
-	return fakeRow{seq[0]}
-}
-
-func (db *fakeSeedDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	db.ran = append(db.ran, sql)
-	return pgconn.CommandTag{}, nil
-}
-
-func (db *fakeSeedDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	db.ran = append(db.ran, sql)
-	return nil, fmt.Errorf("fakeSeedDB answers no Query: %s", sql)
-}
-
-func fakeFinisher(timeout time.Duration, logged *logtest.Buffer) (*seedFinisher, *time.Time) {
-	clock := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
-	f := &seedFinisher{
-		timeout: timeout, poll: seedFinishPoll,
-		now:   func() time.Time { return clock },
-		sleep: func(_ context.Context, d time.Duration) bool { clock = clock.Add(d); return true },
-		lg:    log.New(logged, "", 0),
-	}
-	return f, &clock
-}
-
-func count(ran []string, sql string) int {
-	n := 0
-	for _, s := range ran {
-		if s == sql {
-			n++
-		}
-	}
-	return n
 }

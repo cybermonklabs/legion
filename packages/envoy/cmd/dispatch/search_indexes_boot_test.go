@@ -30,7 +30,7 @@ func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 
 func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want bool, when string) {
 	t.Helper()
-	ready, err := store.SearchIndexesReady(context.Background(), database.Pool)
+	ready, err := database.SearchIndexesReady(context.Background())
 	if err != nil || ready != want {
 		t.Fatalf("%s: SearchIndexesReady answered %t, %v; want %t", when, ready, err, want)
 	}
@@ -96,6 +96,25 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	_ = json.Unmarshal(answer.body, &degraded)
 	if answer.status != http.StatusOK || degraded.Degraded != "" {
 		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", search, answer.status, answer.body)
+	}
+}
+
+func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_ROLES":                        "api,rooms",
+		"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
+	}})
+	process.waitHealthy(t)
+	if lines := process.logLines(searchIndexesWorkerBuildsLine); len(lines) != 1 {
+		t.Fatalf("the boot logged %q %d times: %q; want once", searchIndexesWorkerBuildsLine, len(lines), lines)
+	}
+	if lines := process.logLines(searchIndexesBackgroundLine); len(lines) != 0 {
+		t.Fatalf("a process of roles api,rooms logged %q: %q; want a worker process named as the builder", searchIndexesBackgroundLine, lines)
+	}
+	if jobs := process.logLines(`msg="dispatch: jobs"`); len(jobs) != 1 || strings.Contains(jobs[0], "search index build") {
+		t.Fatalf("a process of roles api,rooms logged its jobs as %q; want one line without the search index build", jobs)
 	}
 }
 

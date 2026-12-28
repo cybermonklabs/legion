@@ -21,10 +21,6 @@ const (
 	SystemOne         Kind = "systemone"
 )
 
-// AnthropicMessagesPath is the path, under an AnthropicMessages endpoint's base URL, that the
-// Anthropic provider posts each call to.
-const AnthropicMessagesPath = "/v1/messages"
-
 func anthropicKind(kind Kind) bool {
 	return kind == AnthropicMessages || kind == AzureAnthropic
 }
@@ -43,7 +39,7 @@ func refusesForcedToolUse(kind Kind, modelID string) bool {
 }
 
 var forcedToolUseRefused = []string{
-	"claude-opus-5-5", "claude-sonnet-5-5",
+	"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6",
 	"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2",
 }
 

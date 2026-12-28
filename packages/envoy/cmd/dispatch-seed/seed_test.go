@@ -41,15 +41,45 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
+func createSeedOutputFile(testName string, seedIndex int) (*os.File, error) {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '_'
+	}, testName)
+	return os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"),
+		fmt.Sprintf("dispatch-seed-%s-seed-%d-*.log", name, seedIndex))
+}
+
+func seedOutputFile(t *testing.T, seedIndex int) *os.File {
+	t.Helper()
+	file, err := createSeedOutputFile(t.Name(), seedIndex)
+	if err != nil {
+		t.Fatalf("create output file for %s seed %d: %v", t.Name(), seedIndex, err)
+	}
+	t.Logf("%s seed %d output: %s", t.Name(), seedIndex, file.Name())
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close output file for %s seed %d: %v", t.Name(), seedIndex, err)
+		}
+	})
+	return file
+}
+
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
+	outputs := make([]*os.File, len(databases))
+	for index := range databases {
+		outputs[index] = seedOutputFile(t, index+1)
+	}
 	var seeds sync.WaitGroup
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -75,7 +105,7 @@ const dropBeforeSearchTable = `
 	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
-	drop table search_items_queue, search_items, search_items_fill`
+	drop table search_items_queue, search_items`
 
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
 // seeds and the document service's cleanup do not share time with other tests
@@ -83,7 +113,6 @@ const dropBeforeSearchTable = `
 // database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
-	hnswBefore := hnswIndexesOf(t, first)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
@@ -129,9 +158,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
-	t.Run("every issue opens with its issue.created, and every project holding issues holds their creates", func(t *testing.T) {
-		assertEveryIssueOpensWithItsCreate(t, first)
-	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})
@@ -156,9 +182,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("every other owner's first window holds a vector, and no other window does", func(t *testing.T) {
 		assertWindowVectors(t, first, firstRun)
-	})
-	t.Run("every HNSW index of embeddings is built again after the vector writes, valid, and holds its rows", func(t *testing.T) {
-		assertHNSWIndexesRebuilt(t, first, hnswBefore)
 	})
 	t.Run("the answers read finds the seed's deliveries", func(t *testing.T) {
 		assertAnswersReadFindsTheDeliveries(t, first, firstRun)
@@ -325,77 +348,6 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	}
 }
 
-type hnswIndexState struct {
-	oid          uint32
-	valid, ready bool
-	tuples       float64
-	predicate    string
-}
-
-func hnswIndexesOf(t *testing.T, database *store.Store) map[string]hnswIndexState {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname::text, c.oid, x.indisvalid, x.indisready, c.reltuples,
-		       coalesce(pg_get_expr(x.indpred, x.indrelid), 'true')
-		  from pg_index x
-		  join pg_class c on c.oid = x.indexrelid
-		  join pg_am am on am.oid = c.relam
-		 where x.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`)
-	if err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-	}
-	indexes := map[string]hnswIndexState{}
-	var name string
-	var index hnswIndexState
-	if _, err := pgx.ForEachRow(rows, []any{&name, &index.oid, &index.valid, &index.ready, &index.tuples, &index.predicate}, func() error {
-		indexes[name] = index
-		return nil
-	}); err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-	}
-	return indexes
-}
-
-func assertHNSWIndexesRebuilt(t *testing.T, database *store.Store, before map[string]hnswIndexState) {
-	t.Helper()
-	for _, name := range []string{"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"} {
-		if _, held := before[name]; !held {
-			t.Errorf("the migrated database held no HNSW index %s of embeddings before the seed", name)
-		}
-	}
-	after := hnswIndexesOf(t, database)
-	for name := range after {
-		if _, held := before[name]; !held {
-			t.Errorf("the seed left an HNSW index %s of embeddings that the database did not hold before it", name)
-		}
-	}
-	for name, was := range before {
-		index, held := after[name]
-		if !held {
-			t.Errorf("the seed dropped the HNSW index %s of embeddings and did not build it again", name)
-			continue
-		}
-		if index.oid == was.oid {
-			t.Errorf("%s is still the index the migration built (oid %d): the seed's vector writes went into it one insertion at a time", name, was.oid)
-		}
-		if !index.valid || !index.ready {
-			t.Errorf("%s after the seed: valid %t, ready %t, want both", name, index.valid, index.ready)
-		}
-		var rows int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from embeddings where embedding is not null and (`+index.predicate+`)`).Scan(&rows); err != nil {
-			t.Fatalf("count the rows %s's predicate takes: %v", name, err)
-		}
-		if rows == 0 {
-			t.Errorf("no row with a vector meets %s's predicate (%s), so the seed holds it to nothing", name, index.predicate)
-		}
-		if index.tuples != float64(rows) {
-			t.Errorf("%s holds %v tuples, want the %d rows with a vector its predicate (%s) takes", name, index.tuples, rows, index.predicate)
-		}
-		t.Logf("%s: %v tuples, %d rows with a vector under %s", name, index.tuples, rows, index.predicate)
-	}
-}
-
 const seededPairs = `
 	with stored as (select issue_key, session_id, first_at from issue_sessions),
 	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
@@ -404,17 +356,13 @@ const seededPairs = `
 	                 group by 1, 2)
 	select (select count(*) from logged), (select count(*) from stored),
 	       (select count(*) from (select * from stored except all select * from logged) extra),
-	       (select count(*) from (select * from logged except all select * from stored) missing),
-	       (select count(*) from issue_sessions_fill)`
+	       (select count(*) from (select * from logged except all select * from stored) missing)`
 
 func checkSeededPairs(t testing.TB, database *store.Store) {
 	t.Helper()
-	var logged, stored, extra, missing, owed int
-	if err := database.Pool.QueryRow(context.Background(), seededPairs).Scan(&logged, &stored, &extra, &missing, &owed); err != nil {
+	var logged, stored, extra, missing int
+	if err := database.Pool.QueryRow(context.Background(), seededPairs).Scan(&logged, &stored, &extra, &missing); err != nil {
 		t.Fatalf("read the seeded pairs: %v", err)
-	}
-	if owed != 0 {
-		t.Errorf("issue_sessions_fill holds %d rows after the seed, want none: a database migrated on an empty log owes no fill", owed)
 	}
 	if stored == 0 {
 		t.Errorf("issue_sessions holds no pair after the seed, of the %d main's group by reads from its events", logged)
@@ -429,23 +377,19 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // TestSeedPopulatesIssueSessionsThroughTheTrigger calls the seed's own event writer
 // (seedRun.writeEvents: its plan of the log, its COPY into events and the commit of each batch) on
 // a small fixture (writeFixtureEvents), on a fresh database migrated to this head on an empty log
-// (storetest.Open, the state Seed's own migration of an empty database leaves), so 20261204124952
-// wrote no progress row of the issue_sessions fill. The COPY writes every (issue, session) pair
-// through 20261204124951's insert trigger, which fires at the batch's commit, and no boot of a
-// server on the seeded database has a fill to run. The writer is held to issue_sessions_fill
-// holding no row and to issue_sessions equalling main's group by over events, with more than 0
-// pairs (checkSeededPairs).
+// (storetest.Open, the state Seed's own migration of an empty database leaves). The COPY writes
+// every (issue, session) pair through 20261204124951's insert trigger, which fires at the batch's
+// commit. The writer is held to issue_sessions equalling main's group by over events, with more
+// than 0 pairs (checkSeededPairs).
 //
 // The fixture is one project, one issue, two sessions and six events. Six is the most events whose
 // document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
 // writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
-// events and the project the last two (eventBudgets). The issue's first event is its
-// `issue.created`, by the seed's person (eventActor), and the sessions write turns 0 to 2 of every
-// five (eventTurns, fillerActor): on the issue, the second session writes the event at position 1
-// and the first the one at 2, so the issue holds two pairs, each at its one event's time. The
-// session event at position 5 is the project's and names no pair. That a pair holds the time of
-// its session's earliest event of the issue is held over a whole seed, where a session writes many
-// events of an issue, in TestSeedAtASmallScale.
+// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
+// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
+// its earlier event's time, which the group by's first_at holds the trigger to. The session event
+// at position 5 is the project's and names no pair.
 //
 // The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
 // (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.
@@ -692,10 +636,8 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCounts)
 
 	report := stdout.String()
-	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
-		if !strings.Contains(report, settled) {
-			t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
-		}
+	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
+		t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
 	}
 	_, counted, found := strings.Cut(report, "\nrow counts\n")
 	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
@@ -1283,12 +1225,21 @@ func checksumsOf(database *store.Store) ([]string, error) {
 	return sums, nil
 }
 
+const documentSearchOwed = `
+	select count(*) from (select artifact_id, max(number) as number from artifact_versions
+	                       where markdown is not null group by 1) latest
+	  left join document_search held using (artifact_id)
+	 where held.number is distinct from latest.number`
+
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
+		t.Fatalf("count the document_search work owed: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		t.Fatalf("count the stale excerpts: %v", err)
@@ -1304,7 +1255,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
-		{"document_search fills not finished", docSearchFill},
+		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},

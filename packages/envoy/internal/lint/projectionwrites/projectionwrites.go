@@ -110,7 +110,6 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
-	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
@@ -132,20 +131,6 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "delete from", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "insert into", Table: `s.table("nats_hold_record_deletes")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutCutover"}, Verb: "insert into", Table: `s.table("nats_cutover")`},
-	{Function: Function{"loadtest/copy_multiply.go", "main.*copyTableMeta.replicaInsertSQL"}, Verb: "insert into", Table: "quoteIdent(meta.Name)"},
-	{Function: Function{"loadtest/copy_multiply.go", "main.shiftTableTimes"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_multiply.go", "main.*copyMultiplier.writeDeferred"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_multiply.go", "main.restoreOwedQueues"}, Verb: "insert into", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_private_ids.go", "main.*copyPrivateIDs.rewriteRows"}, Verb: "update", Table: "quoteIdent(t.name)"},
-	{Function: Function{"loadtest/copy_private_ids.go", "main.dropOldKeyRows"}, Verb: "delete from", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateValueTuples"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateNodeAttributes"}, Verb: "update", Table: "quoteIdent(nodes)"},
-	{Function: Function{"loadtest/copy_private_text.go", "main.blankUnnamedRepoValues"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_rename.go", "main.renameWholeNames"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_scrub.go", "main.keepPrivateKeptCols"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_scrub.go", "main.keepPrivateRoleNames"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_scrub.go", "main.scrubTableTextCols"}, Verb: "update", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_scrub.go", "main.reseedOneDocumentRoomTx"}, Verb: "delete from", Table: "quoteIdent(table)"},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a
