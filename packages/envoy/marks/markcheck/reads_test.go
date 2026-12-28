@@ -486,6 +486,19 @@ func (a *agent) endsSession() {
 	require.NoError(a.w.t, a.reads.ends(ctx, a.session, a.listID, ""))
 }
 
+// follows has the running session state other topics.
+func (a *agent) follows(topics ...string) {
+	a.w.t.Helper()
+	ctx, cancel := a.w.context()
+	defer cancel()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.said.topics = topics
+	var err error
+	a.listID, err = a.reads.states(ctx, a.session, a.said)
+	require.NoError(a.w.t, err)
+}
+
 func (a *agent) hasReportedBack() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

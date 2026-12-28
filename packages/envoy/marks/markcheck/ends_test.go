@@ -35,6 +35,7 @@ func (c *rigCase) startedBy(reason string, sessions ...string) {
 }
 
 func TestEnds(t *testing.T) {
+	operatorsProgram(t)
 	w := startWorld(t)
 
 	t.Run("1 ends while fan-out runs", func(t *testing.T) {

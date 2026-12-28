@@ -85,7 +85,7 @@ func (c *rigCase) holdsRole(session, role string) {
 	c.t.Helper()
 	ctx, cancel := c.context()
 	defer cancel()
-	require.NoError(c.t, c.roles.claims(ctx, role, ownerA, session, false))
+	require.NoError(c.t, c.roles.claims(ctx, role, c.agents[session].said.owner, session, false))
 }
 
 func (c *rigCase) sends(role, text string) {
@@ -128,7 +128,7 @@ func (c *rigCase) stands(session string) {
 func (c *rigCase) ended(session string) native.Mark {
 	c.t.Helper()
 	return testwait.Until(c.t, "the mark of "+session+" has ended", func() (native.Mark, bool) {
-		standing, mark := c.standing(ownerA, session)
+		standing, mark := c.standing(c.agents[session].said.owner, session)
 		return mark, standing == marks.Ended
 	})
 }
@@ -324,15 +324,21 @@ func (c *rigCase) movesBack(session string) {
 	require.NoError(c.t, c.reads.ends(ctx, session, a.listID, "mover"))
 }
 
+// operatorsProgram builds the operator's program. A test does that before its first case, so that no case
+// waits for it.
+func operatorsProgram(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../infra", Target: "./cmd/envoy-infra"})
+}
+
 // operates runs the operator's command on the marks of owner A.
 func (c *rigCase) operates(args ...string) string {
 	c.t.Helper()
-	program := cmdtest.BuildCommand(c.t, cmdtest.Command{Name: "envoy-infra", Dir: "../../infra", Target: "./cmd/envoy-infra"})
 	seed := filepath.Join(c.t.TempDir(), "seed")
 	require.NoError(c.t, os.WriteFile(seed, []byte(c.seeds[adminName]), 0o600))
 	at := 2
 	args = slices.Concat([]string{"fanout"}, args[:at], []string{"--servers", c.cluster.URL(), "--seed-file", seed}, args[at:])
-	printed, err := exec.Command(program, args...).CombinedOutput()
+	printed, err := exec.Command(operatorsProgram(c.t), args...).CombinedOutput()
 	require.NoError(c.t, err, string(printed))
 	return string(printed)
 }
