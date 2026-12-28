@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -258,6 +258,11 @@
+@@ -256,6 +256,11 @@
  	list := w.slice.List(w.of.Session)
  	if list.IsEnded {
  		ended, err := w.end(ctx, stores)

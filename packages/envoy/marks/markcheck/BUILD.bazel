@@ -54,7 +54,6 @@ go_test(
     data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
     embed = [":markcheck"],
     env = _ENV,  # keep
-    tags = ["cpu:16"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

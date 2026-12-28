@@ -24,22 +24,21 @@ const (
 
 var errSilent = errors.New("the store of marks does not answer")
 
-// Run works on each mark that is due until ctx ends, and tries what failed again. failed is told of each
-// failure.
+// Run works on each mark that is due until ctx ends, and tries what failed again, after a second at the
+// latest. failed is told of each failure.
 func (m *Marks) Run(ctx context.Context, failed func(error)) {
+	var retry <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.wake:
+		case <-retry:
 		}
+		retry = nil
 		if err := m.Work(ctx); err != nil && ctx.Err() == nil {
 			failed(err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(retryAfter):
-			}
+			retry = time.After(retryAfter)
 		}
 	}
 }
@@ -111,7 +110,6 @@ func (m *Marks) start(ctx context.Context) error {
 	defer m.mu.Unlock()
 	if err != nil {
 		m.starts = true
-		m.signal()
 		return fmt.Errorf("read which marks have an answer: %w", err)
 	}
 	for _, of := range answered {
@@ -131,7 +129,7 @@ func (m *Marks) takeDue() []Name {
 func (m *Marks) again(of Name) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.makeDue(of)
+	m.due[of] = struct{}{}
 }
 
 func (m *Marks) later(of Name) {

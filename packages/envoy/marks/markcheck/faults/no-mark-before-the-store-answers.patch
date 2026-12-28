@@ -1,7 +1,7 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -114,9 +114,7 @@
- 		m.signal()
+@@ -112,9 +112,7 @@
+ 		m.starts = true
  		return fmt.Errorf("read which marks have an answer: %w", err)
  	}
 -	for _, of := range answered {

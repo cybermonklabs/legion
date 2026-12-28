@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -322,7 +322,7 @@
+@@ -320,7 +320,7 @@
  	switch {
  	case list.IsStated && list.Owner != w.of.Owner:
  		return native.Answer{ID: standing.ID, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, true, nil

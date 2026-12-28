@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -277,7 +277,7 @@
+@@ -275,7 +275,7 @@
  	switch {
  	case !isReady:
  		next.waitsFor, next.waitsID, next.asked = end, standing.ID, w.known.asked
@@ -9,7 +9,7 @@
  		change := Change{Answer: &answer}
  		if !isAnswered && list.IsStated {
  			change.Projects = &native.Projects{ID: standing.ID, Projects: list.Projects}
-@@ -323,8 +323,6 @@
+@@ -321,8 +321,6 @@
  	case list.IsStated && list.Owner != w.of.Owner:
  		return native.Answer{ID: standing.ID, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, true, nil
  	case !list.IsStated || list.Log != stores.Log:

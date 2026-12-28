@@ -289,6 +289,30 @@ func TestAMarkIsAnsweredWithTheNewestCopyTheStoresAndTheProjects(t *testing.T) {
 	require.Equal(t, native.Projects{ID: first, Projects: []string{"INFRA"}}, r.slice.projects[key{Owner: owner, Session: session}])
 }
 
+func TestAMarkThatFailsIsTriedAgainAndHoldsUpNoOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var failures []error
+		go r.marks.Run(t.Context(), func(err error) { failures = append(failures, err) })
+		r.slice.fails["record"] = context.DeadlineExceeded
+		r.set(first)
+		synctest.Wait()
+		require.Len(t, failures, 1)
+		require.Nil(t, r.answer())
+
+		clear(r.slice.fails)
+		r.slice.newest["ses_b"] = 7
+		r.store.put(owner, "ses_b", native.Mark{State: native.MarkStateStands, ID: second, At: now, Host: "h", Title: "T"})
+		r.marks.MarkChanged(owner, "ses_b")
+		synctest.Wait()
+		require.Contains(t, r.slice.answers, key{Owner: owner, Session: "ses_b"})
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, r.none(first, 7), r.answer())
+	})
+}
+
 func TestMarksAreReadSideBySideAndWrittenOneAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)

@@ -1,11 +1,14 @@
 --- a/packages/envoy/marks/markstore/since.go
 +++ b/packages/envoy/marks/markstore/since.go
-@@ -102,7 +102,7 @@
- 	for _, entry := range entries {
- 		read[name{entry.Owner, entry.Session}] = struct{}{}
+@@ -110,7 +110,10 @@
+ 		if entry.Value, err = s.value(ctx, strings.TrimPrefix(subject, keySubject)); err != nil {
+ 			return nil, 0, err
+ 		}
+-		if entry.IsUnreadable || entry.Data != nil {
++		if entry.IsUnreadable {
++			return nil, at, nil
++		}
++		if entry.Data != nil {
+ 			entries = append(entries, entry)
+ 		}
  	}
--	for _, subject := range listed {
-+	for _, subject := range listed[:0] {
- 		entry, ok := entryOf(subject, Value{})
- 		if _, isRead := read[name{entry.Owner, entry.Session}]; !ok || isRead {
- 			continue
