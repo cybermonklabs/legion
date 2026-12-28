@@ -234,8 +234,10 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 		if !strings.Contains(string(opened[login].Body), title) {
 			t.Fatalf("%s's timeline lacks the title while VAULT is public: %s", login, opened[login].Body)
 		}
+		// The event feed marks an open view, and a page that joins a marked view waits for a quiet that only this
+		// test's clock can pass.
+		hub.settlePastQuiet(t)
 	}
-	hub.settle(t)
 
 	epoch := rig.served.socketAccess.Epoch()
 	makeMessageProjectPrivate(t, rig.served.deps)
@@ -329,6 +331,8 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 		}
 	}
 	rig.open = createPlainIssue(t, rig.handler, "OPEN")
+	// VAULT's pull request names the repository, which closes it to bob without VAULT unless a project he sees opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
 	vault := createPlainIssue(t, rig.handler, "VAULT")
 	makeMessageProjectPrivate(t, rig.served.deps)
 	seedMember(t, database, rig.served.deps, epochBob, "full", "VAULT")

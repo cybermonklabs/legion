@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/e3_delivery_epoch_test.go	2026-12-28 10:18:25.681158345 +0000
++++ b/packages/envoy/internal/dispatch/api/e3_delivery_epoch_test.go	2026-12-28 10:18:55.032133908 +0000
+@@ -329,6 +329,8 @@
+ 		}
+ 	}
+ 	rig.open = createPlainIssue(t, rig.handler, "OPEN")
++	// VAULT's pull request names the repository, which closes it to bob without VAULT unless a project he sees opens it.
++	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+ 	vault := createPlainIssue(t, rig.handler, "VAULT")
+ 	makeMessageProjectPrivate(t, rig.served.deps)
+ 	seedMember(t, database, rig.served.deps, epochBob, "full", "VAULT")
