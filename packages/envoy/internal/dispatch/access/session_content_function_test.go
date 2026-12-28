@@ -2,15 +2,19 @@ package access
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
@@ -287,4 +291,131 @@ func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.
 	if identity || content {
 		t.Errorf("shadow metadata passed identity=%t content=%t; public metadata must decide", identity, content)
 	}
+}
+
+func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
+	requireOneKeyedCallPerSession(t, SessionContentClause("'ses_' || n", "$1"), "session_content_visible")
+}
+
+func TestTheSessionRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
+	requireOneKeyedCallPerSession(t, SessionClause("'ses_' || n", "$1"), "session_clause_visible")
+}
+
+var planModes = []string{"force_custom_plan", "force_generic_plan"}
+
+func requireOneKeyedCallPerSession(t *testing.T, rule, function string) {
+	t.Helper()
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into agent_sessions (id, project_key)
+		select 'ses_' || n, case when n % 2 = 0 then 'PUB' else 'PRIV' end from generate_series(1, 50) as n`); err != nil {
+		t.Fatalf("seed fifty sessions: %v", err)
+	}
+	read := `select count(*) from generate_series(1, 50) as n where ` + rule
+	keys := explaintest.NewIndexKeys(database.Pool)
+	resolve := func(person string) model.Viewer {
+		t.Helper()
+		viewer, err := Resolve(ctx, database.Pool, cookie(person))
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", person, err)
+		}
+		return viewer
+	}
+	for _, person := range []string{alice, bob} {
+		viewer := resolve(person)
+		if !viewer.AnyPrivate {
+			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
+		}
+		for _, mode := range planModes {
+			calls := functionCalls(t, database, mode, read, viewerArg(t, viewer))
+			if len(calls) != 50 {
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls of %s, want one a session", mode, person, len(calls), function)
+			}
+			for index, call := range calls {
+				subject := fmt.Sprintf("under %s, call %d of %s for %s", mode, index+1, function, person)
+				keys.RequireIndexKeyed(t, call, "agent_sessions_pkey", subject, explaintest.CondRequired)
+				for _, scan := range explaintest.Scans(t, call) {
+					if scan.Relation == "agent_sessions" && scan.Loops > 1 {
+						t.Errorf("%s reads agent_sessions %v times in one node, want once:\n%s", subject, scan.Loops, call)
+					}
+				}
+			}
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make every project public: %v", err)
+	}
+	viewer := resolve(alice)
+	if viewer.AnyPrivate || !viewer.Open {
+		t.Fatalf("alice resolves as %+v with every project public, want an open viewer of no private project", viewer)
+	}
+	for _, mode := range planModes {
+		if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 0 {
+			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of %s, want none (R9)", mode, len(calls), function)
+		}
+	}
+	var passed int
+	if err := database.Pool.QueryRow(ctx, strings.ReplaceAll(read, "'ses_'", "'ses_unknown_'"), viewerArg(t, viewer)).Scan(&passed); err != nil {
+		t.Fatalf("count the sessions alice reads: %v", err)
+	}
+	if passed != 50 {
+		t.Errorf("with no private project alice reads %d of fifty sessions that nobody recorded, want every one (R9)", passed)
+	}
+}
+
+func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	config := database.Pool.Config().ConnConfig.Copy()
+	var logged []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { logged = append(logged, notice.Message) }
+	connection, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a connection for the plans: %v", err)
+	}
+	defer connection.Close(ctx)
+	for _, setting := range []string{
+		`load 'auto_explain'`,
+		`set auto_explain.log_min_duration = 0`,
+		`set auto_explain.log_nested_statements = on`,
+		`set auto_explain.log_analyze = on`,
+		`set auto_explain.log_timing = off`,
+		`set auto_explain.log_format = json`,
+		`set auto_explain.log_level = notice`,
+		`set client_min_messages = notice`,
+		`set enable_seqscan = off`,
+		`set plan_cache_mode = ` + mode,
+	} {
+		if _, err := connection.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	if _, err := connection.Exec(ctx, sql, args...); err != nil {
+		t.Fatalf("run the read: %v", err)
+	}
+	var calls []json.RawMessage
+	ranItself := false
+	for _, message := range logged {
+		start := strings.Index(message, "{")
+		if start < 0 {
+			continue
+		}
+		var entry struct {
+			Query string          `json:"Query Text"`
+			Plan  json.RawMessage `json:"Plan"`
+		}
+		if err := json.Unmarshal([]byte(message[start:]), &entry); err != nil {
+			t.Fatalf("read the plan auto_explain sent: %v\n%s", err, message)
+		}
+		if entry.Query == sql {
+			ranItself = true
+			continue
+		}
+		calls = append(calls, entry.Plan)
+	}
+	if !ranItself {
+		t.Fatalf("auto_explain sent no plan of the read itself, so the calls it names mean nothing: %q", logged)
+	}
+	return calls
 }

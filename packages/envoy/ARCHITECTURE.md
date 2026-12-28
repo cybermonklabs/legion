@@ -334,6 +334,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - GitHub keeps a renamed repository's id, and Dispatch stores its links and pull requests under the name of their time.
   The item decisions in Go (`delivery.ReadPullRequestItemUses`) judge a pull request under every stored name with that id, and one hidden item under any of them hides it.
+  A GitHub issue that a pull request cites is compared by its exact address, so a hidden link to it under another name does not count.
   A hidden project's use of a former name does not close the present one.
   The GitHub proxy also judges each reader by the repository and item that GitHub's redirects ended at, before any answer, a kept or failed one included.
   The keys of stored rows and `pull_request_items_admission` go by the row's own name alone, so a row under another name than the hidden link's stays readable.

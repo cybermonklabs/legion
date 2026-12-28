@@ -272,6 +272,11 @@ var indexExceptions = append(append(repositoryListReads(), givenUpRepairReads().
 		sizeBound: "at most one row for each spelling of each repository",
 	},
 	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery/githubfacts.snapshot.pullRequest", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
 		table: "pull_request_former_heads", sender: "internal/dispatch/api.checkStateSubjects", lost: "repo", kept: "number",
 		reason:    "a repository holds a number once, or once for each spelling of its name",
 		sizeBound: "the earlier heads of one pull request for each repository; 95,528 former heads took 114 buffers",

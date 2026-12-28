@@ -49,10 +49,11 @@ func plainStampForms(t *testing.T, name string) map[string]string {
 }
 
 // plainEnd is one row that a link can name, and the project that the item, its node and its workflow node give a stamp
-// that reads them. It is empty for a row that the short way may not use.
+// that reads them. It is empty for a row that the short way may not use. beside is the node for a stamp that reads the item
+// too, and the item's project where that stamp needs no node.
 type plainEnd struct {
-	name, kind, id       string
-	item, node, workflow string
+	name, kind, id               string
+	item, node, beside, workflow string
 }
 
 // plainKeys are the stored keys of an item and of its node. A nil one is not filled.
@@ -77,7 +78,7 @@ func (k plainKeys) end(name, kind, id string) plainEnd {
 		return end
 	}
 	if alone {
-		end.node = project
+		end.node, end.beside = project, project
 	}
 	// A workflow node holds no second project.
 	end.workflow = project
@@ -125,12 +126,26 @@ func seedPlainEnds(t *testing.T, database *Store) []plainEnd {
 		}
 		ends = append(ends, keys.end(name, "message", id))
 	}
+	// The artifact holds the keys of item, and its node those of itsNode. A row can name the artifact by its id, which no node
+	// has.
+	artifact := func(name, id, slug string, item, itsNode plainKeys) {
+		address := "PLAIN-1/" + slug
+		plant(t, database, "artifacts", map[string]any{"id": id, "kind": "doc", "issue_key": "PLAIN-1", "project_key": "PLAIN", "slug": slug, "ref_key": address,
+			"subject_project": item.project, "owner": item.owner, "parties": item.parties})
+		byAddress, byID := itsNode.end(name, "artifact", address), plainEnd{name: name + " by its id", kind: "artifact", id: id}
+		byAddress.item = item.end(name, "artifact", address).item
+		byID.item, byID.beside = byAddress.item, byAddress.item
+		if itsNode.withoutNode {
+			byAddress.beside = byAddress.item
+		} else {
+			node("artifact", address, itsNode)
+		}
+		ends = append(ends, byAddress, byID)
+	}
 	document := func(name, id, slug string, keys plainKeys) {
-		plant(t, database, "artifacts", map[string]any{"id": id, "kind": "doc", "issue_key": "PLAIN-1", "project_key": "PLAIN", "slug": slug, "ref_key": "PLAIN-1/" + slug,
-			"subject_project": keys.project, "owner": keys.owner, "parties": keys.parties})
-		node("artifact", "PLAIN-1/"+slug, keys)
+		artifact(name, id, slug, keys, keys)
 		node("block", "PLAIN-1/"+slug+"#b1", keys)
-		ends = append(ends, keys.end(name, "artifact", "PLAIN-1/"+slug), keys.end("a block of "+name, "block", "PLAIN-1/"+slug+"#b1"))
+		ends = append(ends, keys.end("a block of "+name, "block", "PLAIN-1/"+slug+"#b1"))
 	}
 	id := func(number int) string { return fmt.Sprintf("98000000-0000-4000-8000-%012d", number) }
 
@@ -140,11 +155,15 @@ func seedPlainEnds(t *testing.T, database *Store) []plainEnd {
 	document("a document", id(1), "plain", plain("PLAIN"))
 	document("a document of another project", id(2), "other", plain("OTHER"))
 	message("a message", id(11), plain("PLAIN"))
+	ends = append(ends, plainEnd{name: "a document under the older name of its kind", kind: "document", id: "PLAIN-1/plain", item: "PLAIN", beside: "PLAIN"})
+	artifact("a document without its node", id(4), "bare", plain("PLAIN"), plainKeys{withoutNode: true})
 
 	message("1. a message with a second project", id(12), plainKeys{project: "PLAIN", seconds: []string{"OTHER"}, ownerRequired: false})
 	message("1. a message whose second project is its own", id(13), plainKeys{project: "PLAIN", seconds: []string{"PLAIN"}, ownerRequired: false})
 	message("1. a message whose source is not found", id(21), plainKeys{project: "PLAIN", seconds: []string{EveryProjectTarget}, ownerRequired: false})
 	message("1. a message whose words can be anyone's", id(22), plainKeys{project: "PLAIN", seconds: []string{NobodyTarget}, ownerRequired: false})
+	artifact("1. a document whose node has a second project", id(5), "second", plain("PLAIN"), plainKeys{project: "PLAIN", seconds: []string{"OTHER"}, ownerRequired: false})
+	artifact("1. a document whose node is in another project", id(6), "moved", plain("PLAIN"), plain("OTHER"))
 	document("2. a conversation's document", id(3), "owned", plainKeys{owner: "person:writer", parties: []string{"person:reader", "person:writer"}, seconds: none, ownerRequired: false})
 	message("2. a message that needs an owner of its target", id(14), plainKeys{project: "PLAIN", seconds: none, ownerRequired: true})
 	message("2. a message for its author alone", id(15), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, visibility: "author"})
@@ -153,6 +172,10 @@ func seedPlainEnds(t *testing.T, database *Store) []plainEnd {
 	message("3. a message without its node", id(18), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, withoutNode: true})
 	message("3. a node without its message", id(19), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, withoutItem: true})
 	message("3. a message that is gone", id(20), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, state: "gone"})
+	artifact("3. a document whose node has no keys", id(7), "unfilled", plain("PLAIN"), plainKeys{})
+	artifact("3. a document whose node is gone", id(8), "gone", plain("PLAIN"), plainKeys{project: "PLAIN", seconds: none, ownerRequired: false, state: "gone"})
+	artifact("3. a document without keys or a node", id(9), "keyless", plainKeys{}, plainKeys{withoutNode: true})
+	ends = append(ends, plainEnd{name: "3. a document that does not exist", kind: "artifact", id: id(10)})
 	ends = append(ends, plainEnd{name: "3. an issue that does not exist", kind: "issue", id: "NONE-1"})
 	// Neither has a row behind its node that could give it a key.
 	own := plainKeys{owner: "person:writer", parties: []string{"person:writer"}, seconds: none, ownerRequired: false}
@@ -194,7 +217,7 @@ func anyEnd(plainEnd) bool { return true }
 
 func itemFrom(link plainLink) []string { return []string{link.from.item} }
 
-func itemAndNodeTo(link plainLink) []string { return []string{link.to.item, link.to.node} }
+func itemAndNodeTo(link plainLink) []string { return []string{link.to.item, link.to.beside} }
 
 var plainStampTables = map[string]plainStampTable{
 	"graph_tuples": {
@@ -212,19 +235,19 @@ var plainStampTables = map[string]plainStampTable{
 	"workflow_tuples": {
 		insert: plainTuple, link: plainEnds, sources: anyEnd,
 		from: func(link plainLink) []string { return []string{link.from.workflow} },
-		to:   func(link plainLink) []string { return []string{link.to.item, link.to.node, link.to.workflow} },
+		to:   func(link plainLink) []string { return []string{link.to.item, link.to.beside, link.to.workflow} },
 	},
 	"refs": {
 		insert: `insert into %s (from_kind, from_id, to_kind, to_id, kind) select from_kind, from_id, to_kind, to_id, 'mentions' from ` + plainLinks,
 		link:   plainEnds, sources: anyEnd,
-		from: func(link plainLink) []string { return []string{link.from.item, link.from.node} },
+		from: func(link plainLink) []string { return []string{link.from.item, link.from.beside} },
 		to:   itemAndNodeTo,
 	},
 	"block_refs": {
 		insert: `insert into %s (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 			select a.id, 'b1', a.ref_key || '#b1', to_kind, to_id, 'mentions', 1 from ` + plainLinks + ` join public.artifacts a on a.ref_key = from_id`,
 		link:    `'artifact ' || split_part(from_node, '#', 1) || ' to ' || to_kind || ' ' || to_id`,
-		sources: func(end plainEnd) bool { return end.kind == "artifact" },
+		sources: func(end plainEnd) bool { return end.kind == "artifact" && strings.HasPrefix(end.id, "PLAIN-1/") },
 		from:    itemFrom, to: itemAndNodeTo,
 	},
 	"message_block_refs": {
@@ -238,7 +261,14 @@ var plainStampTables = map[string]plainStampTable{
 		insert: `insert into %s (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
 			select from_kind, from_id, 'x', 'project', 'live', '2026-01-01'::timestamptz, ` + plainWho + `, 0, 'PLAIN' from ` + plainLinks,
 		link: `kind || ' ' || id || ' to  '`, sources: anyEnd,
-		from: itemFrom, to: func(plainLink) []string { return []string{"PLAIN"} },
+		// The stamp also takes the project in an artifact's address, and an id names none.
+		from: func(link plainLink) []string {
+			if link.from.kind == "artifact" && !strings.Contains(link.from.id, "/") {
+				return []string{""}
+			}
+			return itemFrom(link)
+		},
+		to:    func(plainLink) []string { return []string{"PLAIN"} },
 		alone: true,
 	},
 }
@@ -514,8 +544,8 @@ func TestTheLockFunctionTakesItsRowsInOneOrder(t *testing.T) {
 			rows = append(rows, lockedRow{table, value})
 		}
 	}
-	list("artifacts", "id::text", "ref_key like 'PLAIN-1/%'")
-	// The call takes its ends from graph_nodes, so it never names a message without its node.
+	// The call takes its ends from graph_nodes, so it never names an item without its node.
+	list("artifacts", "id::text", "exists (select from public.graph_nodes n where n.kind = 'artifact' and n.id = p.ref_key)")
 	list("messages", "id::text", "exists (select from public.graph_nodes n where n.kind = 'message' and n.id = p.id::text)")
 	list("graph_nodes", "kind || ' ' || id", "kind in ('artifact', 'block', 'message', 'issue')")
 	if len(rows) < 15 {

@@ -314,9 +314,13 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 }
 
 func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httptest.ResponseRecorder {
+	return f.keyedWriteWith("X-Dispatch-User", login, method, path, body, key)
+}
+
+func (f *sightFixture) keyedWriteWith(credentialHeader, credential, method, path, body, key string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
+	request.Header.Set(credentialHeader, credential)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
 	f.rig.handler.ServeHTTP(response, request)
@@ -354,6 +358,36 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 					t.Errorf("%s %s on SEEN's issue under the key HIDDEN's refusal was sent with: %d %s, want %d",
 						version, write.name, taken.Code, taken.Body.String(), write.takenStatus)
 				}
+			}
+		}
+	}
+	// These routes refuse a browser before they look for the item, so the outsider sends a token.
+	bearer := "Bearer " + personalTokenOwnedBy(t, f.rig.database, sightOutsider, model.ScopePerson)
+	const nobodys = "00000000-0000-4000-8000-0000000000ff"
+	for _, write := range []struct{ name, hidden, missing, seen string }{
+		{"POST /api/v2/comments/{id}/replies", f.hidden.comment, nobodys, f.seen.comment},
+		{"POST /api/v2/messages/{id}/replies", f.hidden.message, nobodys, f.seen.message},
+		{"POST /api/v2/issues/{key}/handoffs", f.hidden.issue, sightHidden + "-1999999999", f.seen.issue},
+		{"PUT /api/v2/messages/{id}/deliveries/{attempt}/state", f.hidden.message, nobodys, f.seen.message},
+	} {
+		route := tableRoute(t, write.name)
+		send := func(item, body, key string) *httptest.ResponseRecorder {
+			path := strings.NewReplacer("{id}", item, "{key}", item, "{attempt}", "1").Replace(route.Pattern)
+			return f.keyedWriteWith("Authorization", bearer, route.Method, path, body, key)
+		}
+		for _, body := range []string{"", "{"} {
+			keys := []string{uuid.NewString(), uuid.NewString()}
+			hidden, missing := send(write.hidden, body, keys[0]), send(write.missing, body, keys[1])
+			if !refusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				t.Errorf("%s with body %q on HIDDEN's item by %s's token: %d %s, and on an item nobody holds %d %s; want the gate's one refusal",
+					write.name, body, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			}
+			if claimed := countRows(t, f.rig.database, `select count(*) from request_keys where idempotency_key = any($1)`, keys); claimed != 0 {
+				t.Errorf("%s with body %q claimed %d keys on HIDDEN's item and one nobody holds, want none", write.name, body, claimed)
+			}
+			if decoded := send(write.seen, body, uuid.NewString()); decoded.Code != http.StatusBadRequest {
+				t.Errorf("%s with body %q on SEEN's item by %s's token: %d %s, want the decoder's 400",
+					write.name, body, sightOutsider, decoded.Code, decoded.Body.String())
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -11,7 +12,12 @@ type plainStampSource struct {
 	table, join string
 	whens       []string
 	locked      bool
+	// absent, where it is set, is the condition on the written row under which this source need not be there.
+	absent string
 }
+
+// artifactByID is a join that takes an artifact by its id as well as by its address, with the column that holds either.
+var artifactByID = regexp.MustCompile(`^\(\(p\.ref_key = t\.(\w+) or p\.id::text = t\.\w+\)\)$`)
 
 // anyOf is whether one of conditions holds, and is true where one of them always does.
 func anyOf(conditions []string) string {
@@ -62,6 +68,9 @@ func (t RowSecurityTable) marksMissingSource(marker string) bool {
 // order, so what it leaves to the full way finds those locks held. It reads each source in the statement after its lock:
 // a project is no key column, so a statement with for key share waits for its change and still answers with the row from
 // before it.
+//
+// The node of an artifact has the artifact's address, so a row that names a document by its id finds no node. The full way
+// takes the keys from the artifact alone there, and so does the short way, which has to find that artifact.
 func (c *stampSourceCache) plainStampSQL() (string, error) {
 	l, name := c.classes, c.name
 	if !l.hasPlainStamp(name) {
@@ -82,6 +91,17 @@ func (c *stampSourceCache) plainStampSQL() (string, error) {
 			sources[at].whens = append(sources[at].whens, when)
 		}
 		sources[at].locked = sources[at].locked || l.sourceLock(source.stampSource, false).held()
+	}
+	for _, artifact := range sources {
+		column := artifactByID.FindStringSubmatch(artifact.join)
+		if artifact.table != "artifacts" || column == nil {
+			continue
+		}
+		for index := range sources {
+			if sources[index].table == "graph_nodes" && slices.Contains(conjuncts(sources[index].join), "(p.id = t."+column[1]+")") {
+				sources[index].absent = anyOf(artifact.whens)
+			}
+		}
 	}
 	named := func(edges []RowSecurityParent) (string, error) {
 		var whens []string
@@ -198,7 +218,12 @@ func (l RowSecurityList) plainSourceSQL(source plainStampSource) (string, error)
 	}
 	fmt.Fprintf(&sql, "  select p.%s, %s into source_project, source_plain from public.%s p where %s;\n",
 		above.KeyColumn(), strings.Join(plain, " and "), source.table, source.join)
-	sql.WriteString("  exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);\n  plain_project := source_project;\n")
+	judged := "  exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);\n  plain_project := source_project;\n"
+	if source.absent != "" {
+		// A node that is there without keys reads like one that is not, but it is a doubt. Only found tells them apart.
+		judged = "  if found or (" + source.absent + ") is not true then\n" + judged + "  end if;\n"
+	}
+	sql.WriteString(judged)
 	if condition != "true" {
 		sql.WriteString("  end if;\n")
 	}
