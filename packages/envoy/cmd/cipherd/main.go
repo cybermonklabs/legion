@@ -261,7 +261,7 @@ func main() {
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
-	defer login.close()
+	defer login.Close()
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -2117,7 +2117,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
-	defer login.close()
+	defer login.Close()
 	loginCheck, err := login.CheckVersions(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: the NATS login's database: %v\n", versionsCommand, err)

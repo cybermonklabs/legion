@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "logindb",
-    srcs = ["logindb.go"],
+    srcs = [
+        "logindb.go",
+        "tx.go",
+    ],
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/logindb",
     visibility = ["//packages/envoy:__subpackages__"],

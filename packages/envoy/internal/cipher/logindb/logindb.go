@@ -45,6 +45,7 @@ type Database struct {
 	Schema string
 
 	store *store.Store
+	apart bool
 
 	mu    sync.Mutex
 	pools []preparedPool
@@ -56,7 +57,7 @@ type preparedPool struct {
 	ready func(context.Context, *pgx.Conn) error
 }
 
-// In is the login's tables in schema of st, a database that is open already. Whoever opened st closes it.
+// In is the login's tables in schema of st, a database that is open already and that Close leaves open.
 func In(st *store.Store, schema string) *Database {
 	return &Database{Pool: st.Pool, Schema: schema, store: st}
 }
@@ -210,8 +211,15 @@ func closeUnanswered(conn *pgx.Conn) {
 	}
 }
 
-// Close closes the database that Open answered.
-func (d *Database) Close() { d.store.Close() }
+// Apart says whether the tables stand in a database of their own, which Open opened.
+func (d *Database) Apart() bool { return d.apart }
+
+// Close closes the database where it stands apart. Whoever opened the one of In closes that.
+func (d *Database) Close() {
+	if d.apart {
+		d.store.Close()
+	}
+}
 
 const (
 	defaultSchema            = "public"
@@ -243,7 +251,9 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 		st.Close()
 		return nil, fault
 	}
-	return In(st, schema), nil
+	database := In(st, schema)
+	database.apart = true
+	return database, nil
 }
 
 func pinSchema(setting string, params map[string]string) (string, error) {

@@ -13,7 +13,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -100,50 +99,11 @@ func (d *databaseReads) take(statement string) *heldRead {
 
 func (d *databaseReads) relay(t *testing.T, databaseURL string, process int) string {
 	t.Helper()
-	address, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	database := address.Host
-	address.Host = listener.Addr().String()
-	query := address.Query()
-	query.Set("sslmode", "disable")
-	address.RawQuery = query.Encode()
-
-	ctx, end := context.WithCancel(context.Background())
-	var passing sync.WaitGroup
-	passing.Go(func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			passing.Go(func() { d.pass(ctx, process, client, database) })
-		}
-	})
-	t.Cleanup(func() {
-		_ = listener.Close()
-		end()
-		passing.Wait()
-	})
-	return address.String()
+	address, _ := storetest.Relay(t, databaseURL, "disable", func(ctx context.Context, client, server net.Conn) { d.pass(ctx, process, client, server) })
+	return address
 }
 
-func (d *databaseReads) pass(ctx context.Context, process int, client net.Conn, database string) {
-	defer client.Close()
-	server, err := (&net.Dialer{}).DialContext(ctx, "tcp", database)
-	if err != nil {
-		return
-	}
-	defer server.Close()
-	defer context.AfterFunc(ctx, func() {
-		_ = client.Close()
-		_ = server.Close()
-	})()
+func (d *databaseReads) pass(ctx context.Context, process int, client, server net.Conn) {
 	silent, ended := d.opened()
 	defer ended()
 	var held atomic.Pointer[heldRead]
