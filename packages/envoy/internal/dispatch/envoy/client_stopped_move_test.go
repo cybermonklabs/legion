@@ -10,9 +10,9 @@ import (
 
 // The listener answers a stopped-move read of a session that still has a registry entry 409 with
 // the code still_registered (listenerwire.CodeStillRegistered), and the client reads it from both
-// stopped views as ErrStillRegistered, which is not ErrUnavailable, so a caller tells "the source
-// still runs" from "the listener did not answer". The controls: a 409 with no code is
-// ErrUnavailable, and the 404 an earlier listener gave is ErrNotFound; neither is
+// stopped views as ErrStillRegistered, which is not ErrUnavailable, so a caller tells "the
+// listener still holds the source's entry" from "the listener did not answer". The controls: a 409
+// with no code is ErrUnavailable, and the 404 an earlier listener gave is ErrNotFound; neither is
 // ErrStillRegistered.
 func TestAStoppedMoveReadOfARegisteredSessionIsErrStillRegistered(t *testing.T) {
 	const reason = "the session still has a registration"

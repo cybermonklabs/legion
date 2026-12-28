@@ -74,8 +74,8 @@ func registrationKeyFields(t *testing.T, data []byte) map[string]json.RawMessage
 }
 
 // requireStillRegistered holds a stopped-move view's answer for a session that still has a registry
-// entry to the refusal Dispatch reads as "the source still runs": 409 with the code
-// still_registered, never the 404 of a session with no stopped record.
+// entry to the refusal Dispatch reads as "the listener still holds the source's entry": 409 with
+// the code still_registered, never the 404 of a session with no stopped record.
 func requireStillRegistered(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
 	t.Helper()
 	requireStatus(t, answer, http.StatusConflict, asked)

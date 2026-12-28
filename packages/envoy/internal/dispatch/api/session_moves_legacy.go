@@ -34,7 +34,7 @@ type sessionMoveAssigned struct {
 
 var (
 	errSessionMoveLegacyRegistry     = errors.New("Dispatch cannot confirm the stopped Envoy registration for this legacy move")
-	errSessionMoveLegacySource       = errors.New("the legacy source session still has an Envoy registration; repeat the assignment once it stops")
+	errSessionMoveLegacySource       = errors.New("the legacy source session still has an Envoy registration; repeat the assignment once the listener removes it")
 	errSessionMoveLegacyRegistration = errors.New("legacy moves require an untagged keyless registration or a keyed registration of the configured legacy account")
 	errSessionMoveLegacyPending      = errors.New("a live box reservation holds this session's move")
 )

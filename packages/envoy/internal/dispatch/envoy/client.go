@@ -76,9 +76,9 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 
 // ErrStillRegistered reports the listener's own answer to a stopped-move read (StoppedMoveOwner,
 // StoppedMoveRegistration) of a session that still has a registry entry: its 409 with the code
-// listenerwire.CodeStillRegistered. The session has not stopped, so it has no stopped record to
-// read yet, and the same read can be answered once it has. It is neither ErrNotFound nor
-// ErrUnavailable: the listener answered, and named the session.
+// listenerwire.CodeStillRegistered. While that entry stays the session has no stopped record to
+// read, and the same read can be answered once the listener removes it. It is neither ErrNotFound
+// nor ErrUnavailable: the listener answered, and named the session.
 var ErrStillRegistered = errors.New("envoy listener: the session still has a registration")
 
 // ErrNoRoleHolder reports the listener's own answer to a role lookup that no live session holds the

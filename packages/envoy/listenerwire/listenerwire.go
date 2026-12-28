@@ -106,9 +106,9 @@ const CodeMalformedRecord = "malformed_record"
 
 // CodeStillRegistered is the code of the 409 a Dispatch-only stopped-move view
 // (StoppedMoveOwnerView, StoppedMoveRegistrationView) answers for a session the session bucket
-// still holds an entry for, live, unresponsive or gone but not yet removed: the session has not
-// stopped yet, so there is no stopped record to read, and the same read can be answered once it
-// has. A 404 is a session with no stopped record.
+// still holds an entry for, live, unresponsive or gone but not yet removed: while the entry stays
+// there is no stopped record to read, and the same read can be answered once the listener removes
+// it. A 404 is a session with no stopped record.
 const CodeStillRegistered = "still_registered"
 
 const (
