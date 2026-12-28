@@ -63,6 +63,10 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = [
+        "go",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/control",
