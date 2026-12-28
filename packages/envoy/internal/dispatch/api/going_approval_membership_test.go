@@ -422,6 +422,41 @@ func TestAKeyedPlanReviewThatTheRunsCredentialRefusesIsKept(t *testing.T) {
 	}
 }
 
+func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		passes int32
+	}{{"before_the_write", 2}, {"in_the_write", 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			path, plan, client := w.proposeByToken(t)
+			requireCommandStatus(t, "approve the row", w.approveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			fault := &failingStatement{marker: "select generation from user_sessions", passes: tc.passes}
+			direct := w.server.deps.Store
+			w.server.deps.Store = storetest.TracedStore(t, w.db, fault)
+			answer, err := client.Call(t.Context(), call)
+			w.server.deps.Store = direct
+			if got := fault.failed.Load(); got != 1 {
+				t.Fatalf("the call met %d failed reads, want 1: HTTP %d %s, %v", got, answer.Status, answer.Body, err)
+			}
+			var refusal *agentwire.Error
+			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallFailed {
+				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeCallFailed)
+			}
+			again, err := client.Call(t.Context(), call)
+			if err != nil || again.Status != http.StatusOK {
+				t.Errorf("the same call again: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
+			}
+		})
+	}
+}
+
 func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"claim", "call"} {
