@@ -4,6 +4,9 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // WithFrozenHandlerKey is deps for a server whose registries declare the route named name, its
@@ -38,6 +41,25 @@ func RouteDescription(route Route) string { return route.route.Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
 func CallerAuth(rule Caller) string { return callerRuleAuth(rule) }
+
+// NameOperationInGoingTable gives operation's reference, until t ends, to each row of the /api/v1
+// going table that names the row of package api at name, as the subject that moves that route does.
+// Every server of the process reads the table as it starts, so t runs beside no other test.
+func NameOperationInGoingTable(t *testing.T, name string, operation routing.OperationFacts) {
+	t.Helper()
+	replaced, renamed := servedRef(t, (&server{}).routes(), name), false
+	for _, rows := range goingToolRoutes {
+		for index := range rows {
+			if rows[index].Route == replaced {
+				rows[index].Route, renamed = refOf(operation), true
+				testcleanup.Add(t, func() { rows[index].Route = replaced })
+			}
+		}
+	}
+	if !renamed {
+		t.Fatalf("no row of the going table names %s", name)
+	}
+}
 
 // GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
 // sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no

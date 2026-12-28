@@ -29,6 +29,12 @@ type RouteRef struct {
 
 func (ref RouteRef) namesOperation() bool { return ref.operation != routing.OperationRef{} }
 
+// refOf is the reference of a module's operation, which a going tool row names for a route that the
+// module serves.
+func refOf(facts routing.OperationFacts) RouteRef {
+	return RouteRef{module: facts.Module, operation: facts.Ref}
+}
+
 // HandlerKey names the handler of a v1legacy declaration whose handler a module serves: the
 // composition binds the key to that module's exported handler, so package api imports no module.
 type HandlerKey string

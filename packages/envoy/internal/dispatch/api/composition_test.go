@@ -231,16 +231,17 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 // moving is the module list with row, a row of package api by its method and pattern, served as
 // operation by module scratch in its place.
 func moving(row string, operation routing.Operation[paintInput, paintOutput]) []app.Module {
-	return movingTo(row, routing.Bind(operation, paints, routing.Hooks{}))
+	return movingTo(routing.Bind(operation, paints, routing.Hooks{}), row)
 }
 
-// movingTo is moving with the operation bound to a handler and to hooks of the test's own.
-func movingTo(row string, binding routing.Binding) []app.Module {
+// movingTo is moving with the operation bound to a handler and to hooks of the test's own, in the
+// place of each row of rows.
+func movingTo(binding routing.Binding, rows ...string) []app.Module {
 	modules := app.Modules()
 	whole := modules[0].Build
 	modules[0].Build = func(deps api.Deps) app.Built {
 		built := whole(deps)
-		built.Rows = slices.DeleteFunc(built.Rows, func(route api.Route) bool { return route.Method()+" "+route.Pattern() == row })
+		built.Rows = slices.DeleteFunc(built.Rows, func(route api.Route) bool { return slices.Contains(rows, route.Method()+" "+route.Pattern()) })
 		return built
 	}
 	return append(modules, serving("scratch", binding))
@@ -530,12 +531,12 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 				}
 			})
 			ran := 0
-			background := app.Build(movingTo(called.method+" /api/v2"+called.path, routing.Bind(operation, func(context.Context, *paintInput) (*paintOutput, error) {
+			background := app.Build(movingTo(routing.Bind(operation, func(context.Context, *paintInput) (*paintOutput, error) {
 				ran++
 				return &paintOutput{Status: http.StatusOK, Body: paint{Colour: "red"}}, nil
 			}, routing.Hooks{
 				Project: func(context.Context, *http.Request) (string, bool, error) { return "SEEN", false, nil },
-			})), rig.Deps()).Mount(http.NewServeMux(), t.Context())
+			}), called.method+" /api/v2"+called.path), rig.Deps()).Mount(http.NewServeMux(), t.Context())
 			testcleanup.Add(t, background.Wait)
 			run := api.NewGoingRun(t, background)
 			if answer := run.Call(t.Context(), called.method, called.seen, called.body); answer.Status != http.StatusOK || ran != 1 || !strings.Contains(string(answer.Body), `"colour":"red"`) {
@@ -544,6 +545,66 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 			ran = 0
 			if answer := run.Call(t.Context(), called.method, called.hidden, called.body); answer.Status != http.StatusNotFound || ran != 0 || !strings.Contains(string(answer.Body), `"`+called.refusal+`"`) {
 				t.Errorf("the run's call of %s answered %d %s and ran the handler %d times, want 404 %s and no run", called.hidden, answer.Status, answer.Body, ran, called.refusal)
+			}
+		})
+	}
+}
+
+// TestAGoingToolsRowNamesTheOperationThatServesItsRoute moves each route that a row of the going
+// table names by package api's own declaration to a module. With the row left as it is, the server
+// does not start, and its refusal says what the row has to name. With the operation's reference in
+// the row, both catalogues are the ones a server answers that serves the route as a row.
+//
+//nolint:paralleltest // it changes rows of the going table (NameOperationInGoingTable), which every server of the package reads as it starts.
+func TestAGoingToolsRowNamesTheOperationThatServesItsRoute(t *testing.T) {
+	rig := api.NewOperationRig(t)
+	catalogues := func(t *testing.T, modules []app.Module) string {
+		t.Helper()
+		mux := http.NewServeMux()
+		testcleanup.Add(t, app.Build(modules, rig.Deps()).Mount(mux, t.Context()).Wait)
+		var read strings.Builder
+		for _, path := range []string{"/api/v1/going/catalogue", "/api/v2/going-actions"} {
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, rig.Request(t, http.MethodGet, path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s answered %d %s, want 200", path, response.Code, response.Body)
+			}
+			read.WriteString(response.Body.String())
+		}
+		return read.String()
+	}
+	today := catalogues(t, app.Modules())
+	for _, moved := range []struct {
+		path, row string
+		policy    routing.Policy
+	}{
+		{"/issues/{key}/result-carries", "dispatch_result: its row 2", routing.Policy{ProjectOf: routing.ProjectPathIssue}},
+		{"/artifacts/{id}/restores", "dispatch_artifact_restore: its row 1",
+			routing.Policy{ProjectOf: routing.ProjectPathArtifact, IDs: &routing.IDRoute{Reason: "a document id"}}},
+	} {
+		t.Run(moved.path, func(t *testing.T) {
+			atV1, atV2 := "POST /api/v1"+moved.path, "POST /api/v2"+moved.path
+			if !strings.Contains(today, `"/api/v1`+moved.path+`"`) || !strings.Contains(today, `"/api/v2`+moved.path+`"`) {
+				t.Fatal("the catalogues do not name the route, so its move proves nothing")
+			}
+			operation := paintOperation(func(operation *routing.Operation[paintInput, paintOutput]) {
+				operation.Huma.Path = moved.path
+				operation.Policy = moved.policy
+				operation.Policy.Caller, operation.Policy.Sight = routing.Caller{Kind: routing.CallerSignedIn}, routing.SightPath
+				operation.Policy.Scope = routing.ScopeProject
+			})
+			modules := func() []app.Module {
+				return movingTo(routing.Bind(operation, paints, routing.Hooks{
+					Project: func(context.Context, *http.Request) (string, bool, error) { return "SEEN", false, nil },
+				}), atV1, atV2)
+			}
+			want := moved.row + " names the row of package api that " + atV1 + ", an operation of module scratch, replaces: give the row that operation's reference"
+			if refusal := apptest.StartRefusal(t, modules(), api.Deps{}); !strings.Contains(refusal, want) {
+				t.Errorf("with the row left as it is the server's start refused %q, want it to hold %q", refusal, want)
+			}
+			api.NameOperationInGoingTable(t, atV1, operation.Facts())
+			if got := catalogues(t, modules()); got != today {
+				t.Errorf("with the operation's reference in the row the catalogues are\n%s\nwant\n%s", got, today)
 			}
 		})
 	}

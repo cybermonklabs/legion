@@ -102,7 +102,7 @@ func operationRoute(binding routing.Binding, version apiVersion) (apiRoute, bool
 	route := routeFromPolicy(facts)
 	route.Description = registered.Description
 	route.GoingExempt, route.DecisionBlockExempt = facts.GoingExempt, facts.DecisionBlockExempt
-	route.ref = RouteRef{module: facts.Module, operation: facts.Ref}
+	route.ref = refOf(facts)
 	route.hooks = binding.Hooks()
 	if version == apiV1 {
 		next, _ := binding.Facts().Registration(int(apiV2))
