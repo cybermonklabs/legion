@@ -274,7 +274,9 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // a held answer. A new settlement episode of the head is read at once. The loop gives a request
 // up only for a failure no later read mends (permanentVerifyFailure), at once: it logs one ERROR
 // naming the head and why, deletes the request at the revision it read, and deletes every later
-// request of that episode, or every later read request of the head within verifyForget, unread.
+// request of that episode unread. A read request is given up at its own revision alone, so a
+// later read request of the head is read; and a read request whose token GitHub refused before
+// the head read started is not given up, but read again after the backoff (read).
 // A verify request given up first marks the issues that hold the head's pull request where it is
 // still its open pull request's head, so the settler publishes the state the record holds rather
 // than one the listener has not settled; a mark that fails leaves the request for the next pass.
@@ -583,15 +585,18 @@ func verifyHeadKey(head contracts.CIHead) string {
 
 // requestedRead is what readRequested answers for the head a request names: what GitHub answered,
 // or, for a read that did not complete, what failed and its error, for the caller to back off or
-// give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
-// which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
-// limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
-// rows said under the lock. pull is the head as a complete read reached it, with the token and
-// scope of its installation, for a named-pull read of its pull request (retireObsolete).
+// give up on (verifyFailure). unread says the failure came before the head read started (no token
+// for the repository), so no read of the head ran. stopped says a rate limit or the pass's own end
+// stopped the read, which is no failure of the head's, and goOn then whether the pass goes on to
+// the next request: a limit on one installation's budget costs that installation's heads alone, and
+// a limit on the App's ends the pass. changed says the gate refused the writes (Verify), and
+// standing is what the rows said under the lock. pull is the head as a complete read reached it,
+// with the token and scope of its installation, for a named-pull read of its pull request
+// (retireObsolete).
 type requestedRead struct {
 	what     string
 	err      error
+	unread   bool
 	stopped  bool
 	goOn     bool
 	changed  bool
@@ -605,7 +610,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
 	}
 	if err != nil {
-		return requestedRead{what: "no token for the repository", err: err}
+		return requestedRead{what: "no token for the repository", err: err, unread: true}
 	}
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
@@ -682,12 +687,13 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 }
 
 // failure records one failed answer of a request at now in failures, keyed by key, and answers it
-// with whether the request is given up (permanentVerifyFailure) and how long the next read waits.
-func failure(failures *map[string]verifyFailure, key string, failed verifyFailure, episode, revision uint64, now time.Time, err error, retryOverride time.Duration) (verifyFailure, time.Duration) {
+// with how long the next read waits: a failure the caller calls permanent gives the request up
+// (gaveUp) and waits for none.
+func failure(failures *map[string]verifyFailure, key string, failed verifyFailure, episode, revision uint64, now time.Time, permanent bool, retryOverride time.Duration) (verifyFailure, time.Duration) {
 	failed.episode, failed.revision, failed.at = episode, revision, now
 	failed.failures++
 	var retry time.Duration
-	if permanentVerifyFailure(err) {
+	if permanent {
 		failed.gaveUp = true
 	} else {
 		retry = retryOverride
@@ -756,7 +762,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	fail := func(what string, err error) {
 		decided = true
-		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err, r.VerifyEvery)
+		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, permanentVerifyFailure(err), r.VerifyEvery)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up an episode: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
@@ -1136,7 +1142,11 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 
 // read answers one read request (Verify), and reports whether the pass goes on to the next: false
 // when a limit on the App's budget stopped it, or the pass ended. Its calls to GitHub count under
-// the verify loop's caller kind (verifyCaller), which answer tags, as a verify request's do.
+// the verify loop's caller kind (verifyCaller), which answer tags, as a verify request's do. A
+// failure no later read mends gives the request up at its own revision; a failure before the head
+// read started (requestedRead.unread), as GitHub refusing the token of a repository the App is no
+// longer installed on, gives up nothing: no read served the due the request stands for, so it waits
+// out the backoff and is read once access is back.
 func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) (goOn bool) {
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
@@ -1156,9 +1166,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	var decided bool
-	fail := func(what string, err error) {
+	fail := func(what string, err error, unread bool) {
 		decided = true
-		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, err, r.VerifyEvery)
+		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, permanentVerifyFailure(err) && !unread, r.VerifyEvery)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up a read request: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
@@ -1171,7 +1181,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	defer func() {
 		if context.Cause(ctx) == errVerifyRequestTimeout {
 			if !decided {
-				fail("the read request ran out of time", errVerifyRequestTimeout)
+				fail("the read request ran out of time", errVerifyRequestTimeout, false)
 			}
 			goOn = true
 		}
@@ -1203,7 +1213,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return read.goOn
 	}
 	if read.err != nil {
-		fail(read.what, read.err)
+		fail(read.what, read.err, read.unread)
 		return true
 	}
 	r.readRequestsRead.Add(1)

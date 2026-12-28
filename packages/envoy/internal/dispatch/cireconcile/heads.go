@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -421,11 +422,17 @@ func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string)
 	}, true)
 }
 
+// githubCheckSuiteObservation maps a suite of a whole read as the webhook's mapper does
+// (contracts.GithubSuiteEventObservations), GitHub's count of the runs of its latest attempt
+// (latest_check_runs_count) included: a read that writes the completion of a suite whose
+// check_suite delivery was lost writes how many runs GitHub counts in it, so a record that holds
+// fewer stays held (suiteGaps) rather than taking a completion with no count for a whole suite.
 func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number string) (contracts.CIObservation, bool) {
 	return contracts.NormalizeCIObservation(contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
 		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
 		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
+		SuiteLatestRuns:         int(min(max(suite.GetLatestCheckRunsCount(), 0), math.MaxInt32)),
 		ObservedAt:              restGitHubTime(suite.UpdatedAt),
 	}, false)
 }

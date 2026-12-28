@@ -113,10 +113,10 @@ type readDue struct {
 // apart, and either shows that the attempt's runs ended. The attempt numbers must match, so an
 // earlier attempt's completion says nothing of a re-run's checks, and a check run that started
 // before its attempt did or after it completed belongs to another attempt and is not covered. The
-// plan keeps each run end's due, since each is news a read must follow, and the earliest backstop
-// alone: the asks after it double anyway, and two attempts that started minutes apart would ask
-// twice minutes apart. Where any item is not covered the plan is nil: the first ask comes at the
-// held line (readHeld).
+// plan keeps each due but exact copies: each run end's, since each is news a read must follow, and
+// each attempt's backstop, since a read before it does not serve it. Two attempts that started
+// together share one backstop. Where any item is not covered the plan is nil: the first ask comes
+// at the held line (readHeld).
 func readPlan(st State) []readDue {
 	var (
 		dues   []readDue
@@ -174,11 +174,11 @@ func readPlan(st State) []readDue {
 }
 
 // orderedPlan sorts dues, earliest first, and at one time a run end before a backstop and either
-// before a short suite's, and keeps each due but an exact copy and the earliest backstop alone
-// (readPlan). Two dues of one time for different rules both stay, as a short suite's and a missing
-// suite's whose runs ended together: the asks a read at that time leaves owed differ by rule
-// (readAsk.next), so a read that leaves both gaps still owes the missing suite its asks after it.
-// An ask at that time is counted by the rule whose asks go on after it (owedAt).
+// before a short suite's, and keeps each due but an exact copy (readPlan). Two dues of one time for
+// different rules both stay, as a short suite's and a missing suite's whose runs ended together:
+// the asks a read at that time leaves owed differ by rule (readAsk.next), so a read that leaves both
+// gaps still owes the missing suite its asks after it. An ask at that time is counted by the rule
+// whose asks go on after it (owedAt).
 func orderedPlan(dues []readDue) []readDue {
 	rank := func(why readReason) int {
 		if why == readSuiteShort {
@@ -190,15 +190,7 @@ func orderedPlan(dues []readDue) []readDue {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(rank(b.why), rank(a.why)),
 			strings.Compare(a.once.SuiteID, b.once.SuiteID), cmp.Compare(a.once.Attempt, b.once.Attempt))
 	})
-	dues = slices.Compact(dues)
-	backstops := 0
-	return slices.DeleteFunc(dues, func(due readDue) bool {
-		if due.why != readBackstopped {
-			return false
-		}
-		backstops++
-		return backstops > 1
-	})
+	return slices.Compact(dues)
 }
 
 // suiteEndPlan answers the read plan of a record whose check runs all finished but that a suite
