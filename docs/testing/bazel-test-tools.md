@@ -49,6 +49,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A refusal to create the test's namespaces fails the test.
 
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
+  Bun exits 0 when an optional package fails to download, so the install then fails if it lacks one that `bun.lock` gives for the machine, and names it.
   After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
   It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
   Archive creation and verification never repair the input tree.
