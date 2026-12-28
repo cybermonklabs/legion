@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -168,11 +169,11 @@ func longValueOf(pattern string, path pathValues, body any, human bool) *longVal
 	if message, ok := body.(createMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
 		return &longValue{"target", apicode.MessageInput}
 	}
-	if len(bodyField[string](body, "External")) > indexedBytes {
+	if longInLowerCase(bodyField[string](body, "External")) {
 		return &longValue{"external", apicode.InvalidIssueRef}
 	}
 	links := bodyField[*[]model.ExternalLink](body, "ExternalLinks")
-	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return len(link.URL) > indexedBytes }) {
+	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return longInLowerCase(link.URL) }) {
 		return &longValue{"a link of external_links", apicode.InvalidURL}
 	}
 	if comment, ok := body.(commentInput); ok {
@@ -183,6 +184,17 @@ func longValueOf(pattern string, path pathValues, body any, human bool) *longVal
 		}
 	}
 	return nil
+}
+
+// longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
+// PostgreSQL's lower() makes three bytes of a few letters of two, and which ones depends on the
+// database's collation, so strings.ToLower does not give the length.
+func longInLowerCase(value string) bool {
+	size := len(value)
+	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
+		size += size / 2
+	}
+	return size > indexedBytes
 }
 
 func bodyField[T any](body any, name string) (value T) {

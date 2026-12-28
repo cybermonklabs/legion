@@ -225,7 +225,7 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 	case answer.Verdict == verdictAllowed:
 		if value := step.longValue(caller.human); value != nil {
 			answer = atCallStep(ruleAtCallOf(value.code,
-				fmt.Sprintf("%s is longer than %d bytes, and only the write finds out whether its index holds it", value.name, indexedBytes)))
+				value.name+" may be too long for its index, and only the write finds out whether the index holds it"))
 		}
 	}
 	if path := step.knownPath(); answer.Reason != reasonTargetNotReadable {

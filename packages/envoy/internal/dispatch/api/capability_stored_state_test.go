@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -285,6 +286,14 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		}
 		return string(text)
 	}
+	// PostgreSQL's lower() makes three bytes of each of these letters of two.
+	growing := func(length int) string {
+		text := []rune(noise(length - 1000))
+		for range 500 {
+			text = slices.Insert(text, random.IntN(len(text)+1), []rune("ȺȾ")[random.IntN(2)])
+		}
+		return string(text)
+	}
 	atCall := func(code string, status int) matrixWant {
 		return matrixWant{verdict: "at-call", reason: "RULE_AT_CALL", code: code, status: status}
 	}
@@ -314,6 +323,11 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		{name: "a long link that compresses", command: "dispatch_issue_update", class: person, targets: issue, policy: link(strings.Repeat("page=1&", 900)), want: atCall("INVALID_URL", http.StatusOK)},
 		{name: "a long link", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(6000)), want: atCall("INVALID_URL", http.StatusBadRequest)},
 		{name: "a longer link", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(20_000)), want: atCall("INVALID_URL", http.StatusBadRequest)},
+		{name: "a link that grows past its index in lower case", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(2400)), want: atCall("INVALID_URL", http.StatusBadRequest)},
+		{name: "a link that fits however much it grows", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(1640)), want: wantAllowed()},
+		{name: "a link that grows under some collations alone", command: "dispatch_issue_update", class: person, targets: issue, policy: link(strings.Repeat("İ", 1000)), want: atCall("INVALID_URL", http.StatusOK)},
+		{name: "a reference that grows past its index in lower case", command: "dispatch_issue", class: person, policy: reference(growing(2400)), want: atCall("INVALID_ISSUE_REF", http.StatusBadRequest)},
+		{name: "a reference that fits however much it grows", command: "dispatch_issue", class: person, policy: reference(growing(1640)), want: wantAllowed()},
 		{name: "a long reference that compresses", command: "dispatch_issue", class: person, policy: reference(strings.Repeat("matrix-", 900)), want: atCall("INVALID_ISSUE_REF", http.StatusCreated)},
 		{name: "a long reference", command: "dispatch_issue", class: person, policy: reference(noise(6000)), want: atCall("INVALID_ISSUE_REF", http.StatusBadRequest)},
 		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), policy: message,
