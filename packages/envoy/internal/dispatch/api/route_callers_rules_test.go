@@ -198,6 +198,10 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		}
 		return callerAdmits
 	},
+	callerFenceRaiser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.proves() == legionDaemonSessionPrefix+call.path["key"] && call.holds(model.ScopeLegionStatus) &&
+			!call.holds(model.ScopePerson), true)
+	},
 	callerLegionDaemon:     callerDaemonRule,
 	callerRoleHolderDaemon: callerDaemonRule,
 	callerNoticeDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
@@ -285,10 +289,6 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		return callerExpect(call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus) &&
 			call.proves() == legionDaemonSessionPrefix+project && call.project() == project, true)
-	},
-	callerFenceRaiser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(call.proves() == legionDaemonSessionPrefix+call.path["key"] && call.holds(model.ScopeLegionStatus) &&
-			!call.holds(model.ScopePerson), true)
 	},
 	callerAdmin:        callerAdminRule,
 	callerAdminApprove: callerAdminRule,

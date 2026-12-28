@@ -14,7 +14,7 @@ body: |-
   its key answers from its recovery point or `409 KEY_COMMITTED`. A writing transaction at an
   isolation level other than read committed rolls back and
   answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back without failing a
-  live room, except a room whose load started during the refused commit, which fails and reloads.
+  live room.
   A document settlement that a daemon's issue close runs first, when refused at its step, stores
   the block ids it already wrote into the room, after the room's own updates from before them that
   were not stored yet, and fails no room, unless it also wrote reconciled ask, CI check or decision
