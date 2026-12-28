@@ -21,6 +21,7 @@ import {
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { headers, type Msg, type NatsConnection } from "@nats-io/nats-core";
+import { envelopeText } from "./envelope-text";
 
 interface Holder {
   readonly session: string;
@@ -81,7 +82,7 @@ export class StandInRoleService {
         publication_digest: digest,
         origin_subject: "envoy.roles.v1.send.session.ses_a.c",
         origin_project: about,
-        body: JSON.stringify({ text }),
+        body: envelopeText(text),
       },
     });
     this.push(role, project);

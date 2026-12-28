@@ -1,6 +1,5 @@
-import type { RoleLeaseRead, RoleMailCopy, RoleReleaseMode } from "@legion/contracts/envoy-native";
+import type { RoleLeaseRead, RoleReleaseMode } from "@legion/contracts/envoy-native";
 import { type NativeClock, systemClock } from "./clock";
-import type { CopyReading } from "./hand-over";
 import {
   type HeartbeatAnswer,
   type HeartbeatEvent,
@@ -9,6 +8,7 @@ import {
 } from "./heartbeat";
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import { type Definite, isGone } from "./lease";
+import { readRoleCopy } from "./read-copy";
 import { isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
@@ -31,7 +31,6 @@ export interface RoleMailOptions {
   readonly process: string;
   readonly wire: RoleWire;
   readonly host: RoleHost;
-  readonly read: (mail: RoleMailCopy) => CopyReading;
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
   readonly clock?: NativeClock;
   readonly random?: () => number;
@@ -172,11 +171,11 @@ export class RoleMail {
     const key = JSON.stringify([name.project, name.role]);
     const known = this.#actors.get(key);
     if (known !== undefined) return known;
-    const { session, process, wire, host, read } = this.#options;
+    const { session, process, wire, host } = this.#options;
     const actor = new RoleActor({
       name: { role: name.role, project: name.project },
       me: { session, process },
-      read,
+      read: (mail) => readRoleCopy(name, mail),
       random: this.#random,
       clock: this.#clock,
       host,

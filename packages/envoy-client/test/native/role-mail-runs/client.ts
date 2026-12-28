@@ -10,7 +10,6 @@ import {
   encodeRoleRefuseRequest,
   encodeRoleReleaseRequest,
 } from "@legion/contracts/envoy-native";
-import type { CopyReading } from "../../../src/native/hand-over";
 import type { RoleHost, RoleName, RoleNotice, RoleWord } from "../../../src/native/host";
 import type { RoleAnswer, RoleRequest } from "../../../src/native/role";
 import { type RoleHolder, RoleMail, type RoleWire } from "../../../src/native/role-mail";
@@ -79,7 +78,6 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     process: env.process,
     wire,
     host,
-    read: readingOf,
     log: () => {},
     clock: outside.clock,
     random: () => 0.5,
@@ -130,15 +128,6 @@ function toldOf(notice: RoleNotice): Told | undefined {
       return undefined;
     default:
       return notice.kind;
-  }
-}
-
-function readingOf({ body }: { readonly body: string }): CopyReading {
-  try {
-    const { format } = JSON.parse(body) as { format?: number };
-    return format === undefined || format === 1 ? "known" : "newer";
-  } catch {
-    return { never: { kind: "malformed_envelope" } };
   }
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RoleMailCopy } from "@legion/contracts/envoy-native";
+import { envelopeText } from "../../test/native/envelope-text";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import type { HeartbeatAnswer } from "../native/heartbeat";
 import type { RoleGiven, RoleHost } from "../native/host";
@@ -54,7 +55,6 @@ class Rig {
       session: "s1",
       process: "p1",
       host,
-      read: () => "known",
       log: (level, text) => this.logged.push(`${level}: ${text}`),
       clock: this.clock,
       random: () => 0,
@@ -114,7 +114,7 @@ function copy(seq: number): RoleMailCopy {
     publication_digest: "d",
     origin_subject: "o",
     origin_project: "ACME",
-    body: "{}",
+    body: envelopeText(`m${seq}`),
   };
 }
 

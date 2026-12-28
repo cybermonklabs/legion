@@ -151,6 +151,7 @@
         "packages/envoy-client/src/native/heartbeat.ts",
         "packages/envoy-client/src/native/host.ts",
         "packages/envoy-client/src/native/lease.ts",
+        "packages/envoy-client/src/native/read-copy.ts",
         "packages/envoy-client/src/native/role.ts",
         "packages/envoy-client/src/native/wait.ts"
       ],

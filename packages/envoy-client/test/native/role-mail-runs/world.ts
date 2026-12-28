@@ -18,6 +18,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import type { HeartbeatAnswer } from "../../../src/native/heartbeat";
 import type { RoleRequest } from "../../../src/native/role";
+import { envelopeText } from "../envelope-text";
 import type { Fault, Letter, MessageKind, Rights, Run, Runs, Step } from "./data";
 import { nameOf } from "./data";
 import { Timeline } from "./timeline";
@@ -707,7 +708,7 @@ class World {
     const { mail } = this.#roles[l];
     this.#seq += 1n;
     const name = `${l}${mail.length + 1}`;
-    const text = JSON.stringify({ event_id: name, source: "agent", payload_summary: name });
+    const text = envelopeText(name);
     const body =
       kind === "broken"
         ? text.slice(0, -1)

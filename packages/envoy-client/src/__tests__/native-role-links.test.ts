@@ -7,6 +7,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
+import { decodeEnvelope } from "@legion/contracts";
 import {
   type CanonicalScope,
   type EnvoyPresence,
@@ -123,9 +124,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
     };
     const host: RoleHost = {
       give: ({ item, answer }) => {
-        said.push(
-          item.kind === "copy" ? (JSON.parse(item.mail.body) as { text: string }).text : "gap"
-        );
+        said.push(item.kind === "copy" ? decodeEnvelope(item.mail.body).payload_summary : "gap");
         answer("handled");
       },
       tell: (role, { kind }) => said.push(`${role.role} ${kind}`),
@@ -138,7 +137,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS serv
         host,
         signIn,
         presence: () => PRESENCE,
-        read: () => "known",
         clock,
         log: (level, text) => logged.push(`${level}: ${text}`),
       });
