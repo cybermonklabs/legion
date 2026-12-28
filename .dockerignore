@@ -23,6 +23,7 @@ skills/AGENTS.md
 **/out
 
 **/testdata/**
+!packages/envoy/loadtest/testdata/rosterfront/sessions.json
 
 packages/daemon/**/*_test.go
 tools/**/*_test.go
