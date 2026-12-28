@@ -176,7 +176,63 @@ func populatePrioritiesReadCorpus(t *testing.T, ctx context.Context, database *s
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
 	settleSpeedCorpus(t, database)
+	if err := requireReadCorpusTriggersOn(ctx, database); err != nil {
+		return err
+	}
 	inspect(database, owed)
+	return nil
+}
+
+// readCorpusTriggers are the per-row triggers testdata/priorities-read-corpus.sql turns off while it
+// writes and on again before its one recompute of priority_members and issue_resolved, by table.
+var readCorpusTriggers = [][2]string{
+	{"issues", "issues_priority_members_insert"},
+	{"issues", "issues_issue_resolved_insert"},
+	{"priority_tuples", "priority_tuples_priority_members"},
+}
+
+// requireReadCorpusTriggersOn refuses the corpus unless pg_trigger holds each of readCorpusTriggers
+// on its table, enabled as its migration made it (tgenabled 'O'). Every test clones the corpus, and
+// a trigger left off would let priority_members and issue_resolved fall behind the writes it makes.
+func requireReadCorpusTriggersOn(ctx context.Context, database *store.Store) error {
+	tables, names := make([]string, len(readCorpusTriggers)), make([]string, len(readCorpusTriggers))
+	for index, trigger := range readCorpusTriggers {
+		tables[index], names[index] = trigger[0], trigger[1]
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname::text, t.tgname::text, t.tgenabled::text
+		from pg_trigger t
+		join pg_class c on c.oid = t.tgrelid
+		join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public'
+			and (c.relname::text, t.tgname::text) in (select * from unnest($1::text[], $2::text[]))`, tables, names)
+	if err != nil {
+		return fmt.Errorf("read the corpus's triggers: %w", err)
+	}
+	enabled := map[[2]string]string{}
+	for rows.Next() {
+		var table, name, state string
+		if err := rows.Scan(&table, &name, &state); err != nil {
+			rows.Close()
+			return fmt.Errorf("read a trigger of the corpus: %w", err)
+		}
+		enabled[[2]string{table, name}] = state
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the corpus's triggers: %w", err)
+	}
+	faults := []string{}
+	for _, trigger := range readCorpusTriggers {
+		switch state, found := enabled[trigger]; {
+		case !found:
+			faults = append(faults, fmt.Sprintf("%s on %s is missing", trigger[1], trigger[0]))
+		case state != "O":
+			faults = append(faults, fmt.Sprintf("%s on %s has tgenabled %q", trigger[1], trigger[0], state))
+		}
+	}
+	if len(faults) > 0 {
+		return fmt.Errorf("the corpus's triggers are not as their migrations made them (tgenabled 'O'): %s", strings.Join(faults, "; "))
+	}
 	return nil
 }
 
