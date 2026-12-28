@@ -136,14 +136,14 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				if err := r.client.Publish(contracts.Envelope{Topic: contracts.AgentSubject(contracts.NoProject, sessionID), Source: "agent", EventID: "caller-loss", DedupeKey: "caller-loss", IssuedAt: time.Now().UnixMilli()}); err != nil {
 					t.Fatal(err)
 				}
-				if state := reaper.streamState(r.ctx); state == nil || state.LastSeq == 0 {
+				if state := reaper.streamState(r.ctx); state.LastSeq == 0 {
 					t.Fatal("the fixture did not store its message")
 				}
-				var state *natsgo.StreamState
-				if err := r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() error { state = reaper.streamState(r.ctx); return nil }); err != nil || state != nil {
-					t.Fatalf("lost stream read = %+v, %v; want no state", state, err)
+				var state natsgo.StreamState
+				if err := r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() error { state = reaper.streamState(r.ctx); return nil }); err != nil || state.LastSeq != 0 {
+					t.Fatalf("lost stream read = %+v, %v; want zero state", state, err)
 				}
-				if state := reaper.streamState(r.ctx); state == nil || state.LastSeq == 0 {
+				if state := reaper.streamState(r.ctx); state.LastSeq == 0 {
 					t.Fatal("the next reaper pass did not read the stored message")
 				}
 				return

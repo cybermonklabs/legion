@@ -200,34 +200,28 @@ func (reaper SessionReaper) deleteConsumer(ctx context.Context, sessionID string
 	reaper.DeleteConsumer(ctx, sessionID)
 }
 
-func (reaper SessionReaper) streamState(ctx context.Context) *nats.StreamState {
+func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 	if reaper.Client == nil {
-		return nil
+		return nats.StreamState{}
 	}
 	js := reaper.Client.JS()
 	if js == nil {
-		return nil
+		return nats.StreamState{}
 	}
 	info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
-		return nil
+		return nats.StreamState{}
 	}
-	return &info.State
+	return info.State
 }
 
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream *nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
-	if reaper.Client == nil || lastSeen <= 0 {
-		return 0, false
-	}
-	if stream == nil {
-		return 0, true
-	}
-	if stream.LastSeq == 0 {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
+	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
 	for _, subject := range bus.SessionOwnSubjects(sessionID) {
-		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, *stream, readsEnd)
+		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
 		count += stored
 		if partial {
 			return count, true
