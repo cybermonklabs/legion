@@ -33,7 +33,7 @@ go_test(
         "subtests_test.go",
     ],
     embed = [":keys"],
-    shards = 8,  # keep
+    shards = 13,  # keep
     tools = ["go_sdk"],  # keep
     deps = [
         "//packages/envoy/testwait",

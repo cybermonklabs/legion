@@ -713,9 +713,8 @@ func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool, missing string) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if address == "" {
