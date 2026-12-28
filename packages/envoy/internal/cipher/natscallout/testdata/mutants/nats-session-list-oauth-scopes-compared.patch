@@ -1,0 +1,14 @@
+# nats-session-list-oauth-scopes-compared: the list holds the token's OAuth scopes in place of its access to projects, so a renewed token that gained a scope is shut out.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -69,7 +69,7 @@
+ 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+ 	defer cancel()
+ 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.List{
+-		Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),
++		Access: answer.Scope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),
+ 	}, ends.Sub(deps.now()))
+ 	switch {
+ 	case err != nil:
