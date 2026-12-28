@@ -122,7 +122,8 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
       problems.push("--serves is required to create: name each requirement the check proves");
     }
     const when = optionalString(args, "when") ?? "before_merge";
-    if (kind === "check" && when === "before_merge" && args.negative_control === undefined) {
+    const control = optionalString(args, "negative_control");
+    if (kind === "check" && when === "before_merge" && control === undefined) {
       problems.push(
         "--negative-control is required for a before_merge check: name the change that must make the check fail"
       );
