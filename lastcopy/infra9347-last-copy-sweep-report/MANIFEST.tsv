@@ -1,0 +1,21 @@
+kind	source	repo_path	blob	saved_as
+sweep report, brief or script	/work/infra9347/reports/last-copy-sweep.md		13df24640f3fe266c02bfba4cea89154a124e509	reports/last-copy-sweep.md
+sweep report, brief or script	/work/infra9347/briefs/task-last-copy-sweep.md		87ab8a2be72893b54f009a2dbd97472063efb705	briefs/task-last-copy-sweep.md
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/authored_census.py		848df7f0275b70152829e4119ba6abec2d976c0d	last-copy-sweep/scripts/authored_census.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/blobcheck.py		02c1cc181503c7bff5222c5ab2b80f554db03ca1	last-copy-sweep/scripts/blobcheck.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/build_commit.py		3d18926962273a67f96d7e572a28fd1ec8235396	last-copy-sweep/scripts/build_commit.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/check_all.py		69b058d49188a47d510c14001e0f77d997caaaf7	last-copy-sweep/scripts/check_all.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/check_checkout.py		81bc9569259992690f8ee9cb4eccb341cf247b4a	last-copy-sweep/scripts/check_checkout.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/copy_notes.py		2129f24cb9029639a8384694e4468873283d2f0d	last-copy-sweep/scripts/copy_notes.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/enum_git.py		49d935af8d18911a34c8559f82f9abd38192fee8	last-copy-sweep/scripts/enum_git.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/exposed_scan_input.py		c6d7ab18a595b95464a224ee06044e434344f5a3	last-copy-sweep/scripts/exposed_scan_input.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/find_base.py		c4ac7b941b2ee8fa8d45e8f90d4e974e018ac575	last-copy-sweep/scripts/find_base.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/gh_commits.py		94127a78a6e1082d62c320e220dfc54e8e39b40a	last-copy-sweep/scripts/gh_commits.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/legion_dirty_input.py		b3e7716a388b6b229606811124321a9bb9545f96	last-copy-sweep/scripts/legion_dirty_input.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/list_ignored.py		e9db40821838aa96a1300925145bc5ef5ce841b6	last-copy-sweep/scripts/list_ignored.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/nested_state.py		8bd7ba78c989b693731b11c45dda52899fc2a67c	last-copy-sweep/scripts/nested_state.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/nonlegion_input.py		f0e10dcf593b6ca48ad46216b2bbdbf4565930dc	last-copy-sweep/scripts/nonlegion_input.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/orphan_input.py		e24d990d26dc194f9d4fd13adecda396714931fc	last-copy-sweep/scripts/orphan_input.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/push_commits.py		faba992c7a4f211c29fc8d572451040e79b74bc2	last-copy-sweep/scripts/push_commits.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/run_orphans.py		57967a87561a472e7bf8e2013e31aae7ed34930f	last-copy-sweep/scripts/run_orphans.py
+sweep report, brief or script	/work/infra9347/last-copy-sweep/scripts/size_entries.py		f1d42902eaa764c29a11c0db558245da1e1b48ca	last-copy-sweep/scripts/size_entries.py
