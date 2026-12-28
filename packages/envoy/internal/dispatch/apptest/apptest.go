@@ -5,6 +5,7 @@ package apptest
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,24 @@ func New(t testing.TB, options ...Option) Server {
 	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, mount, roles.All)
 	testcleanup.Add(t, background.Wait)
 	return Server{Mux: mux, Modules: set.modules, Composed: composition.Routes}
+}
+
+// StartRefusal is what a server composed over modules with deps refuses to start with, and "" where
+// it starts.
+func StartRefusal(t testing.TB, modules []app.Module, deps api.Deps) (refusal string) {
+	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			words, worded := recovered.(string)
+			if !worded {
+				t.Fatalf("the server's start panicked with %v, want a refusal in words", recovered)
+			}
+			refusal = words
+		}
+	}()
+	background := app.MountModules(modules)(http.NewServeMux(), t.Context(), deps)
+	testcleanup.Add(t, background.Wait)
+	return ""
 }
 
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {

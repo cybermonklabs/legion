@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,37 @@ func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
 	background.RunGitHubSnippetEvictions(t.Context(), nil)
 	if !ran {
 		t.Error("the process's Background did not run the loop the module put in it")
+	}
+}
+
+// TestTheServerMountsOnlyWhatTheCompositionHolds: a server whose composition leaves out a row of
+// package api's table does not start, and its refusal names the row; with the row in place it
+// starts and serves it.
+func TestTheServerMountsOnlyWhatTheCompositionHolds(t *testing.T) {
+	t.Parallel()
+	const left = "GET /api/v2"
+	leaving := app.Modules()
+	whole := leaving[0].Build
+	leaving[0].Build = func(deps api.Deps) app.Built {
+		built := whole(deps)
+		built.Rows = slices.DeleteFunc(built.Rows, func(route api.Route) bool {
+			return route.Method()+" "+route.Pattern() == left
+		})
+		return built
+	}
+	const want = "the composition leaves out a route of the route table: " + left
+	if refusal := apptest.StartRefusal(t, leaving, api.Deps{}); !strings.HasSuffix(refusal, want) {
+		t.Errorf("a server composed without %s refused %q, want it to end %q", left, refusal, want)
+	}
+
+	mux := http.NewServeMux()
+	background := app.MountModules(app.Modules())(mux, t.Context(), api.Deps{})
+	testcleanup.Add(t, background.Wait)
+	method, path, _ := strings.Cut(left, " ")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), method, path, nil))
+	if response.Code != http.StatusOK {
+		t.Errorf("a server composed with %s answered it %d %s, want 200", left, response.Code, response.Body.String())
 	}
 }
 

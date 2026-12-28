@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -77,27 +78,9 @@ func TestTheServerRefusesAHandlerKeyThatDoesNotBindOneModuleToOneRow(t *testing.
 			"v1legacy: GET /api/v1 has no handler"},
 	} {
 		t.Run(refused.why, func(t *testing.T) {
-			if refusal := startRefusalOf(t, refused.modules, refused.deps); !strings.Contains(refusal, refused.want) {
+			if refusal := apptest.StartRefusal(t, refused.modules, refused.deps); !strings.Contains(refusal, refused.want) {
 				t.Errorf("the server's start refused %q, want it to hold %q", refusal, refused.want)
 			}
 		})
 	}
-}
-
-// startRefusalOf is what the server composed over modules refuses to start with, and "" where it
-// starts.
-func startRefusalOf(t *testing.T, modules []app.Module, deps api.Deps) (refusal string) {
-	t.Helper()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			words, worded := recovered.(string)
-			if !worded {
-				t.Fatalf("the server's start panicked with %v, want a refusal in words", recovered)
-			}
-			refusal = words
-		}
-	}()
-	background := app.MountModules(modules)(http.NewServeMux(), t.Context(), deps)
-	testcleanup.Add(t, background.Wait)
-	return ""
 }
