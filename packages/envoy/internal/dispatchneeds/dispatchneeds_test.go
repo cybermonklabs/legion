@@ -90,6 +90,9 @@ func TestEachPermissionThatNoProgramUsesHasItsReason(t *testing.T) {
 			api + "CONSUMER.MSG.NEXT." + stream + "." + bus.DispatchMergeBotRunnerDurable,
 			"$JS.ACK." + stream + "." + bus.DispatchMergeBotRunnerDurable + ".>",
 		},
+		"no build of Dispatch takes replies under its own prefix yet": {
+			"subscribe " + natsgrant.DispatchReplyPrefix(dispatchneeds.Machine) + ".>",
+		},
 		"no program connects to the document rooms": {bus.RoomSubjectPrefix + ">", "subscribe " + bus.RoomSubjectPrefix + ">"},
 	}
 	var named, found []string
