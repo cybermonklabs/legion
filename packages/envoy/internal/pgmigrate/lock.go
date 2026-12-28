@@ -606,6 +606,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		timeout = l.indexBuildTimeout()
 	}
 	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, sent != nil, func(ctx context.Context) error {
+		defer markRunning(conn.PgConn(), migration.Name)()
 		var err error
 		if migration.NonTransactional {
 			statementCtx := ctx

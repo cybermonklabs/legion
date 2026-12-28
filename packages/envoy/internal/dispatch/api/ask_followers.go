@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -97,31 +98,59 @@ type askFollowerList struct {
 }
 
 func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, lists []askFollowerList) error {
-	var sessions []string
+	var sessions, approvals []string
 	for _, list := range lists {
 		for _, follower := range *list.followers {
 			sessions = append(sessions, follower.SessionID)
+		}
+		if list.ask.Kind == "approval" && len(*list.followers) != 0 {
+			approvals = append(approvals, list.ask.ID)
 		}
 	}
 	seen, err := s.sessionsInList(ctx, sessions, viewer)
 	if err != nil {
 		return err
 	}
+	actors := map[string]map[string]model.Actor{}
+	if len(approvals) != 0 && !viewerSeesEveryRow(viewer) {
+		batch := &pgx.Batch{}
+		queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
+		asks.QueueFollowerActors(batch, approvals, actors)
+		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+			return fmt.Errorf("load the actors of approval followers: %w", err)
+		}
+	}
+	var followedBy []model.Actor
+	for _, byFollower := range actors {
+		for _, by := range byFollower {
+			followedBy = append(followedBy, by)
+		}
+	}
+	var hidesActor func(model.Actor) bool
+	if len(followedBy) != 0 {
+		if hidesActor, err = hiddenActorsOf(withHeldViewer(ctx, viewer), s.deps.Store.Pool, followedBy...); err != nil {
+			return err
+		}
+	}
 	for _, list := range lists {
-		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, seen)
+		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, actors[list.ask.ID], hidesActor, seen)
 	}
 	return nil
 }
 
-func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, seen map[string]bool) []model.AskFollower {
+func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, actors map[string]model.Actor, hidesActor func(model.Actor) bool, seen map[string]bool) []model.AskFollower {
 	if viewerSeesEveryRow(viewer) {
 		return followers
 	}
-	source := approvalAskSource(ask)
-	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	hidden := func(follower model.AskFollower) bool {
-		return ask.Kind == "approval" && hiddenApprovalFollower(follower, source, sees) ||
-			!seen[follower.SessionID]
+		if !seen[follower.SessionID] {
+			return true
+		}
+		if ask.Kind != "approval" {
+			return false
+		}
+		by, following := actors[follower.SessionID]
+		return !following || hiddenApprovalFollower(follower.SessionID, by, hidesActor)
 	}
 	if !slices.ContainsFunc(followers, hidden) {
 		return followers

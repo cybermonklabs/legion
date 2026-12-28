@@ -111,7 +111,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 				return !slices.Contains(targets, refs.Target{Kind: reference.Kind, ID: reference.ID})
 			})
 		}
-		own := model.ReferenceChanges{Targets: movedHere(counted.Targets), Beside: movedHere(counted.Beside), TruncatedKinds: counted.TruncatedKinds}
+		own := model.ReferenceChanges{Targets: movedHere(counted.Targets), Beside: movedHere(counted.Beside), TruncatedKinds: counted.TruncatedKinds, TruncatedProjects: counted.TruncatedProjects}
 		for index, event := range r.events {
 			payload, isAsk := event.Payload.(model.AskEventPayload)
 			if !isAsk || event.Type != "ask.opened" || payload.ID != ask {

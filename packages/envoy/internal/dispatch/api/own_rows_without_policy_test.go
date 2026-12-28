@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,39 +20,54 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestEachCallersOwnRowsStayItsOwnWithoutAPolicy: while a later release rolls out, a server of this build works as the
-// tables' owner, whom no policy holds. So the server's code must keep what is one caller's or one project's alone.
+// TestEachCallersOwnRowsStayItsOwnWithoutAPolicy: as released the policies judge no request, and while a later release
+// rolls out a server of this build can work as the tables' owner. So the server's code must keep what is one caller's or
+// one project's alone.
 func TestEachCallersOwnRowsStayItsOwnWithoutAPolicy(t *testing.T) {
 	t.Parallel()
-	broker := ciphertokentest.NewStubBroker(t)
-	mounted := newRLSServer(t, storetest.Open(t), false, testServerOptions{
-		pushPublicKey: pushTestPublicKey, brokerTokens: stubBrokerTokens(t, broker),
-	})
-	requireNoPolicyHolds(t, mounted)
-	issue := createInteractionIssue(t, mounted.handler, brokerTestProject, "Kept work", "# Spec\n\nA passage.\n").Key
+	for _, released := range []bool{true, false} {
+		t.Run(fmt.Sprintf("as released=%t", released), func(t *testing.T) {
+			t.Parallel()
+			broker := ciphertokentest.NewStubBroker(t)
+			options := testServerOptions{pushPublicKey: pushTestPublicKey, brokerTokens: stubBrokerTokens(t, broker)}
+			var mounted *rlsServer
+			if released {
+				handler, database, _, served := newRegisteredTestServer(t, options)
+				mounted = &rlsServer{handler: handler, served: served, database: database}
+			} else {
+				mounted = newRLSServer(t, storetest.Open(t), false, options)
+			}
+			requireNoPolicyJudges(t, mounted, released)
+			issue := createInteractionIssue(t, mounted.handler, brokerTestProject, "Kept work", "# Spec\n\nA passage.\n").Key
 
-	t.Run("nodes for their author alone", func(t *testing.T) { requireNodesStayTheirAuthors(t, mounted, issue) })
-	t.Run("an opened hit", func(t *testing.T) { requireOpenedHitsStayTheSearchers(t, mounted) })
-	t.Run("a run of the command bar", func(t *testing.T) { requireRunsStayTheirAskers(t, mounted) })
-	t.Run("a short answer", func(t *testing.T) { requireShortAnswersStayTheirAskers(t, mounted) })
-	t.Run("a notification device", func(t *testing.T) { requireDevicesStayTheirOwners(t, mounted) })
-	t.Run("a stored answer", func(t *testing.T) { requireStoredAnswersStayTheirCallers(t, mounted, issue) })
-	t.Run("unread messages to agents", func(t *testing.T) {
-		seedStoredSessions(t, mounted.database, "s1")
-		seedConversations(t, mounted.database, 1, nil, "alice", "kept")
-		assertAgentUnreadCount(t, mounted.handler, "alice", 1)
-		assertAgentUnreadCount(t, mounted.handler, "bob", 0)
-	})
-	t.Run("a token held to a project", func(t *testing.T) { requireTokensStayInTheirProject(t, mounted, broker, issue) })
+			t.Run("nodes for their author alone", func(t *testing.T) { requireNodesStayTheirAuthors(t, mounted, issue) })
+			t.Run("an opened hit", func(t *testing.T) { requireOpenedHitsStayTheSearchers(t, mounted) })
+			t.Run("a run of the command bar", func(t *testing.T) { requireRunsStayTheirAskers(t, mounted) })
+			t.Run("a short answer", func(t *testing.T) { requireShortAnswersStayTheirAskers(t, mounted) })
+			t.Run("a notification device", func(t *testing.T) { requireDevicesStayTheirOwners(t, mounted) })
+			t.Run("a stored answer", func(t *testing.T) { requireStoredAnswersStayTheirCallers(t, mounted, issue) })
+			t.Run("unread messages to agents", func(t *testing.T) {
+				seedStoredSessions(t, mounted.database, "s1")
+				seedConversations(t, mounted.database, 1, nil, "alice", "kept")
+				assertAgentUnreadCount(t, mounted.handler, "alice", 1)
+				assertAgentUnreadCount(t, mounted.handler, "bob", 0)
+			})
+			t.Run("a token held to a project", func(t *testing.T) { requireTokensStayInTheirProject(t, mounted, broker, issue) })
+		})
+	}
 }
 
-func requireNoPolicyHolds(t *testing.T, mounted *rlsServer) {
+func requireNoPolicyJudges(t *testing.T, mounted *rlsServer, released bool) {
 	t.Helper()
+	var role string
 	var held []string
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Open: true})
-	if err := mounted.served.deps.Store.Pool.QueryRow(ctx, `select array(select relname::text from pg_class
-		where relnamespace = 'public'::regnamespace and relrowsecurity and row_security_active(oid) order by relname)`).Scan(&held); err != nil || len(held) != 0 {
-		t.Fatalf("policies hold the server on %q (%v), so its answers prove nothing about its code", held, err)
+	if err := mounted.served.deps.Store.Pool.QueryRow(ctx, `select current_user::text, array(select relname::text from pg_class
+		where relnamespace = 'public'::regnamespace and relrowsecurity and row_security_active(oid) order by relname)`).Scan(&role, &held); err != nil {
+		t.Fatalf("read what holds the server: %v", err)
+	}
+	if (role == store.OpenRole) != released || !released && len(held) != 0 {
+		t.Fatalf("the server works as %s, held by the policies of %q, so its answers prove nothing about its code", role, held)
 	}
 }
 

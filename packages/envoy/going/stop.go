@@ -5,7 +5,7 @@ const (
 	AnswerSuperseded = "ANSWER_SUPERSEDED"
 )
 
-// Stop ends a read-only answer with Code, as the cause of its context's cancellation or as the error of a read.
+// Stop is the cancellation cause of a read-only answer.
 type Stop struct{ Code string }
 
 func (s Stop) Error() string { return s.Code }

@@ -95,9 +95,7 @@ type v2IssueFilterSet struct {
 	Key          bool
 	ChangedAfter bool
 	ProjectScan  bool
-	// HidesRows marks the text of a reader who may not see every issue: an issue under a parent
-	// that reader cannot see keeps the priority it inherits.
-	HidesRows bool
+	HidesRows    bool
 }
 
 func (f v2IssueFilterSet) hasFilter() bool {
@@ -1274,6 +1272,11 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
+func (s *server) judgeIssueItemsV2(ctx context.Context, roster routeRoster, items []issueListItemV2) error {
+	at := func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary }
+	return roster.judge(ctx, s.deps.Store.Pool, len(items), at, s.clock().Now())
+}
+
 func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
 		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
@@ -1289,9 +1292,9 @@ func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items
 			return nil, false
 		}
 	}
-	now := s.clock().Now()
-	for i := range items {
-		roster.judge(&items[i].IssueSummary, now)
+	if err := s.judgeIssueItemsV2(r.Context(), roster, items); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
 	return items, true
 }
@@ -1450,9 +1453,9 @@ func (s *server) readRouteStatusPage(
 		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
-	now := s.clock().Now()
-	for i := range items {
-		roster.judge(&items[i].IssueSummary, now)
+	if err := s.judgeIssueItemsV2(r.Context(), roster, items); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
 	return items, true
 }
@@ -1630,9 +1633,9 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if read.listed != nil {
-		now := s.clock().Now()
-		for i := range items {
-			read.listed.judge(&items[i].IssueSummary, now)
+		if err := s.judgeIssueItemsV2(ctx, *read.listed, items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 	} else {
 		var ok bool

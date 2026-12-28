@@ -2415,9 +2415,8 @@ type AskEdit struct {
 // replies on its own topic: the asker, every session that replied, and any session
 // a human added. A session may leave; a human may add or remove any session.
 type AskFollower struct {
-	SessionID  string    `json:"session_id"`
-	Since      time.Time `json:"since"`
-	FollowedBy Actor     `json:"-"`
+	SessionID string    `json:"session_id"`
+	Since     time.Time `json:"since"`
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
@@ -2467,9 +2466,10 @@ type AskEventPayload struct {
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
 func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayload {
 	return ReferenceChangesPayload{
-		ReferencesChanged:               changes.Named(),
-		ReferencesChangedTruncated:      changes.Truncated(),
-		ReferencesChangedTruncatedKinds: changes.TruncatedKinds,
+		ReferencesChanged:                  changes.Named(),
+		ReferencesChangedTruncated:         changes.Truncated(),
+		ReferencesChangedTruncatedKinds:    changes.TruncatedKinds,
+		ReferencesChangedTruncatedProjects: changes.TruncatedProjects,
 	}
 }
 
@@ -3678,10 +3678,15 @@ type Suggestion struct {
 // limit holds them, so that a reader who gets no flag still gets these. No reader is shown an
 // entry that they may not see. While every project is public and no writer is a limited member,
 // Beside is empty.
+//
+// TruncatedProjects holds, for a kind in TruncatedKinds with more public targets than the limit,
+// how many of them each project had at the write. The server that answers the event tells a full
+// member of the kind while the projects that they still see hold more than the limit.
 type ReferenceChanges struct {
-	Targets        []ChangedReference
-	Beside         []ChangedReference
-	TruncatedKinds []string
+	Targets           []ChangedReference
+	Beside            []ChangedReference
+	TruncatedKinds    []string
+	TruncatedProjects map[string]map[string]int
 }
 
 // Truncated is whether the write touched more targets of some kind than the event names.
@@ -3697,15 +3702,17 @@ func (c ReferenceChanges) Named() []ChangedReference {
 	return slices.Concat(c.Targets, c.Beside)
 }
 
-// The three wire keys every event that reports reference changes carries. A typed payload spells
+// The keys every event that reports reference changes carries. A typed payload spells
 // them in its struct tags through ReferenceChangesPayload and a map payload through
 // NameReferenceChanges, and model_test.go pins the two spellings together.
 // ReferencesChangedTruncatedKey stays beside the kinds for a reader written before them, which
-// falls back for every kind.
+// falls back for every kind. ReferencesChangedTruncatedProjectsKey is stored for the server that
+// decides who is told of a kind, and stays out of every answer.
 const (
-	ReferencesChangedKey               = "references_changed"
-	ReferencesChangedTruncatedKey      = "references_changed_truncated"
-	ReferencesChangedTruncatedKindsKey = "references_changed_truncated_kinds"
+	ReferencesChangedKey                  = "references_changed"
+	ReferencesChangedTruncatedKey         = "references_changed_truncated"
+	ReferencesChangedTruncatedKindsKey    = "references_changed_truncated_kinds"
+	ReferencesChangedTruncatedProjectsKey = "references_changed_truncated_projects"
 )
 
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
@@ -3716,9 +3723,10 @@ const ReferencedByCountKey = "referenced_by_count"
 // ReferenceChangesPayload is the fields a typed event payload carries, embedded so every payload
 // spells them once.
 type ReferenceChangesPayload struct {
-	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
-	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`
-	ReferencesChangedTruncatedKinds []string           `json:"references_changed_truncated_kinds,omitempty"`
+	ReferencesChanged                  []ChangedReference        `json:"references_changed,omitempty"`
+	ReferencesChangedTruncated         bool                      `json:"references_changed_truncated,omitempty"`
+	ReferencesChangedTruncatedKinds    []string                  `json:"references_changed_truncated_kinds,omitempty"`
+	ReferencesChangedTruncatedProjects map[string]map[string]int `json:"references_changed_truncated_projects,omitempty"`
 }
 
 // NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
@@ -3730,6 +3738,9 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 	if changes.Truncated() {
 		payload[ReferencesChangedTruncatedKey] = true
 		payload[ReferencesChangedTruncatedKindsKey] = changes.TruncatedKinds
+		if len(changes.TruncatedProjects) > 0 {
+			payload[ReferencesChangedTruncatedProjectsKey] = changes.TruncatedProjects
+		}
 	}
 }
 

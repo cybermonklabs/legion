@@ -105,8 +105,9 @@ type contentCutoverSeeds struct {
 	standalone, census contentCutoverSeed
 }
 
-// TestTheContentCutoverMatchesTheMainBuild compares the two builds while every stored row has its keys, with every
-// project public and then beside private projects that the caller does not see.
+// TestTheContentCutoverMatchesTheMainBuild compares the two builds while every stored row has its keys and the policies
+// judge each request of the candidate, with every project public and then beside private projects that the caller does
+// not see.
 func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
 	seeds := prepareContentCutover(t)
 	for _, seed := range []contentCutoverSeed{seeds.standalone, seeds.census} {
@@ -119,7 +120,7 @@ func TestTheContentCutoverMatchesTheMainBuild(t *testing.T) {
 
 // TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease compares the two builds on the database that a release
 // meets: rows at the main build's own schema, which the candidate migrates and which have no keys while the key fill
-// waits for an operator. No project can be private then.
+// waits for an operator. Row security is off, and no project can be private then.
 func TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease(t *testing.T) {
 	seeds := prepareContentCutover(t)
 	for _, seed := range []contentCutoverSeed{seeds.standalone, contentCutoverAtMainSchema(t, seeds.standalone, seeds.census)} {
@@ -530,6 +531,9 @@ func contentCutoverCompareClones(t *testing.T, builds *namedBuildRun, seed conte
 		}
 		database := storetest.OpenBuilt(t, opened)
 		databaseURL := database.Pool.Config().ConnString()
+		if role == headBuild && state.filled {
+			storetest.TurnRowSecurityOn(t, database)
+		}
 		database.Pool.Close()
 		drives := slices.Clone(seed.fixture.Cases)
 		if seed.sockets && state.private {

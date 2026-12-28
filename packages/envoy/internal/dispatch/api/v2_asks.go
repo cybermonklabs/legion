@@ -358,7 +358,7 @@ func (s *server) finishAsksV2(ctx context.Context, rows []askV2, reader *display
 		if row.Thread != nil {
 			threaded, threads = append(threaded, row.Ask), append(threads, row.Thread)
 		}
-		row.shape(ctx, reader)
+		row.shape(reader)
 	}
 	return s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads)
 }

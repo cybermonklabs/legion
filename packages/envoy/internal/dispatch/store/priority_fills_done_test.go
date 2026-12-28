@@ -225,6 +225,7 @@ func TestPriorityFillsDoneReadsCompletionThroughClosedTablesAsRequestRole(t *tes
 	ctx := context.Background()
 	system := openTestStore(t)
 	closePriorityFillMarkersForRequestRole(t, ctx, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestStore(ctx, system)
 	if err != nil {
 		t.Fatalf("open request store: %v", err)
@@ -372,6 +373,7 @@ func TestPriorityFillsDoneReadsCompletionThroughClosedTablesAsRequestRole(t *tes
 				t.Parallel()
 				isolated := openTestStore(t)
 				closePriorityFillMarkersForRequestRole(t, ctx, isolated)
+				turnRowSecurityOnForTest(t, isolated)
 				isolatedRequest, err := OpenRequestStore(ctx, isolated)
 				if err != nil {
 					t.Fatalf("open request store: %v", err)
@@ -418,6 +420,7 @@ func TestPriorityFillsDoneReadsCompletionThroughClosedTablesAsRequestRole(t *tes
 		t.Parallel()
 		isolated := openTestStore(t)
 		closePriorityFillMarkersForRequestRole(t, ctx, isolated)
+		turnRowSecurityOnForTest(t, isolated)
 		isolatedRequest, err := OpenRequestStore(ctx, isolated)
 		if err != nil {
 			t.Fatalf("open request store: %v", err)
@@ -469,6 +472,7 @@ func TestPriorityFillsDoneRollbackAndReinstall(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	closePriorityFillMarkersForRequestRole(t, ctx, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestStore(ctx, system)
 	if err != nil {
 		t.Fatalf("open request store: %v", err)

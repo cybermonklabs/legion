@@ -77,10 +77,10 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
-	switchBackSQL    = `select ` + requestRoleSQL
+	switchBackSQL    = `select ` + keptRoleSQL
 )
 
-// AsOwner runs a declared operation on the same transaction and restores RequestRole before returning.
+// AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
@@ -105,7 +105,7 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	role.asOwner = false
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
 		rollbackBounded(ctx, tx)
-		return errors.Join(failed, fmt.Errorf("give the transaction back to %s after the rule %q: %w", RequestRole, rule, err))
+		return errors.Join(failed, fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
 	}
 	return failed
 }
@@ -322,7 +322,7 @@ func queueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
 		return
 	}
 	switches.back = b.batch.Len()
-	b.Queue("give the transaction back to "+RequestRole, switchBackSQL)
+	b.Queue("give the transaction its role back", switchBackSQL)
 	b.switches = append(b.switches, switches)
 }
 

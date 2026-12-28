@@ -306,7 +306,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
 		       ` + inboxsql.AskedOfPersonExpression + ` as person, ` + inboxsql.WaitingOnExpression + ` as turn,
 		       ` + snoozeColumn + ` as snoozed_until
-		from asks a` + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
+		from asks a` + asof.EveryAsk + inboxsql.AskedOfPersonJoins + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + listed + mine + inAskIDs() + `
 	),
 	waiting_asks as materialized (
@@ -580,7 +580,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,
-		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers, pageAsks) + `) f)`,
+		`array(select row(f.*) from (` + bindFragment(inboxsql.AskFollowers(ctx), pageAsks) + `) f)`,
 		`array(select row(reach.*) from (` + bindFragment(inboxsql.AskReaches, pageAsks) + `) reach)`,
 	}
 	if atCut {

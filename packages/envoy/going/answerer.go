@@ -535,11 +535,6 @@ func (r *answerRun) send(event Event) error {
 }
 
 func (r *answerRun) readFault(ctx context.Context, err error) string {
-	var stopped Stop
-	if errors.As(err, &stopped) {
-		r.ended(endedFault, stopped.Code)
-		return stopped.Code
-	}
 	code := readFaultCode(ctx, err)
 	slog.Warn("going: a store read the answer needed failed", "error", err)
 	r.ended(endedReadFault, code)

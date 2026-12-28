@@ -363,11 +363,12 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	t.Parallel()
 	excluded := map[string]string{
-		"trees":                              "model.Event: filled only for a caller that sent Dispatch-Trees: 1 and on /ws/live frames",
-		"references_changed":                 "model.ReferenceChangesPayload: a delivery frame carries model.ReferenceChanges{} (finishPendingMessageDelivery)",
-		"references_changed_truncated":       "model.ReferenceChangesPayload: as references_changed",
-		"references_changed_truncated_kinds": "model.ReferenceChangesPayload: as references_changed",
-		"thread_logins":                      "model.MessageEventPayload: carried by message.created and message.answered events, absent on a delivery frame",
+		"trees":                                 "model.Event: filled only for a caller that sent Dispatch-Trees: 1 and on /ws/live frames",
+		"references_changed":                    "model.ReferenceChangesPayload: a delivery frame carries model.ReferenceChanges{} (finishPendingMessageDelivery)",
+		"references_changed_truncated":          "model.ReferenceChangesPayload: as references_changed",
+		"references_changed_truncated_kinds":    "model.ReferenceChangesPayload: as references_changed",
+		"references_changed_truncated_projects": "model.ReferenceChangesPayload: as references_changed",
+		"thread_logins":                         "model.MessageEventPayload: carried by message.created and message.answered events, absent on a delivery frame",
 	}
 	for _, c := range []struct {
 		name    string

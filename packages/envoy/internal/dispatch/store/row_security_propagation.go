@@ -233,7 +233,7 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 	}
 	var taken string
 	var err error
-	if slices.ContainsFunc(installed, func(child string) bool { return len(l.passesTo(step.table, child)) != 0 }) {
+	if l[step.table].OrdersRestamp || slices.ContainsFunc(installed, func(child string) bool { return len(l.passesTo(step.table, child)) != 0 }) {
 		if step.above {
 			taken, err = l.lockAbove(changed, step.table, row, step.on)
 		} else {

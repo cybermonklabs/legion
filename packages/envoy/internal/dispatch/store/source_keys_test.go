@@ -80,11 +80,11 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 		{"a message on an issue", "messages", "9d000000-0000-4000-8000-000000000041", []string{"SEEDA"}, false},
 		{"a direct message", "messages", "9d000000-0000-4000-8000-000000000042", []string{"SEEDB"}, false},
 		{"a document", "artifacts", "9d000000-0000-4000-8000-000000000001", []string{"SEEDA"}, false},
-		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, false},
+		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, true},
 		{"a file of a conversation", "artifacts", "9d000000-0000-4000-8000-000000000003", []string{"SEEDB"}, true},
 		{"the title of a session", "session_titles", "s-old", []string{"SEEDB"}, false},
 		{"a check result", "check_results", "9d000000-0000-4000-8000-000000000051", []string{"SEEDA", "SEEDA"}, true},
-		{"a session without a row", "agent_sessions", "s-old", []string{"SEEDB"}, false},
+		{"a session without a row", "agent_sessions", "s-old", []string{"SEEDB", "SEEDB"}, false},
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			t.Parallel()

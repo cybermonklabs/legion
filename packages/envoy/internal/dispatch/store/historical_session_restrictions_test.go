@@ -146,6 +146,7 @@ func wantHistoricalSession(t *testing.T, database *Store, session, want string) 
 
 func wantTranscript(t *testing.T, database *Store, session string, outside bool) {
 	t.Helper()
+	turnRowSecurityOnForTest(t, database)
 	request, err := OpenRequestPool(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)

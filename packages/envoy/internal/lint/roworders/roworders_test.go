@@ -1,0 +1,14 @@
+package roworders_test
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/roworders"
+)
+
+func TestAStatementLocksTheRowsOfATableInItsOneOrder(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), roworders.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
+}

@@ -98,13 +98,14 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	threads := RowSecurityClasses["user_threads"]
-	threads.Class, threads.Key, threads.Owner = RowSecurityOwned, "subject_project", "'person:' || t.login"
+	threads.Class, threads.Key, threads.Owner = RowSecurityLink, "subject_project", "'person:' || t.login"
 	threads.Parents = from{
 		rowOf("asks", "t.kind = 'ask' and p.id = t.thread_id"),
 		rowOf("comments", "t.kind = 'comment' and p.id = t.thread_id"),
 		rowOf("messages", "t.kind = 'message' and p.id = t.thread_id"),
 		rowOf("projects", "p.key = t.project_key"),
 	}
+	threads.Targets, threads.EachTarget = secondProjectsOf(from{rowOf("messages", "t.kind = 'message' and p.id = t.thread_id")}), true
 	RowSecurityClasses["user_threads"] = threads
 	for name, columns := range map[string][]string{
 		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},

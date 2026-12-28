@@ -284,7 +284,7 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReviewReads(r.Context(), artifact.Project, reviews, reader)
+	reads := artifactReviewReads(reviews, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -433,9 +433,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	response := *review
-	response.Actor = visibleArtifactActor(r.Context(), artifact.Project, response.Actor)
-	WriteJSON(w, http.StatusCreated, response)
+	WriteJSON(w, http.StatusCreated, review)
 }
 
 func (s *server) queueApprovalReviews(
@@ -612,7 +610,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	if settled {
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
-			Approval:       newArtifactApprovalRead(r.Context(), artifact.Project, *artifact.Approval, trees),
+			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
 	}
@@ -688,11 +686,11 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
-		read := newShapedAsk(r.Context(), *ask, trees)
+		read := newShapedAsk(*ask, trees)
 		askAnswer = &read
 	}
 	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
-		Approval:       newArtifactApprovalRead(r.Context(), artifact.Project, approval, trees),
+		Approval:       newArtifactApprovalRead(approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
 		SpecForm:       formSummary}, true
@@ -1051,6 +1049,5 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	s.publish(r.Context(), *reviewEvent)
-	review.Actor = visibleArtifactActor(r.Context(), artifact.Project, review.Actor)
 	WriteJSON(w, http.StatusCreated, review)
 }
