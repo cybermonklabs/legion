@@ -104,6 +104,7 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 		if err != nil || !visible {
 			return false, err
 		}
+		protectGoingEffect(ctx, l.Effect)
 	}
 	protectGoingReversal(ctx, keys)
 	return true, nil
@@ -266,6 +267,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 					return out, err
 				}
 				if stillVisible {
+					protectGoingEffect(ctx, targets[i].effect)
 					protectGoingReversal(ctx, keys[start:end])
 					lines = append(lines, line)
 				}
@@ -290,6 +292,13 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if err := lockGoingWrites(ctx, tx, id); err != nil {
 			return err
 		}
+		state, _, err := goingrun.LockOwned(ctx, tx, id, model.CanonicalLogin(person.ID))
+		if err != nil {
+			return err
+		}
+		if !goingrun.Ended(state) {
+			return errorf(apicode.GoingRunNotEnded, "the run has not ended")
+		}
 		saved, err := receipt(ctx, tx)
 		if err != nil {
 			return err
@@ -299,7 +308,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.goingPlanReader(ctx, pool, person)
@@ -323,13 +331,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.beforeIssue = prepare
 		mutation.keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
-			if err != nil {
-				return err
-			}
-			if !goingrun.Ended(state) {
-				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
-			}
 			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
 				return err
 			}

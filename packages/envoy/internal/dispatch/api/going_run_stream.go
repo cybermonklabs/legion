@@ -387,16 +387,17 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		err = s.releaseGoingReplay(r, caller, id, func() error {
+			if len(frames) == 0 {
+				return nil
+			}
+			defer beginGoingSend(w)()
 			for _, frame := range frames {
 				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 					return err
 				}
 				after = frame.Sequence
 			}
-			if len(frames) > 0 {
-				return stream.Flush()
-			}
-			return nil
+			return stream.Flush()
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

@@ -227,8 +227,8 @@ test("withdrawing a turn also removes its cached History entry", async () => {
   }
 });
 
-for (const [action, reread] of [["Stop", 404], ["Undo", 404], ["Stop", 503], ["Undo", 503]] as const) {
-  test(`a denied ${action} withdraws the cached title even when the next read returns ${reread}`, async () => {
+for (const [action, reread, status] of [["Stop", 404, 404], ["Undo", 404, 404], ["Stop", 503, 404], ["Undo", 503, 404], ["Stop", 503, 204]] as const) {
+  test(`${action} ${status} withdraws the cached title even when the next read returns ${reread}`, async () => {
     const user = userEvent.setup();
     const client = signedInClient();
     const path = "/api/v2/going-runs";
@@ -237,7 +237,7 @@ for (const [action, reread] of [["Stop", 404], ["Undo", 404], ["Stop", 503], ["U
     let readAfterDenial = false;
     const missing = { code: "GOING_RUN_NOT_FOUND", error: "run not found" };
     answerRequests(
-      http.get(path, () => Response.json({
+      http.get(path, () => denied && status === 204 ? Response.json({ code: "UNAVAILABLE" }, { status: 503 }) : Response.json({
         items: denied ? [] : [{ id: "turn", words: "Tide details" }],
         total: denied ? 0 : 1, offset: 0, limit: 50,
       })),
@@ -252,7 +252,7 @@ for (const [action, reread] of [["Stop", 404], ["Undo", 404], ["Stop", 503], ["U
       http.get(`${path}/turn/events`, () => new Response('event: end\ndata: {}\n\n', { headers: { "Content-Type": "text/event-stream" } })),
       http.put(`${path}/turn/${stop ? "state" : "reversal"}`, () => {
         denied = true;
-        return Response.json(missing, { status: 404 });
+        return status === 204 ? new Response(null, { status }) : Response.json(missing, { status });
       })
     );
     const view = render(
@@ -427,7 +427,7 @@ test("Older revalidates the earlier History titles and accounts for shifted offs
     const offset = Number(new URL(request.url).searchParams.get("offset"));
     const turns = [title, "Still visible", "Older visible"].slice(withdrawn ? 1 : 0);
     const items = turns.slice(offset, offset + 1).map((words) => ({ id: words, words }));
-    return Response.json({ items, total: turns.length, offset, limit: 1 });
+    return Response.json({ items, total: turns.length, offset, limit: 1 }, { headers: { "Dispatch-History-Revision": withdrawn ? "new" : "old" } });
   }));
   const view = render(
     <MemoryRouter>
@@ -448,3 +448,38 @@ test("Older revalidates the earlier History titles and accounts for shifted offs
     client.clear();
   }
 });
+
+for (const replacement of [false, true]) {
+  test(`Older discards mixed pages after withdrawal with replacement=${replacement}`, async () => {
+    const user = userEvent.setup();
+    const client = signedInClient();
+    let changed = false;
+    const title = "Removed from the first page";
+    const visible = ["Newer", "Boundary", "Oldest"];
+    const current = replacement ? ["Just arrived", ...visible] : visible;
+    answerRequests(http.get("/api/v2/going-runs", ({ request }) => {
+      const offset = Number(new URL(request.url).searchParams.get("offset"));
+      if (offset === 2) changed = true;
+      const turns = changed ? current : [title, ...visible];
+      const items = turns.slice(offset, offset + 2).map((words) => ({ id: words, words }));
+      return Response.json({ items, total: turns.length, offset, limit: 2 }, {
+        headers: { "Dispatch-History-Revision": changed ? "new" : "old" },
+      });
+    }));
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}><CommandPanel login="alice" /></QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await screen.findByRole("option", { name: title });
+      await user.click(screen.getByRole("button", { name: "Older" }));
+      await screen.findByRole("option", { name: "Oldest" });
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["History", ...current]);
+      expect(JSON.stringify(client.getQueryData(["going-history", "alice"]))).not.toContain(title);
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+}

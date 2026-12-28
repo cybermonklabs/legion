@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,7 +245,12 @@ func (p *commandOrderProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, d 
 		return
 	}
 	keys := d.Args[1].([]string)
-	if len(keys) == 2 {
+	chart := slices.Contains(keys, store.ProjectOwner("CHART").LockKey())
+	ferry := slices.Contains(keys, store.ProjectOwner("FERRY").LockKey())
+	if !chart && !ferry {
+		return
+	}
+	if len(keys) == 2 && chart && ferry {
 		p.paired.Add(1)
 		return
 	}

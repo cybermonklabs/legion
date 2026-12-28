@@ -187,11 +187,11 @@ function Turn({ id, login, send }: { id: string; login: string; send: (input: Co
     onSuccess: (result) => { if (result) setReceipt(result); refresh(); },
     onError: refresh,
   });
-  const stop = useKeyedWrite<Run>({
+  const stop = useKeyedWrite<Run | undefined>({
     label: () => "Stop the command",
     request: () => writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
     target: () => id,
-    onSuccess: () => refresh(),
+    onSuccess: (result) => result === undefined ? withdraw(true) : refresh(),
     onError: refresh,
   });
   const state = run.data?.state;
@@ -291,15 +291,28 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
     enabled: open,
     queryKey: historyKey,
     queryFn: async ({ signal }) => {
-      const pages = [];
-      let offset = 0;
-      for (;;) {
-        const page = await api.get(runs, {}, { offset }, { signal });
-        pages.push(page);
-        const count = page.items?.length ?? 0;
-        offset = page.offset + count;
-        const hasMore = count > 0 && offset < page.total;
-        if (!hasMore || pages.length >= pageCount.current) return { pages, hasMore };
+      const wanted = pageCount.current;
+      for (let attempt = 0; ; attempt++) {
+        const first = await api.getCommandHistory(0, signal);
+        const pages = [first];
+        const cached = client.getQueryData<{ pages: typeof pages }>(historyKey);
+        if (cached && cached.pages[0]?.revision !== first.revision && !signal.aborted) {
+          client.setQueryData(historyKey, { pages: [], hasMore: true });
+        }
+        let page = first;
+        for (let read = 1; ; read++) {
+          const count = page.items?.length ?? 0;
+          const offset = page.offset + count;
+          const hasMore = count > 0 && offset < page.total;
+          if (!hasMore || read >= wanted || attempt === 2) return { pages, hasMore, read };
+          page = await api.getCommandHistory(offset, signal);
+          if (page.revision !== first.revision) {
+            if (!signal.aborted) client.setQueryData(historyKey, { pages: [], hasMore: true });
+            break;
+          }
+          if (!page.revision) pages.length = 0;
+          pages.push(page);
+        }
       }
     },
     gcTime: 0,
@@ -357,7 +370,7 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
         </select>
         {!historyDenied && history.data?.hasMore && (
           <Button pending={history.isFetching} onClick={() => {
-            pageCount.current = (history.data?.pages.length ?? 0) + 1;
+            pageCount.current = (history.data?.read ?? 0) + 1;
             void history.refetch();
           }} type="button" variant="secondary-compact">
             Older

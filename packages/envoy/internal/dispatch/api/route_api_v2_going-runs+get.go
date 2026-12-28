@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 
@@ -11,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const goingHistoryRevision = "Dispatch-History-Revision"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -62,7 +66,14 @@ func (s *server) listGoingRuns(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items, total, err := goingrun.History(ctx, current, login, query.Limit, query.Offset, func(id string) (bool, error) { return visible[id], nil })
+	revision := sha256.New()
+	items, total, err := goingrun.History(ctx, current, login, query.Limit, query.Offset, func(id string) (bool, error) {
+		if !visible[id] {
+			return false, nil
+		}
+		revision.Write([]byte(id))
+		return true, nil
+	})
 	if err == nil {
 		err = s.releaseGoingReader(r, current, grant)
 	}
@@ -70,6 +81,7 @@ func (s *server) listGoingRuns(w http.ResponseWriter, r *http.Request) {
 		s.writeGoingReadError(w, r, err)
 		return
 	}
+	w.Header().Set(goingHistoryRevision, hex.EncodeToString(revision.Sum(nil)))
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 

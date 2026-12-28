@@ -1262,6 +1262,14 @@ export class DispatchApiClient {
     return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
   }
 
+  getCommandHistory(offset: number, signal: AbortSignal) {
+    const path = "/api/v2/going-runs";
+    return this.exchange(routeUrl(path, {}, { offset }), { signal }, undefined, async (response) => {
+      const page = (await response.json()) as Json200<Op<typeof path, "get">>;
+      return { ...page, revision: response.headers.get("Dispatch-History-Revision") };
+    });
+  }
+
   get<P extends PathsOf<"get">>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
