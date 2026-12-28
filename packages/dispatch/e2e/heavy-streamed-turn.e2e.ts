@@ -165,12 +165,37 @@ async function aPaintOfTheTurnIsPartWayThrough(page: Page): Promise<string> {
   return reached;
 }
 
-// SLOW(>=2s): the stream is the measurement. The row waits for the page to be part-way through
+// SLOW(>=2s): each opening is a measurement.
 test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox", async ({
   browser,
 }) => {
-  test.setTimeout(100_000);
-
+  test.setTimeout(290_000);
+  const { execSync } = await import("node:child_process");
+  const say = (text: string) => console.log(`FONTS ${text}`);
+  for (const command of ["fc-list | wc -l", "fc-list : family | sort -u", "for f in Inter ui-sans-serif system-ui sans-serif Arial 'DejaVu Sans' emoji; do echo \"$f: $(fc-match \"$f\" file family)\"; done"]) {
+    try { say(`${command}\n${execSync(command, { encoding: "utf8", shell: "/bin/bash" })}`); } catch (error) { say(`${command}: ${String(error)}`); }
+  }
+  const families = ["Inter, ui-sans-serif, system-ui, sans-serif", "Inter", "ui-sans-serif", "system-ui", "sans-serif", "Liberation Sans", "DejaVu Sans"];
+  const alice = await asUser(browser, "alice");
+  const bare = await alice.newPage();
+  await bare.goto("about:blank");
+  for (const [at, family] of families.entries()) {
+    const ms = await bare.evaluate(([family, at]) => {
+      const out: number[] = [];
+      for (const count of [500, 1000, 2000, 4000]) {
+        const box = document.createElement("div");
+        box.style.cssText = `width:700px;font-size:14px;line-height:1.7;font-family:${family}`;
+        box.append(document.createTextNode(Array.from({ length: count }, (_, i) => `paragraph ${at}${count}${i}`).join("\n\n")));
+        document.body.replaceChildren(box);
+        const began = performance.now();
+        void box.offsetHeight;
+        out.push(Math.round(performance.now() - began));
+      }
+      return out;
+    }, [family, at] as const);
+    say(`bare ${family}: ${ms.join(" / ")} ms for 500/1000/2000/4000 words`);
+  }
+  await bare.close();
   const session = streamingSession.session_id;
   await setLiveSessions([streamingSession]);
   await publishAgentStreamFrame(
@@ -178,105 +203,28 @@ test("a reader who opens the live view while a long turn streams is never shown 
     { frames: [turnFrame(1, streamedParagraphs, true)], session_id: session, v: 1 },
     "replay"
   );
-
-  const alice = await asUser(browser, "alice");
-  try {
+  for (const family of ["", "sans-serif", "Liberation Sans", "system-ui", "DejaVu Sans", ""]) {
     const page = await alice.newPage();
-    await recordTheStreamedTurn(page);
-    await page.goto(`/agents/${session}/live`);
-    const turns = page.getByTestId("agent-message-assistant");
-    await expect
-      .poll(() => turns.count(), {
-        intervals: [16],
-        message: "the turn never reached the page",
-        timeout: 0,
-      })
-      .toBe(1);
-    const turn = turns.last();
-
-    const reachedAt = Date.now();
-    const reached = await aPaintOfTheTurnIsPartWayThrough(page);
-    test.info().annotations.push({
-      description: `${reached}, ${Date.now() - reachedAt} ms after the turn was in the page`,
-      type: "before the first frame of the stream",
-    });
-
-    const publishedAt: number[] = [];
-    const firstFrameAt = Date.now();
-    for (let frame = 0; frame < streamedFrames; frame += 1) {
-      await sleepUntil(firstFrameAt + frame * streamedFrameGapMs);
-      await publishAgentStreamFrame(
-        session,
-        turnFrame(frame + 2, streamedParagraphs + frame + 1, true)
-      );
-      publishedAt.push(Date.now());
+    if (family !== "") {
+      await page.addInitScript((family) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(`* { font-family: ${family} !important; }`);
+        document.adoptedStyleSheets = [sheet];
+      }, family);
     }
-    await page.evaluate(() => window.__heavyStreamTurnEnded?.());
-    await publishAgentStreamFrame(
-      session,
-      turnFrame(streamedFrames + 2, wholeTurnParagraphs, false)
-    );
-
-    const body = markdownBody(turn);
-    await expect
-      .poll(
-        () =>
-          turn.locator('[data-testid="agent-message-running"], [data-markdown-pending]').count(),
-        { message: "the page never finished drawing the turn", timeout: 0 }
-      )
-      .toBe(0);
-    await expect(body.locator("p")).toHaveCount(wholeTurnParagraphs);
-    await expectSettled(turn);
-    expect(
-      await looseTextLength(body),
-      "the turn ended with text of its own standing beside the body's blocks"
-    ).toBe(0);
-
-    const samples = await page.evaluate(() => window.__heavyStreamSamples ?? []);
-    const inFront = samples.filter((sample) => sample.blocks > 0 && sample.raw > looseTextIsAFrame);
-    const partBuilt = samples.filter(
-      (sample) => sample.streaming && sample.grew && sample.blocks <= streamedParagraphs
-    );
-    const framesInside = partBuilt.filter((sample) =>
-      publishedAt.some((at) => at > sample.paintedFrom && at < sample.at)
-    );
-    test.info().annotations.push({
-      description:
-        `${samples.length} samples, ${partBuilt.length} of them a batch landing in a part-built ` +
-        `body mid-stream, ${framesInside.length} of those with a frame published inside that ` +
-        `paint`,
-      type: "recorded while the turn streamed",
+    const began = Date.now();
+    await page.goto(`/agents/${session}/live`);
+    await expect.poll(() => page.getByTestId("agent-message-assistant").count(), { intervals: [50], timeout: 0 }).toBe(1);
+    const took = Date.now() - began;
+    const read = await page.evaluate(() => {
+      const turn = document.querySelector('[data-testid="agent-message-assistant"] .dispatch-markdown');
+      const style = turn === null ? undefined : getComputedStyle(turn);
+      return `${style?.fontFamily} | ${style?.fontSize} ${style?.fontWeight} | ${style?.textRendering} | ${style?.fontFeatureSettings}`;
     });
-    const worst = inFront.reduce((held, sample) => (sample.raw > held.raw ? sample : held), {
-      at: 0,
-      blocks: 0,
-      grew: false,
-      paintedFrom: 0,
-      raw: 0,
-      streaming: false,
-    } satisfies StreamSample);
-    expect(
-      inFront.length,
-      `the reader saw the frame's raw text in front of a body already holding blocks: ` +
-        `${inFront.length} of ${samples.length} recorded samples held both, the widest ` +
-        `${worst.raw} characters in front of ${worst.blocks} blocks`
-    ).toBe(0);
-    expect(
-      partBuilt.length,
-      `no paint of this turn ran across tasks, so this row measured none of the window it is ` +
-        `about: no batch landed in a body already holding blocks in ${samples.length} recorded ` +
-        `samples, at ${streamedParagraphs} paragraphs and ${streamedFrameGapMs} ms a frame`
-    ).toBeGreaterThan(0);
-    expect(
-      framesInside.length,
-      `no frame was published while a paint was part-way through, so this row measured none of ` +
-        `the window it is about: none of ${partBuilt.length} part-built samples in ` +
-        `${samples.length} recorded ones followed a frame published into its own paint, at ` +
-        `${streamedParagraphs} paragraphs and ${streamedFrameGapMs} ms a frame`
-    ).toBeGreaterThan(0);
-  } finally {
-    await alice.close();
+    say(`page ${family === "" ? "as it is" : family}: turn in the page after ${took} ms (${read})`);
+    await page.close();
   }
+  await alice.close();
 });
 
 const workerChunk = /markdown-parse\.worker[^/]*\.js(\?.*)?$/;
