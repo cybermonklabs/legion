@@ -1263,15 +1263,6 @@ cat >"$bin/git" <<'EOF'
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
 case ${1:-} in
-  ls-tree)
-    tree=$FAKE_DIR/git-trees/${!#}
-    tree=${tree%:packages/envoy/internal/dispatch/store/migrations}
-    [ -f "$tree" ] || exit 1
-    while IFS= read -r file; do
-      [[ $file == packages/envoy/internal/dispatch/store/migrations/* ]] || continue
-      printf '%s\n' "${file##*/}"
-    done <"$tree"
-    ;;
   cat-file)
     obj=$3
     case $2:$obj in
@@ -1295,6 +1286,14 @@ case ${1:-} in
   ls-tree)
     shift
     [ "${1:-}" != --name-only ] || shift
+    if [[ $1 == *:* ]]; then
+      dir=${1#*:}/
+      [ -f "$FAKE_DIR/git-trees/${1%%:*}" ] || exit 1
+      while IFS= read -r file; do
+        [[ $file != "$dir"* ]] || printf '%s\n' "${file##*/}"
+      done <"$FAKE_DIR/git-trees/${1%%:*}"
+      exit
+    fi
     sha=$1
     shift
     [ "${1:-}" != -- ] || shift
