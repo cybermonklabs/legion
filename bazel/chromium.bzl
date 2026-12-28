@@ -100,8 +100,9 @@ def _playwright_browsers_impl(rctx):
         _keep_library_path(rctx, script + ".real")
     for package, archive in json.decode(rctx.read(rctx.attr.runtime_lock))["packages"].items():
         _extract_deb(rctx, package, archive)
-    fonts = rctx.attr.fonts
-    if fonts != _DEBIAN_FONTS:
+    fonts = _DEBIAN_FONTS
+    if rctx.attr.fonts_beside_program:
+        fonts = rctx.attr.programs[0].rsplit("/", 1)[0] + "/runtime-fonts"
         rctx.rename(_DEBIAN_FONTS, fonts)
     rctx.file("fonts.conf", _FONTS_CONF.format(fonts = fonts), executable = False)
     directories = ["%s/**" % directory for directory in sorted(rctx.attr.archives.keys())]
@@ -118,9 +119,8 @@ _playwright_browsers = repository_rule(
         "env": attr.string_dict(
             doc = "Variables each launcher sets to a directory of the declared runtime, relative to the repository's root, so the browser reads that data rather than the host's. The browsers filegroup holds each directory.",
         ),
-        "fonts": attr.string(
-            default = _DEBIAN_FONTS,
-            doc = "The directory that holds the declared fonts, relative to the repository's root. Firefox's content sandbox refuses a page every font outside the browser's own directory and the system's; each word then opens the file again, and thousands of paragraphs take seconds.",
+        "fonts_beside_program": attr.bool(
+            doc = "Keep the declared fonts in the first program's own directory. Firefox's content sandbox refuses a page the fonts of runtime/usr/share/fonts; Firefox then draws boxes for letters and keeps trying the files.",
         ),
         "library_path_scripts": attr.string_list(
             doc = "Programs that are the archive's own shell launchers and assign LD_LIBRARY_PATH; each assignment keeps the declared library path after the archive's directories.",
@@ -196,7 +196,7 @@ def _firefox_impl(module_ctx):
                 "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/firefox/1555/firefox-debian-12.zip",
             ],
         }),
-        fonts = "firefox-1555/firefox/runtime-fonts",
+        fonts_beside_program = True,
         programs = ["firefox-1555/firefox/firefox"],
         runtime_lock = Label("//bazel:firefox-runtime.lock.json"),
     )
