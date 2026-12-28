@@ -112,6 +112,7 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 			}
 		}
 		for which, done := range sides {
+			r.log.Sent[which]++
 			r.cmp.window(side(which), at, done.start, done.end)
 			for _, table := range done.owed {
 				if r.log.Owed[request.Mount] == nil {

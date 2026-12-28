@@ -347,6 +347,40 @@ func TestTheWorldsRunSideBySideAndOneThatFailsEndsTheOthers(t *testing.T) {
 	}
 }
 
+// The worlds run apart, so one that sent a side less than its recorder wrote, or nothing at all, would leave
+// no trace in the run's totals: the report counts each world's lines on each side, and the run fails where a
+// side was sent fewer.
+func TestTheReportCountsWhatEachWorldSentEachSide(t *testing.T) {
+	t.Parallel()
+	world := func(name string, recorded, base, head int) worldRun {
+		log := newRunLog(nil)
+		log.Requests, log.Sent = make([]sidebyside.Request, recorded), [2]int{base, head}
+		for k := range log.Requests {
+			log.Requests[k].World = name
+		}
+		return worldRun{name: name, log: log}
+	}
+	whole := newReport(nil, nil, joinRuns([]worldRun{world("reads", 3, 3, 3), world("hooks", 0, 0, 0)}).log, scope{})
+	text := whole.markdown()
+	for _, line := range []string{"- reads: 3 lines recorded, 3 sent to the base and 3 to the head", "- hooks: nothing recorded, so nothing sent"} {
+		if !strings.Contains(text, line) {
+			t.Errorf("the report does not say %q:\n%s", line, text)
+		}
+	}
+	if exit, why := whole.verdict(); exit != 0 {
+		t.Errorf("worlds sent whole end the run %d, %q, want 0", exit, why)
+	}
+	short := newReport(nil, nil, joinRuns([]worldRun{world("reads", 3, 3, 3), world("writes", 2, 2, 1)}).log, scope{})
+	if exit, why := short.verdict(); exit != 2 || !strings.Contains(why, "1 worlds of which a side was sent fewer lines than the recorder wrote") {
+		t.Errorf("a world whose head was sent one line of two ends the run %d, %q, want 2 and why", exit, why)
+	}
+	left, right := newStub(t, ""), newStub(t, "")
+	health := sidebyside.Request{Mount: "GET /health", Method: http.MethodGet, Target: "/health"}
+	if sent := sendTo(t, left, right, health, health).Sent; sent != [2]int{2, 2} {
+		t.Errorf("two requests sent to both sides count %v, want 2 on each", sent)
+	}
+}
+
 // Each world numbers its requests from 0; the report numbers them through, in the order of the
 // worlds, and keeps a difference at a world's boot or past its last request there.
 func TestTheWorldsRunsAreNumberedThroughAsOne(t *testing.T) {

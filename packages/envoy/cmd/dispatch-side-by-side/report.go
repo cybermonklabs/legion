@@ -40,8 +40,24 @@ type runLog struct {
 	// Emptied is each list the recorder answered with items and neither side did: the two agree, and
 	// show nothing.
 	Emptied []emptied
+	// Sent counts the lines of the stream each side was sent, and Worlds each world's.
+	Sent   [2]int
+	Worlds []worldCount
 	// Moved counts the requests that named a time their drive read from the recorder's clock.
 	Moved int
+}
+
+// worldCount is how many lines a world's recorder wrote, a Setup's store writes and states among them, and
+// how many each side was sent.
+type worldCount struct {
+	World    string `json:"world"`
+	Recorded int    `json:"recorded"`
+	Base     int    `json:"base"`
+	Head     int    `json:"head"`
+}
+
+func (count worldCount) short() bool {
+	return count.Base < count.Recorded || count.Head < count.Recorded
 }
 
 type emptied struct {
@@ -123,6 +139,7 @@ type report struct {
 	Subject         string            `json:"subject,omitempty"`
 	Filter          []string          `json:"filter,omitempty"`
 	Worlds          []string          `json:"worlds"`
+	ByWorld         []worldCount      `json:"by_world"`
 	Requests        int               `json:"requests"`
 	SetupRequests   int               `json:"setup_requests"`
 	Sent            []routeCount      `json:"sent"`
@@ -373,6 +390,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			" through the store, outside a request; the run wrote those rows on each side, so their comparison shows only that each side's ids were mapped"})
 	}
 	r.ServedOtherwise, r.Unheld, r.Emptied, r.MovedTimes = run.ServedOtherwise, run.Unheld, run.Emptied, run.Moved
+	r.ByWorld = run.Worlds
 	for _, found := range run.Differences {
 		switch {
 		case found.Request < 0:
@@ -432,6 +450,12 @@ func (r report) verdict() (int, string) {
 
 func (r report) outcome() (int, string) {
 	var amiss []string
+	short := 0
+	for _, count := range r.ByWorld {
+		if count.short() {
+			short++
+		}
+	}
 	for _, count := range []struct {
 		found int
 		what  string
@@ -439,6 +463,7 @@ func (r report) outcome() (int, string) {
 		{len(r.ServedOtherwise), "requests the base answered otherwise than the recorder"},
 		{len(r.Unheld), "rows a request or a replay names that a side does not hold"},
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
+		{short, "worlds of which a side was sent fewer lines than the recorder wrote"},
 		{len(r.Unproven), "drives that failed on the recorder and whose route it never answered 2xx"},
 	} {
 		if count.found > 0 {
@@ -552,6 +577,16 @@ func (r report) markdown() string {
 		for _, item := range items {
 			line("- %s: %s", item.What, item.Why)
 		}
+	}
+	line("")
+	line("## What each world was sent (%d)", len(r.ByWorld))
+	line("")
+	for _, count := range r.ByWorld {
+		if count.Recorded == 0 {
+			line("- %s: nothing recorded, so nothing sent", count.World)
+			continue
+		}
+		line("- %s: %d lines recorded, %d sent to the base and %d to the head", count.World, count.Recorded, count.Base, count.Head)
 	}
 	section("Routes, and drives of a route, sent nothing", r.NotSent)
 	line("")

@@ -39,6 +39,7 @@ type worldOptions struct {
 
 // worldRun is what the run of one world found: its requests are numbered from 0.
 type worldRun struct {
+	name    string
 	log     *runLog
 	tables  []string
 	windows map[string]any
@@ -57,6 +58,7 @@ func runWorlds(ctx context.Context, names []string, run func(ctx context.Context
 			if err != nil {
 				cancel(fmt.Errorf("the world %q: %w", name, err))
 			}
+			found.name = name
 			runs[k] = found
 		})
 	}
@@ -176,6 +178,7 @@ func joinRuns(runs []worldRun) joined {
 			whole.log.Emptied = append(whole.log.Emptied, list)
 		}
 		whole.log.Moved += run.log.Moved
+		whole.log.Worlds = append(whole.log.Worlds, worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[base], Head: run.log.Sent[head]})
 		whole.log.Requests = append(whole.log.Requests, run.log.Requests...)
 		maps.Copy(whole.log.Changed, run.log.Changed)
 		whole.log.Unbuilt = append(whole.log.Unbuilt, run.log.Unbuilt...)
