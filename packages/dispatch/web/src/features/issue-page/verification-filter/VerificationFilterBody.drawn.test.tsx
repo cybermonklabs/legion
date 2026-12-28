@@ -1849,7 +1849,7 @@ test("a check's words draw their links from the results read's tree", async () =
       expect(core2?.getAttribute("aria-label")).toBe("CORE-2, In progress, Drain the queue");
       expect(
         core2?.querySelector("svg[data-status-glyph]")?.getAttribute("data-status-glyph")
-      ).toBe("◐");
+      ).toBe("in_progress");
       return found as HTMLElement;
     });
     expect(view.container.textContent).not.toContain("dispatch://");

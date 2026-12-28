@@ -27,7 +27,7 @@ def finish(name, code):
 
 
 class FailedTargets(unittest.TestCase):
-    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None):
+    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None, stopped_at=None, earlier=None):
         with tempfile.TemporaryDirectory() as directory:
             bep = Path(directory) / 'bep.json'
             out = Path(directory) / 'failed-targets.json'
@@ -37,6 +37,9 @@ class FailedTargets(unittest.TestCase):
                     if xml is not None:
                         (Path(directory) / xml[0]).write_text(xml[1])
                 index.write_text(json.dumps({uri: xml[0] for uri, xml in reports.items() if xml is not None}))
+            before = Path(directory) / 'earlier.json'
+            if earlier is not None:
+                before.write_text(json.dumps(earlier))
             if not missing:
                 bep.write_bytes(b''.join(json.dumps(e).encode() + b'\n' for e in events) + tail)
             result = subprocess.run([
@@ -45,6 +48,8 @@ class FailedTargets(unittest.TestCase):
                 '--producer', 'fixture', '--run-id', 'unit-1',
                 *(['--xml-index', str(index)] if reports is not None else []),
                 *(['--exit-code', str(exit_code)] if exit_code is not None else []),
+                *(['--stopped-at', str(stopped_at)] if stopped_at is not None else []),
+                *(['--earlier', str(before)] if earlier is not None else []),
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(out.read_text())
@@ -62,7 +67,7 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'complete')
         self.assertEqual(record['tests_judged'], 2)
         self.assertEqual(record['failed_targets'], [
-            {'label': '//demo:failed', 'configuration': None, 'kind': 'test_failure', 'status': 'FAILED'},
+            {'label': '//demo:failed', 'configuration': None, 'kind': 'test_failure', 'status': 'FAILED', 'phase': 'test'},
         ])
         self.assertEqual(record['unjudged_targets'][0]['status'], 'TOOL_HALTED_BEFORE_TESTING')
 
@@ -73,7 +78,7 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'complete')
         self.assertEqual(record['tests_judged'], 0)
         self.assertEqual(record['failed_targets'], [
-            {'label': '//demo:broken', 'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD'},
+            {'label': '//demo:broken', 'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD', 'phase': 'build'},
         ])
         self.assertEqual(record['unjudged_targets'], [
             {'label': '//demo:unrun', 'configuration': None, 'status': 'ABORTED:INCOMPLETE'},
@@ -85,6 +90,71 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'incomplete')
         self.assertEqual(record['tests_judged'], 0)
         self.assertEqual(record['failed_targets'], [])
+
+    def test_a_stopped_command_counts_the_events_before_its_stop(self):
+        failed = event('testSummary', {'overallStatus': 'TIMEOUT'}, '//demo:failed')
+        teardown = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:teardown-artifact')
+        before = [start('test'), failed]
+        size = sum(len(json.dumps(e)) + 1 for e in before)
+        for termination, exit_code, stopped_at, labels in (
+            ('interrupted', None, size, ['//demo:failed']),
+            ('timed_out', 124, size, ['//demo:failed']),
+            ('interrupted', 8, size + 9, ['//demo:failed']),
+            ('interrupted', None, size - 1, []),
+            ('interrupted', None, None, []),
+        ):
+            with self.subTest(termination=termination, stopped_at=stopped_at):
+                events = [*before, teardown, finish('INTERRUPTED', 8)]
+                record = self.record('test', termination, exit_code, events, stopped_at=stopped_at)
+                self.assertEqual([row['label'] for row in record['failed_targets']], labels)
+                self.assertEqual((record['event_file'], record['events_read']), ('incomplete', stopped_at is not None))
+                self.assertEqual(record['tests_judged'], len(labels) or None)
+
+    def test_a_file_without_a_whole_first_event_was_not_read(self):
+        for name, termination, exit_code, tail, stopped_at in (
+            ('empty, stopped', 'interrupted', None, b'', 0),
+            ('empty, exited', 'exited', 3, b'', None),
+            ('first line is not JSON', 'exited', 3, b'{"id":\n', None),
+        ):
+            with self.subTest(name):
+                record = self.record('test', termination, exit_code, tail=tail, stopped_at=stopped_at)
+                self.assertEqual((record['event_file'], record['events_read'], record['failed_targets']), ('incomplete', False, []))
+
+    def test_the_first_error_keeps_the_action_message_of_a_long_command(self):
+        for command, want in (('go', 'ERROR: compile failed\ngo\nx.go:1:1: planted'), ('go ' * 5000, None)):
+            with self.subTest(length=len(command)):
+                printed = [f'INFO: earlier\nERROR: compile failed\n{command}\n', 'x.go:1:1: planted\nERROR: a later one\n']
+                events = [start('build'), *(event('progress', {'stderr': text}) for text in printed), finish('BUILD_FAILURE', 1)]
+                error = self.record('build', 'exited', 1, events)['first_error']
+                self.assertEqual(error['phase'], 'build')
+                self.assertTrue(error['text'].startswith('ERROR: compile failed\n'))
+                self.assertTrue(error['text'].endswith('x.go:1:1: planted'))
+                self.assertLess(len(error['text']), 4100)
+                if want:
+                    self.assertEqual(error['text'], want)
+
+    def test_the_first_error_ends_where_bazel_goes_on(self):
+        for printed, want in (
+            ([('ERROR: compile failed\ntsc\n', 'x.ts(1,1): planted\n'), ('[1,016 / 1,017] Compiling y\n', ''), ('INFO: done\n', 'summary\n')],
+             'ERROR: compile failed\ntsc\nx.ts(1,1): planted'),
+            ([('ERROR: build interrupted\n', ''), ('ERROR: Build did NOT complete successfully\nFAILED: \n', '')], None),
+            ([('ERROR: No test targets were found, yet testing was requested\n', '')], None),
+        ):
+            with self.subTest(want=want):
+                events = [start('test'), *(event('progress', {'stderr': err, 'stdout': out}) for err, out in printed), finish('BUILD_FAILURE', 1)]
+                error = self.record('test', 'exited', 1, events)['first_error']
+                self.assertEqual(error and error['text'], want)
+
+    def test_an_earlier_failure_is_added_once(self):
+        row = {'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD', 'phase': 'test-build'}
+        error = {'phase': 'test-build', 'text': 'ERROR: planted'}
+        earlier = {'failed_targets': [{'label': '//demo:once', **row}, {'label': '//demo:both', **row}], 'first_error': error}
+        both = event('completed', {}, '//demo:both')
+        both['id']['targetCompleted']['configuration'] = {'id': 'of-the-tests'}
+        record = self.record('test', 'exited', 1, [start('test'), both, finish('BUILD_FAILURE', 1)], earlier=earlier)
+        self.assertEqual([(row['phase'], row['label']) for row in record['failed_targets']],
+                         [('test-build', '//demo:once'), ('test', '//demo:both')])
+        self.assertEqual(record['first_error'], error)
 
     def test_timeout_without_a_file_is_not_a_clean_pass(self):
         record = self.record('build', 'timed_out', 124, missing=True)

@@ -51,6 +51,7 @@ export interface AskCardProps {
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
   documentRefusal?: string | null;
+  showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
@@ -73,6 +74,7 @@ export function AskCard({
   initialThreadUpdatedAt,
   documentLink = true,
   documentRefusal = null,
+  showHighUrgency = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -230,6 +232,7 @@ export function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
+      showHighUrgency={showHighUrgency}
       thread={completed === null ? threadNode : undefined}
     />
   );
