@@ -200,7 +200,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// A repeat of the take is answered the attempt and writes nothing, but at the message accept of
-	// /api/v1, which refuses it 409 ACCEPT_ALREADY_ACCEPTED, as it did.
+	// /api/v1, which refuses it 409 ACCEPT_ALREADY_ACCEPTED.
 	_, messageRoute := messageRouteOf(r)
 	repeatRefused := messageRoute && requestAPIVersion(r) == apiV1
 	if !repeatRefused && attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {

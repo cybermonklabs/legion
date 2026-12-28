@@ -81,7 +81,7 @@ var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.w
 var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
 
 // windowCoverageKinds is every kind whose rows the writers of windows own: one row per window of a
-// document's, a comment's, a message's blocks or of an ask's parts (INFRA-370). Migration
+// document's, a comment's, a message's blocks or of an ask's parts. Migration
 // 20261102233626 and the three after it dropped the whole-text triggers these replace, so every
 // such row is written by the block-index tick's window arm, which writes the windows of every
 // comment, ask and document whose blocks a write recorded and whose windows it left to that tick, a
