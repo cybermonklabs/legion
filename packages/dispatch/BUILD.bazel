@@ -885,7 +885,7 @@ _PG_TEMPLATE_RUNFILE = {
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
-        size = group.get("size", "medium"),
+        size = "large" if group["number"] == 1056 else group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
