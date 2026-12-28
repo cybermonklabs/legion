@@ -2629,6 +2629,13 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
+    await page.addInitScript(() => {
+      const start = window.setTimeout.bind(window);
+      Object.assign(window, {
+        setTimeout: (run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+          start(run, "lateTimers" in window && (ms ?? 0) === 0 ? 300 : ms, ...rest),
+      });
+    });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
@@ -2654,6 +2661,7 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
       `while the review was written the focus was on ${written.what}, not on Approve`
     ).toBeFocused();
 
+    await page.evaluate(() => Object.assign(window, { lateTimers: true }));
     review.release();
     await expect
       .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {

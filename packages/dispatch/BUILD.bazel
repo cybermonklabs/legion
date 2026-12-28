@@ -790,7 +790,7 @@ _BROWSER_GROUPS = [
         "split": "%d/%d" % (
             index + 1,
             len(BROWSER_SPLIT_SPECS[spec]["shards"]),
-        ),
+        ) if number != 2089 else None,
         "workers": BROWSER_SPLIT_SPECS[spec].get("workers", _FULL_SHARD_WORKERS),
     }
     for spec in sorted(BROWSER_SPLIT_SPECS)
@@ -885,7 +885,7 @@ _PG_TEMPLATE_RUNFILE = {
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
-        size = group.get("size", "medium"),
+        size = "large" if group["number"] in [1027, 2089] else group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
