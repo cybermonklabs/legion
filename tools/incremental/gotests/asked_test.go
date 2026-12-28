@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	gobuild "go/build"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -405,6 +407,41 @@ func (h *host) removeAll(name string) {
 	}
 }
 
+// The runtime asks the kernel for the processors of the machine as each program starts, and no test rests on that. So whatever
+// uses the number has to be read, and a file that uses it belongs on the list.
+func TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown(t *testing.T) {
+	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(strings.TrimSpace(string(goroot)), "src")
+	listed := map[string]bool{}
+	for file := range knownSums() {
+		listed[file] = true
+	}
+	pkg, err := gobuild.ImportDir(filepath.Join(src, "runtime"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses := 0
+	for _, name := range slices.Concat(pkg.GoFiles, pkg.SFiles) {
+		text, err := os.ReadFile(filepath.Join(src, "runtime", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`\b(numCPUStartup|getCPUCount)\b`).Match(text) {
+			continue
+		}
+		uses++
+		if !listed["runtime/"+name] {
+			t.Errorf("runtime/%s uses the number of processors, and asked/go1.27.txt does not name it", name)
+		}
+	}
+	if uses == 0 {
+		t.Fatal("no file of the runtime uses the number: it has another name in this Go")
+	}
+}
+
 // Each function of Go that is changed says so, and a way to it that is not on the list shows here as well.
 func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 	ways := map[string]struct{ code, of string }{
@@ -464,8 +501,10 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 	for name, way := range ways {
 		for _, q := range []question{own(kindWhole, binary), own(kindTotal, ""), own(kindPaths, binary)} {
 			got := h.asks("Test"+name, q)
-			// Who asks for a stack or for an entry can be given a place on the way.
-			if want := q.of == way.of; got != want && !(q.of == kindPaths && way.of == kindWhole) && !(q.of == kindWhole && name == "FileLine") {
+			// Who asks for a stack or for an entry can be given a place on the way. A dump of the heap also holds the processors of
+			// the machine.
+			want := q.of == way.of || q.of == kindTotal && name == "HeapDump"
+			if got != want && !(q.of == kindPaths && way.of == kindWhole) && !(q.of == kindWhole && name == "FileLine") {
 				t.Errorf("%s, which is %s, asks for %s: %t, want %t", name, way.code, q.of, got, want)
 			}
 		}

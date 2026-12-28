@@ -37,8 +37,8 @@ import (
 var askedFiles embed.FS
 
 // knownGo are the versions of Go whose runtime was read for this, and asked/go1.27.txt has the files that count, as they are in
-// Go 1.27.3: those that are changed, and the one of runtime.Caller, which asks through them. A Go that has them otherwise
-// can have other ways to the same answers. With it no test is kept until somebody has gone through the steps in README.md.
+// Go 1.27.3: those that are changed, the one of runtime.Caller, which asks through them, and those that use the number of the
+// machine's processors. A Go that has them otherwise can have other ways to the same answers. With it no test is kept until somebody has gone through the steps in README.md.
 var knownGo = regexp.MustCompile(`^go1\.27(\.[0-9]+)?$`)
 
 //go:embed asked/go1.27.txt
@@ -77,7 +77,7 @@ func knownSums() iter.Seq2[string, string] {
 var told = []struct{ file, call, functions string }{
 	{"runtime/mprof.go", `legionAsked("text", "", 0)`, `Stack GoroutineProfile pprof_goroutineProfileWithLabels
 		pprof_goroutineLeakProfileWithLabels ThreadCreateProfile pprof_threadCreateInternal`},
-	{"runtime/heapdump.go", `legionAsked("text", "", 0)`, `runtime_debug_WriteHeapDump`},
+	{"runtime/heapdump.go", `legionAsked("text", "", 0); legionAsked("total", "", 0)`, `runtime_debug_WriteHeapDump`},
 	{"runtime/symtab.go", `legionEntry()`, `Func.Entry`},
 	{"runtime/mprof.go", `legionAsked("amount", "", 0)`, `MemProfile pprof_memProfileInternal BlockProfile pprof_blockProfileInternal
 		MutexProfile pprof_mutexProfileInternal`},

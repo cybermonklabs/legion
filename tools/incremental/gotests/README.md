@@ -16,13 +16,14 @@ A version may keep tests after these steps, also where only the last number chan
 2. Look for new ways to such an answer, in `runtime` and the packages below it and in `syscall`.
    For a version such as 1.28, `api/go1.28.txt` in Go's own directory lists every new name.
    Add each new way to `TestEachWayToAskTheRuntimeIsTold`, and to `told` where nothing there reports it.
+   The number of the machine's processors (`numCPUStartup`) needs the same care: name each file that uses it in the list, and report each way in which a test can see it.
 3. Write the list again, from the `src` directory of the new version: `sha256sum` of the same files, in the same order.
    For a version such as 1.28, change `knownGo` as well, and the name of the list.
 4. Run the tests with the new version as the `go` command.
-   These four decide:
+   These five decide:
 
    ```sh
-   go test -count=1 -run 'TestEachWayToAskTheRuntimeIsTold|TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone|TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem|TestWithOneLineOfTheRuntimeChangedNoTestIsKept' ./incremental/gotests
+   go test -count=1 -run 'TestEachWayToAskTheRuntimeIsTold|TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone|TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem|TestWithOneLineOfTheRuntimeChangedNoTestIsKept|TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown' ./incremental/gotests
    ```
 
 The list is of one version.
