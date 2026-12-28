@@ -56,7 +56,6 @@ import type {
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
-import { subscriber } from "../inbox/ask-recipients-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -1254,7 +1253,9 @@ test("a focused question's facts keep its recipients while an unsubscribe of its
     .mockReturnValueOnce(refused.promise)
     .mockReturnValueOnce(retried.promise);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-    .mockResolvedValueOnce([subscriber(PLANNERS_QUESTION.author.id, "Planner")])
+    .mockResolvedValueOnce([
+      { ...SUBSCRIBER, session_id: PLANNERS_QUESTION.author.id, title: "Planner" },
+    ])
     .mockResolvedValue([]);
   const unclaimed = {
     ...PLANNERS_QUESTION,
