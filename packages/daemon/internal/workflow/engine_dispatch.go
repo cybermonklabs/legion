@@ -165,6 +165,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		left := *issue
 		if fact.Status == record.DoneStatus {
+			// Dispatch committed the close, so the record takes Dispatch's view of the issue, its status
+			// and sequence among it, as keepStatus does for each event it keeps (R47).
+			if left, err = e.observedIssue(ctx, tx, *issue, fact); err != nil {
+				return intake.Result{}, err
+			}
 			left.Status = fact.Status
 			if err := e.WriteIssue(ctx, tx, left); err != nil {
 				return intake.Result{}, err
