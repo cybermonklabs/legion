@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const launch = JSON.parse(process.env.HOST_RECORDS_LAUNCH_JSON ?? "null");
 if (!launch || typeof launch.session !== "string")
@@ -15,6 +15,7 @@ const {
   dispatch,
   agentToken,
   resume,
+  pluginData,
   terminal,
   bun,
   claude,
@@ -34,6 +35,10 @@ for (const directory of [
   `${root}/proof`,
 ])
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+for (const [name, content] of Object.entries<string>(launch.files)) {
+  mkdirSync(dirname(join(root, name)), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, name), content, { mode: 0o600 });
+}
 const config = `${root}/config`;
 writeFileSync(
   `${config}/envoy.json`,
@@ -64,7 +69,7 @@ writeFileSync(
       legion: {
         command: bun,
         args: [`${plugin}/dist/envoy-channel.js`],
-        env: { CLAUDE_PLUGIN_DATA: `${config}/envoy-plugin-data` },
+        env: { CLAUDE_PLUGIN_DATA: `${config}/${pluginData}` },
       },
     },
   }),
@@ -118,6 +123,7 @@ const env: NodeJS.ProcessEnv = {
   CLAUDE_CODE_DISABLE_CRON: "1",
   ENVOY_HEARTBEAT_MS: "1000",
   ...(terminal ? {} : { LEGION_ROLE: "implementer", LEGION_ISSUE: "HOST-RECORDS" }),
+  ...launch.environment,
 };
 delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;

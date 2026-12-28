@@ -1,0 +1,324 @@
+import { describe, expect, test } from "bun:test";
+import type { Envelope } from "@legion/contracts";
+import { renderInbound } from "../delivery";
+import { frameIdentity } from "./frame-identity";
+import { decideDelivery, type HandledIdentity } from "./identity";
+import { computeLegacyTakeover, identityFromCard } from "./legacy-takeover";
+import { projectRecords } from "./records";
+import { completion, EFFECT, found, HOUR, T0 } from "./records-test-fixtures";
+
+const SESSION = "01a01111-2222-7333-8444-555555555555";
+const SENDER = "01a0cccc-dddd-7eee-8fff-0123456789ab";
+const OWN_TOPIC = `notifications.agent.${SESSION}`;
+const ISSUE_TOPIC = "notifications.dispatch.issue.CORE.CORE-1.message.created";
+const BINDING = { sessionId: SESSION, journalId: "journal-a" };
+
+type Fields = Readonly<Record<string, unknown>>;
+
+const mail = (fields: Fields = {}): Fields => ({
+  event_id: "mail-1",
+  source: "agent",
+  source_session: SENDER,
+  source_event_id: "source-1",
+  topic: OWN_TOPIC,
+  dedupe_key: "publish.0123456789abcdef0123456789abcdef",
+  issued_at: T0,
+  payload_summary: "the build is green",
+  trace_id: "trace-1",
+  ...fields,
+});
+
+const github = (fields: Fields = {}): Fields =>
+  mail({
+    event_id: "github-1",
+    source: "github",
+    source_session: undefined,
+    dedupe_key: "github.source-1",
+    payload_summary: "check suite completed",
+    payload: JSON.stringify({ conclusion: "success", branches: ["main"] }),
+    ...fields,
+  });
+
+const outside = (source: Envelope["source"], fields: Fields): Fields =>
+  mail({ event_id: `${source}-1`, source, source_session: undefined, ...fields });
+
+const RATE_ID =
+  "github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797642123456000000.app.5341305.1";
+const REPAIR_ID = "repair:check_run:example-org/example-repo:101:1798372740000000000";
+const WHATSAPP_URI = "whatsapp://messages/15551234567/5551234567@s.whatsapp.net";
+
+const OUTSIDE: Readonly<
+  Record<Exclude<Envelope["source"], "agent" | "envoy" | "dispatch">, [what: string, event: Fields]>
+> = {
+  github: ["a GitHub event", github()],
+  slack: [
+    "a Slack message",
+    outside("slack", {
+      source_event_id: "Ev0123456789",
+      topic: "notifications.slack.T01234567.C01234567.message",
+      dedupe_key: "slack.Ev0123456789",
+      payload_summary: "slack message in C01234567 from U01234567: the build is green",
+      payload: JSON.stringify({
+        kind: "message",
+        team_id: "T01234567",
+        channel_id: "C01234567",
+        user_id: "U01234567",
+        text: "the build is green",
+      }),
+    }),
+  ],
+  whatsapp: [
+    "a WhatsApp message",
+    outside("whatsapp", {
+      source_event_id: WHATSAPP_URI,
+      topic: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message",
+      dedupe_key: "whatsapp.1eeb610b3cdd91b298ad5e6d816dfdc45561608b9580389736a5993d54be29db",
+      payload_summary: "Hello from WhatsApp",
+      payload_ref: WHATSAPP_URI,
+    }),
+  ],
+  ghostwispr: [
+    "a Ghost Wispr event",
+    outside("ghostwispr", {
+      topic: "notifications.ghostwispr.20261128090000.summary.ready",
+      dedupe_key: "publish.3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b",
+      payload_summary: "ghostwispr summary_ready for session 20261128090000",
+      payload: JSON.stringify({
+        event_type: "summary_ready",
+        session_id: "20261128090000",
+        version: "1",
+      }),
+    }),
+  ],
+  human: ["a message that a person sent", outside("human", { payload_summary: "hello" })],
+  "dispatch-repair": [
+    "a CI repair of Dispatch",
+    outside("dispatch-repair", {
+      source_event_id: REPAIR_ID,
+      topic: "notifications.github.example-org.example-repo.ci.repair",
+      dedupe_key: REPAIR_ID,
+      payload_summary: "repair check_run example-org/example-repo test overdue status 200",
+      payload: JSON.stringify({
+        repair: true,
+        kind: "check_run",
+        repo: "example-org/example-repo",
+        object_id: 101,
+        reason: "overdue",
+      }),
+    }),
+  ],
+  "legion-daemon": [
+    "a GitHub rate message of a Legion daemon",
+    outside("legion-daemon", {
+      source_event_id: RATE_ID,
+      topic: "notifications.envoy.github_rate._app.5341305",
+      dedupe_key: RATE_ID,
+      payload_summary: "github rate legion-daemon app 5341305 seq 1: 0 calls, 0 holds",
+      payload: JSON.stringify({ seq: 1, scope_kind: "app", scope_id: "5341305", callers: [] }),
+    }),
+  ],
+};
+
+const dispatchMessage = (event: Fields, topic = ISSUE_TOPIC): Fields =>
+  mail({
+    event_id: "dispatch-7",
+    source: "dispatch",
+    source_session: undefined,
+    source_event_id: "7",
+    topic,
+    dedupe_key: "dispatch-7",
+    payload_summary: "CORE-1 message",
+    payload: JSON.stringify({
+      id: 7,
+      seq: 7,
+      issue_key: "CORE-1",
+      type: "message.created",
+      actor: { kind: "user", id: "alice" },
+      notify: true,
+      created_at: "2026-12-27T11:59:00Z",
+      payload: {
+        id: "44444444-4444-4444-8444-444444444444",
+        issue_key: "CORE-1",
+        author: { kind: "user", id: "alice" },
+        body: "Look at the build.",
+        created_at: "2026-12-27T11:59:00Z",
+      },
+      ...event,
+    }),
+  });
+
+function arrives(fields: Fields) {
+  const topic = String(fields["topic"]);
+  const rendered = renderInbound(JSON.stringify(fields), SESSION, topic);
+  return { content: rendered.content, identity: frameIdentity(SESSION, rendered) };
+}
+
+const SEEN = {
+  ...EFFECT,
+  row: {
+    binding: BINDING,
+    journal: { journalId: BINDING.journalId, incarnation: "incarnation-a" },
+    location: { kind: "entry" as const, entryId: "entry-a", ordinal: 7 },
+  },
+  receipt: { ...EFFECT.receipt, binding: BINDING },
+};
+
+const afterItWasSeen = (held: HandledIdentity, next: HandledIdentity) => {
+  const record = completion(held, { kind: "conversation", shown: true, effect: SEEN });
+  const view = found(projectRecords(BINDING, [{ ...record, ...BINDING }]));
+  return decideDelivery(view, next, undefined, T0 + HOUR).kind;
+};
+
+describe("the words of a session's message", () => {
+  const structured = JSON.stringify({ ref: 1, checks: { failed: [] } });
+  test.each([
+    ["its summary", { payload_summary: "approve A" }, { payload_summary: "approve B" }],
+    [
+      "its summary beside a structured payload",
+      { payload_summary: "approve A", payload: structured },
+      { payload_summary: "approve B", payload: structured },
+    ],
+    [
+      "its summary beside a text",
+      { payload_summary: "approve A", payload: "the same text" },
+      { payload_summary: "approve B", payload: "the same text" },
+    ],
+    [
+      "its text",
+      { payload_summary: "approve", payload: "the first text" },
+      { payload_summary: "approve", payload: "the second text" },
+    ],
+    [
+      "its structured payload",
+      { payload_summary: "approve", payload: structured },
+      { payload_summary: "approve", payload: JSON.stringify({ ref: 2, checks: { failed: [] } }) },
+    ],
+  ])("differ where %s differs, so both messages show", (_, first, second) => {
+    const held = arrives(mail(first)).identity;
+    expect(afterItWasSeen(held, arrives(mail(first)).identity)).toBe("handled");
+    expect(afterItWasSeen(held, arrives(mail({ event_id: "mail-2", ...second })).identity)).toBe(
+      "unseen"
+    );
+  });
+});
+
+describe("a card that today's release showed", () => {
+  const upgraded = (content: string) =>
+    found(
+      projectRecords(
+        BINDING,
+        found(
+          computeLegacyTakeover({
+            binding: BINDING,
+            view: found(projectRecords(BINDING, [])),
+            now: T0,
+            checkpoint: { sources: [{ source: "transcript", incarnation: "a", position: 1 }] },
+            follows: { kind: "retain" },
+            rows: [
+              {
+                content,
+                effect: SEEN,
+              },
+            ],
+            people: [],
+            commands: [],
+          })
+        )
+      )
+    );
+
+  test.each([
+    ["a session's plain message", mail()],
+    ["a session's message with a text", mail({ payload: "All of it.\n\nTwo parts." })],
+    [
+      "a session's structured message",
+      mail({ payload: JSON.stringify({ ref: 1, nested: { list: [1, 2] } }) }),
+    ],
+    ["a list that a session sent", mail({ payload: JSON.stringify(["one", "two"]) })],
+    ["a message of a session with a title", mail({ sender: { title: "Reviewer" } })],
+    ["a message of a session that wants no reply", mail({ expects_reply: false })],
+    ["a message of a session that calls itself github", mail({ source_session: "github" })],
+    ...Object.values(OUTSIDE),
+    ["a GitHub event without a payload", github({ payload: undefined })],
+    ["a message that a session sent under GitHub's name", mail({ source: "github" })],
+    [
+      "a report of Envoy",
+      outside("envoy", {
+        topic: "notifications.envoy.exception.notifications.team.builds",
+        dedupe_key: "envoy.exception.0123456789abcdef0123456789abcdef",
+        payload_summary: "delivery exception: no session took it",
+        payload: JSON.stringify({ reason: "no session took it", source: "agent" }),
+      }),
+    ],
+    ["a Dispatch event", dispatchMessage({})],
+  ])("hides the next copy of %s", (_, fields) => {
+    const { content, identity } = arrives(fields);
+    const view = upgraded(content);
+    expect(decideDelivery(view, identity, undefined, T0 + 100 * HOUR).kind).toBe("handled");
+  });
+
+  describe.each(Object.entries(OUTSIDE))("of a session called %s", (source, [_, event]) => {
+    test.each([
+      ["that wants a reply", {}],
+      ["that wants no reply", { expects_reply: false }],
+    ])("%s, does not hide the event with its id", (_, fields) => {
+      const { content } = arrives(
+        mail({ event_id: event["event_id"], source_session: source, ...fields })
+      );
+      const view = upgraded(content);
+      const next = arrives(event).identity;
+      expect(decideDelivery(view, next, undefined, T0 + HOUR).kind).toBe("unseen");
+    });
+  });
+
+  test("names the sender by its session's address, also beside a title", () => {
+    const { content } = arrives(mail({ sender: { title: "Reviewer" } }));
+    expect(identityFromCard(BINDING, content)?.sender).toBe(SENDER);
+  });
+});
+
+test("a corrected text of the same attempt is new, and the text before it is a repeat of it", () => {
+  const author = { id: "alice", kind: "user" };
+  const post = (edited_at: string | null, event_id: string) =>
+    arrives(
+      mail({
+        event_id,
+        source: "dispatch",
+        source_session: undefined,
+        dedupe_key: `agent.${SESSION}.${event_id}`,
+        payload: JSON.stringify({
+          event: {
+            actor: author,
+            issue_key: null,
+            payload: {
+              author,
+              body: `the text of ${event_id}`,
+              created_at: "2026-12-27T11:59:00Z",
+              edited_at,
+              deliveries: [],
+              id: "44444444-4444-4444-8444-444444444444",
+              in_reply_to: null,
+              issue_key: null,
+              target: `session:${SESSION}`,
+            },
+            type: "message.created",
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+      })
+    ).identity;
+  const first = post(null, "post-1");
+  const corrected = post("2026-12-27T12:01:00Z", "post-2");
+  expect(first.person?.attempt).toBe(1);
+  expect(afterItWasSeen(first, corrected)).toBe("unseen");
+  expect(afterItWasSeen(corrected, first)).toBe("handled");
+});
+
+test("only an event that shows to nobody is a silent copy", () => {
+  const silent = (fields: Fields) => arrives(fields).identity["silent"] === true;
+  expect(silent(dispatchMessage({ notify: false, quiet: true }))).toBe(true);
+  expect(silent(dispatchMessage({ notify: false, quiet: true }, OWN_TOPIC))).toBe(false);
+  expect(silent(dispatchMessage({ actor: { kind: "session", id: SESSION } }))).toBe(true);
+  expect(silent(dispatchMessage({}))).toBe(false);
+  expect(silent(mail())).toBe(false);
+});

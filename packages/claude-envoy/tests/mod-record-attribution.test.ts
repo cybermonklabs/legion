@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -14,6 +15,9 @@ const temporary = temporaryDirectories("mod-record-attribution-")
 
 function host() {
   let appends = 0
+  const releasedRows: Readonly<Record<string, unknown>> = {
+    "message:session:event": { as: "row", uuid: "old-private-record" },
+  }
   const engine: WriterHost = {
     async append({ message }) {
       appends++
@@ -22,8 +26,8 @@ function host() {
     async submit({ text }) {
       return { text }
     },
-    async storeGet() {
-      return { as: "row", uuid: "old-private-record" }
+    async storeGet(key) {
+      return releasedRows[key]
     },
   }
   return { engine, appends: () => appends }
@@ -45,6 +49,55 @@ test("a restarted mod never answers a delivery from its private repeat store", a
   })
   expect(result).toEqual({ as: "row", uuid: "row-1" })
   expect(f.appends()).toBe(1)
+})
+
+test("two messages under one event id both enter a running turn, and the row that today's release stored for it is still named", async () => {
+  const f = host()
+  const writer = createMessageWriter({
+    engine: () => f.engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    attribute: async () => ({ saved: true }),
+  })
+  writer.turnStarted("busy")
+  const write = (text: string) =>
+    writer.writeOnce(f.engine, "event", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+    })
+  expect(await write("the words of a session")).toEqual({ as: "row", uuid: "row-1" })
+  expect(await write("the words of Dispatch")).toEqual({ as: "row", uuid: "row-2" })
+  expect(await write("the words of a session")).toEqual({ as: "row", uuid: "row-1" })
+  expect(f.appends()).toBe(2)
+  expect(await writer.recordedRow(f.engine, "event")).toBe("old-private-record")
+})
+
+test("one event by two routes enters a running turn once, though its cards have other keys", async () => {
+  const f = host()
+  const writer = createMessageWriter({
+    engine: () => f.engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    attribute: async () => ({ saved: true }),
+  })
+  writer.turnStarted("busy")
+  const write = (source: string, dedupeKey: string) => {
+    const text = addCardMarks(
+      "envoy:\n  id: event\n  from: github\n  summary: the build is green",
+      { sessionId: "session", source, eventId: "event", dedupeKey },
+      "secret",
+    )
+    return writer.writeOnce(f.engine, "event", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+    })
+  }
+  expect(await write("dispatch", "issue.CORE-1.c1")).toEqual({ as: "row", uuid: "row-1" })
+  expect(await write("dispatch", "agent.session.c1")).toEqual({ as: "row", uuid: "row-1" })
+  expect(await write("github", "issue.CORE-1.c1")).toEqual({ as: "row", uuid: "row-2" })
+  expect(f.appends()).toBe(2)
 })
 
 test("equal typed words cannot claim a plugin's awaited person UUID", async () => {

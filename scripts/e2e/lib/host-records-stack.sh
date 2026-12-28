@@ -177,7 +177,7 @@ start_dispatch() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-home" \
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin" \
+    DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin$gate_origins" \
     DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" \
     ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
     "${broker_dispatch_env[@]}"
@@ -189,6 +189,7 @@ if [ "$advertise" != 127.0.0.1 ]; then
   start_held dispatch_forward port_dispatch PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_dispatch_port"
 fi
 dispatch_origin="http://$advertise:$port_dispatch"
+gate_origins=$(printf ",http://127.0.0.%s:$port_dispatch" {2..32})
 start_dispatch "$work/bin/envoy-dispatch"
 write_database_url() {
   DSN=$2 python3 -B - "$root/scripts/e2e/lib/loopback-dsn.py" >"$1" <<'PY' || fail "write ${1##*/}"

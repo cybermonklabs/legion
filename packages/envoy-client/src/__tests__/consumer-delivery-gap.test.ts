@@ -216,24 +216,24 @@ describe("keyed gaps", () => {
     expect(registration().confirmed_gap).toEqual(FIRST);
   });
 
-  test("an incomplete keyed frame reaches neither host callback and confirms nothing", async () => {
+  test("a frame with a damaged loss key is handed over, and its loss is told without a key and never confirmed", async () => {
     const started: KeyedNotice[] = [];
     const { delivery, handed, registration, replies, told } = setup(async (notice) => {
       started.push(notice);
     });
-    const malformed = frame(200, true, FIRST);
+    const damaged = frame(200, true, FIRST);
     delivery.receive({
-      ...malformed,
+      ...damaged,
       headers: {
-        get: (name) => (name === "Envoy-Gap-Stream-Seq" ? "" : malformed.headers?.get(name)),
+        get: (name) => (name === "Envoy-Gap-Stream-Seq" ? "" : damaged.headers?.get(name)),
       },
     });
     await turn();
 
     expect(started).toEqual([]);
-    expect(told).toEqual([]);
-    expect(handed).toEqual([]);
-    expect(replies).toEqual([["_INBOX.gap.200", "done"]]);
+    expect(told).toEqual([{ kind: "retention_gap", message: expect.any(String) }]);
+    expect(handed.map(({ streamSeq }) => streamSeq)).toEqual([200]);
+    expect(replies).not.toContainEqual(["_INBOX.gap.200", "done"]);
     expect(registration().confirmed_gap).toBeUndefined();
   });
 

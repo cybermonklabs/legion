@@ -1,6 +1,13 @@
+import { readFile } from "node:fs/promises";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
-import type { HostRecordKind, HostRecordPayloads } from "@legion/envoy-client/host/records";
+import type {
+  HostRecord,
+  HostRecordKind,
+  HostRecordPayloads,
+} from "@legion/envoy-client/host/records";
+import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { hostRecord } from "../src/host-records";
 
 interface StoredRecord {
@@ -24,6 +31,9 @@ function payloadsIn<Payload>(entries: readonly unknown[], kind: string): readonl
     .map(({ payload }) => payload as Payload);
 }
 
+export const storedEntries = async (file: string): Promise<readonly unknown[]> =>
+  completeLines(await readFile(file, "utf8")).map((line) => JSON.parse(line));
+
 export const completionsIn = (entries: readonly unknown[]): readonly StoredCompletion[] =>
   payloadsIn(entries, "completion");
 
@@ -32,32 +42,26 @@ export const withdrawnIn = (entries: readonly unknown[]): readonly (string | und
     .filter(({ outcome }) => outcome.kind === "withdrawn")
     .map(({ identity }) => identity.person?.id);
 
-export const attemptsIn = (entries: readonly unknown[]): readonly unknown[] =>
-  payloadsIn(entries, "acceptance-attempt");
+export const attemptsIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["acceptance-attempt"][] => payloadsIn(entries, "acceptance-attempt");
+
+export const commandsIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["command-state"][] => payloadsIn(entries, "command-state");
 
 export const positionsIn = (
   entries: readonly unknown[]
 ): readonly Readonly<Record<string, unknown>>[] => payloadsIn(entries, "relay-position");
 
-interface StoredFollows {
-  readonly topics: readonly string[];
-  readonly unfollowed?: readonly string[];
-  readonly unreleasedShortKeys?: readonly string[];
-}
+const recordsIn = (entries: readonly unknown[]) =>
+  entries.flatMap((entry) => (hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]);
 
-export const followChangesIn = (entries: readonly unknown[]): readonly StoredFollows[] =>
+export const followChangesIn = (entries: readonly unknown[]): readonly unknown[] =>
   payloadsIn(entries, "follow-change");
 
-export function followsIn(entries: readonly unknown[]): LedgerState | undefined {
-  const newest = followChangesIn(entries).at(-1);
-  if (newest === undefined) return undefined;
-  const { topics, unfollowed = [], unreleasedShortKeys = [] } = newest;
-  return {
-    topics: [...topics],
-    ...(unfollowed.length === 0 ? {} : { unfollowed: [...unfollowed] }),
-    ...(unreleasedShortKeys.length === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
-  };
-}
+export const followsIn = (entries: readonly unknown[]): LedgerState | undefined =>
+  savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) }).state;
 
 export function recordEntry<Kind extends HostRecordKind>(
   session: string,

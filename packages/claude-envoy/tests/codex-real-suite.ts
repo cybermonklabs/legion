@@ -9,6 +9,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
@@ -603,9 +604,7 @@ function codexTests(group: "exec" | "terminal"): void {
     }
 
     async function completedMessages(session: string): Promise<string[]> {
-      return (await readFile(codexHostRecordsFile(pluginData, session), "utf8"))
-        .trimEnd()
-        .split("\n")
+      return completeLines(await readFile(codexHostRecordsFile(pluginData, session), "utf8"))
         .map(
           (line) =>
             JSON.parse(line) as {
@@ -1264,18 +1263,17 @@ function codexTests(group: "exec" | "terminal"): void {
           ),
         )
         const kept = async (kind: string, id: string): Promise<number> =>
-          (await readFile(codexHostRecordsFile(pluginData, setup.session), "utf8"))
-            .trimEnd()
-            .split("\n")
-            .findIndex((line) => {
-              const record = JSON.parse(line) as {
-                readonly kind: string
-                readonly payload: {
-                  readonly identity?: { readonly person?: { readonly id: string } }
-                }
+          completeLines(
+            await readFile(codexHostRecordsFile(pluginData, setup.session), "utf8"),
+          ).findIndex((line) => {
+            const record = JSON.parse(line) as {
+              readonly kind: string
+              readonly payload: {
+                readonly identity?: { readonly person?: { readonly id: string } }
               }
-              return record.kind === kind && record.payload.identity?.person?.id === id
-            })
+            }
+            return record.kind === kind && record.payload.identity?.person?.id === id
+          })
         const attempted = await kept("acceptance-attempt", serverMessage.id)
         expect(attempted).toBeGreaterThan(-1)
         modelReply.resolve(tool("echo actual-concurrent-hook", "concurrent-hook"))

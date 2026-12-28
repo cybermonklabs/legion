@@ -127,7 +127,7 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
   type: "json",
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
-import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
+import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
@@ -187,6 +187,7 @@ import {
 } from "../test/stand-in-host";
 import {
   attemptsIn,
+  commandsIn,
   completionsIn,
   followsIn,
   recordEntry,
@@ -474,10 +475,62 @@ function acceptResponse(
   });
 }
 
+interface StoredSend {
+  readonly body: string;
+  readonly isTaken: boolean;
+  readonly failure?: string;
+}
+
+const FAILED_SEND: StoredSend = {
+  body: DIRECT_MESSAGE_BODY,
+  isTaken: false,
+  failure: "no session took the message",
+};
+
+function storedMessage(
+  id: string,
+  { body, isTaken, failure }: StoredSend,
+  isAnswered: boolean,
+  sessionID = "ses_delivery"
+): unknown {
+  const person = { id: "alice", kind: "user" };
+  return {
+    message: {
+      author: person,
+      body,
+      broadcast_id: null,
+      created_at: "2026-09-30T00:00:00Z",
+      deleted_at: null,
+      deleted_by: null,
+      deliveries: [
+        {
+          ...storedAttempt(1, "steer", id),
+          ...(isTaken && {
+            accepted_as: "user_turn",
+            accepted_at: "2026-09-30T00:00:00Z",
+            state: "sent",
+          }),
+          ...(failure !== undefined && { state: "failed", error: failure }),
+          reply_id: isAnswered ? "77777777-7777-4777-8777-777777777777" : null,
+          session_id: sessionID,
+        },
+      ],
+      edited_at: null,
+      id,
+      in_reply_to: null,
+      issue_key: null,
+      reply_block: null,
+      target: `session:${sessionID}`,
+    },
+    replies: [],
+  };
+}
+
 async function bootDirectSession(
   query: string,
   options: {
     readonly accept?: (count: number, messageID: string) => AcceptAnswer | Promise<AcceptAnswer>;
+    readonly storedBefore?: StoredSend;
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
@@ -506,6 +559,8 @@ async function bootDirectSession(
   process.env.DISPATCH_URL = "http://dispatch.test";
   if (options.dispatchCredential === "broker") delete process.env.DISPATCH_TOKEN;
   else process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+  const stored = new Map<string, StoredSend>();
+  if (options.storedBefore !== undefined) stored.set(DIRECT_MESSAGE_ID, options.storedBefore);
   const accepts: {
     readonly path: string;
     readonly authorization: string | null;
@@ -529,6 +584,9 @@ async function bootDirectSession(
           path: url.pathname,
         });
         const answer = await (options.accept ?? acceptOnce())(accepts.length, messageID);
+        if ("accepted" in answer) {
+          stored.set(messageID, { body: answer.body ?? DIRECT_MESSAGE_BODY, isTaken: true });
+        }
         return keyedLayer(
           (_input: string | URL | Request, _init?: RequestInit) =>
             acceptResponse(
@@ -561,6 +619,12 @@ async function bootDirectSession(
       }
       const read = await options.dispatch?.(url, init);
       if (read !== undefined) return read;
+      const id = url.pathname.split("/").at(-1) ?? "";
+      const send = stored.get(id);
+      if (send !== undefined) {
+        const isAnswered = replies.some(({ path }) => path.endsWith(`/${id}/reply`));
+        return Response.json(storedMessage(id, send, isAnswered, options.sessionID));
+      }
       return Response.json({ code: "NOT_FOUND", error: "message not found" }, { status: 404 });
     }
     const answered = await options.dispatch?.(url, init);
@@ -3382,7 +3446,7 @@ describe("envoy OMP extension", () => {
     expect(repliesFor("done")).toEqual(["card", "first", "second"]);
   });
 
-  test("a Send whose attempt cannot be saved while the Send before it is still accepting waits for the store, and shows after it", async () => {
+  test("a Send whose attempt cannot be saved while the Send before it is still accepting holds both until the store answers, and they show in their order", async () => {
     const acceptingFirst = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
     const secondUnsaved = Promise.withResolvers<void>();
@@ -3432,23 +3496,26 @@ describe("envoy OMP extension", () => {
     });
     process.on("unhandledRejection", noteUnhandled);
     try {
-      agent.push(directDispatchEnvelope("steer", "first-held-accept"), `${inbox}first`);
-      await settled("the first Send's accept request", acceptingFirst.promise);
-      agent.push(
-        directDispatchEnvelope("steer", "second-unsaved", { messageID: NEXT_MESSAGE_ID }),
-        `${inbox}second`
-      );
-      await settled("the second Send's attempt to fail its save", secondUnsaved.promise);
-      releaseFirst.resolve();
-      await settled("the first Send to be handed to the host", delivered(1));
-      await settle();
-      expect(unhandled).toEqual([]);
-      expect(sends.map((send) => send.content)).toEqual([bodies.get(DIRECT_MESSAGE_ID)]);
-      expect(repliesFor("nak")).toEqual([]);
+      await onPassClock(async (clock) => {
+        agent.push(directDispatchEnvelope("steer", "first-held-accept"), `${inbox}first`);
+        await clock.waitOn("the first Send's accept request", acceptingFirst.promise);
+        agent.push(
+          directDispatchEnvelope("steer", "second-unsaved", { messageID: NEXT_MESSAGE_ID }),
+          `${inbox}second`
+        );
+        await clock.waitOn("the second Send's attempt to fail its save", secondUnsaved.promise);
+        releaseFirst.resolve();
+        await clock.steps(60_000, 250);
+        expect(unhandled).toEqual([]);
+        expect(sends).toEqual([]);
+        expect(fixture.deliveries).toEqual([]);
+        expect(new Set(repliesFor("progress"))).toEqual(new Set(["first", "second"]));
+        expect([...repliesFor("nak"), ...repliesFor("done")]).toEqual([]);
 
-      append.mockRestore();
-      await settled("the second Send to be handed to the host", delivered(2));
-      await settle();
+        append.mockRestore();
+        await clock.stepping("both Sends to be handed to the host", delivered(2), 60_000, 250);
+        await clock.steps(60_000, 250);
+      });
       expect(unhandled).toEqual([]);
       expect(sends.map((send) => send.content)).toEqual([...bodies.values()]);
       expect(accepts.map((accept) => accept.path)).toEqual(
@@ -3845,22 +3912,11 @@ describe("envoy OMP extension", () => {
       first.agent.push(targetedCommentEnvelope("aside", `${slug}-held-card`));
       await settled("the preceding card's Open Asks request", readingAsks.promise);
       first.agent.push(frame(), inbox);
-      const confirmedAt = await until("Pi to record the confirmed command as pending", () => {
-        for (const { customType, data } of first.fixture.entries) {
-          if (
-            customType === COMMAND_RECEIPT_ENTRY &&
-            typeof data === "object" &&
-            data !== null &&
-            "state" in data &&
-            data.state === "pending" &&
-            "confirmed_at_ms" in data &&
-            typeof data.confirmed_at_ms === "number"
-          ) {
-            return data.confirmed_at_ms;
-          }
-        }
-        return undefined;
-      });
+      await until("Pi to record that the confirmed command waits", () =>
+        commandsIn(first.fixture.entries).some(({ state }) => state === "queued")
+      );
+      const confirmedAt = attemptsIn(first.fixture.entries).at(-1)?.acceptedAt;
+      if (confirmedAt === undefined) throw new Error("the command's attempt was not recorded");
       expect(first.sends).toEqual([]);
       expect(answers(inbox)).toEqual(["received"]);
       return { session: first, answers, confirmedAt, frame, inbox, release: releaseAsks.resolve };
@@ -3897,6 +3953,7 @@ describe("envoy OMP extension", () => {
           ) as readonly unknown[];
           resumed = await bootDirectSession(`${slug}-resumed`, {
             accept: () => ({ status: 409, code: "ACCEPT_ALREADY_ACCEPTED" }),
+            storedBefore: { body, isTaken: true },
             entries,
             branch: [],
             cwd,
@@ -3982,12 +4039,7 @@ describe("envoy OMP extension", () => {
         );
         const { accepts, agent, context, fixture, inputs, replies } = session;
         try {
-          expect(fixture.entries).toContainEqual(
-            expect.objectContaining({
-              customType: COMMAND_RECEIPT_ENTRY,
-              data: expect.objectContaining({ state: "pending", confirmed_at_ms: confirmedAt }),
-            })
-          );
+          expect(attemptsIn(fixture.entries).at(-1)?.acceptedAt).toBe(confirmedAt);
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
             sessionContext("ses_after_shell_age")
@@ -4042,7 +4094,6 @@ describe("envoy OMP extension", () => {
     const slug = "confirmed-shell-unreturned-deadline";
     const body = "!touch ran";
     const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
-    const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
     const broker = stubBroker(slug);
     try {
       const { session, answers, confirmedAt, frame, inbox, release } = await queueConfirmedCommand(
@@ -4069,7 +4120,6 @@ describe("envoy OMP extension", () => {
         await turn();
         expect(Date.now()).toBe(confirmedAt + 59_999);
         expect(replies).toEqual([]);
-        expect(readLateCommandReceipt(process.env, address)).toBeUndefined();
         expect(existsSync(join(cwd, "ran"))).toBe(false);
 
         jest.advanceTimersByTime(1);
@@ -4090,11 +4140,6 @@ describe("envoy OMP extension", () => {
           { signedAs: "ses_delivery", path: replyPath },
         ]);
         expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
-        await turnsUntil(
-          "Pi to record the confirmed refusal before the session returns",
-          () => readLateCommandReceipt(process.env, address)?.state === "answered"
-        );
-
         jest.advanceTimersByTime(1);
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
         const resumed = natsState.controls.get("notifications.agent.ses_delivery");
@@ -4261,29 +4306,18 @@ describe("envoy OMP extension", () => {
     } = await queueConfirmedCommand(slug, body, cwd);
     let resumed = original;
     try {
-      const entries = JSON.parse(JSON.stringify(original.fixture.entries)) as {
-        readonly customType?: string;
-        readonly data?: { readonly state?: string };
-      }[];
-      const pending = entries.find(
-        ({ customType, data }) =>
-          customType === "envoy-dispatch-command-receipt" && data?.state === "pending"
-      )?.data as { session_id: string; message_id: string; attempt: number } | undefined;
-      if (pending === undefined) throw new Error("no pending receipt");
-      entries.push({
-        type: "custom",
-        customType: "envoy-dispatch-command-receipt",
-        data: {
-          session_id: pending.session_id,
-          message_id: pending.message_id,
-          attempt: pending.attempt,
-          state: "shell-started",
-        },
-      } as (typeof entries)[number]);
+      const entries = JSON.parse(JSON.stringify(original.fixture.entries)) as unknown[];
+      const queued = commandsIn(entries).at(-1);
+      if (queued === undefined) throw new Error("the command's wait was not recorded");
+      const { identity, command } = queued;
+      entries.push(
+        recordEntry("ses_delivery", "command-state", { identity, command, state: "started" })
+      );
       await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
       release();
       resumed = await bootDirectSession(`${slug}-resumed`, {
         accept: () => ({ status: 409, code: "ACCEPT_ALREADY_ACCEPTED" }),
+        storedBefore: { body, isTaken: true },
         entries,
         branch: [],
         cwd,
@@ -4293,7 +4327,7 @@ describe("envoy OMP extension", () => {
       if (agent === undefined || agent === original.agent) throw new Error("no resumed relay");
 
       agent.push(frame(), `${inbox}.returned`);
-      await until("the restored shell-started frame to settle", () =>
+      await until("the restored started command's frame to settle", () =>
         answers(`${inbox}.returned`).some((answer) => answer === "done" || answer === "nak")
       );
 
@@ -4399,30 +4433,34 @@ describe("envoy OMP extension", () => {
     const running = "!touch running; until [ -f go ]; do sleep 0.05; done; printf first";
     const pending = "!printf 'once\\n' >> runs; printf second";
     const following = "66666666-6666-4666-8666-666666666666";
+    const identity = {
+      sessionId: "ses_delivery",
+      source: "dispatch",
+      person: {
+        resource: "message",
+        id: DIRECT_MESSAGE_ID,
+        target: "session:ses_delivery",
+        mode: "steer",
+        attempt: 1,
+      },
+    } as const;
     const { accepts, agent, context, fixture, inputs, replied, replies } = await bootDirectSession(
       slug,
       {
         accept: (count) => ({ accepted: true, body: count === 1 ? running : DIRECT_MESSAGE_BODY }),
+        storedBefore: { body: pending, isTaken: true },
         cwd,
         entries: [
           recordEntry("ses_delivery", "initialization", {
             firstUpgradedAt: 0,
             checkpoint: { sources: [] },
           }),
-          {
-            type: "custom",
-            customType: COMMAND_RECEIPT_ENTRY,
-            data: {
-              session_id: "ses_delivery",
-              message_id: DIRECT_MESSAGE_ID,
-              attempt: 1,
-              state: "pending",
-              body: pending,
-              confirmed_at_ms: confirmedAt,
-              mode: "steer",
-              host_records: true,
-            },
-          },
+          recordEntry("ses_delivery", "acceptance-attempt", { identity, acceptedAt: confirmedAt }),
+          recordEntry("ses_delivery", "command-state", {
+            identity,
+            command: pending,
+            state: "queued",
+          }),
         ],
         sendUserInput: async () => ({ handled: "prompt" }),
       }
@@ -4558,22 +4596,9 @@ describe("envoy OMP extension", () => {
         command_outcome: "not_sent",
       },
     ]);
-    await until(
-      "the restored slash refusal's outcome to reach its receipt",
-      () =>
-        readLateCommandReceipt(process.env, {
-          session_id: "ses_delivery",
-          message_id: DIRECT_MESSAGE_ID,
-          attempt: 1,
-        })?.state === "answered"
+    await until("the restored slash refusal to be saved", () =>
+      completionsIn(fixture.entries).some(({ outcome }) => outcome.kind === "refused")
     );
-    expect(
-      readLateCommandReceipt(process.env, {
-        session_id: "ses_delivery",
-        message_id: DIRECT_MESSAGE_ID,
-        attempt: 1,
-      })
-    ).toMatchObject({ state: "answered", command_outcome: "not_sent" });
     expect(accepts).toEqual([]);
     expect(inputs).toEqual([]);
     expect(fixture.userMessages).toEqual([]);
@@ -4652,15 +4677,7 @@ describe("envoy OMP extension", () => {
       },
       sendUserInput: async () => ({ handled: "prompt" }),
     });
-    shouldHoldFlush = () =>
-      fixture.entries.some(
-        ({ customType, data }) =>
-          customType === COMMAND_RECEIPT_ENTRY &&
-          typeof data === "object" &&
-          data !== null &&
-          "state" in data &&
-          data.state === "pending"
-      );
+    shouldHoldFlush = () => commandsIn(fixture.entries).some(({ state }) => state === "queued");
     const dispatchFetch = rowFetch();
     const requests: (string | null)[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -4690,19 +4707,7 @@ describe("envoy OMP extension", () => {
         "refused:switch",
         "nak",
       ]);
-      expect(
-        readLateCommandReceipt(process.env, {
-          session_id: "ses_delivery",
-          message_id: DIRECT_MESSAGE_ID,
-          attempt: 1,
-        })
-      ).toEqual({
-        session_id: "ses_delivery",
-        message_id: DIRECT_MESSAGE_ID,
-        attempt: 1,
-        state: "refuse",
-        command_outcome: "not_sent",
-      });
+      expect(commandsIn(fixture.entries).map(({ state }) => state)).toEqual(["queued"]);
 
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
@@ -4757,6 +4762,7 @@ describe("envoy OMP extension", () => {
         "accept-before-first-post",
         {
           dispatchCredential: "broker",
+          storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken: false },
           dispatch: async (url, init) => {
             const response = await broker.trade(url, init);
             if (response !== undefined) {
@@ -4818,6 +4824,7 @@ describe("envoy OMP extension", () => {
           await bootDirectSession(slug, {
             cwd,
             dispatchCredential: "broker",
+            storedBefore: { body, isTaken: false },
             dispatch: async (url, init) => {
               const response = await broker.trade(url, init);
               if (response !== undefined) {
@@ -4845,18 +4852,6 @@ describe("envoy OMP extension", () => {
           await until("the recipient check to return the original frame", () =>
             answers(inbox).includes("nak")
           );
-          expect(
-            readLateCommandReceipt(process.env, {
-              session_id: "ses_delivery",
-              message_id: DIRECT_MESSAGE_ID,
-              attempt: 1,
-            })
-          ).toEqual({
-            session_id: "ses_delivery",
-            message_id: DIRECT_MESSAGE_ID,
-            attempt: 1,
-            state: "refuse",
-          });
           await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -16685,10 +16680,14 @@ describe("envoy OMP extension", () => {
         const superseded = { code: "ACCEPT_SUPERSEDED", error: "a later attempt superseded it" };
         const { agent, delivered, fixture } = await bootDirectSession(slug, {
           accept: () => ({ code: superseded.code, status: 409 }),
-          dispatch: (url) =>
-            url.pathname.endsWith("/state")
-              ? Response.json(superseded, { status: 409 })
-              : undefined,
+          storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken: false },
+          dispatch: (url) => {
+            if (url.pathname.endsWith("/state")) return Response.json(superseded, { status: 409 });
+            if (url.pathname !== `/api/v1/comments/${DIRECT_MESSAGE_ID}`) return undefined;
+            const deliveries = [1, 2].map((attempt) => storedAttempt(attempt, "steer"));
+            const comment = { id: DIRECT_MESSAGE_ID, body: DIRECT_MESSAGE_BODY, deliveries };
+            return Response.json({ comment, replies: [] });
+          },
         });
 
         for (const attempt of [1, 2]) {
@@ -16821,14 +16820,15 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    for (const [name, code] of [
-      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED"],
-      ["a later attempt superseded it", "ACCEPT_SUPERSEDED"],
+    for (const [name, code, isTaken] of [
+      ["another frame already took it", "ACCEPT_ALREADY_ACCEPTED", true],
+      ["a later attempt superseded it", "ACCEPT_SUPERSEDED", false],
     ] as const) {
       test(`stays a card when ${name}`, async () => {
         const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
           await bootDirectSession(`direct-accept-refused-${name}`, {
             accept: () => ({ code, status: 409 }),
+            storedBefore: { body: DIRECT_MESSAGE_BODY, isTaken },
           });
 
         agent.push(directDispatchEnvelope("steer", `direct-accept-refused-${name}`));
@@ -16991,6 +16991,7 @@ describe("envoy OMP extension", () => {
         "direct-forged-failed",
         {
           accept: () => ({ code: "ACCEPT_FAILED", status: 409 }),
+          storedBefore: FAILED_SEND,
         }
       );
 
@@ -18378,15 +18379,11 @@ describe("envoy OMP extension", () => {
               command_outcome: "refused",
             }
           );
-          expect(fixture.entries).toContainEqual(
-            expect.objectContaining({
-              customType: COMMAND_RECEIPT_ENTRY,
-              data: expect.objectContaining({
-                message_id: NEXT_MESSAGE_ID,
-                state: "shell-refused",
-                command_outcome: "refused",
-              }),
-            })
+          await until("the refusal of the second command to be saved", () =>
+            completionsIn(fixture.entries).some(
+              ({ identity, outcome }) =>
+                identity.person?.id === NEXT_MESSAGE_ID && outcome.kind === "refused"
+            )
           );
           expect(
             replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body
@@ -19027,11 +19024,6 @@ describe("envoy OMP extension", () => {
             },
           ]);
 
-          const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
-          await until(
-            "the command's answer to be recorded for the addressed session",
-            () => readLateCommandReceipt(process.env, address)?.state === "answered"
-          );
           await settle();
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -19533,6 +19525,7 @@ describe("envoy OMP extension", () => {
                 await move.fire?.();
                 return { code: "ACCEPT_FAILED", status: 409 };
               },
+              storedBefore: FAILED_SEND,
             }
           );
           move.fire = () => moveHost(fixture, "ses_after_card");
@@ -22649,7 +22642,12 @@ describe("envoy OMP extension", () => {
       forgetShownPictures("ses_delivery");
       const { accepts, agent, fixture } = await bootDirectSession("live-context-start", {
         accept: () => ({ accepted: true }),
-        dispatch: pictureRoutes(earlySlug),
+        dispatch: (url) => {
+          const id = url.pathname.split("/").at(-1) ?? "";
+          return id === handledBefore || id === handledAfter
+            ? Response.json(storedMessage(id, { body: DIRECT_MESSAGE_BODY, isTaken: true }, false))
+            : pictureRoutes(earlySlug)(url);
+        },
         entries: file,
       });
 

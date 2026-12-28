@@ -10,6 +10,7 @@ import { deliveryTarget } from "@legion/envoy-client/host/frame-identity";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   createDeliveryCoordinator,
+  createStoreHold,
   type DeliveryRequest,
 } from "@legion/envoy-client/host/record-delivery";
 import type {
@@ -22,7 +23,9 @@ import type {
   HostRecordPayloads,
   ImportedOutcome,
   RecordView,
+  Unavailable,
 } from "@legion/envoy-client/host/records";
+import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { MessageReceipt, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
@@ -35,13 +38,14 @@ import {
 } from "./host-records";
 import { hostRecordsProof } from "./host-records-proof";
 import { ENVOY_MESSAGE } from "./missed-messages";
-import { followChange, relayPosition, takeOverRecords } from "./record-takeover";
+import { takeOverRecords } from "./record-takeover";
 
 const STORE_RETRY_MS = 250;
 const ROW_WAIT_FIRST_MS = 25;
 const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
 const CARD_WAIT_MS = 30_000;
+const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
 
 type ConfirmedSend = NonNullable<PiApi["sendMessageConfirmed"]>;
 export type CardMessage = Parameters<ConfirmedSend>[0];
@@ -88,6 +92,7 @@ export interface RecordRuntime {
   begin(): Promise<void>;
   view(): Promise<RecordView>;
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
+  saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
   reach(step: "before-hand" | "before-spawn", identity: HandledIdentity): Promise<void>;
@@ -113,15 +118,6 @@ export interface RecordRuntimeOptions {
   readonly host: RecordHost;
   readonly manager: SessionContext["sessionManager"];
   readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
-}
-
-interface Unavailable {
-  readonly kind: "unavailable";
-  readonly reason: string;
-}
-
-function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
-  return answer.kind === "unavailable";
 }
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
@@ -152,7 +148,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       clearTimeout(timer);
     }
   };
-  const waitOut = async (reason: string, closed?: AbortSignal): Promise<void> => {
+  const waitOut = async (reason: string): Promise<void> => {
     if (!records.isOpen()) throw new RecordsClosedError();
     const now = Date.now();
     if (outage?.reason !== reason || now - outage.at >= OUTAGE_LINE_MS) {
@@ -162,18 +158,13 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         sessionID: binding.sessionId,
       });
     }
-    await pause(STORE_RETRY_MS, closed);
+    await pause(STORE_RETRY_MS, cardLifetime.signal);
   };
-  const settled = async <Answer extends { readonly kind: string }>(
+  const hold = createStoreHold({ awaitRetry: waitOut });
+  const settled = <Answer extends { readonly kind: string }>(
     ask: () => Promise<Answer | Unavailable>,
     closed?: AbortSignal
-  ): Promise<Answer> => {
-    for (;;) {
-      const answer = await untilClosed(ask(), closed);
-      if (!isUnavailable(answer)) return answer;
-      await waitOut(answer.reason, closed);
-    }
-  };
+  ): Promise<Answer> => hold.ask(ask, (work) => untilClosed(work, closed));
 
   const view = async (): Promise<RecordView> => {
     const read = await settled(() => store.read(binding));
@@ -215,6 +206,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       if (confirmed.kind === "found") {
         return { kind: "conversation", shown: true, effect: confirmed.value };
       }
+      await pause(STORE_RETRY_MS, closed);
     }
   };
 
@@ -278,7 +270,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const begin = (): Promise<void> => {
     begun ??= (async () => {
       if ((await view()).initialization !== undefined) return;
-      await save("initialization", { firstUpgradedAt: 0, checkpoint: { sources: [] } });
+      await save("initialization", FIRST_ENTRY);
     })().catch((error: unknown) => {
       begun = undefined;
       throw error;
@@ -301,7 +293,17 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
   };
 
-  const coordinator = createDeliveryCoordinator({ records: store, awaitRetry: waitOut });
+  const readFromFirstEntry = async (address: Binding): Promise<HostRead<RecordView>> => {
+    const read = await store.read(address);
+    return read.kind !== "found" || read.value.initialization !== undefined
+      ? read
+      : { kind: "found", value: { ...read.value, initialization: FIRST_ENTRY } };
+  };
+  const coordinator = createDeliveryCoordinator({
+    records: { ...store, read: readFromFirstEntry },
+    awaitRetry: waitOut,
+    hold,
+  });
 
   let stateWrites: Promise<void> = Promise.resolve();
   const inOrder = (write: () => Promise<void>): Promise<void> => {
@@ -311,6 +313,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
   let position: ConsumerDeliverySnapshot | undefined;
   let savedTimes = "";
+  let follows: LedgerState | undefined;
 
   return {
     binding,
@@ -339,6 +342,19 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     reach,
     showCard,
     shown,
+    async saveEntry(customType, data) {
+      await settled(async () => {
+        if (!records.isOpen()) throw new RecordsClosedError();
+        try {
+          if (journal === undefined || host.appendEntryConfirmed === undefined)
+            host.appendEntry(customType, data);
+          else await host.appendEntryConfirmed(journal, customType, data);
+          return { kind: "written" as const };
+        } catch (error) {
+          return { kind: "unavailable" as const, reason: messageFor(error) };
+        }
+      });
+    },
     async written(identity) {
       if (store.capability === "confirmed") return awaitRow(identity);
       const listed = Promise.withResolvers<void>();
@@ -395,7 +411,12 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       }
       await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
     },
-    saveFollows: (state) => inOrder(() => save("follow-change", followChange(state))),
+    saveFollows: (state) =>
+      inOrder(async () => {
+        const change = followChange(follows ?? savedFollows(await view()).state, state);
+        if (change !== undefined) await save("follow-change", change);
+        follows = state;
+      }),
     savePosition(next) {
       position = next;
       inOrder(async () => {

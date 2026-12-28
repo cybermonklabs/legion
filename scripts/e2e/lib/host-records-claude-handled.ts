@@ -4,13 +4,24 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { Host } from "./host-records-host";
-import { type Json, jsonl, matching, record, rowText, text, until } from "./host-records-runtime";
+import {
+  agedRecords,
+  agedRows,
+  type Json,
+  jsonl,
+  matching,
+  record,
+  rowText,
+  text,
+  until,
+  withoutMarks,
+} from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
 type Handled = { words: string; delivery: Json; completion: Json };
 
 const HOUR_MS = 3_600_000;
-const tag = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
+export const tag = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 const header = (delivery: Json, name: string): string => [delivery.headers[name]].flat()[0];
 
 export async function interests(scenarios: Scenarios, host: Host): Promise<string[]> {
@@ -87,7 +98,18 @@ export async function handed(
   );
 }
 
-async function restart(host: Host, between: () => Promise<void> = async () => {}): Promise<void> {
+/** Waits until the listener lists the session as one that takes side questions. */
+export async function offersSideQuestions(scenarios: Scenarios, host: Host): Promise<true> {
+  return until<true>("the session to offer side questions", async () => {
+    const entry = await scenarios.relay.get(scenarios.rig.listener, `/v1/registry/${host.id}`);
+    return entry.capabilities?.includes("btw") ? true : undefined;
+  });
+}
+/** Kills the host, runs `between`, and resumes the session without a hold. */
+export async function restart(
+  host: Host,
+  between: () => Promise<void> = async () => {}
+): Promise<void> {
   await host.kill();
   rmSync(join(host.root, "proof", "control.json"), { force: true });
   await between();
@@ -126,11 +148,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     ((await relay.messageThread(id)).replies ?? []).filter(
       (reply: Json) => reply.in_reply_to === id
     ).length;
-  const offered = async (): Promise<true> =>
-    until<true>("the session to offer side questions", async () => {
-      const entry = await relay.get(scenarios.rig.listener, `/v1/registry/${host.id}`);
-      return entry.capabilities?.includes("btw") ? true : undefined;
-    });
+  const offered = (): Promise<true> => offersSideQuestions(scenarios, host);
   for (const cut of [
     {
       name: "before-question",
@@ -314,9 +332,7 @@ async function hideCard(host: Host, words: string, eventId: string): Promise<voi
   const lines = (await host.stored("transcript")).split("\n").map((line) => {
     if (!line.includes(words) || !line.includes(eventId)) return line;
     hidden += 1;
-    return line
-      .replaceAll(eventId, randomUUID())
-      .replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+    return withoutMarks(line.replaceAll(eventId, randomUUID()));
   });
   assert(hidden > 0, "No transcript row names the card to hide");
   await host.replaceStored("transcript", lines.join("\n"));
@@ -375,42 +391,51 @@ export async function manyRecords(scenarios: Scenarios, host: Host): Promise<voi
 
 export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
-  const sent: { hours: number; expected: number; id: string; words: string; delivery: Json }[] = [];
-  for (const [hours, expected] of [
-    [71, 1],
-    [73, 2],
+  const sent: {
+    hours: number;
+    expected: number;
+    ownKey: boolean;
+    id: string;
+    words: string;
+    delivery: Json;
+  }[] = [];
+  for (const [hours, expected, ownKey] of [
+    [71, 1, false],
+    [73, 2, false],
+    [1, 2, true],
   ] as const) {
-    const words = tag(`retry-at-${hours}h`);
+    const words = tag(`retry-at-${hours}h${ownKey ? "-under-its-own-key" : ""}`);
     const { id } = await relay.person(host.id, words);
     const delivery = await relay.delivery(host.id, words);
     await scenarios.shown(host, words);
     await settled(scenarios, host, delivery);
-    sent.push({ hours, expected, id, words, delivery });
+    sent.push({ hours, expected, ownKey, id, words, delivery });
   }
   await restart(host, async () => {
-    const aged = new Set<string>();
-    const lines = (await host.stored("records")).split("\n").map((line) => {
-      if (line.trim() === "") return line;
-      const row = JSON.parse(line) as Json;
-      const message = sent.find(
-        ({ id }) => row.kind === "completion" && row.payload.identity.person?.id === id
-      );
-      if (message === undefined) return line;
-      row.recordedAt -= message.hours * HOUR_MS;
-      row.payload.outcome.effect.confirmedAt -= message.hours * HOUR_MS;
-      aged.add(message.id);
-      return JSON.stringify(row);
-    });
-    assert.equal(aged.size, sent.length, "A person's message has no completion to age");
-    await host.replaceStored("records", lines.join("\n"));
+    let transcript = await host.stored("transcript");
+    let records = await host.stored("records");
+    for (const { hours, id, words } of sent) {
+      const { conversation, digests } = agedRows(transcript, words, hours * HOUR_MS);
+      const older = agedRecords(records, id, digests, hours * HOUR_MS);
+      assert(digests.size > 0 && older !== records, "A person's message has no row or no record");
+      transcript = conversation;
+      records = older;
+    }
+    await host.replaceStored("transcript", transcript);
+    await host.replaceStored("records", records);
   });
-  for (const { hours, expected, id, words, delivery } of sent) {
+  const frames: { frame: string; words: string; expected: number }[] = [];
+  for (const { hours, expected, ownKey, id, words, delivery } of sent) {
     const { attempt } = await relay.retryPerson(id);
-    await handed(scenarios, host, relay.laterAttempt(delivery.data, attempt), words, expected);
+    const later = relay.laterAttempt(delivery.data, attempt);
+    const frame = ownKey
+      ? JSON.stringify({ ...JSON.parse(later), dedupe_key: `host-records-retry-${randomUUID()}` })
+      : later;
+    await handed(scenarios, host, frame, words, expected);
     const shown = await scenarios.shown(host, words, expected);
     const own = shown.filter((row) => !rowText(row).startsWith("envoy:\n"));
     assert.equal(own.length, 1, "The person's own turn did not show once");
-    const uuids: string[] = own.map((row) =>
+    const uuids: string[] = shown.map((row) =>
       row.type === "attachment" ? row.attachment.source_uuid : row.uuid
     );
     const attributed: string[] = jsonl(await host.stored("records"))
@@ -419,16 +444,23 @@ export async function laterAttempts(scenarios: Scenarios, host: Host): Promise<v
     assert.deepEqual(
       [...new Set(attributed)].sort(),
       [...uuids].sort(),
-      "A person's row does not carry the UUID that its own attempt saved"
+      "The rows of a person's message do not carry the UUIDs that its attempts saved"
     );
+    frames.push({ frame, words, expected });
     record(join(host.dir, "later-attempts.jsonl"), {
       hours,
+      ownKey,
       messageId: id,
       attempt,
       uuids,
       cards: shown.length - own.length,
     });
   }
+  for (const { frame, words, expected } of frames)
+    await handed(scenarios, host, frame, words, expected);
+  await restart(host);
+  for (const { frame, words, expected } of frames)
+    await handed(scenarios, host, frame, words, expected);
   await host.capture("later-attempts");
 }
 

@@ -8,6 +8,8 @@ export class Model {
   readonly server;
   readonly url: string;
   private summarized = false;
+  private readonly runs: string[] = [];
+  private readonly questions: string[] = [];
   constructor(
     readonly evidence: string,
     hostname = "127.0.0.1",
@@ -18,7 +20,15 @@ export class Model {
       port: 0,
       idleTimeout: 0,
       fetch: async (request) => {
-        if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/messages"))
+        const { pathname } = new URL(request.url);
+        const shell = /^\/shell\/([0-9a-f-]{36})$/.exec(pathname)?.[1];
+        if (shell !== undefined) {
+          this.runs.push(shell);
+          record(evidence, { kind: "shell-run", at: Date.now(), mark: shell });
+          await this.held.get(shell)?.promise;
+          return new Response(`HOST-RECORDS-SHELL-RAN ${shell}\n`);
+        }
+        if (request.method !== "POST" || !pathname.endsWith("/messages"))
           return new Response("Not a Messages request", { status: 404 });
         const body = await request.text();
         const input = JSON.parse(body) as Json;
@@ -64,7 +74,12 @@ export class Model {
             ? tools.find((item: Json) => item.name === "ToolSearch")
             : undefined;
         const tool = topicTool ?? searchTool;
-        const reply = "HOST-RECORDS-MODEL-ACK";
+        const side = /^envoy:|HOST-RECORDS-SIDE-ANSWER-/m.test(words)
+          ? undefined
+          : /HOST-RECORDS-SIDE:([0-9a-f-]{36})/.exec(words)?.[1];
+        if (side !== undefined) this.questions.push(side);
+        const reply =
+          side === undefined ? "HOST-RECORDS-MODEL-ACK" : `HOST-RECORDS-SIDE-ANSWER-${side}`;
         const toolId = `toolu_${randomUUID()}`;
         const toolInput = topicTool
           ? args
@@ -136,6 +151,17 @@ export class Model {
     return () => {
       this.summarized = false;
     };
+  }
+  /** A shell command that leaves `mark` here once for each run, and ends only when `mark` is not held. */
+  command(mark: string): string {
+    return `curl -fsS ${this.url}/shell/${mark}`;
+  }
+  ran(mark: string): number {
+    return this.runs.filter((run) => run === mark).length;
+  }
+  /** How often the side question `HOST-RECORDS-SIDE:<mark>` was put to this model. */
+  asked(mark: string): number {
+    return this.questions.filter((question) => question === mark).length;
   }
   hold(marker: string): void {
     this.held.set(marker, Promise.withResolvers<void>());

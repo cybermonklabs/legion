@@ -30,6 +30,7 @@ import {
   shownRows,
   turnEnded,
 } from "./host-records-codex-rollout";
+import type { DispatchGate } from "./host-records-dispatch-gate";
 import { newRegistration, type Rig, registeredProcess } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
 import {
@@ -42,6 +43,7 @@ import {
   present,
   record,
   until,
+  withoutMarks,
 } from "./host-records-runtime";
 
 export type CodexMode = "shared" | "no-daemon" | "custom";
@@ -230,15 +232,22 @@ export class CodexHost {
       ].join("\n"),
       { mode: 0o600 }
     );
+    this.writeEnvoyConfig(this.rig.dispatch);
+    writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+  }
+  private writeEnvoyConfig(dispatch: string): void {
     writeFileSync(
       join(this.home, ".config", "legion", "envoy.json"),
       JSON.stringify({
         envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
-        dispatch: { enabled: true, serverUrl: this.rig.dispatch },
+        dispatch: { enabled: true, serverUrl: dispatch },
       }),
       { mode: 0o600 }
     );
-    writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+  }
+  /** Sends the host's calls of Dispatch by `gate` from its next start on. */
+  reachDispatchBy(gate: DispatchGate): void {
+    this.writeEnvoyConfig(gate.url);
   }
   private get machineTokenFile(): string {
     return join(this.home, "machine-token");
@@ -730,9 +739,7 @@ export class CodexHost {
         .map((line) => {
           if (!line.includes(eventId)) return line;
           hidden += 1;
-          const plain = line
-            .replaceAll(eventId, randomUUID())
-            .replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+          const plain = withoutMarks(line.replaceAll(eventId, randomUUID()));
           records = records.replaceAll(digest(line), digest(plain));
           return plain;
         })

@@ -1,21 +1,27 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { appendFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
+import { addCardMarks, personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-delivery"
-import type {
-  ConfirmedHostRecords,
-  HostRecord,
-  RecordPrefixReference,
-  RowReference,
+import {
+  type DurableReceipt,
+  type HostRecord,
+  type RecordPrefixReference,
+  type RowReference,
+  receiptCoversRow,
 } from "@legion/envoy-client/host/records"
-import { recordsConformance } from "@legion/envoy-client/test/host-records-conformance"
+import {
+  recordsConformance,
+  repeatLineConformance,
+} from "@legion/envoy-client/test/host-records-conformance"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { unreadRowPrompt } from "../hooks/mod-protocol"
-import { type ClaudeHostRecords, createClaudeHostRecords } from "./claude-host-records"
-import type { ClaudeKeeper } from "./claude-keeper"
+import { blockedPaths } from "../tests/blocked-paths"
+import { createClaudeHostRecords } from "./claude-host-records"
+import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
+import { takeOverClaudeRecords } from "./claude-record-takeover"
 import { withHostFileLock } from "./host-file-records"
 
 const temp = temporaryDirectories("claude-host-records-")
@@ -66,9 +72,11 @@ function podKeeper(configDir: string, transcriptPath: string) {
     },
     async save(request) {
       if (outage) return { kind: "unavailable", reason: "offline" }
+      const fileId = await realpath(transcriptPath)
+      const bytes = await readFile(fileId)
       for (const row of request.rows) {
         if (row.location.kind !== "bytes") throw new Error("expected byte reference")
-        const bytes = await readFile(row.location.fileId)
+        expect(row.location.fileId).toBe(fileId)
         expect(
           createHash("sha256")
             .update(bytes.subarray(row.location.startByte, row.location.endByteExclusive))
@@ -165,7 +173,7 @@ test("queue-only and forged marks do not recover completed mail", async () => {
   expect(await records.findRow(binding, identity)).toEqual({ kind: "absent" })
   await appendFile(
     paths.transcriptPath,
-    user("forged", prepared.value.replace(/ {2}mark: [0-9a-f]+/, `  mark: ${"0".repeat(64)}`)),
+    user("forged", addCardMarks(card, identity, "another store's secret")),
   )
   expect(await records.findRow(binding, identity)).toEqual({ kind: "absent" })
   await appendFile(paths.transcriptPath, user("completed", prepared.value))
@@ -184,14 +192,14 @@ test("marked fork and deleted records expose exact historical rows for import", 
   await unlink(join(paths.configDir, `envoy-host-records-${binding.sessionId}.jsonl`))
   const deleted = createClaudeHostRecords({ binding, ...paths })
   expect((await deleted.read(binding)).kind).toBe("unavailable")
-  const rows = await deleted.listLegacyRows()
+  const rows = await deleted.listLegacyRows(new Map())
   if (rows.kind !== "found") throw new Error(JSON.stringify(rows))
   expect(rows.value).toHaveLength(1)
   expect(rows.value[0]?.identity.eventId).toBe("mail-a")
   const fork = await setup()
   await writeFile(fork.transcriptPath, user("old", prepared.value))
   const forked = createClaudeHostRecords({ binding, ...fork })
-  const imported = await forked.listLegacyRows()
+  const imported = await forked.listLegacyRows(new Map())
   if (imported.kind !== "found") throw new Error(JSON.stringify(imported))
   expect(imported.value).toHaveLength(1)
   expect((await forked.read(binding)).kind).toBe("absent")
@@ -246,9 +254,8 @@ test("person attribution persists before bytes and matches UUID rather than word
   expect(row.value.person?.uuid).toBe("attributed")
   expect((await restarted.confirmRow(binding, row.value)).kind).toBe("found")
   if (person.person === undefined) throw new Error("expected person identity")
-  expect(
-    await restarted.findRow(binding, { ...person, person: { ...person.person, attempt: 2 } }),
-  ).toEqual({ kind: "absent" })
+  const retry = { ...person, eventId: "retry", person: { ...person.person, attempt: 2 } }
+  expect(await restarted.findRow(binding, retry)).toEqual({ kind: "absent" })
   const view = await restarted.read(binding)
   if (view.kind !== "found") throw new Error(JSON.stringify(view))
   expect(view.value.personRows.size).toBe(0)
@@ -282,7 +289,7 @@ test("word-bound person attribution rejects changed words in find, confirm and l
   await writeFile(paths.transcriptPath, user("attributed", "do not ship the release"))
   expect(await records.findRow(binding, person)).toEqual({ kind: "absent" })
   expect((await records.findChangedRow(person)).kind).toBe("found")
-  const legacyChanged = await records.listLegacyRows()
+  const legacyChanged = await records.listLegacyRows(new Map())
   if (legacyChanged.kind !== "found") throw new Error(JSON.stringify(legacyChanged))
   expect(legacyChanged.value).toEqual([])
   const changed = await records.findChangedRow(person)
@@ -291,9 +298,9 @@ test("word-bound person attribution rejects changed words in find, confirm and l
   if (view.kind !== "found") throw new Error(JSON.stringify(view))
   const saved = [...view.value.personAttributions.values()][0]
   if (saved === undefined) throw new Error("expected saved attribution")
-  expect((await records.confirmRow(binding, { ...changed.value, person: saved })).kind).toBe(
-    "unavailable",
-  )
+  expect(await records.confirmRow(binding, { ...changed.value, person: saved })).toEqual({
+    kind: "absent",
+  })
 
   await writeFile(
     paths.transcriptPath,
@@ -311,7 +318,7 @@ test("word-bound person attribution rejects changed words in find, confirm and l
   if (matched.kind !== "found") throw new Error(JSON.stringify(matched))
   expect((await records.confirmRow(binding, matched.value)).kind).toBe("found")
   expect(await records.findChangedRow(person)).toEqual({ kind: "absent" })
-  const legacyMatched = await records.listLegacyRows()
+  const legacyMatched = await records.listLegacyRows(new Map())
   if (legacyMatched.kind !== "found") throw new Error(JSON.stringify(legacyMatched))
   expect(legacyMatched.value).toHaveLength(1)
 })
@@ -596,6 +603,226 @@ test("pod outage and replacement never fall back to local confirmation", async (
   expect((await records.confirmRow(binding, row.value)).kind).toBe("unavailable")
 })
 
+test.each([
+  ["on a person's machine", false],
+  ["in a pod", true],
+] as const)(
+  "%s, a found row that then changed is absent, and one whose transcript is gone is unavailable",
+  async (_where, isPod) => {
+    const paths = await setup()
+    const { keeper } = podKeeper(paths.configDir, paths.transcriptPath)
+    const records = createClaudeHostRecords({ binding, ...paths, ...(isPod ? { keeper } : {}) })
+    const prepared = await records.prepareCard(identity, card)
+    if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+    await writeFile(paths.transcriptPath, user("row", prepared.value))
+    const row = await records.findRow(binding, identity)
+    if (row.kind !== "found") throw new Error(JSON.stringify(row))
+    await writeFile(paths.transcriptPath, user("wor", prepared.value))
+    expect(await records.confirmRow(binding, row.value)).toEqual({ kind: "absent" })
+    await rename(paths.transcriptPath, `${paths.transcriptPath}.away`)
+    expect((await records.confirmRow(binding, row.value)).kind).toBe("unavailable")
+  },
+)
+
+const PLUGIN_ROW = { origin: { kind: "plugin", name: "claude-envoy" }, entrypoint: "cli" }
+const midTurnRow = (uuid: string, content: string, extra: object) =>
+  JSON.stringify({
+    type: "attachment",
+    sessionId: binding.sessionId,
+    uuid: `${uuid}-attachment`,
+    attachment: { type: "queued_command", source_uuid: uuid },
+    rendered: [
+      {
+        content: `<system-reminder>\nThe user sent a new message while you were working:\n${content}\nThis is how Claude Code surfaces messages the user sends mid-turn\n</system-reminder>`,
+      },
+    ],
+    ...extra,
+  }) + "\n"
+
+for (const [name, line, row] of [
+  ["a card that the mod wrote", "card", user],
+  ["a card that a pane took during a turn", "card", midTurnRow],
+  ["a person's words", "typed", user],
+] as const) {
+  repeatLineConformance({
+    name: `Claude Code, ${name}`,
+    line,
+    async create() {
+      const paths = await setup()
+      return {
+        binding,
+        open: () => createClaudeHostRecords({ binding, ...paths }),
+        async leave(identity, printed, at) {
+          const records = createClaudeHostRecords({ binding, ...paths, now: () => at - 1 })
+          let content = "the person's words"
+          if (line === "card") {
+            const prepared = await records.prepareCard(identity, printed)
+            if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+            content = prepared.value
+          } else {
+            const saved = await records.recordPersonAttribution(identity, "line", content)
+            expect(saved.kind).toBe("committed")
+          }
+          const extra = {
+            timestamp: new Date(at).toISOString(),
+            ...(row === midTurnRow ? { entrypoint: "sdk-cli" } : PLUGIN_ROW),
+          }
+          await appendFile(paths.transcriptPath, row("line", content, extra))
+        },
+      }
+    },
+  })
+}
+
+test("a mark in a tool's output is not the row of its message", async () => {
+  const paths = await setup()
+  const records = createClaudeHostRecords({ binding, ...paths })
+  const prepared = await records.prepareCard(identity, card)
+  if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+  const output = [{ type: "tool_result", tool_use_id: "read", content: prepared.value }]
+  await writeFile(
+    paths.transcriptPath,
+    user("tool", "", { message: { role: "user", content: output } }),
+  )
+  expect(await records.findRow(binding, identity)).toEqual({ kind: "absent" })
+})
+
+const oldCards = (count: number): string =>
+  Array.from({ length: count }, (_, index) =>
+    user(
+      `row-${index}`,
+      `envoy:\n  id: mail-${index}\n  from: sender\n  message: words number ${index}`,
+    ),
+  ).join("")
+
+const podTakeover = (
+  paths: { readonly configDir: string; readonly transcriptPath: string },
+  keeper: ClaudeKeeper,
+) =>
+  takeOverClaudeRecords({
+    binding,
+    records: createClaudeHostRecords({ binding, ...paths, keeper }),
+    stateDirectory: join(paths.configDir, "state"),
+    keeper,
+    listenerTopics: async () => [],
+    now: () => 9,
+  })
+
+test("a takeover of 400 old cards in a pod asks its keeper four times, and never for more rows than it can read back well within its limit for one save", async () => {
+  const asks = async (count: number) => {
+    const paths = await setup()
+    await writeFile(paths.transcriptPath, oldCards(count))
+    const pod = podKeeper(paths.configDir, paths.transcriptPath)
+    const capability = spyOn(pod.keeper, "capability")
+    const taken = await podTakeover(paths, pod.keeper)
+    if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
+    expect(taken.value.completions).toHaveLength(count)
+    return {
+      capabilities: capability.mock.calls.length,
+      rows: pod.saved.map(({ rows }) => rows.length).filter((rows) => rows !== 0),
+    }
+  }
+  const few = await asks(100)
+  const many = await asks(400)
+  expect(many.capabilities).toBe(few.capabilities)
+  expect(many.rows).toEqual([128, 128, 128, 16])
+})
+
+test("a takeover with long paths sends its rows in requests far below the 4 MiB that a keeper reads, and each card has its own receipt", async () => {
+  const configDir = temp()
+  const long = Array.from({ length: 12 }, () => "é".repeat(120))
+  const project = join(configDir, "projects", ...long)
+  await mkdir(project, { recursive: true })
+  const transcriptPath = join(project, `${binding.sessionId}.jsonl`)
+  const count = 500
+  await writeFile(transcriptPath, oldCards(count))
+  const pod = podKeeper(configDir, transcriptPath)
+  const taken = await podTakeover({ configDir, transcriptPath }, pod.keeper)
+  if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
+
+  const requests = pod.saved.filter(({ rows }) => rows.length !== 0)
+  const sizes = requests.map((request) => Buffer.byteLength(JSON.stringify(request)))
+  expect(Math.max(...sizes)).toBeLessThan(1024 * 1024)
+  expect(sizes.length).toBeGreaterThan(1)
+  expect(sizes.length).toBeLessThan(count / 5)
+
+  const covered = taken.value.completions.map(({ identity, outcome }) => {
+    if (outcome.kind !== "conversation" || !("effect" in outcome)) throw new Error(outcome.kind)
+    const { receipt, row } = outcome.effect
+    expect(receiptCoversRow(receipt, row)).toBe(true)
+    expect(receipt.fence).toEqual({ kind: "keeper", generation: "1", owner: "owner" })
+    return [identity.eventId, row] as const
+  })
+  expect(covered.map(([eventId]) => eventId)).toEqual(
+    Array.from({ length: count }, (_, index) => `mail-${index}`),
+  )
+  expect(requests.flatMap(({ rows }) => rows)).toEqual(covered.map(([, row]) => row))
+})
+
+const lastReceipt = (
+  saved: ClaudeKeeperSaved,
+  change: (receipt: DurableReceipt) => DurableReceipt,
+): ClaudeKeeperSaved => ({
+  ...saved,
+  receipts: saved.receipts.map((receipt, index) =>
+    index === saved.receipts.length - 1 ? change(receipt) : receipt,
+  ),
+})
+
+const WRONG_ANSWERS: Readonly<Record<string, (saved: ClaudeKeeperSaved) => ClaudeKeeperSaved>> = {
+  "another generation": (saved) => ({ ...saved, generation: "2" }),
+  "another owner": (saved) => ({ ...saved, owner: "other" }),
+  "one row less": (saved) => ({ ...saved, rows: saved.rows.slice(1) }),
+  "no receipt for its last row": (saved) => ({ ...saved, receipts: saved.receipts.slice(0, -1) }),
+  "a receipt of other bytes": (saved) =>
+    lastReceipt(saved, (receipt) => ({
+      ...receipt,
+      frontier: { ...receipt.frontier, digest: "0".repeat(64) } as DurableReceipt["frontier"],
+    })),
+  "a receipt of another generation": (saved) =>
+    lastReceipt(saved, (receipt) => ({
+      ...receipt,
+      fence: { kind: "keeper", generation: "2", owner: "owner" },
+    })),
+  "a receipt of another owner": (saved) =>
+    lastReceipt(saved, (receipt) => ({
+      ...receipt,
+      fence: { kind: "keeper", generation: "1", owner: "other" },
+    })),
+}
+
+test.each(Object.keys(WRONG_ANSWERS))(
+  "a takeover imports nothing where the keeper's answer about its last rows names %s",
+  async (fault) => {
+    const wrong = WRONG_ANSWERS[fault]
+    if (wrong === undefined) throw new Error(`no answer for ${fault}`)
+    const paths = await setup()
+    const count = 200
+    const cards = oldCards(count)
+    await writeFile(paths.transcriptPath, cards)
+    const pod = podKeeper(paths.configDir, paths.transcriptPath)
+    const taken = await podTakeover(paths, {
+      ...pod.keeper,
+      async save(request) {
+        const answer = await pod.keeper.save(request)
+        const last = request.rows.at(-1)?.location
+        return answer.kind === "committed" &&
+          last?.kind === "bytes" &&
+          last.endByteExclusive === Buffer.byteLength(cards)
+          ? wrong(answer)
+          : answer
+      },
+    })
+    expect(taken).toEqual({
+      kind: "unavailable",
+      reason: "Claude keeper returned a different conversation receipt",
+    })
+    expect(pod.saved.flatMap(({ rows }) => rows)).toHaveLength(count)
+    const reopened = createClaudeHostRecords({ binding, ...paths, keeper: pod.keeper })
+    expect(await reopened.read(binding)).toEqual({ kind: "absent" })
+  },
+)
+
 recordsConformance({
   name: "Claude transcript and locked file records",
   implementation: "real-adapter",
@@ -603,59 +830,41 @@ recordsConformance({
   async create() {
     const paths = await setup()
     const recordFile = join(paths.configDir, `envoy-host-records-${binding.sessionId}.jsonl`)
-    let outage: "read" | "findRow" | "confirmRow" | "append" | undefined
-    let rowSaved = true
+    const files = {
+      read: recordFile,
+      append: `${recordFile}.lock`,
+      findRow: paths.transcriptPath,
+      confirmRow: paths.transcriptPath,
+    }
+    const disk = blockedPaths()
     let rebound = false
     let hidden = false
     let lastIdentity: HandledIdentity | undefined
-    const actual = () => createClaudeHostRecords({ binding, ...paths, now: () => 3 })
-    const wrap = (records: ClaudeHostRecords, activeOnly = false): ConfirmedHostRecords => ({
-      capability: "confirmed",
-      async read(address) {
-        if (rebound || outage === "read")
-          return { kind: "unavailable", reason: "isolated record read fault" }
-        return records.read(address)
-      },
-      async findRow(address, identity) {
-        if (rebound || outage === "findRow")
-          return { kind: "unavailable", reason: "isolated transcript read fault" }
-        if (activeOnly && hidden) return { kind: "absent" }
-        return records.findRow(address, identity)
-      },
-      async confirmRow(address, row) {
-        if (rebound || outage === "confirmRow" || !rowSaved)
-          return { kind: "unavailable", reason: "isolated save boundary is unavailable" }
-        return records.confirmRow(address, row)
-      },
-      async append(address, recordsToAppend) {
-        if (rebound || outage === "append")
-          return { kind: "unavailable", reason: "isolated append fault" }
-        return records.append(address, recordsToAppend)
-      },
-    })
+    const open = () => createClaudeHostRecords({ binding, ...paths, now: () => 3 })
     return {
-      binding,
-      open: () => wrap(actual()),
+      get binding() {
+        return rebound ? { sessionId: "after-a-clear", journalId: "after-a-clear" } : binding
+      },
+      open,
       async show(incoming, saved) {
         const person = incoming.person
         if (person === undefined) throw new Error("conformance fixture requires a person identity")
-        const records = actual()
+        const records = open()
         const uuid = personInputUuid(binding.sessionId, person.id, person.attempt, person.mode)
         const attribution = await records.recordPersonAttribution(incoming, uuid)
         if (attribution.kind !== "committed") throw new Error(JSON.stringify(attribution))
         await appendFile(paths.transcriptPath, user(uuid, "conformance person words"))
         const row = await records.findRow(binding, incoming)
         if (row.kind !== "found") throw new Error(JSON.stringify(row))
-        rowSaved = saved
         lastIdentity = incoming
         if (saved) {
           const effect = await records.confirmRow(binding, row.value)
           if (effect.kind !== "found") throw new Error(JSON.stringify(effect))
-        }
+        } else disk.block(files.confirmRow)
         return { row: row.value }
       },
       async saveRows() {
-        rowSaved = true
+        disk.release()
       },
       async hideRows() {
         hidden = true
@@ -674,13 +883,13 @@ recordsConformance({
       async loseRecords() {
         if (lastIdentity === undefined)
           throw new Error("conformance requires attributed row before record loss")
-        const previous = actual()
+        const previous = open()
         const row = await previous.findRow(binding, lastIdentity)
         if (row.kind !== "found") throw new Error(JSON.stringify(row))
         const effect = await previous.confirmRow(binding, row.value)
         if (effect.kind !== "found") throw new Error(JSON.stringify(effect))
         await unlink(recordFile)
-        const recovered = actual()
+        const recovered = open()
         const result = await recovered.recoverLegacyRecords([
           {
             format: 1,
@@ -717,12 +926,20 @@ recordsConformance({
         ])
         if (result.kind !== "committed") throw new Error(JSON.stringify(result))
       },
-      activeSlice: () => wrap(actual(), true),
+      activeSlice() {
+        const records = open()
+        return {
+          ...records,
+          findRepeat: async (address, incoming, at) =>
+            hidden ? { kind: "absent" } : records.findRepeat(address, incoming, at),
+        }
+      },
       outage(operation) {
-        outage = operation
+        disk.release()
+        if (operation !== undefined) disk.block(files[operation])
       },
       async injectRaw(line) {
-        const metadata = await actual().ensureMetadata()
+        const metadata = await open().ensureMetadata()
         if (metadata.kind !== "found") throw new Error(JSON.stringify(metadata))
         await withHostFileLock(recordFile, async () => {
           await appendFile(recordFile, line)
@@ -762,7 +979,9 @@ recordsConformance({
       async rebind() {
         rebound = true
       },
-      async close() {},
+      async close() {
+        disk.release()
+      },
     }
   },
 })
@@ -793,7 +1012,6 @@ test("person marked card recovers without a plain input attribution", async () =
   if (found.kind !== "found") throw new Error(JSON.stringify(found))
   expect((await reopened.confirmRow(binding, found.value)).kind).toBe("found")
   if (incoming.person === undefined) throw new Error("expected person identity")
-  expect(
-    await reopened.findRow(binding, { ...incoming, person: { ...incoming.person, attempt: 2 } }),
-  ).toEqual({ kind: "absent" })
+  const retry = { ...incoming, eventId: "retry", person: { ...incoming.person, attempt: 2 } }
+  expect(await reopened.findRow(binding, retry)).toEqual({ kind: "absent" })
 })

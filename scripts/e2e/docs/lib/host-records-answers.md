@@ -1,0 +1,57 @@
+# lib/host-records-answers.ts
+
+`runAnswers` proves what a host does with an answer that Dispatch does not take.
+It runs the `handled` schedules `answer-not-taken`, `answer-waits` and `answer-behind-a-proxy` of the [relay proof](../host-records-relay.md) and the [pod proof](../host-records-pod-kind.md).
+
+The caller supplies how a session of its host is opened: [Claude Code](host-records-claude-answers.md), [Oh My Pi](host-records-pi-answers.md) or [Codex](host-records-codex-answers.md).
+Each session has its own [route to Dispatch](host-records-dispatch-gate.md), and gets either side questions or commands.
+The sessions of one schedule run side by side, and the schedule names each one that failed.
+
+A row counts as told when it holds the answer's text and names the message.
+The answer's text is what the host first sent to Dispatch, so no schedule expects a wording of the product.
+
+## `answer-not-taken`
+
+Dispatch refuses the answer for good (`refuses`), or stores it and says only that the write landed (`may-have-stored`).
+Each session gets three messages:
+
+- For the first, the agent is told once, with the answer's text, and the message is recorded.
+  A repeat before and after a restart changes nothing.
+
+- For the second, the host is killed while Dispatch has the answer and has said nothing.
+  The message then goes on as after any crash: it runs no second time, the agent hears nothing of the answer, and for a command Dispatch gets a word.
+
+- For the third, the host is held right before the message's record.
+  The agent has been told by then, and there is no record.
+  The host is killed there, and the message goes on as after any crash, with no second notice.
+
+A host that records first fails at the third message, or at the first, because the notice is not there yet.
+
+## `answer-waits` and `answer-behind-a-proxy`
+
+The model or the command is held until the host has the message in hand.
+The route then changes, and the answer is let go.
+For twelve real minutes the route does one of these:
+
+- `silent`: it answers nothing.
+
+- `signed-out`: it answers `401`.
+
+- `proxy-refuses`: the proxy that `HTTPS_PROXY` names answers `403` itself, and says that it sent nothing on.
+
+- `tunnel-refused`: the same proxy refuses the tunnel, so no request leaves the host.
+
+One minute in, three other sessions send one message each.
+All three must show within 45 seconds and in order, while the answer still waits.
+
+Under `silent` the agent must hear nothing of the waiting answer.
+Under the others it must hear nothing in the first ten minutes, and then once.
+That notice must hold the answer's text, say why the answer waits, and say that it is sent by itself.
+
+The route then opens.
+Dispatch must hold the first answer that the host sent, once, with the outcome `ran` for a command.
+Every try must have carried the same text, and the question or the command must have run once.
+
+## Evidence
+
+`answers.jsonl` in each session's directory holds the counts of each step, the notices, and the time until the first one.

@@ -21,9 +21,15 @@ const STOP_ANSWER_MS = 3_500
 const WATCH_FIRST_ANSWER_MS = 3_500
 const WATCH_RECONNECT_MS = 250
 const MAX_ANSWER_CHARS = 64 * 1024
+const BRIDGE_PENDING_LINES = 64
 
 export type BridgeStopOutcome =
-  | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+  | {
+      readonly outcome: "stopped"
+      readonly withdrawn: readonly string[]
+      /** The first `inputUuid` of each withdrawn message, which tells its attempts apart. */
+      readonly withdrawnInputs?: readonly string[]
+    }
   | { readonly outcome: "nothing" | "not_taken" }
 
 export type BridgeTurn =
@@ -32,6 +38,10 @@ export type BridgeTurn =
 
 function isId(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== ""
+}
+
+function areIds(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isId)
 }
 
 function answerFor(
@@ -124,6 +134,8 @@ export class InboxCapabilityMissingError extends Error {
 export interface InboxNotifier {
   capabilities(): Promise<InboxCapabilities>
   notification(notification: InboxNotification): Promise<InboxNotificationOutcome>
+  /** Stops `turn` at the bridge, and takes back the person's messages that the bridge has not got yet. */
+  stopTurn(turn: string, signal?: AbortSignal): Promise<BridgeStopOutcome>
 }
 
 function offeredCapabilities(answer: Record<string, unknown>): InboxCapabilities {
@@ -155,6 +167,48 @@ function deliveryOutcome(
   }
 }
 
+function stopOutcome(answer: Record<string, unknown>, line: string): BridgeStopOutcome {
+  if (answer["ok"] !== true) {
+    const reason = typeof answer["error"] === "string" ? answer["error"] : line
+    throw new Error(`the Legion inbox refused the stop: ${reason}`)
+  }
+  const outcome = answer["outcome"]
+  const withdrawn: unknown = answer["withdrawn"]
+  const withdrawnInputs: unknown = answer["withdrawnInputs"] ?? []
+  if (outcome === "stopped" && areIds(withdrawn) && areIds(withdrawnInputs)) {
+    return {
+      outcome,
+      withdrawn,
+      ...(withdrawnInputs.length === 0 ? {} : { withdrawnInputs }),
+    }
+  }
+  if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
+    return { outcome }
+  }
+  throw new Error("the Legion inbox answered the stop with an invalid outcome")
+}
+
+function askStop(
+  turn: string,
+  signal: AbortSignal | undefined,
+  ask: (id: string, result: PromiseWithResolvers<BridgeStopOutcome>) => () => void,
+): Promise<BridgeStopOutcome> {
+  if (!isId(turn)) return Promise.reject(new Error("a Legion inbox stop needs a turn id"))
+  if (signal?.aborted === true) {
+    return Promise.reject(new Error("the channel server is shutting down"))
+  }
+  const result = Promise.withResolvers<BridgeStopOutcome>()
+  const close = ask(randomUUID(), result)
+  const timer = setTimeout(() => result.resolve({ outcome: "not_taken" }), STOP_ANSWER_MS)
+  const abort = (): void => result.reject(new Error("the channel server is shutting down"))
+  signal?.addEventListener("abort", abort)
+  return result.promise.finally(() => {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", abort)
+    close()
+  })
+}
+
 export function createInboxNotifier(socketPath: string): InboxNotifier {
   interface Waiting {
     readonly answered: (answer: Record<string, unknown>, line: string) => void
@@ -168,6 +222,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
     readonly socket: Socket
     readonly waiting: Map<string, Waiting>
     readonly held: Delivery[]
+    stops: number
     handshake?: Promise<InboxCapabilities>
     capabilities?: InboxCapabilities
   }
@@ -181,13 +236,17 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
 
   const send = (connection: Connection, delivery: Delivery): void => {
     const { notification, settle } = delivery
-    const { inputUuid } = notification
+    const { inputUuid, messageId } = notification
+    const awaitsCapabilities =
+      connection.capabilities === undefined &&
+      (inputUuid !== undefined || (negotiates && messageId !== undefined))
     if (
+      awaitsCapabilities ||
       connection.held.length > 0 ||
-      (inputUuid !== undefined && connection.capabilities === undefined)
+      connection.waiting.size >= BRIDGE_PENDING_LINES - 1
     ) {
       connection.held.push(delivery)
-      void negotiate(connection)
+      if (awaitsCapabilities) void negotiate(connection)
       return
     }
     if (inputUuid !== undefined && connection.capabilities?.inputUuid !== true) {
@@ -205,6 +264,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         message: notification.messageId,
         carried: notification.carried,
         inputUuid,
+        repeats: notification.repeats,
       },
       {
         answered: (answer, line) => {
@@ -219,6 +279,11 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         failed: settle.reject,
       },
     )
+  }
+
+  const release = (connection: Connection): void => {
+    if (connection.stops > 0) return
+    for (const delivery of connection.held.splice(0)) send(connection, delivery)
   }
 
   const negotiate = (connection: Connection): Promise<InboxCapabilities> => {
@@ -236,7 +301,6 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
           const capabilities = offeredCapabilities(answer)
           connection.capabilities = capabilities
           settle.resolve(capabilities)
-          for (const delivery of connection.held.splice(0)) send(connection, delivery)
         },
         failed: settle.reject,
       },
@@ -258,6 +322,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         const pending = waiting.get(answer.id)
         waiting.delete(answer.id)
         pending?.answered(answer, line)
+        release(connection)
       },
       (error) => {
         if (current === connection) current = undefined
@@ -267,10 +332,61 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         for (const delivery of held.splice(0)) delivery.settle.reject(error)
       },
     )
-    const connection: Connection = { socket, waiting, held }
+    const connection: Connection = { socket, waiting, held, stops: 0 }
     current = connection
     if (negotiates) void negotiate(connection)
     return connection
+  }
+
+  const stopBehindDeliveries = (
+    connection: Connection,
+    turn: string,
+    signal: AbortSignal | undefined,
+  ): Promise<BridgeStopOutcome> =>
+    askStop(turn, signal, (id, result) => {
+      write(
+        connection,
+        id,
+        { kind: "stop", turn },
+        {
+          answered: (answer, line) => {
+            try {
+              result.resolve(stopOutcome(answer, line))
+            } catch (error) {
+              result.reject(error)
+            }
+          },
+          failed: result.reject,
+        },
+      )
+      return () => undefined
+    })
+
+  const takeBack = (
+    connection: Connection,
+    waited: ReadonlySet<Delivery>,
+    withdrawn: Set<string>,
+    withdrawnInputs: readonly string[],
+  ): void => {
+    for (const delivery of connection.held.splice(0)) {
+      const { messageId, repeats } = delivery.notification
+      if (messageId === undefined || !waited.has(delivery)) {
+        connection.held.push(delivery)
+        continue
+      }
+      if (repeats !== undefined && !withdrawnInputs.includes(repeats)) {
+        delivery.settle.resolve({
+          outcome: "not-known",
+          reason: "a Stop found an earlier copy of the message with the Legion bridge",
+        })
+        continue
+      }
+      withdrawn.add(messageId)
+      delivery.settle.resolve({
+        outcome: "withdrawn",
+        reason: "a Stop withdrew the message before the Legion bridge got it",
+      })
+    }
   }
 
   return {
@@ -280,6 +396,27 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
       send(connected(), { notification, settle })
       return settle.promise
     },
+    async stopTurn(turn, signal) {
+      const connection = current
+      if (connection === undefined || connection.socket.destroyed) {
+        return await stopTurn(socketPath, turn, signal)
+      }
+      const waited = new Set(connection.held)
+      connection.stops += 1
+      try {
+        const result =
+          connection.capabilities?.correlatedAnswers === true
+            ? await stopBehindDeliveries(connection, turn, signal)
+            : await stopTurn(socketPath, turn, signal)
+        if (result.outcome !== "stopped") return result
+        const withdrawn = new Set(result.withdrawn)
+        takeBack(connection, waited, withdrawn, result.withdrawnInputs ?? [])
+        return { ...result, withdrawn: [...withdrawn] }
+      } finally {
+        connection.stops -= 1
+        release(connection)
+      }
+    },
   }
 }
 
@@ -288,40 +425,14 @@ export function stopTurn(
   turn: string,
   signal?: AbortSignal,
 ): Promise<BridgeStopOutcome> {
-  if (!isId(turn)) return Promise.reject(new Error("a Legion inbox stop needs a turn id"))
-  if (signal?.aborted === true) {
-    return Promise.reject(new Error("the channel server is shutting down"))
-  }
-  const id = randomUUID()
-  const result = Promise.withResolvers<BridgeStopOutcome>()
-  const socket = connectInbox(
-    socketPath,
-    (line) => {
-      const answer = answerFor(line, id)
-      if (answer["ok"] !== true) {
-        const reason = typeof answer["error"] === "string" ? answer["error"] : line
-        throw new Error(`the Legion inbox refused the stop: ${reason}`)
-      }
-      const outcome = answer["outcome"]
-      const withdrawn: unknown = answer["withdrawn"]
-      if (outcome === "stopped" && Array.isArray(withdrawn) && withdrawn.every(isId)) {
-        result.resolve({ outcome, withdrawn })
-      } else if ((outcome === "nothing" || outcome === "not_taken") && withdrawn === undefined) {
-        result.resolve({ outcome })
-      } else {
-        throw new Error("the Legion inbox answered the stop with an invalid outcome")
-      }
-    },
-    result.reject,
-  )
-  const timer = setTimeout(() => result.resolve({ outcome: "not_taken" }), STOP_ANSWER_MS)
-  const abort = (): void => result.reject(new Error("the channel server is shutting down"))
-  signal?.addEventListener("abort", abort)
-  socket.write(`${JSON.stringify({ id, kind: "stop", turn })}\n`)
-  return result.promise.finally(() => {
-    clearTimeout(timer)
-    signal?.removeEventListener("abort", abort)
-    socket.destroy()
+  return askStop(turn, signal, (id, result) => {
+    const socket = connectInbox(
+      socketPath,
+      (line) => result.resolve(stopOutcome(answerFor(line, id), line)),
+      result.reject,
+    )
+    socket.write(`${JSON.stringify({ id, kind: "stop", turn })}\n`)
+    return () => socket.destroy()
   })
 }
 

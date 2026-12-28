@@ -15,9 +15,7 @@ async function recordsInitialized(file: string): Promise<boolean> {
 
 function reachedAgent(outcome: ProjectedCompletion["outcome"]): boolean {
   if (outcome.kind === "legacy-unknown") return outcome.evidence.kind !== "command"
-  if (outcome.kind !== "answered-command") return false
-  const { commandOutcome } = outcome.answer
-  return commandOutcome === "completed" || commandOutcome === "failed"
+  return outcome.kind === "answered-command"
 }
 
 export async function readRecordedTakes(

@@ -15,7 +15,9 @@ Generic schedules cover crash boundaries, unavailable stores, queue and hook rou
 `crash` holds the row before it holds the completion, because a person's queue run is appended first.
 An outage lasts 65 seconds, longer than the relay client takes to fail a delivery three times.
 The long message has several paragraphs, because Dispatch takes at most 32,000 characters in one.
-The record-count load and 71/73-hour cases explicitly mutate isolated saved records; the messages under test remain real.
+The record-count load changes isolated saved records, and the 71/73-hour cases change records and the message's rollout lines; the messages under test remain real.
+`later-attempts` also brings a Retry with an event id and a deduplication key of its own, which is a message of its own and shows.
+Each attempt then comes again, before and after a restart, and adds no row.
 The record-count load also takes the card's marks out of its row, so that only the oldest record can suppress the repeat.
 The stream backup is taken while a message is unanswered, so that its restore owes that message again.
 Four messages are handled after the backup, since a start puts messages of its own on the stream, and a new one then has to reuse the sequence of one of the four.
