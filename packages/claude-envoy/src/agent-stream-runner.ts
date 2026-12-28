@@ -28,6 +28,7 @@ import {
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
+import { ClaudeWork } from "./claude-work"
 import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
@@ -134,6 +135,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
       const page = await publisher.history(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
@@ -144,6 +146,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
+  const work = new ClaudeWork({
+    publish: (plan, subagents) => {
+      publisher.setPlan(framesSubject(), plan)
+      publisher.setSubagents(framesSubject(), subagents)
+    },
+    startedAt: now(),
+  })
+  work.publish()
   const placement = new ClaudePlacement({
     framesSubject,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
@@ -306,6 +316,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
+      },
+      row: (row) => {
+        if (current()) work.row(row)
       },
       sessionId: runtimeSession,
       warn,
@@ -555,6 +568,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
       publishCommands()
     }
+    work.reset()
     if (options.followsSessionId) control.moved()
     attachTranscript(sameSubject)
     follow()

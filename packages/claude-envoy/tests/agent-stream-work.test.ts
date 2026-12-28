@@ -1,0 +1,236 @@
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import {
+  type AgentStreamFrame,
+  type AgentStreamPlanEntry,
+  type AgentStreamPlanFrame,
+  type AgentStreamSubagentsFrame,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+} from "@legion/contracts"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
+import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { followRollout } from "../src/codex/codex-history"
+import { CLEARED, replayRequest, running, SESSION, watchRequest } from "./agent-stream-harness"
+import { FakeNats } from "./channel-session-harness"
+
+const FIXTURES = join(import.meta.dir, "fixtures")
+const temp = temporaryDirectories("live-view-work-")
+const decoder = new TextDecoder()
+
+const BEFORE_ROWS = Date.parse("2026-12-28T21:00:00.000Z")
+const AFTER_ROWS = Date.parse("2026-12-28T22:00:00.000Z")
+
+type WorkFrame = AgentStreamPlanFrame | AgentStreamSubagentsFrame
+
+function fixture(name: string): string[] {
+  return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")
+}
+
+function claudeRows(keep: (line: string) => boolean = () => true): string {
+  const rows = fixture("claude/work-2.1.311-tasks.jsonl")
+    .filter(keep)
+    .map((line) => {
+      const row = JSON.parse(line) as Record<string, unknown>
+      if ("sessionId" in row) row["sessionId"] = SESSION
+      return JSON.stringify(row)
+    })
+  return `${rows.join("\n")}\n`
+}
+
+async function claudeConfig(rows: string): Promise<string> {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, `${SESSION}.jsonl`), rows)
+  return configDir
+}
+
+function isWork(frame: AgentStreamFrame): frame is WorkFrame {
+  return frame.kind === "plan" || frame.kind === "subagents"
+}
+
+function workFrames(nats: FakeNats, session: string, after = -1): WorkFrame[] {
+  return nats.published
+    .slice(after + 1)
+    .filter((message) => message.subject === agentStreamFramesSubject(session))
+    .map((message) => JSON.parse(decoder.decode(message.data)) as AgentStreamFrame)
+    .filter(isWork)
+}
+
+function workAfterReply(nats: FakeNats, session: string, reply: string): WorkFrame[] {
+  const at = nats.published.findIndex((message) => message.subject === reply)
+  if (at === -1) throw new Error(`nothing answered ${reply}`)
+  return workFrames(nats, session, at)
+}
+
+function shown(frames: readonly WorkFrame[]) {
+  const plan = frames.findLast((frame) => frame.kind === "plan")
+  const subagents = frames.findLast((frame) => frame.kind === "subagents")
+  return {
+    plan: plan?.kind === "plan" ? plan.entries : undefined,
+    subagents: subagents?.kind === "subagents" ? subagents.subagents : undefined,
+  }
+}
+
+const FINISHED_PLAN: AgentStreamPlanEntry[] = [
+  { content: "Read the notes", status: "completed" },
+  { content: "Write the summary", status: "completed" },
+]
+
+test("a Claude Code session sends its to-do list and subagents, and both again after each replay it answers", async () => {
+  const configDir = await claudeConfig(claudeRows())
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, replayRequest, "_INBOX.first")
+    await until("the first replay", () => live.answered("_INBOX.first"))
+    expect(workAfterReply(live.nats, SESSION, "_INBOX.first").map(({ kind }) => kind)).toEqual(
+      expect.arrayContaining(["plan", "subagents"]),
+    )
+    await until(
+      "the finished to-do list and the last subagent end",
+      () =>
+        JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(FINISHED_PLAN) &&
+        shown(workFrames(live.nats, SESSION)).subagents?.[1]?.state === "completed",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.second")
+    await until("the second replay", () => live.answered("_INBOX.second"))
+    const again = workAfterReply(live.nats, SESSION, "_INBOX.second")
+    expect(again.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
+    expect(shown(again).plan).toEqual(FINISHED_PLAN)
+    expect(shown(again).subagents?.map(({ id, state }) => [id, state])).toEqual([
+      ["toolu_msg_003_0", "completed"],
+      ["toolu_msg_007_1", "completed"],
+      ["toolu_msg_010_0", "failed"],
+      ["toolu_msg_011_1", "incomplete"],
+    ])
+    expect(live.warnings.filter((warning) => warning.includes("work row"))).toEqual([])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a restarted Claude Code host sends the newest list and shows an unended subagent as incomplete", async () => {
+  const configDir = await claudeConfig(
+    claudeRows((line) => !(line.includes("<task-notification>") && line.includes("toolu_msg_007_1"))),
+  )
+  const live = running(undefined, SESSION, {
+    now: () => AFTER_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the restored to-do list",
+      () => JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(FINISHED_PLAN),
+    )
+    expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toEqual({
+      agent: "general-purpose",
+      id: "toolu_msg_007_1",
+      startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
+      state: "incomplete",
+      title: "Check the summary",
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a new Claude Code session sends both frames empty, and a moved session drops the earlier work", async () => {
+  const fresh = running(undefined, SESSION, {
+    transcript: { configDir: temp(), sessionId: SESSION },
+  })
+  try {
+    await fresh.control(SESSION, watchRequest)
+    expect(shown(workFrames(fresh.nats, SESSION))).toEqual({ plan: [], subagents: [] })
+  } finally {
+    fresh.runner.stop()
+    fresh.mod.close()
+  }
+
+  const configDir = await claudeConfig(claudeRows())
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the first session's to-do list",
+      () => (shown(workFrames(live.nats, SESSION)).plan?.length ?? 0) > 0,
+    )
+    live.mod.moveSession(CLEARED)
+    await live.control(CLEARED, watchRequest)
+    await until("the moved session's work frames", () => {
+      const moved = shown(workFrames(live.nats, CLEARED))
+      return moved.plan !== undefined && moved.subagents !== undefined
+    })
+    expect(shown(workFrames(live.nats, CLEARED))).toEqual({ plan: [], subagents: [] })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+const CODEX_SESSION = "codex-work"
+
+async function codexRollout(lines: readonly string[]) {
+  const directory = temp()
+  const path = join(directory, "rollout.jsonl")
+  const inboxDirectory = join(directory, "inbox")
+  await mkdir(inboxDirectory)
+  await writeFile(path, `${lines.join("\n")}\n`)
+  return { inboxDirectory, path }
+}
+
+test("a Codex session sends the work its rollout records, and both frames again after each replay", async () => {
+  const lines = fixture("codex/work-0.174.0-collaboration.jsonl")
+  for (const [now, state, kept] of [
+    [BEFORE_ROWS, "completed", lines],
+    [AFTER_ROWS, "incomplete", lines.filter((line) => !line.includes('"kind":"completed"'))],
+  ] as const) {
+    const { inboxDirectory, path } = await codexRollout(kept)
+    const nats = new FakeNats()
+    const warnings: string[] = []
+    const warn = (text: string): void => void warnings.push(text)
+    const stream = startCodexAgentStream({
+      connection: nats,
+      now: () => now,
+      sessionId: CODEX_SESSION,
+      warn,
+    })
+    const follower = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
+    try {
+      await follower.read()
+      nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(replayRequest), "_INBOX.codex")
+      await until("the Codex replay", () => nats.repliesOn("_INBOX.codex")[0])
+      const after = workAfterReply(nats, CODEX_SESSION, "_INBOX.codex")
+      expect(after.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
+      expect(shown(after)).toEqual({
+        plan: FINISHED_PLAN,
+        subagents: [
+          {
+            id: "01a2be8c-3403-70a3-985b-6200990553ea",
+            startedAt: 1_798_493_189_132,
+            state,
+            title: "notes_checker",
+            ...(state === "completed" && { endedAt: 1_798_493_189_484 }),
+          },
+        ],
+      })
+      expect(warnings.filter((warning) => warning.includes("work line"))).toEqual([])
+    } finally {
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
+  }
+})

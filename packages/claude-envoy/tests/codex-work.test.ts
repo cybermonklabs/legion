@@ -1,0 +1,303 @@
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
+import { CodexWork } from "../src/codex/codex-work"
+
+const FIXTURES = join(import.meta.dir, "fixtures", "codex")
+
+function lines(name: string): string[] {
+  return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")
+}
+
+const collaboration = lines("work-0.174.0-collaboration.jsonl")
+const multiAgent = lines("work-0.174.0-multi-agent-v1.jsonl")
+const codeMode = lines("work-0.174.0-code-mode.jsonl")
+
+const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
+const BEFORE_LINES = at("21:00:00.000")
+const AFTER_LINES = at("22:00:00.000")
+
+const CHILD = "01a2be8c-3403-70a3-985b-6200990553ea"
+const RUSSELL = "01a2be8d-dfab-7392-9596-572e0c72c03b"
+
+interface Shown {
+  readonly plan: readonly AgentStreamPlanEntry[]
+  readonly subagents: readonly AgentStreamSubagent[]
+}
+
+function watching(startedAt: number) {
+  const shown: Shown[] = []
+  const work = new CodexWork({
+    publish: (plan, subagents) => void shown.push({ plan, subagents }),
+    startedAt,
+  })
+  return {
+    shown,
+    work,
+    feed(fed: readonly string[]): void {
+      for (const line of fed) work.line(line)
+    },
+    last(): Shown {
+      const latest = shown.at(-1)
+      if (latest === undefined) throw new Error("nothing was published")
+      return latest
+    },
+  }
+}
+
+function plans(shown: readonly Shown[]): (readonly AgentStreamPlanEntry[])[] {
+  const distinct: (readonly AgentStreamPlanEntry[])[] = []
+  for (const { plan } of shown) {
+    if (JSON.stringify(plan) !== JSON.stringify(distinct.at(-1))) distinct.push(plan)
+  }
+  return distinct
+}
+
+function through(fed: readonly string[], word: string): string[] {
+  const end = fed.findIndex((line) => line.includes(word))
+  if (end === -1) throw new Error(`no line holds ${word}`)
+  return fed.slice(0, end + 1)
+}
+
+function only(fed: readonly string[], word: string): string {
+  const line = fed.find((entry) => entry.includes(word))
+  if (line === undefined) throw new Error(`no line holds ${word}`)
+  return line
+}
+
+type Entry = { timestamp: string; type: string; payload: Record<string, unknown> }
+
+function edited(line: string, time: string, change: (entry: Entry) => void): string {
+  const entry = JSON.parse(line) as Entry
+  entry.timestamp = `2026-12-28T${time}Z`
+  change(entry)
+  return JSON.stringify(entry)
+}
+
+function collabItem(entry: Entry): Record<string, unknown> {
+  return entry.payload["item"] as Record<string, unknown>
+}
+
+const READ = "Read the notes"
+const WRITE = "Write the summary"
+const OPENING_PLAN = [
+  { content: READ, status: "in_progress" },
+  { content: WRITE, status: "pending" },
+] as const
+const FINISHED_PLAN = [
+  { content: READ, status: "completed" },
+  { content: WRITE, status: "completed" },
+] as const
+
+test("each update_plan call sends the whole list it sets", () => {
+  for (const fixture of [collaboration, multiAgent]) {
+    const view = watching(BEFORE_LINES)
+    view.feed(fixture)
+    expect(plans(view.shown)).toEqual([OPENING_PLAN, FINISHED_PLAN])
+  }
+})
+
+test("a turn that starts after a finished plan clears it, and one after an open plan keeps it", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(multiAgent, '"plan_1"'))
+  view.work.line(edited(only(multiAgent, '"task_started"'), "21:28:18.570", () => {}))
+  expect(view.last().plan).toEqual(OPENING_PLAN)
+  view.feed(multiAgent)
+  view.work.line(edited(only(multiAgent, '"task_started"'), "21:30:00.000", () => {}))
+  expect(view.last().plan).toEqual([])
+})
+
+test("a collaboration subagent runs from its start record to its completion record", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(collaboration, '"kind":"started"'))
+  expect(view.last().subagents).toEqual([
+    { id: CHILD, startedAt: 1_798_493_189_132, state: "running", title: "notes_checker" },
+  ])
+  view.feed(collaboration)
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: 1_798_493_189_484,
+      id: CHILD,
+      startedAt: 1_798_493_189_132,
+      state: "completed",
+      title: "notes_checker",
+    },
+  ])
+})
+
+test("an interrupted collaboration subagent is incomplete", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(collaboration, '"kind":"started"'))
+  view.work.line(
+    edited(only(collaboration, '"kind":"completed"'), "21:26:29.484", (entry) => {
+      collabItem(entry)["kind"] = "interrupted"
+    }),
+  )
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: 1_798_493_189_484,
+      id: CHILD,
+      startedAt: 1_798_493_189_132,
+      state: "incomplete",
+      title: "notes_checker",
+    },
+  ])
+})
+
+test("a multi-agent subagent takes its nickname and the states its tool calls report", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(multiAgent, '"tool":"spawn_agent"'))
+  expect(view.last().subagents).toEqual([
+    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "running", title: "Russell" },
+  ])
+  view.feed(multiAgent)
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: 1_798_493_298_919,
+      id: RUSSELL,
+      startedAt: 1_798_493_298_602,
+      state: "completed",
+      title: "Russell",
+    },
+  ])
+})
+
+test("a subagent notification ends a multi-agent subagent", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(multiAgent, '"tool":"spawn_agent"'))
+  view.work.line(only(multiAgent, "<subagent_notification>"))
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: at("21:28:18.929"),
+      id: RUSSELL,
+      startedAt: 1_798_493_298_602,
+      state: "completed",
+      title: "Russell",
+    },
+  ])
+})
+
+test("an errored subagent fails, a shut-down running one is incomplete, and a resumed one runs", () => {
+  const close = only(multiAgent, '"tool":"close_agent"')
+  const failed = watching(BEFORE_LINES)
+  failed.feed(through(multiAgent, '"tool":"spawn_agent"'))
+  failed.work.line(
+    edited(only(multiAgent, '"tool":"wait"'), "21:28:18.919", (entry) => {
+      collabItem(entry)["agents_states"] = { [RUSSELL]: { errored: "the child stopped" } }
+    }),
+  )
+  expect(failed.last().subagents[0]).toMatchObject({ endedAt: 1_798_493_298_919, state: "failed" })
+
+  const shut = watching(BEFORE_LINES)
+  shut.feed(through(multiAgent, '"tool":"spawn_agent"'))
+  const shutdown = edited(close, "21:28:18.964", (entry) => {
+    collabItem(entry)["agents_states"] = { [RUSSELL]: "shutdown" }
+  })
+  shut.work.line(shutdown)
+  expect(shut.last().subagents[0]).toMatchObject({ endedAt: 1_798_493_298_964, state: "incomplete" })
+
+  const finished = watching(BEFORE_LINES)
+  finished.feed(multiAgent)
+  finished.work.line(shutdown)
+  expect(finished.last().subagents[0]).toMatchObject({ state: "completed" })
+  finished.work.line(
+    edited(only(multiAgent, '"tool":"wait"'), "21:29:00.000", (entry) => {
+      const item = collabItem(entry)
+      item["tool"] = "resume_agent"
+      item["agents_states"] = { [RUSSELL]: "running" }
+    }),
+  )
+  expect(finished.last().subagents).toEqual([
+    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "running", title: "Russell" },
+  ])
+})
+
+test("a host that starts after a subagent started shows it incomplete until its end is recorded", () => {
+  const view = watching(AFTER_LINES)
+  view.feed(through(collaboration, '"kind":"started"'))
+  expect(view.last().subagents).toEqual([
+    { id: CHILD, startedAt: 1_798_493_189_132, state: "incomplete", title: "notes_checker" },
+  ])
+  view.feed(collaboration)
+  expect(view.last().subagents[0]).toMatchObject({ endedAt: 1_798_493_189_484, state: "completed" })
+  expect(view.last().plan).toEqual(FINISHED_PLAN)
+
+  const stale = watching(AFTER_LINES)
+  stale.feed(through(multiAgent, '"tool":"spawn_agent"'))
+  stale.work.line(
+    edited(only(multiAgent, '"tool":"wait"'), "21:28:30.000", (entry) => {
+      collabItem(entry)["agents_states"] = { [RUSSELL]: "running" }
+    }),
+  )
+  expect(stale.last().subagents).toEqual([
+    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "incomplete", title: "Russell" },
+  ])
+})
+
+test("Code Mode records its subagents but no plan, since update_plan runs inside its script", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(codeMode)
+  expect(view.last()).toEqual({
+    plan: [],
+    subagents: [
+      {
+        id: "01a2be8e-d4f9-78c3-b3e0-0cbf095a7ef2",
+        startedAt: 1_798_493_361_435,
+        state: "running",
+        title: "code_child",
+      },
+    ],
+  })
+})
+
+test("malformed lines change nothing and throw nothing", () => {
+  const clean = watching(BEFORE_LINES)
+  clean.feed(multiAgent)
+  const noisy = watching(BEFORE_LINES)
+  const plan = only(multiAgent, '"plan_1"')
+  const junk = [
+    "",
+    "not json",
+    "null",
+    "[]",
+    '{"type":"response_item","payload":"update_plan"}',
+    '{"type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{bad"}}',
+    '{"type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":7}}',
+    edited(plan, "21:28:18.600", (entry) => {
+      entry.payload["arguments"] = JSON.stringify({
+        plan: [
+          { status: "in_progress", step: "A good step" },
+          { status: "done", step: "A step with an unknown status" },
+        ],
+      })
+    }),
+    edited(plan, "21:28:18.600", (entry) => {
+      entry.payload["arguments"] = JSON.stringify({ plan: "none" })
+    }),
+    '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CollabAgentToolCall","tool":"spawn_agent","receiver_agents":"x","agents_states":null}}}',
+    '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CollabAgentToolCall","tool":"spawn_agent","receiver_agents":[null,{"thread_id":5}],"agents_states":{"x":{"completed":1}}}}}',
+    '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"started"}}}',
+    '{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"completed","agent_thread_id":"unknown"}}}',
+    '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>\\n{not json\\n</subagent_notification>"}]}}',
+    '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>\\n{\\"agent_path\\":\\"unknown\\",\\"status\\":\\"running\\"}\\n</subagent_notification>"}]}}',
+  ]
+  const half = Math.floor(multiAgent.length / 2)
+  expect(() => {
+    noisy.feed(multiAgent.slice(0, half))
+    noisy.feed(junk)
+    noisy.feed(multiAgent.slice(half))
+  }).not.toThrow()
+  expect(noisy.last()).toEqual(clean.last())
+})
+
+test("publish sends the current lists, and reset empties both", () => {
+  const view = watching(BEFORE_LINES)
+  view.work.publish()
+  expect(view.last()).toEqual({ plan: [], subagents: [] })
+  view.feed(multiAgent)
+  view.work.reset()
+  expect(view.last()).toEqual({ plan: [], subagents: [] })
+  view.feed(through(collaboration, '"plan_1"'))
+  expect(view.last()).toEqual({ plan: OPENING_PLAN, subagents: [] })
+})
