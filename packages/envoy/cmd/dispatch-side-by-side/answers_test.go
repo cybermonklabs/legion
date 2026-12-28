@@ -112,6 +112,26 @@ func TestALocationHeaderMatchesTheIDsItNames(t *testing.T) {
 	}
 }
 
+// Two generated ids match only as ids of one form: a head that makes a token of another prefix, or hex
+// digits where the base makes a UUID, answers its callers another kind of value.
+func TestAGeneratedIDOfAnotherFormIsADifference(t *testing.T) {
+	t.Parallel()
+	const uuid, digest, short = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "d4f1e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100",
+		"d4f1e37a1035c27a45613e0ccb8e90bd"
+	const access, refresh = "ghu_16C7e42F292c6912E7710c838347Ae178B4a", "ghr_77C7e42F292c6912E7710c838347Ae178B4a"
+	for _, tc := range []struct{ name, left, right string }{
+		{"hex digits for a UUID", uuid, digest},
+		{"a shorter digest", digest, short},
+		{"a token for a UUID", uuid, access},
+		{"a token of another prefix", access, refresh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, `{"id":"`+tc.left+`"}`), jsonAnswer(200, `{"id":"`+tc.right+`"}`)), "body /id")
+		})
+	}
+}
+
 func TestTwoBaseIDsCannotMeetOneHeadID(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()

@@ -383,6 +383,17 @@ func segments(text string) []segment {
 	return parts
 }
 
+// formOf names the form of a generated id: a token's prefix, a UUID, or how many hex digits it has.
+func formOf(id string) string {
+	if prefix, _, token := strings.Cut(id, "_"); token {
+		return prefix
+	}
+	if strings.Contains(id, "-") {
+		return "UUID"
+	}
+	return strconv.Itoa(len(id)) + " hex digits"
+}
+
 // sameString holds two strings to be the same once the ids and times they name are matched. An id
 // both strings name alike pairs with itself, so that neither side can later name it for another.
 func (c *comparer) sameString(left, right string) bool {
@@ -423,7 +434,7 @@ func (c *comparer) sameString(left, right string) bool {
 				return false
 			}
 		case "id":
-			if !c.match(l[k].text, r[k].text) {
+			if formOf(l[k].text) != formOf(r[k].text) || !c.match(l[k].text, r[k].text) {
 				return false
 			}
 		}
