@@ -451,7 +451,7 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (api.askDocument.deletedError), a reference's document (api.loadArtifactsByRefKey), an issue
+// (api.askServer.RefuseDeleted), a reference's document (api.loadArtifactsByRefKey), an issue
 // summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
 // the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
@@ -2998,9 +2998,9 @@ type AskResolution struct {
 }
 
 // AskResolutionDeclined is the AskResolution kind a person's decline of an ask records, and the
-// one kind that carries DeclineDispatchWords, which docs.WriteAskResolution writes under it. It
+// one kind that carries DeclineDispatchWords, which asks.Resolution writes under it. It
 // is a constant of this package because the four places that write or read it sit in three
-// packages - the write of every resolution (docs), the decline route and the reminder of an
+// packages - the write of every resolution (asks), the decline route and the reminder of an
 // issue's declined asks (api), and the list of what people wrote to a session
 // (sessionanswers) - and api imports the other two, so neither can import api.
 const AskResolutionDeclined = "declined"
@@ -3396,9 +3396,7 @@ const (
 // planner from pulling it up into the filter on the earlier events, where it ran once for each of
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
-// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
-// keyedwrite, internal/lint/keyedwrite).
+// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder.
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -3449,8 +3447,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
-// internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (the code-rule analyzer copyrule, internal/lint/copyrule).
+// internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call.
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all

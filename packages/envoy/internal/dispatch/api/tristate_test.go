@@ -79,11 +79,11 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 					}
 					return
 				}
-				var refusal *apiError
+				var refusal *apicode.Refused
 				if !errors.As(err, &refusal) {
 					t.Errorf("decode(%q) error = %v, want %s", raw, err, wantCode)
-				} else if refusal.code != wantCode {
-					t.Errorf("decode(%q) code = %s, want %s", raw, refusal.code, wantCode)
+				} else if refusal.Code != wantCode {
+					t.Errorf("decode(%q) code = %s, want %s", raw, refusal.Code, wantCode)
 				}
 			}
 

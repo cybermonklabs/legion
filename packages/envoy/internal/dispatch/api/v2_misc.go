@@ -297,7 +297,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apiError) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apicode.Refused) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
 		return searchParameters{}, problem

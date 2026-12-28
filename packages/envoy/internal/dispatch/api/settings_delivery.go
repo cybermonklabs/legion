@@ -105,7 +105,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			case rateLimited || (ok && status.Status >= http.StatusInternalServerError):
 				refusal := errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, gitHubReason(err))
 				if rateLimited && limited.Wait > 0 {
-					refusal.retryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
+					refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
 				}
 				s.writeHandlerError(w, r, refusal)
 				return

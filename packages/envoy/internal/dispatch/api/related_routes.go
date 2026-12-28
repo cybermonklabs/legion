@@ -50,7 +50,7 @@ func (s *server) getRelated(w http.ResponseWriter, r *http.Request) {
 	}
 	if length := text.Units16(request.checkText()); length > contracts.SearchQueryMax {
 		tooLong := capExceededError("title and text", length, contracts.SearchQueryMax)
-		writeError(w, r, tooLong.code, tooLong.message+"; send a longer text with POST")
+		writeError(w, r, tooLong.Code, tooLong.Message+"; send a longer text with POST")
 		return
 	}
 	s.answerRelated(w, r, request, false)
