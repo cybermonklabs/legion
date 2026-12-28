@@ -85,10 +85,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It and `go` both set the proxy's variable, so a target names one of them.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
-  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
+  The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
   Each action zeroes the time field of every Go index entry, which only go's test-result expiry reads, so its output does not depend on when it ran.
   `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`, and `bazel/go/internal/seedcache/BUILD.bazel` makes `seedcache` visible to both; a test elsewhere first widens both.
-  `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  `go_stdlib`'s action runs `go build` on the packages that `//bazel/tools:go_stdlib_cache` names and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  A test compiles each other standard package that its temporary module imports: when a new fixture imports an expensive one, add its import path to that target.
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
