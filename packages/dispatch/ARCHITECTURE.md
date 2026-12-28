@@ -66,7 +66,7 @@ Each concern goes through one module (paths under `web/src/`):
   A write that does not go through `useKeyedWrite` keeps its press the same way through `pressThroughReads` (`api/read-bound.ts`): the write store runs each kind's `landed` through it, and its `undone` where the write may have been made, and the composer's send, the selection bar's Snooze and the kept edits call it themselves; a `useReadBound` hold keeps its press until its query has an answer.
   A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
-  A box or a form that sends its text on Enter arms a press too (`heldField`, `ARM_ON_PRESS` or `armAcceptedPress`).
+  A box or a form that sends its text on Enter arms a press too (`heldField`, `ARM_ON_PRESS` or `armAcceptedPress`); the browser then clicks the form's submit button itself, and that click is no press of the button, since the reader's focus is in the box.
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
@@ -85,6 +85,7 @@ Each concern goes through one module (paths under `web/src/`):
 ## Build and deploy
 
 `bun run build:web` writes `web/dist`.
+Tailwind reads every web source for its classes, also one that no JavaScript import reaches, so the Bazel build declares them all.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
 In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
 The browser tests use a separate bundle that includes their test hooks.
