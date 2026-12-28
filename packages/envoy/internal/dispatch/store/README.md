@@ -170,7 +170,7 @@ A calibration is `coldmigration --calibrate`, race-built and run against Bazel's
 The first timed `Store.Migrate` is the process's first use of the embedded migration set; counting migrations and preparing the replay happen after it, so T includes loading and checking that set.
 A new baseline, or any change to what the calibration builds, needs a new calibration before the bound is set: a change keeps the calibration only where the race-built `coldmigration` and every runfile of `//bazel/postgres:server`, built at the calibration's commit and at the change's on one machine, have the same SHA-256.
 Where the change only makes the migration cheaper and the new calibration's figures are higher, the bound and the due date of the earlier one can stay: they are the stricter ones.
-The next cut is due by 2027-01-12, the day the count reaches the 12 s figure at the set's rate: at `42638c27`, and again at `3c6779d7`, whose inputs of `coldmigration_test` are this head's, it counted 506,396 blocks for 124 migrations, and the 12 s figure of the bound's calibration is 816,713 blocks.
+The next cut is due by 2027-01-12, the day the count reaches the 12 s figure at the set's rate: at `42638c27`, and again at `3c6779d7`, it counted 506,396 blocks for 124 migrations, and the 12 s figure of the bound's calibration is 816,713 blocks.
 The set adds r × s blocks a day, about 18,340: r, 19.29 files a day, from 560 ordinary files at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26 on `main` (UTC dates); s, 950.99 blocks a file, the calibration's 285,296 blocks for its newest 300 files.
 So the due date is 2026-12-27 plus (816,713 − 506,396) / (r × s) days, rounded down.
 
@@ -203,6 +203,10 @@ An index whose build meets a row a HOT update left dead, in the build's own tran
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 It compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
+The next cut ends no later than `20261224025203_issues_claimed`, until `cmd/baseline` carries what its dump leaves out.
+`20261224031500_role_statement_timeout` gives the server's role a `statement_timeout` in its database, which the dump does not hold, and neither the cut nor its proof reports the loss.
+`20261224052013_dispatch_reader_columns` grants columns to the role `dispatch_reader`, and the cut refuses each prefix that holds it.
+The runner grants that role columns of `schema_migrations` after each run, and the cut refuses those grants too, so it needs a server that has no role `dispatch_reader`.
 `baseline_prove_test` reads its commits from the Bazel fixture `baseline_history` in `cmd/baseline/BUILD.bazel`, never from the checkout, so a cut adds its baseline's source commit and release to the fixture's `pins`, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints, and drops the earlier newest baseline's release, which no proof reads any more.
 It then sets the fixture's `main` to a commit of `main` whose history holds every pin, and `depth` to one more than `git rev-list --count <oldest pin>..<main>`.
 Its `release` names the newest baseline's release among the pins.
