@@ -8,7 +8,10 @@ import contextlib
 import json
 import os
 import re
+import select
+import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,7 +101,7 @@ class BaseGraphTest(RepositoryTest):
         self.assertEqual(graph.tests(), ["//healthy:steady_test"])
         self.assertEqual(graph.unloaded, {"//broken"})
 
-    def test_shared_load_failure_reuses_the_probe_server(self):
+    def shared_load_failure(self):
         self.base_with("")
         packages = {f"shared_{index}" for index in range(4)}
         base = commit({
@@ -110,6 +113,9 @@ class BaseGraphTest(RepositoryTest):
             "hub.bzl": DEFS,
             "healthy/BUILD.bazel": HEALTHY + 'fixture_test(name = "new_test")\n',
         })
+        return base, packages
+
+    def record_probes(self):
         wrapper = self.work / "record-bazel"
         events = self.work / "probe-events.jsonl"
         wrapper.write_text("""#!/usr/bin/env bash
@@ -117,21 +123,76 @@ status=0
 "$REAL_BAZEL" "$@" || status=$?
 for arg in "$@"; do
     case "$arg" in
-        --build_event_json_file=*) cat "${arg#*=}" >> "$PROBE_EVENTS" ;;
+        --build_event_json_file=*)
+            cat "${arg#*=}" >> "$PROBE_EVENTS"
+            if [[ -n ${PROBE_READY:-} ]]; then
+                printf '%s\\n' "$$" > "$PROBE_READY"
+                exec cat
+            fi
+            ;;
     esac
 done
 exit "$status"
 """)
         wrapper.chmod(0o755)
-        with mock.patch.dict(os.environ, BAZEL=str(wrapper), REAL_BAZEL=os.environ.get("BAZEL", "bazel"),
-                             PROBE_EVENTS=str(events)):
+        return {"BAZEL": str(wrapper), "REAL_BAZEL": os.environ.get("BAZEL", "bazel"), "PROBE_EVENTS": str(events)}
+
+    @staticmethod
+    def probe_pids(env):
+        records = map(json.loads, Path(env["PROBE_EVENTS"]).read_text().splitlines())
+        return [int(record["started"]["serverPid"]) for record in records if "started" in record]
+
+    def test_shared_load_failure_reuses_the_probe_server(self):
+        base, packages = self.shared_load_failure()
+        env = self.record_probes()
+        with mock.patch.dict(os.environ, env):
             graph = size_ratchet.base_graph(base, self.work)
         self.assertEqual(graph.unloaded, {f"//{package}" for package in packages})
         self.assertEqual(graph.tests(), ["//healthy:steady_test"])
-        records = map(json.loads, events.read_text().splitlines())
-        probe_pids = [record["started"]["serverPid"] for record in records if "started" in record]
+        probe_pids = self.probe_pids(env)
         self.assertGreaterEqual(len(probe_pids), len(packages))
         self.assertEqual(len(set(probe_pids)), 1, probe_pids)
+
+    def test_term_stops_the_probe_server_before_leaving_the_base(self):
+        base, _ = self.shared_load_failure()
+        tested = Path.cwd()
+        base_tree = self.work / "base"
+        git("worktree", "add", "--quiet", "--detach", str(base_tree), base)
+        env = self.record_probes()
+        output = f"--output_base={self.work / 'probe-output'}"
+        ready_pipe = self.work / "ready"
+        os.mkfifo(ready_pipe)
+        ready = os.open(ready_pipe, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, ready)
+        helper = Path(__file__).resolve().with_name("bazel_patterns.py")
+        process = subprocess.Popen(
+            [sys.executable, str(helper), "empty-unloaded", str(tested), "--batch", output],
+            cwd=base_tree, env=os.environ | env | {"PROBE_READY": str(ready_pipe)},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            self.assertTrue(select.select([ready], [], [], 30)[0], "Bazel did not reach the probe")
+            client_pid = int(os.read(ready, 32))
+            [server_pid] = self.probe_pids(env)
+            os.kill(client_pid, 0)
+            os.kill(server_pid, 0)
+            process.terminate()
+            process.wait(timeout=15)
+            for pid in (client_pid, server_pid):
+                state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], text=True,
+                                       capture_output=True).stdout.strip()
+                self.assertTrue(not state or state.startswith("Z"), f"Bazel process {pid} was still running: {state}")
+            stdout, stderr = process.communicate()
+            self.assertIn(process.returncode, (-signal.SIGTERM, 128 + signal.SIGTERM), stderr)
+            self.assertEqual(stdout, b"")
+            self.assertEqual(git("-C", str(base_tree), "status", "--porcelain"), "")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.communicate()
+            subprocess.run([env["REAL_BAZEL"], output, "--nobatch", "--max_idle_secs=60", "shutdown"],
+                           cwd=base_tree, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
     def test_a_repository_that_was_not_fetched_leaves_the_base_unread(self):
         base = self.base_with('load("@gone//:defs.bzl", "gone")\n')
@@ -154,6 +215,8 @@ exit "$status"
                 empty_unloaded(tested, ("--batch", f"--output_base={self.work / 'probe-output'}"))
             self.assertIn("gone", raised.exception.stderr)
             self.assertEqual(Path("broken/BUILD.bazel").read_text(), duplicate)
+            self.assertEqual(git("status", "--porcelain"), "")
+        self.assertEqual(git("status", "--porcelain"), "")
 
     def test_an_unrelated_broken_package_leaves_the_base_unread(self):
         duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"], tags = ["b"])\n'

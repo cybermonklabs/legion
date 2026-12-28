@@ -16,10 +16,12 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict, namedtuple
+from contextlib import contextmanager
 from pathlib import Path
 
 BUILD_FILES = ("BUILD.bazel", "BUILD")
@@ -65,9 +67,16 @@ def query_lines(text, output="label", flags=(), *, startup_flags=()):
                     stripped = line.strip()
                     if stripped:
                         yield stripped
+                rc = process.wait()
             finally:
                 process.stdout.close()
-                rc = process.wait()
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
             if rc != 0:
                 errors.seek(0)
                 stderr = errors.read()
@@ -463,19 +472,43 @@ def fail_to_load(package, startup_flags):
             if error.status != LOADING_FAILED or not events.is_file():
                 raise
             records = list(map(json.loads, events.read_text().splitlines()))
-            finished = any(
-                "buildFinished" in event["id"]
-                and event.get("finished", {}).get("exitCode", {}).get("code") == LOADING_FAILED
-                for event in records
-            )
+            if not records or records[-1].get("lastMessage") is not True:
+                raise
+            finished = [
+                event.get("finished", {}).get("exitCode", {}).get("code")
+                for event in records if "buildFinished" in event["id"]
+            ]
             external_failure = any(
                 "aborted" in event and event["id"].get("unconfiguredLabel", {}).get("label", "").startswith("//external:")
                 for event in records
             )
-            if not finished or external_failure:
+            if finished != [LOADING_FAILED] or external_failure:
                 raise
             return True
     return False
+
+
+@contextmanager
+def package_probe_flags(startup_flags, package_count):
+    """Share a server in the scratch base when callers would otherwise start Bazel per package."""
+    if package_count < 2 or "--batch" not in startup_flags:
+        yield startup_flags
+        return
+
+    flags = tuple(flag for flag in startup_flags if flag != "--batch") + ("--nobatch", "--max_idle_secs=60")
+
+    def interrupted(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    handler = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        yield flags
+    finally:
+        try:
+            subprocess.run([os.environ.get("BAZEL", "bazel"), *flags, "shutdown"],
+                           stdout=subprocess.DEVNULL, check=True, timeout=6)
+        finally:
+            signal.signal(signal.SIGTERM, handler)
 
 
 def empty_unloaded(tested, startup_flags=()):
@@ -492,19 +525,12 @@ def empty_unloaded(tested, startup_flags=()):
     words = subprocess.check_output(
         ["git", "-C", str(tested), "diff", "--name-status", "--no-renames", "-z", base, "--"], text=True).split("\0")
     touched = touched_packages(dict(zip(words[1::2], words[::2])))
-    server_flags = ()
-    if len(touched) > 1 and "--batch" in startup_flags:
-        server_flags = tuple(flag for flag in startup_flags if flag != "--batch") + ("--nobatch", "--max_idle_secs=60")
     unloaded = {}
-    try:
+    with package_probe_flags(startup_flags, len(touched)) as probe_flags:
         for package in touched:
             label = f"//{'' if package == Path() else package}"
-            if fail_to_load(label, server_flags or startup_flags):
+            if fail_to_load(label, probe_flags):
                 unloaded[label] = package
-    finally:
-        if server_flags:
-            subprocess.run([os.environ.get("BAZEL", "bazel"), *server_flags, "shutdown"],
-                           stdout=subprocess.DEVNULL, check=True)
     for package in unloaded.values():
         for name in BUILD_FILES:
             if (package / name).is_file():

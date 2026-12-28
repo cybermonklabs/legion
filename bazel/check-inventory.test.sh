@@ -47,6 +47,7 @@ if [[ $command == query ]]; then
         [[ -z ${STUB_FETCH_FAILS:-} ]] ||
           echo '{"id":{"unconfiguredLabel":{"label":"//external:gone"}},"aborted":{"reason":"LOADING_FAILURE"}}'
         echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"ANALYSIS_FAILURE","code":7}}}'
+        echo '{"id":{"progress":{"opaqueCount":1}},"lastMessage":true}'
       } > "$events"
       exit 7
     fi
@@ -281,7 +282,7 @@ check "the log names what the base does not load" \
 echo "case: the same base, whose query fails because Bazel could not fetch a repository"
 STUB_FETCH_FAILS=yes inventory_against_broken_base
 check "the check fails" "$(is "$status" 1)"
-check "it says that the graph is unread" "$(contains "$output" '^::error::.*comparison UNKNOWN')"
+check "it says that the graph is unread" "$(contains "$output" '^::error::.*UNKNOWN')"
 check "no inventory runs" "$(is "$(<"$RULE_LOG")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 

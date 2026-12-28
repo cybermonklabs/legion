@@ -59,6 +59,7 @@ done
 if [[ ${STUB_FAULT:-} == disk && $PWD == */base ]]; then
   echo 'ERROR: No space left on device' >&2
   echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":7}}}' > "$events"
+  echo '{"id":{"progress":{"opaqueCount":1}},"lastMessage":true}' >> "$events"
   exit 36
 fi
 if (( ${#files[@]} == 0 )); then
@@ -70,8 +71,14 @@ for file in "${files[@]}"; do
     {
       [[ ${STUB_FAULT:-} != fetch ]] ||
         echo '{"id":{"unconfiguredLabel":{"label":"//external:gone"}},"aborted":{"reason":"LOADING_FAILURE"}}'
-      [[ ${STUB_FAULT:-} == incomplete ]] ||
-        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"ANALYSIS_FAILURE","code":7}}}'
+      case ${STUB_FAULT:-} in
+        incomplete) ;;
+        mismatched) echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":36}}}' ;;
+        *) echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":7}}}' ;;
+      esac
+      [[ ${STUB_FAULT:-} != truncated ]] ||
+        exit 7
+      echo '{"id":{"progress":{"opaqueCount":1}},"lastMessage":true}'
     } > "$events"
     exit 7
   fi
@@ -140,7 +147,7 @@ check "a warning names the base and what it does not load" \
 check "the tested tree keeps its files" "$(is "$(git -C "$root" status --porcelain)" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-for fault in disk fetch incomplete; do
+for fault in disk fetch incomplete mismatched truncated; do
   echo "case: the base is unread for another reason ($fault)"
   select_affected "$fault" "$fault"
   check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
