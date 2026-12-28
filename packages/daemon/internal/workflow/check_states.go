@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -49,6 +50,19 @@ const checkFailureDelivery = "check-failure-delivery"
 
 func checkFailureHead(pr record.PullRequest) string {
 	return pr.Issue + ":" + strings.ToLower(pr.Repo) + ":" + pr.HeadSHA + "/"
+}
+
+// CheckFailureMessage is the role message that tells an agent of issue that the CI job of check failed for the pull
+// request number of repo at head.
+func CheckFailureMessage(issue, repo string, number int, check, head string) string {
+	return fmt.Sprintf("The CI job for check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
+		check, prName(repo, number), head, issue, check)
+}
+
+// CIFailed reports whether a check's state, reason and CI case say that its CI job ended and failed, as Dispatch's task
+// workflow reads them. A pending or unknown state, a result that is no failure and a job that has not ended are no failure.
+func CIFailed(state, reason, ciCase string) bool {
+	return state == "no" && reason == "fail" && cicase.Ended(ciCase)
 }
 
 func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchCheckState) error {
@@ -95,8 +109,7 @@ func (e *Engine) tellCheckFailure(ctx context.Context, tx pgx.Tx, issue record.I
 			return err
 		}
 		if first {
-			body := fmt.Sprintf("The CI job for check %q failed for %s at %s.\nEvidence: dispatch://%s/artifact/verification-md#b-%s",
-				fact.Check, prName(pr.Repo, pr.Number), fact.Head, issue.Key, fact.Check)
+			body := CheckFailureMessage(issue.Key, pr.Repo, pr.Number, fact.Check, fact.Head)
 			if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: recipient, Body: body}); err != nil {
 				return err
 			}
