@@ -53,7 +53,7 @@ describe("the child branches a live event reads again", () => {
     const key = [...childBranchKey, "VIEW-1", "VIEW-1"];
     const cacheChild = (subtreeTotal: number) => {
       client.setQueryData(key, {
-        pages: [{ nodes: [{ child: { key: "VIEW-2", subtree_total: subtreeTotal } }], remaining: 0 }],
+        pages: [{ nodes: [{ child: { key: "VIEW-2", subtree_total: subtreeTotal } }] }],
       });
     };
     const removed = {

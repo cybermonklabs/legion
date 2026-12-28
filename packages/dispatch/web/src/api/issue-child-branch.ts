@@ -131,15 +131,19 @@ export async function readLegacyChildRemovalAncestors(
   const cached = client.getQueryCache().findAll({ queryKey: childBranchKey });
   if (cached.length === 0) return [];
   const chain = formerChain(client, key);
+  // A complete set of leaf rows cannot hide an ancestor of an outside parent.
   if (
     cached.every((branch) => {
       const parent = branch.queryKey[childBranchKey.length];
-      const pages = (branch.state.data as InfiniteData<IssueTreeRead> | undefined)?.pages;
+      const pages = (branch.state.data as InfiniteData<IssueTreeRead> | undefined)?.pages ?? [];
+      const last = pages.at(-1);
       return (
         typeof parent === "string" &&
         !chain.has(parent) &&
         !branch.state.isInvalidated &&
-        pages?.at(-1)?.remaining === 0 &&
+        last !== undefined &&
+        !last.cursor &&
+        !last.remaining &&
         pages.every((page) =>
           page.nodes.every(({ child }) => child != null && child.subtree_total === 1)
         )
