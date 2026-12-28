@@ -36,7 +36,18 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
+`ownReplyInbox`, `envoy-dispatch` gets the same machine id
+([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)). Without it, an image that reads
+the variable sends one publish at a time, and `/healthz` reports `outbox_one_at_a_time` true.
+
+With more than one pod that runs `worker`, one step comes before a rollback of the image, on a stream that
+allows fast batches (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on each running Deployment that
+runs `worker`, and wait until no pod with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
+null on a pod of `roles` without it, which runs no outbox. Dispatch then sends one publish at a time while the two builds take turns
+at the outbox.
+
+Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -61,7 +72,7 @@ replica count. At one pod it is recreated, stopping the old pod before the new o
 would run the outgoing and the incoming builds together, which is safe only once the outgoing
 build follows the rules for two builds running side by side and keeps its assets in the shared
 store, and a one-pod release cannot know that of the build it replaces. Above one pod it rolls,
-with `maxUnavailable: 0` and `maxSurge: 1`, so a new pod is ready before any old one goes down: an
+with `maxUnavailable: 0` and `maxSurge: 1` (or a `roles` entry's own `maxSurge` where it sets one), so a new pod is ready before any old one goes down: an
 operator who runs a workload above one pod runs such builds and wants no gap in service. So at one
 replica an input or image update recreates that workload's one pod, which is a brief outage, and
 the front door, at its default of two, rolls. The one input that sets a strategy is
@@ -163,6 +174,23 @@ Nothing bounds the rest of an apply, so a job with a finite deadline can still s
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
+On a pod that runs `worker`, as every app pod does without `roles`, both answer `503` while the NATS
+server refuses the outbox's inbox to a pod it has never confirmed
+(`outbox_inbox_refused` on `/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS
+grant lacks its reply-prefix row, and that process sends nothing. A row lost later stops the outbox
+of each running pod and leaves both at `200`, with one line at `ERROR`, `dispatch outbox: the server
+refused the outbox's inbox`.
+So a roll above one replica (`RollingUpdate`, `maxUnavailable: 0`) keeps the earlier pods serving
+while a new pod is refused, and the apply fails at its wait.
+At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone
+before the new one starts, so no probe can hold such a release back, and the hub must serve
+Dispatch's grant with that row before a release that takes it rolls out; until it does, the new
+pod is not ready. Where that pod also runs `api`, as it does without `roles`, the app's Service then
+has no endpoint.
+A pod of `roles` without `worker` opens no connection for the outbox, so a refused inbox does not
+make it unready. The Deployment of the entry that runs `api` still waits for each other entry's, so
+without `replaceUnderHold` a refused `worker` pod fails the apply before the `api` entry rolls.
+Liveness stays on `/livez`, so a refused inbox restarts no pod.
 A NATS outage does not make the app unready in either mode.
 `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two
 failures in a row taking it out; that endpoint answers within 5 seconds, so the probe allows 6.

@@ -827,6 +827,25 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 			opts.Sandbox.Of("TEST-7"), opts.Sandbox.Of("TEST-8"))
 	}
 
+	k.Sandbox.MicroVM.KeepVolume = false
+	k.Sandbox.MicroVM.BlockWork = &config.BlockWorkConfig{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions with Block work: %v", err)
+	}
+	wantBlock := &sandbox.BlockWork{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	if got := opts.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, wantBlock) {
+		t.Errorf("Options.Sandbox.MicroVM.BlockWork = %+v, want %+v", got, wantBlock)
+	}
+
 	k.Sandbox = config.SandboxConfig{}
 	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
