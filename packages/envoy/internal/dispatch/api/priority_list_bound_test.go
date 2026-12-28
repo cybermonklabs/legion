@@ -168,7 +168,7 @@ func (request priorityListRequest) runViolations(t *testing.T, corpus listCorpus
 	over, from := []string{}, 0
 	for last := range reads {
 		run := reads[from : last+1]
-		if last+1 < len(reads) && !(readsFacts(reads[last+1]) && slices.ContainsFunc(run, readsFacts)) {
+		if last+1 < len(reads) && (!readsFacts(reads[last+1]) || !slices.ContainsFunc(run, readsFacts)) {
 			continue
 		}
 		shape, rows := request.shapeOf(run)

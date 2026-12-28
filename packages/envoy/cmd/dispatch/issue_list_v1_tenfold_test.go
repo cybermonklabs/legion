@@ -392,7 +392,7 @@ func pairedInterval(head, base []float64) (difference, margin, deviation float64
 	difference = mean(differences)
 	square := 0.0
 	for _, one := range differences {
-		square += math.Pow(one-difference, 2)
+		square += (one - difference) * (one - difference)
 	}
 	deviation = math.Sqrt(square / float64(len(head)-1))
 	return difference, studentUpper995(len(head)-1) * deviation / math.Sqrt(float64(len(head))), deviation
@@ -409,10 +409,14 @@ func pairsWithin(deviation, half float64) int {
 // studentUpper995 is the 99.5th percentile of Student's t with that many degrees of freedom, by the
 // Cornish-Fisher expansion, which is within 0.001 of it from 19 degrees on.
 func studentUpper995(degrees int) float64 {
-	const z = 2.5758293
+	const (
+		z  = 2.5758293
+		z3 = z * z * z
+		z5 = z3 * z * z
+		z7 = z5 * z * z
+	)
 	v := float64(degrees)
-	return z + (math.Pow(z, 3)+z)/(4*v) + (5*math.Pow(z, 5)+16*math.Pow(z, 3)+3*z)/(96*v*v) +
-		(3*math.Pow(z, 7)+19*math.Pow(z, 5)+17*math.Pow(z, 3)-15*z)/(384*v*v*v)
+	return z + (z3+z)/(4*v) + (5*z5+16*z3+3*z)/(96*v*v) + (3*z7+19*z5+17*z3-15*z)/(384*v*v*v)
 }
 
 func mean(values []float64) float64 {

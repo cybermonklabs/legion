@@ -71,7 +71,7 @@ var listingTextsV1 = listingTextsOf(issueListProjectFilter, issueListOrder, func
 
 func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string) listingTexts {
 	in := func(filters string) string { return strings.Replace(filters, issueListProjectFilter, projectFilter, 1) }
-	filters, filtersAtCut, priorityTermsAtCut := in(issueListStoredFilters), in(issueListFilters), issuePriorityFilterTermsOver(projectFilter)
+	filters, filtersAtCut, priorityTermsAtCut := in(issueListStoredFilters), in(issueListFilters), issuePriorityFilterTerms(projectFilter)
 	text := func(filters, pinnedJoin string, parameters int) listingText {
 		return listingTextOf(filters, pageFilters(filters), pinnedJoin, order, parameters)
 	}
@@ -422,7 +422,7 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 	)`
 }
 
-func issuePriorityFilterTermsOver(projectFilter string) string {
+func issuePriorityFilterTerms(projectFilter string) string {
 	return `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
@@ -432,8 +432,6 @@ func issuePriorityFilterTermsOver(projectFilter string) string {
 		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
 	)`
 }
-
-var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter)
 
 func issueSummaryColumns(advances string, values listingValues) string {
 	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, ` + values.parent + `,
