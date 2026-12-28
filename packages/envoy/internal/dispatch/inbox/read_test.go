@@ -518,18 +518,9 @@ func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
 	close(stops.switched)
 	reach("the second transaction is about to read", stops.importerReads)
 	reach("the first transaction has ended", stops.exporterEnded)
-	testwait.Until(t, "CORE may turn private while the second transaction is open", func() (string, bool) {
-		err := pgx.BeginFunc(t.Context(), s.db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
-			return err
-		})
-		if err == nil {
-			return "", true
-		}
-		if !errors.Is(err, store.ErrRowSecurityNotReady) {
-			t.Fatalf("make CORE private: %v", err)
-		}
-		return err.Error(), false
+	storetest.WriteAccess(t, s.db, "make CORE private while the second transaction is open", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
+		return err
 	})
 	close(stops.projectRestricted)
 

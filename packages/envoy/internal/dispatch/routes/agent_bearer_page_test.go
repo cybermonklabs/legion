@@ -15,6 +15,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
@@ -854,23 +855,15 @@ func (rig *agentBearerRig) giveProjectAway(t *testing.T) {
 
 func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	t.Helper()
-	storetest.TurnRowSecurityOn(t, rig.database)
 	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access write of %s: %v", project, err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: owner}
-	if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, owner, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access write of %s: %v", project, err)
-	}
+	storetest.WriteAccess(t, rig.database, "make "+project+" private to "+owner, func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by)
+		return err
+	})
 }
 
 type mintedToken struct {

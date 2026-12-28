@@ -94,6 +94,7 @@ go_test(
         "request_evidence_test.go",
         "request_indexes_test.go",
         "request_rows_test.go",
+        "row_security_on_test.go",
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
