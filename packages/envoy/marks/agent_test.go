@@ -217,11 +217,11 @@ func TestACompleteKeyNamesItsStore(t *testing.T) {
 
 func TestARecordKeepsAnAgentAsWords(t *testing.T) {
 	const suspended = `{"state":"suspended","mark_id":"11111111111111111111111111111111",` +
-		`"mail":{"data":"bWFpbA==","revision":7},"roles":{"data":"cm9sZXM=","revision":9}}`
+		`"suspended_at":"2026-12-28T12:00:00Z","mail":{"data":"bWFpbA==","revision":7},"roles":{"data":"cm9sZXM=","revision":9}}`
 	records := map[string]marks.Agent{
 		`{"state":"running"}`: {},
 		`{"state":"running","mark_id":"11111111111111111111111111111111","is_mark_over":true}`: {MarkID: own, IsMarkOver: true},
-		suspended: {State: marks.AgentSuspended, MarkID: own,
+		suspended: {State: marks.AgentSuspended, MarkID: own, SuspendedAt: noon,
 			Mail: marks.Found{Data: []byte("mail"), Revision: 7}, Roles: marks.Found{Data: []byte("roles"), Revision: 9}},
 	}
 	for text, agent := range records {
