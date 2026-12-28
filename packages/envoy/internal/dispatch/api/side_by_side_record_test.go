@@ -1,0 +1,458 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// sideBySideKeys holds the key of each broker caller the process made, by its JWK coordinates, so
+// that the recorder can hand the run the key a recorded DPoP proof was signed with.
+var sideBySideKeys = struct {
+	sync.Mutex
+	byID map[string]*ecdsa.PrivateKey
+}{byID: map[string]*ecdsa.PrivateKey{}}
+
+func keepSideBySideKey(key *ecdsa.PrivateKey) {
+	sideBySideKeys.Lock()
+	defer sideBySideKeys.Unlock()
+	sideBySideKeys.byID[sideBySideKeyID(key.X.FillBytes(make([]byte, 32)), key.Y.FillBytes(make([]byte, 32)))] = key
+}
+
+func sideBySideKeyID(x, y []byte) string {
+	return base64.RawURLEncoding.EncodeToString(x) + "." + base64.RawURLEncoding.EncodeToString(y)
+}
+
+// proofKeyID reads the key a DPoP proof names in its header's JWK.
+func proofKeyID(proof string) (string, error) {
+	header, _, _ := strings.Cut(proof, ".")
+	decoded, err := base64.RawURLEncoding.DecodeString(header)
+	if err != nil {
+		return "", fmt.Errorf("read the DPoP proof's header: %w", err)
+	}
+	var named struct {
+		JWK struct{ X, Y string } `json:"jwk"`
+	}
+	if err := json.Unmarshal(decoded, &named); err != nil || named.JWK.X == "" {
+		return "", fmt.Errorf("the DPoP proof's header names no key: %v", err)
+	}
+	return named.JWK.X + "." + named.JWK.Y, nil
+}
+
+// TestSideBySideRecord records, with -side-by-side-record, every request the drives of the mounts
+// the run selected send, on the capture's worlds (one of the reads and one of the writes for each
+// of callerServers): each mount on each server that sends it (callerServer.sends) as each kind of
+// caller (capturedCallers), as the capture sends them (callerRun.answers), and on the writes world
+// of the default server each step of the v2 tour (tourSteps) as the caller its request names. Each
+// request a drive's Setup sends before its own is recorded too, in order, each with its server's
+// answer, from which the run learns which id each served world made in place of the recorder's.
+//
+// Once a world is built, before any drive runs, it writes the world (sidebyside.WorldFile) and waits
+// for the run to copy its database (sidebyside.ClonedFile): that copy is the seed. It then adds the
+// change log to its own database and settles after each request. The rows a drive's Setup writes
+// through the store between two requests it records as a line the run replays on each side
+// (sidebyside.Request.Replay). It writes the record and serves the worlds' fakes, which the served
+// worlds call, until standard input closes.
+//
+//nolint:paralleltest // it reads a flag and writes the process's key registry, and runs alone in the side-by-side run's process
+func TestSideBySideRecord(t *testing.T) {
+	if *sideBySideRecord == "" {
+		t.Skip("the side-by-side run's record mode runs only with -" + sidebyside.RecordFlag)
+	}
+	dir := *sideBySideRecord
+	var selection sidebyside.Selection
+	readSideBySide(t, filepath.Join(dir, sidebyside.SelectionFile), &selection)
+	mounts := callerMounts(t)
+	requests := callerRequests(t, mounts)
+	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
+	file, err := os.Create(filepath.Join(dir, sidebyside.RequestsFile))
+	if err != nil {
+		t.Fatalf("create the requests file: %v", err)
+	}
+	written := bufio.NewWriter(file)
+	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
+	steps := map[string][]tourStep{}
+	for _, step := range tourSteps() {
+		if slices.Contains(selection.Mounts, step.route()) {
+			steps[step.route()] = append(steps[step.route()], step)
+		}
+	}
+	worlds := 0
+	for _, server := range callerServers {
+		for _, reads := range []bool{true, false} {
+			var sent []callerMount
+			for _, mount := range mounts {
+				if slices.Contains(selection.Mounts, mount.name()) && server.sends(mount) && (mount.method == http.MethodGet) == reads {
+					sent = append(sent, mount)
+				}
+			}
+			tour := !reads && server == callerServer{} && len(steps) > 0
+			if len(sent) == 0 && !tour {
+				continue
+			}
+			name := "writes, " + server.String()
+			var world *callerWorld
+			if reads {
+				name = "reads, " + server.String()
+				world = newCallerReads(t, server, service, iap)
+			} else {
+				world = newCallerWrites(t, server, service, iap)
+			}
+			rec := world.recordSideBySide(t, name, server, !reads, dir, worlds, written)
+			worlds++
+			for _, mount := range sent {
+				if !t.Run(name+": "+mount.name(), func(t *testing.T) {
+					rec.drive(t, mount.name(), "", mount.writes())
+					rec.callers(t, world, mount, requests[mount.name()])
+				}) {
+					record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount.name(),
+						Reason: "its drive failed: the recorder's log names the failure"})
+				}
+				rec.end(t)
+			}
+			if tour {
+				for _, route := range slices.Sorted(maps.Keys(steps)) {
+					for _, step := range steps[route] {
+						if !t.Run(name+": "+step.name(), func(t *testing.T) {
+							rec.drive(t, route, step.Name, step.Method != http.MethodGet)
+							rec.sendStep(t, world.tour, step)
+						}) {
+							record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
+								Reason: "its tour step failed: the recorder's log names the failure"})
+						}
+						rec.end(t)
+					}
+				}
+			}
+			record.Worlds = append(record.Worlds, rec.world)
+		}
+	}
+	if err := written.Flush(); err != nil {
+		t.Fatalf("write the requests file: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close the requests file: %v", err)
+	}
+	sideBySideKeys.Lock()
+	for id, key := range sideBySideKeys.byID {
+		encoded, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatalf("encode a broker caller's key: %v", err)
+		}
+		record.Keys[id] = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))
+	}
+	sideBySideKeys.Unlock()
+	writeSideBySide(t, filepath.Join(dir, sidebyside.RecordFile), record)
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Errorf("read standard input to its end: %v", err)
+	}
+}
+
+// sideBySideRecording records each request a world's servers serve while a drive runs: the drive,
+// the Setup request it is or the caller of the drive's own request, and the answer.
+type sideBySideRecording struct {
+	world    sidebyside.World
+	lines    *json.Encoder
+	database sidebyside.Querier
+	settle   func(t *testing.T)
+	logged   sidebyside.ChangeCursor
+	t        *testing.T
+	mount    string
+	step     string
+	writes   bool
+	caller   string
+	setups   int
+	own      bool
+}
+
+// recordSideBySide writes the built world for the run, waits until the run has copied its database,
+// adds the change log to it, and from then on records each request its servers serve. Before it
+// writes the world it mints the personal tokens the callers present, so the seed holds them.
+func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerServer, writes bool, dir string, k int, written io.Writer) *sideBySideRecording {
+	t.Helper()
+	for _, scopes := range [][]string{nil, {model.ScopePerson}, {model.ScopePerson, model.ScopeApprove}} {
+		w.personalToken(t, scopes...)
+	}
+	sideBySideSettle(t, w.served, w.database)
+	encoded, err := json.Marshal(w.fakes)
+	if err != nil {
+		t.Fatalf("encode the fakes of %s: %v", name, err)
+	}
+	var fakes map[string]string
+	if err := json.Unmarshal(encoded, &fakes); err != nil {
+		t.Fatalf("decode the fakes of %s: %v", name, err)
+	}
+	rec := &sideBySideRecording{
+		world: sidebyside.World{
+			Name: name, Writes: writes, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
+			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: testServerURL,
+		},
+		lines: json.NewEncoder(written),
+	}
+	rec.settle = func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }
+	writeSideBySide(t, filepath.Join(dir, sidebyside.WorldFile(k)), rec.world)
+	cloned := filepath.Join(dir, sidebyside.ClonedFile(k))
+	testwait.Until(t, "the run's copy of the database of "+name, func() (bool, bool) {
+		_, err := os.Stat(cloned)
+		return err == nil, err == nil
+	})
+	// The copy ended every session on the database, and the world's pools ping no connection before
+	// they hand it out, so each idle one is tried here and a dead one dropped on release.
+	drain := func(conns []*pgxpool.Conn) {
+		for _, conn := range conns {
+			_ = conn.Ping(t.Context())
+			conn.Release()
+		}
+	}
+	pool := w.database.Pool
+	drain(pool.AcquireAllIdle(t.Context()))
+	for _, open := range []func() (*pgxpool.Pool, error){pool.Rooms, pool.RoomAppends, pool.Compaction, pool.Horizon} {
+		if opened, err := open(); err == nil {
+			drain(opened.AcquireAllIdle(t.Context()))
+		}
+	}
+	if outbox, err := pool.Outbox(); err == nil {
+		drain(outbox.AcquireAllIdle(t.Context()))
+	}
+	if trees, err := pool.TextTrees(); err == nil {
+		drain(trees.AcquireAllIdle(t.Context()))
+	}
+	// The relay, the listener and the duty holds the copy cut off reconnect on their own; the first
+	// drive starts once they have.
+	sideBySideSettle(t, w.served, w.database)
+	logPool, err := pgxpool.New(t.Context(), w.database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("connect to the database of %s: %v", name, err)
+	}
+	testcleanup.Add(t, logPool.Close)
+	rec.database = logPool
+	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
+		t.Fatalf("add the change log to %s: %v", name, err)
+	}
+	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
+		t.Fatal(err)
+	}
+	if writes {
+		for _, kind := range []capturedCaller{{id: sidebyside.SignInCookie}, {id: sidebyside.SignInIAP}} {
+			w.forCaller(t, callerMount{method: http.MethodPut, pattern: "/api/v2/going-runs/{id}/plan-review"}, kind)
+		}
+	}
+	w.handler = rec.handler(w.handler, "")
+	if w.tour != nil {
+		w.tour.handler = w.handler
+	}
+	if w.drive != nil {
+		w.drive.rig.handler = w.handler
+	}
+	listener := httptest.NewServer(w.handler)
+	testcleanup.Add(t, listener.Close)
+	w.listener = listener
+	for name, signIn := range w.signIns {
+		signIn.handler = rec.handler(signIn.handler, name)
+	}
+	return rec
+}
+
+// drive starts a drive: the requests until the next drive are its Setup's and its own.
+func (rec *sideBySideRecording) drive(t *testing.T, mount, step string, writes bool) {
+	rec.t, rec.mount, rec.step, rec.writes = t, mount, step, writes
+	rec.caller, rec.setups, rec.own = "", 0, false
+}
+
+// setup starts the Setup of the drive's request as caller, and own the request itself.
+func (rec *sideBySideRecording) setup(caller string) {
+	rec.caller, rec.setups, rec.own = caller, 0, false
+}
+func (rec *sideBySideRecording) sends(caller string) { rec.caller, rec.own = caller, true }
+
+// end records what the drive's Setup wrote through the store after its last request.
+func (rec *sideBySideRecording) end(t *testing.T) {
+	rec.replayOutside(t)
+	rec.t = nil
+}
+
+// replayOutside records the rows the change log holds that no request wrote, since the last
+// request, as a line the run replays on each side at this place (sidebyside.Request.Replay): the
+// rows a drive's Setup wrote through the store, which the served worlds would otherwise lack. The
+// rows of the tables each server's own process writes on its own clock are not replayed.
+func (rec *sideBySideRecording) replayOutside(t *testing.T) {
+	rows, err := rec.logged.Next(t.Context(), rec.database)
+	if err != nil {
+		t.Errorf("read the recorder's change log: %v", err)
+		return
+	}
+	rows = slices.DeleteFunc(rows, func(row sidebyside.Change) bool {
+		_, own := sidebyside.ProcessTables[row.Table]
+		return own
+	})
+	if len(rows) == 0 {
+		return
+	}
+	if err := rec.lines.Encode(sidebyside.Request{World: rec.world.Name, Mount: rec.mount, Step: rec.step, Caller: rec.caller,
+		Setup: rec.setups, Replay: rows}); err != nil {
+		t.Errorf("write a replay: %v", err)
+	}
+}
+
+// handler serves next and records each request it serves while a drive runs.
+func (rec *sideBySideRecording) handler(next http.Handler, server string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t := rec.t
+		if t == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		upgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+		if !upgrade {
+			rec.replayOutside(t)
+		}
+		var body []byte
+		if r.Body != nil {
+			read, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read the body of %s %s: %v", r.Method, r.URL, err)
+			}
+			body = read
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		header := r.Header.Clone()
+		request := sidebyside.Request{
+			World: rec.world.Name, Mount: rec.mount, Step: rec.step, Caller: rec.caller, Server: server,
+			Method: r.Method, Target: r.URL.RequestURI(), Host: r.Host, Body: body, Socket: upgrade,
+			Writes: r.Method != http.MethodGet || (rec.own && rec.writes),
+		}
+		if !rec.own {
+			rec.setups++
+			request.Setup = rec.setups
+		}
+		if proof := header.Get("DPoP"); proof != "" {
+			id, err := proofKeyID(proof)
+			if err != nil {
+				t.Errorf("%s %s: %v", r.Method, r.URL, err)
+			}
+			request.DPoPKey = id
+			header.Del("DPoP")
+		}
+		request.Header = header
+		if upgrade {
+			next.ServeHTTP(w, r)
+		} else {
+			tee := &sideBySideTee{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(tee, r)
+			request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: tee.body.Bytes()}
+		}
+		if err := rec.lines.Encode(request); err != nil {
+			t.Errorf("write a request: %v", err)
+		}
+		if upgrade {
+			return
+		}
+		rec.settle(t)
+		if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
+			t.Errorf("read the recorder's change log: %v", err)
+		}
+	})
+}
+
+// sideBySideTee keeps a copy of what a handler writes.
+type sideBySideTee struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+	wrote  bool
+}
+
+func (tee *sideBySideTee) WriteHeader(status int) {
+	if !tee.wrote {
+		tee.status, tee.wrote = status, true
+	}
+	tee.ResponseWriter.WriteHeader(status)
+}
+
+func (tee *sideBySideTee) Write(p []byte) (int, error) {
+	tee.wrote = true
+	tee.body.Write(p)
+	return tee.ResponseWriter.Write(p)
+}
+
+func (tee *sideBySideTee) Flush() {
+	if flusher, ok := tee.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWriter }
+
+// callers sends the mount's request as each kind of caller, as the capture does
+// (callerRun.answers): a write's request built afresh after a caller's write spent its target.
+func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest) {
+	t.Helper()
+	build := request(t, w, mount)
+	var built callerBuilt
+	untouched := false
+	for _, kind := range capturedCallers {
+		if kind.only != nil && !slices.Contains(kind.only, mount.name()) {
+			continue
+		}
+		if untouched {
+			built.send = built.send.rekeyed()
+		} else {
+			rec.setup(kind.id)
+			built = build(t)
+		}
+		selected, bound := w.forCaller(t, mount, kind)
+		sending := kind.present(t, selected, built.send, built.target)
+		rec.sends(kind.id)
+		reply := selected.send(t, bound, sending)
+		untouched = !mount.writes() || reply.leavesItsTarget()
+	}
+}
+
+// sendStep sends a v2 tour step's request after its Setup, as the caller its request names.
+func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		t.Skip("the step sets up a tour of its own, whose world the run does not serve")
+	}
+	route := tour.stepRoute(t, step)
+	rec.setup("")
+	request := step.Setup(t, tour)
+	rec.sends(tourCallerName(request.As))
+	tour.send(t, route, request, "")
+}
+
+func tourCallerName(as tourCaller) string {
+	switch {
+	case as.Token != "" && as.Broker != nil:
+		return "a broker token"
+	case as.Token != "":
+		return "a bearer token"
+	case as.Cookie != nil:
+		return "a sign-in cookie"
+	case as.Login != "":
+		return "the person " + as.Login
+	}
+	return "no credential"
+}

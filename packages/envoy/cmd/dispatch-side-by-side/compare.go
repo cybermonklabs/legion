@@ -1,0 +1,642 @@
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+)
+
+type side int
+
+const (
+	base side = iota
+	head
+)
+
+func (s side) String() string {
+	if s == base {
+		return "base"
+	}
+	return "head"
+}
+
+type answer struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// difference is one place where the two servers disagree, charged to the request at index Request
+// of the run, or to the servers' boot (atBoot) or to the end of the run (past the last request), of
+// World: Where names the answer's status, a header or a JSON pointer into its body, or a table and
+// column, or an event.
+type difference struct {
+	Request int    `json:"request"`
+	World   string `json:"world,omitempty"`
+	Where   string `json:"where"`
+	Row     string `json:"row,omitempty"`
+	Base    string `json:"base"`
+	Head    string `json:"head"`
+}
+
+const absent = "(absent)"
+
+// leftOutHeaders are compared on no answer: a clock and a trace name the moment and the process
+// that answered, never what the server answered.
+var leftOutHeaders = map[string]string{
+	"Date":                  "the server's clock at the answer",
+	"Traceparent":           "a trace header",
+	"Tracestate":            "a trace header",
+	"Server-Timing":         "a trace header",
+	"X-Request-Id":          "a trace header",
+	"X-Cloud-Trace-Context": "a trace header",
+}
+
+// derivedHeaders are digests or sizes of the body's bytes, which a matched id or time changes;
+// they are compared as the body's own bytes are, so equal where the bodies' bytes are equal.
+var derivedHeaders = map[string]string{
+	"Etag":           "a digest of the body's bytes: where the bodies differ only by matched ids and times, it is matched as an id",
+	"Content-Length": "the size of the body's bytes: where the bodies differ only by matched ids and times, the body's comparison covers it",
+}
+
+type window struct{ start, end time.Time }
+
+// comparer holds what the run learns as it compares: the map of the ids each side made, and the
+// time each side spent on each request, against which a time each side made is placed. While it
+// probes, it learns no pair of ids.
+type comparer struct {
+	ids     map[string]string
+	back    map[string]string
+	probing bool
+	windows [2][]window
+	boot    [2]window
+	lag     struct {
+		known    bool
+		low, top time.Duration
+	}
+}
+
+func newComparer() *comparer {
+	return &comparer{ids: map[string]string{}, back: map[string]string{}}
+}
+
+// windowSlack covers the step between the clock that times a request and the database's clock,
+// which stamps a row with its transaction's start.
+const windowSlack = 50 * time.Millisecond
+
+// window records the span from the send of request at to the end of the settle that follows it, on
+// one side.
+func (c *comparer) window(s side, at int, start, end time.Time) {
+	for len(c.windows[s]) <= at {
+		c.windows[s] = append(c.windows[s], window{})
+	}
+	c.windows[s][at] = window{start: start, end: end}
+	if at < len(c.windows[base]) && at < len(c.windows[head]) && !c.windows[base][at].start.IsZero() && !c.windows[head][at].start.IsZero() {
+		c.lagOf(c.windows[base][at], c.windows[head][at])
+	}
+}
+
+// bootWindow records the span from a side's start to the end of its first settle.
+func (c *comparer) bootWindow(s side, start, end time.Time) {
+	c.boot[s] = window{start: start, end: end}
+	if !c.boot[base].start.IsZero() && !c.boot[head].start.IsZero() {
+		c.lagOf(c.boot[base], c.boot[head])
+	}
+}
+
+func (c *comparer) lagOf(left, right window) {
+	lag := right.start.Sub(left.start)
+	spread := left.end.Sub(left.start) + right.end.Sub(right.start) + time.Second
+	low, top := lag-spread, lag+spread
+	if !c.lag.known {
+		c.lag.known, c.lag.low, c.lag.top = true, low, top
+		return
+	}
+	c.lag.low, c.lag.top = min(c.lag.low, low), max(c.lag.top, top)
+}
+
+type placeKind int
+
+const (
+	beforeRun placeKind = iota
+	during
+	between
+	beyond
+)
+
+type place struct {
+	kind placeKind
+	at   int
+}
+
+const atBoot = -1
+
+func (c *comparer) place(s side, t time.Time) place {
+	if boot := c.boot[s]; !boot.start.IsZero() && !t.Before(boot.start.Add(-windowSlack)) && !t.After(boot.end.Add(windowSlack)) {
+		return place{kind: during, at: atBoot}
+	}
+	spans := c.windows[s]
+	if len(spans) == 0 || t.Before(spans[0].start.Add(-windowSlack)) {
+		return place{kind: beforeRun}
+	}
+	last := max(sort.Search(len(spans), func(k int) bool {
+		return spans[k].start.IsZero() || t.Before(spans[k].start)
+	})-1, 0)
+	switch {
+	case !t.After(spans[last].end.Add(windowSlack)):
+		return place{kind: during, at: last}
+	case last+1 < len(spans) && !spans[last+1].start.IsZero():
+		return place{kind: between, at: last}
+	}
+	return place{kind: beyond}
+}
+
+// sameTime holds a time each side made to have been made at the same step of the run: within the
+// same request, or after the same request and before the next. A time past the run, such as an
+// expiry, must lie as far ahead of the request that made it on the head as on the base, give or take
+// how far apart the two sides ran one request.
+func (c *comparer) sameTime(left, right time.Time) bool {
+	if left.Equal(right) {
+		return true
+	}
+	l, r := c.place(base, left), c.place(head, right)
+	if l.kind != r.kind {
+		return false
+	}
+	switch l.kind {
+	case during, between:
+		return l.at == r.at
+	case beyond:
+		step := right.Sub(left)
+		return c.lag.known && step >= c.lag.low && step <= c.lag.top
+	}
+	return false
+}
+
+// match holds a value each side made to name the same thing: the first meeting of two values pairs
+// them, and each later meeting of either must meet the other. Two equal values pair with each other.
+func (c *comparer) match(left, right string) bool {
+	paired, known := c.ids[left]
+	if known {
+		return paired == right
+	}
+	if _, taken := c.back[right]; taken {
+		return false
+	}
+	if !c.probing {
+		c.ids[left], c.back[right] = right, left
+	}
+	return true
+}
+
+var generated = regexp.MustCompile(
+	`(?P<time>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?))` +
+		`|(?P<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}` +
+		`|\b[a-z][a-z0-9]{1,15}_[A-Za-z0-9_-]{20,}\b` +
+		`|\b[0-9a-f]{32,}\b)`)
+
+var timeLayouts = []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02T15:04:05.999999999Z07", "2006-01-02 15:04:05.999999999Z07"}
+
+func parseTime(text string) (time.Time, bool) {
+	for _, layout := range timeLayouts {
+		if at, err := time.Parse(layout, text); err == nil {
+			return at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+type segment struct {
+	text string
+	kind string
+}
+
+func segments(text string) []segment {
+	var parts []segment
+	at := 0
+	timeGroup := generated.SubexpIndex("time")
+	for _, found := range generated.FindAllStringSubmatchIndex(text, -1) {
+		if found[0] > at {
+			parts = append(parts, segment{text: text[at:found[0]]})
+		}
+		kind := "id"
+		if found[2*timeGroup] >= 0 {
+			kind = "time"
+		}
+		parts = append(parts, segment{text: text[found[0]:found[1]], kind: kind})
+		at = found[1]
+	}
+	if at < len(text) {
+		parts = append(parts, segment{text: text[at:]})
+	}
+	return parts
+}
+
+// sameString holds two strings to be the same once the ids and times they name are matched. An id
+// both strings name alike pairs with itself, so that neither side can later name it for another.
+func (c *comparer) sameString(left, right string) bool {
+	if lb, ok := decodedBytes(left); ok && left != right {
+		if rb, ok := decodedBytes(right); ok {
+			lv, lerr := decodeJSON(lb)
+			rv, rerr := decodeJSON(rb)
+			if lerr == nil && rerr == nil {
+				return c.sameAny(lv, rv)
+			}
+			return c.sameString(string(lb), string(rb))
+		}
+	}
+	l, r := segments(left), segments(right)
+	if len(l) != len(r) {
+		return false
+	}
+	for k := range l {
+		if l[k].kind != r[k].kind {
+			return false
+		}
+		switch l[k].kind {
+		case "":
+			if l[k].text != r[k].text {
+				return false
+			}
+		case "time":
+			lt, lok := parseTime(l[k].text)
+			rt, rok := parseTime(r[k].text)
+			if !lok || !rok {
+				if l[k].text != r[k].text {
+					return false
+				}
+				continue
+			}
+			if !c.sameTime(lt, rt) {
+				return false
+			}
+		case "id":
+			if !c.match(l[k].text, r[k].text) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c *comparer) answers(at int, left, right answer) []difference {
+	var found []difference
+	differ := func(where, l, r string) {
+		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
+	}
+	if left.Status != right.Status {
+		differ("status", strconv.Itoa(left.Status), strconv.Itoa(right.Status))
+	}
+	sameBytes := bytes.Equal(left.Body, right.Body)
+	names := map[string]bool{}
+	for name := range left.Header {
+		names[http.CanonicalHeaderKey(name)] = true
+	}
+	for name := range right.Header {
+		names[http.CanonicalHeaderKey(name)] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if _, out := leftOutHeaders[name]; out {
+			continue
+		}
+		l, lok := left.Header[name]
+		r, rok := right.Header[name]
+		lt, rt := headerText(l, lok), headerText(r, rok)
+		_, derived := derivedHeaders[name]
+		switch {
+		case !lok || !rok:
+			differ("header "+name, lt, rt)
+		case derived && sameBytes:
+			if lt != rt {
+				differ("header "+name, lt, rt)
+			}
+		case name == "Content-Length":
+		case derived:
+			if !c.match(lt, rt) {
+				differ("header "+name, lt, rt)
+			}
+		default:
+			if !c.sameString(lt, rt) {
+				differ("header "+name, lt, rt)
+			}
+		}
+	}
+	lv, lerr := decodeJSON(left.Body)
+	rv, rerr := decodeJSON(right.Body)
+	if lerr != nil || rerr != nil {
+		if !c.sameString(string(left.Body), string(right.Body)) {
+			differ("body", string(left.Body), string(right.Body))
+		}
+		return found
+	}
+	c.values("body ", "", lv, rv, leftOutAnswerMembers, func(where, l, r string) { differ(where, l, r) })
+	return found
+}
+
+// published compares what each side published on the bus while it served request at: the outbox
+// relay's envelopes and the agent publisher's, each lane in its order.
+func (c *comparer) published(at int, left, right sidebyside.Published) []difference {
+	var found []difference
+	differ := func(where, l, r string) {
+		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
+	}
+	for _, lane := range []struct {
+		name        string
+		left, right []json.RawMessage
+	}{{"outbox", left.Outbox, right.Outbox}, {"agents", left.Agents, right.Agents}} {
+		l, lerr := decodeEnvelopes(lane.left)
+		r, rerr := decodeEnvelopes(lane.right)
+		if lerr != nil || rerr != nil {
+			differ("published "+lane.name, fmt.Sprint(lerr), fmt.Sprint(rerr))
+			continue
+		}
+		c.values("published "+lane.name+" ", "", l, r, leftOutEnvelopeMembers, differ)
+	}
+	return found
+}
+
+func decodeEnvelopes(envelopes []json.RawMessage) ([]any, error) {
+	decoded := make([]any, 0, len(envelopes))
+	for _, envelope := range envelopes {
+		value, err := decodeJSON(envelope)
+		if err != nil {
+			return nil, fmt.Errorf("decode a published envelope: %w", err)
+		}
+		decoded = append(decoded, value)
+	}
+	return decoded, nil
+}
+
+func headerText(values []string, present bool) string {
+	if !present {
+		return absent
+	}
+	return strings.Join(values, ", ")
+}
+
+func decodeJSON(body []byte) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if decoder.More() {
+		return nil, fmt.Errorf("more than one JSON value")
+	}
+	return value, nil
+}
+
+func render(value any) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprint(value)
+	}
+	return string(encoded)
+}
+
+func pointerStep(name string) string {
+	return "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
+}
+
+// values walks two decoded JSON values side by side and reports each place they differ, by its JSON
+// pointer after prefix, but for the members leftOut names by their pointer, each index written *.
+func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[string]string, differ func(where, l, r string)) {
+	where := strings.TrimSpace(prefix + pointer)
+	switch l := left.(type) {
+	case map[string]any:
+		r, ok := right.(map[string]any)
+		if !ok {
+			differ(where, render(left), render(right))
+			return
+		}
+		keys := map[string]bool{}
+		for key := range l {
+			keys[key] = true
+		}
+		for key := range r {
+			keys[key] = true
+		}
+		for _, key := range slices.Sorted(maps.Keys(keys)) {
+			lv, lok := l[key]
+			rv, rok := r[key]
+			step := pointer + pointerStep(key)
+			if _, out := leftOut[anyIndex.ReplaceAllString(step, "/*$1")]; out {
+				continue
+			}
+			switch {
+			case !rok:
+				differ(prefix+step, render(lv), absent)
+			case !lok:
+				differ(prefix+step, absent, render(rv))
+			default:
+				c.values(prefix, step, lv, rv, leftOut, differ)
+			}
+		}
+	case []any:
+		r, ok := right.([]any)
+		if !ok {
+			differ(where, render(left), render(right))
+			return
+		}
+		for k := range max(len(l), len(r)) {
+			step := pointer + "/" + strconv.Itoa(k)
+			switch {
+			case k >= len(r):
+				differ(prefix+step, render(l[k]), absent)
+			case k >= len(l):
+				differ(prefix+step, absent, render(r[k]))
+			default:
+				c.values(prefix, step, l[k], r[k], leftOut, differ)
+			}
+		}
+	case string:
+		r, ok := right.(string)
+		if !ok || !c.sameString(l, r) {
+			differ(where, render(left), render(right))
+		}
+	default:
+		if !c.sameScalar(left, right) {
+			differ(where, render(left), render(right))
+		}
+	}
+}
+
+// leftOutAnswerMembers are the members of an answer's JSON the run compares nowhere, by their JSON
+// pointer with each array index written *, each with its reason.
+var leftOutAnswerMembers = map[string]string{
+	"/calls/*/elapsed_ms": "a duration the server measured on its own clock",
+	"/calls/*/queued_ms":  "a duration the server measured on its own clock",
+}
+
+// leftOutEnvelopeMembers are the members of a published envelope the run compares nowhere, by their
+// JSON pointer in the lane (the envelope's place in it written *), each with its reason; the
+// envelope's other members are compared in the read that returned it.
+var leftOutEnvelopeMembers = map[string]string{
+	"/*/issued_at": "the moment the outbox relay published the envelope, which it does on its own schedule after the write commits, so it " +
+		"can fall at the end of one request on one side and at the start of the next on the other",
+}
+
+var anyIndex = regexp.MustCompile(`/[0-9]+(/|$)`)
+
+// leftOutColumns are the columns the run compares nowhere, by table.column, each with its reason.
+var leftOutColumns = map[string]string{
+	"doc_updates.update": "a Yjs update, whose bytes hold each server's own random client id; the blocks and texts the update makes are compared " +
+		"as the rows of document_blocks and document_block_texts",
+	"artifact_versions.doc_update_row": "the id of the transaction that wrote the version's doc_updates row, drawn from the one database " +
+		"server both sides share",
+	"search_term_totals.snapshot": "a snapshot of transaction ids (the oldest running, the next to come, those running), drawn from the one " +
+		"database server both sides share",
+	"related_checks.keyword_ms": "a duration the server measured on its own clock",
+	"related_checks.total_ms":   "a duration the server measured on its own clock",
+	"near_copy_checks.read_ms":  "a duration the server measured on its own clock",
+}
+
+// leftOutColumnMembers are members of the JSON a column holds that the run compares nowhere, by
+// table.column and member, each with its reason; the column's other members are compared.
+var leftOutColumnMembers = map[string]map[string]string{
+	"ask_rewrites.calls": {
+		"elapsed_ms": "a duration the server measured on its own clock",
+		"queued_ms":  "a duration the server measured on its own clock",
+	},
+}
+
+// segmented is a text column that joins values with ':': the run compares each value, placing a
+// time made as seconds since the epoch, and leaving out each transaction id.
+type segmented struct {
+	parts        int
+	times        []int
+	transactions []int
+	why          string
+}
+
+// segmentedColumns are the segmented columns, by table.column.
+var segmentedColumns = map[string]segmented{
+	"search_coverage_issues.inputs": {parts: 7, times: []int{0}, transactions: []int{2, 4},
+		why: "the issue's created_at, as seconds since the epoch, is placed as a time; the transaction ids of the issue's row and of its " +
+			"embedding (the third and fifth values) are drawn from the one database server both sides share and left out; the key, the " +
+			"embedding's id, the digest and the title are compared"},
+}
+
+func (c *comparer) sameSegments(spec segmented, left, right any) bool {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return c.sameAny(left, right)
+	}
+	ls, rs := strings.SplitN(l, ":", spec.parts), strings.SplitN(r, ":", spec.parts)
+	if len(ls) != len(rs) {
+		return false
+	}
+	for k := range ls {
+		switch {
+		case slices.Contains(spec.transactions, k):
+		case slices.Contains(spec.times, k):
+			lt, lerr := epochSeconds(ls[k])
+			rt, rerr := epochSeconds(rs[k])
+			if lerr != nil || rerr != nil {
+				if ls[k] != rs[k] {
+					return false
+				}
+			} else if !c.sameTime(lt, rt) {
+				return false
+			}
+		default:
+			if !c.sameString(ls[k], rs[k]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func epochSeconds(text string) (time.Time, error) {
+	whole, fraction, _ := strings.Cut(text, ".")
+	seconds, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	nanos, err := strconv.ParseInt((fraction + "000000000")[:9], 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(seconds, nanos).UTC(), nil
+}
+
+// withoutMembers answers value with each member named in members removed from each object in it.
+func withoutMembers(value any, members map[string]string) any {
+	switch v := value.(type) {
+	case map[string]any:
+		kept := make(map[string]any, len(v))
+		for key, member := range v {
+			if _, out := members[key]; !out {
+				kept[key] = withoutMembers(member, members)
+			}
+		}
+		return kept
+	case []any:
+		kept := make([]any, len(v))
+		for k, item := range v {
+			kept[k] = withoutMembers(item, members)
+		}
+		return kept
+	}
+	return value
+}
+
+// A whole number in this span is read as Unix milliseconds: from 2017-07-14 to 2103-02-03.
+const epochMillisLow, epochMillisHigh = 1_500_000_000_000, 4_200_000_000_000
+
+func epochOf(value any) (time.Time, bool) {
+	var n int64
+	switch v := value.(type) {
+	case json.Number:
+		parsed, err := v.Int64()
+		if err != nil {
+			return time.Time{}, false
+		}
+		n = parsed
+	case int64:
+		n = v
+	case int:
+		n = int64(v)
+	default:
+		return time.Time{}, false
+	}
+	if n < epochMillisLow || n > epochMillisHigh {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(n), true
+}
+
+// sameScalar holds two numbers, booleans or nulls to be the same: equal, or Unix milliseconds each
+// side stamped at the same step of the run.
+func (c *comparer) sameScalar(left, right any) bool {
+	if render(left) == render(right) {
+		return true
+	}
+	l, lok := epochOf(left)
+	r, rok := epochOf(right)
+	return lok && rok && c.sameTime(l, r)
+}
+
+// decodedBytes reads a bytea column's text, \x and its bytes in hex.
+func decodedBytes(text string) ([]byte, bool) {
+	digits, ok := strings.CutPrefix(text, `\x`)
+	if !ok || len(digits)%2 != 0 {
+		return nil, false
+	}
+	decoded, err := hex.DecodeString(digits)
+	return decoded, err == nil
+}

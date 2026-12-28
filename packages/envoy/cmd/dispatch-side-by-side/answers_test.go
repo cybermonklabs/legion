@@ -1,0 +1,328 @@
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+)
+
+var runStart = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
+func onePlainRequest() *comparer {
+	run := newComparer()
+	run.window(base, 0, runStart, runStart.Add(time.Second))
+	run.window(head, 0, runStart.Add(2*time.Second), runStart.Add(3*time.Second))
+	return run
+}
+
+func jsonAnswer(status int, body string) answer {
+	return answer{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body)}
+}
+
+func TestAnAnswerThatDiffersInOneBodyFieldIsNamedByItsPointer(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.answers(0,
+		jsonAnswer(200, `{"key":"ACME-1","fields":{"title":"one","labels":["a","b"]},"count":3}`),
+		jsonAnswer(200, `{"key":"ACME-1","fields":{"title":"one","labels":["a","c"]},"count":3}`))
+	want := []difference{{Request: 0, Where: "body /fields/labels/1", Base: `"b"`, Head: `"c"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAMemberOneSideLacksIsNamed(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.answers(0, jsonAnswer(200, `{"a":1,"b":2}`), jsonAnswer(200, `{"a":1}`))
+	want := []difference{{Request: 0, Where: "body /b", Base: "2", Head: "(absent)"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAStatusThatDiffersIsNamed(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.answers(0, jsonAnswer(201, `{}`), jsonAnswer(200, `{}`))
+	want := []difference{{Request: 0, Where: "status", Base: "201", Head: "200"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestTheDateAndTraceHeadersAreLeftOutAndEveryOtherHeaderIsCompared(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	left, right := jsonAnswer(200, `{}`), jsonAnswer(200, `{}`)
+	left.Header.Set("Date", "Sun, 27 Dec 2026 10:00:00 GMT")
+	right.Header.Set("Date", "Sun, 27 Dec 2026 10:00:02 GMT")
+	left.Header.Set("Traceparent", "00-aaaa-01")
+	right.Header.Set("Traceparent", "00-bbbb-01")
+	left.Header.Set("Cache-Control", "private, no-cache")
+	right.Header.Set("Cache-Control", "no-store")
+	right.Header.Set("Vary", "Cookie")
+	got := run.answers(0, left, right)
+	want := []difference{
+		{Request: 0, Where: "header Cache-Control", Base: "private, no-cache", Head: "no-store"},
+		{Request: 0, Where: "header Vary", Base: "(absent)", Head: "Cookie"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAGeneratedIDMatchesThroughOneMapAcrossAnswers(t *testing.T) {
+	t.Parallel()
+	const (
+		baseID  = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"
+		headID  = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+		otherID = "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"
+	)
+	run := onePlainRequest()
+	run.window(base, 1, runStart.Add(4*time.Second), runStart.Add(5*time.Second))
+	run.window(head, 1, runStart.Add(6*time.Second), runStart.Add(7*time.Second))
+	created := run.answers(0,
+		jsonAnswer(201, `{"id":"`+baseID+`","url":"/api/v2/going-runs/`+baseID+`"}`),
+		jsonAnswer(201, `{"id":"`+headID+`","url":"/api/v2/going-runs/`+headID+`"}`))
+	if len(created) != 0 {
+		t.Fatalf("the answer that creates the id: %+v, want no difference", created)
+	}
+	read := run.answers(1, jsonAnswer(200, `{"run":"`+baseID+`"}`), jsonAnswer(200, `{"run":"`+otherID+`"}`))
+	want := []difference{{Request: 1, Where: "body /run", Base: `"` + baseID + `"`, Head: `"` + otherID + `"`}}
+	if !slices.Equal(read, want) {
+		t.Fatalf("a later answer that names another id: got %+v, want %+v", read, want)
+	}
+}
+
+func TestALocationHeaderMatchesTheIDsItNames(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	left, right := jsonAnswer(201, `{"id":"5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"}`), jsonAnswer(201, `{"id":"9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"}`)
+	left.Header.Set("Location", "/api/v2/asks/5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01")
+	right.Header.Set("Location", "/api/v2/asks/9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902")
+	if got := run.answers(0, left, right); len(got) != 0 {
+		t.Fatalf("got %+v, want no difference", got)
+	}
+}
+
+func TestTwoBaseIDsCannotMeetOneHeadID(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.answers(0,
+		jsonAnswer(200, `["5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01","c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"]`),
+		jsonAnswer(200, `["9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902","9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"]`))
+	want := []difference{{Request: 0, Where: "body /1", Base: `"c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"`, Head: `"9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnIDBothSidesAnsweredAlikeCannotLaterMeetAnother(t *testing.T) {
+	t.Parallel()
+	const (
+		seeded = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01"
+		other  = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	)
+	run := onePlainRequest()
+	run.window(base, 1, runStart.Add(4*time.Second), runStart.Add(5*time.Second))
+	run.window(head, 1, runStart.Add(6*time.Second), runStart.Add(7*time.Second))
+	if got := run.answers(0, jsonAnswer(200, `{"id":"`+seeded+`"}`), jsonAnswer(200, `{"id":"`+seeded+`"}`)); len(got) != 0 {
+		t.Fatalf("the same id on both sides: got %+v, want no difference", got)
+	}
+	got := run.answers(1, jsonAnswer(200, `{"parent":"`+seeded+`"}`), jsonAnswer(200, `{"parent":"`+other+`"}`))
+	want := []difference{{Request: 1, Where: "body /parent", Base: `"` + seeded + `"`, Head: `"` + other + `"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
+	t.Parallel()
+	run := newComparer()
+	run.bootWindow(base, runStart.Add(-time.Minute), runStart.Add(-50*time.Second))
+	run.bootWindow(head, runStart.Add(-58*time.Second), runStart.Add(-40*time.Second))
+	run.window(base, 0, runStart, runStart.Add(time.Second))
+	run.window(head, 0, runStart.Add(2*time.Second), runStart.Add(3*time.Second))
+	booted := func(at time.Duration) string { return runStart.Add(at).Format(time.RFC3339Nano) }
+	if got := run.answers(0, jsonAnswer(200, `{"t":"`+booted(-55*time.Second)+`"}`), jsonAnswer(200, `{"t":"`+booted(-45*time.Second)+`"}`)); len(got) != 0 {
+		t.Fatalf("times each made at its boot: got %+v, want no difference", got)
+	}
+	if got := run.answers(0, jsonAnswer(200, `{"t":"`+booted(-55*time.Second)+`"}`), jsonAnswer(200, `{"t":"`+booted(2500*time.Millisecond)+`"}`)); len(got) != 1 {
+		t.Fatalf("a time made at the base's boot and in the head's request 0: got %+v, want one difference", got)
+	}
+}
+
+// Requests that take a few milliseconds each: a time made in request 0 on the head, 1 ms after it
+// started, lies within any slack of the head's request 1, and must still be placed in request 0.
+func TestATimeIsPlacedInTheRequestWhoseWindowHoldsItHoweverShortTheWindows(t *testing.T) {
+	t.Parallel()
+	run := newComparer()
+	ms := func(n int) time.Time { return runStart.Add(time.Duration(n) * time.Millisecond) }
+	run.window(base, 0, ms(0), ms(22))
+	run.window(head, 0, ms(23), ms(53))
+	run.window(base, 1, ms(57), ms(73))
+	run.window(head, 1, ms(74), ms(90))
+	got := run.answers(1,
+		jsonAnswer(200, `{"since":"`+ms(1).Format(time.RFC3339Nano)+`"}`),
+		jsonAnswer(200, `{"since":"`+ms(24).Format(time.RFC3339Nano)+`"}`))
+	if len(got) != 0 {
+		t.Fatalf("a time made in request 0 on each side: got %+v, want no difference", got)
+	}
+}
+
+func TestATimeMadeInTheSameRequestOnEachSideMatches(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	run.window(base, 1, runStart.Add(4*time.Second), runStart.Add(5*time.Second))
+	run.window(head, 1, runStart.Add(6*time.Second), runStart.Add(7*time.Second))
+	same := run.answers(1,
+		jsonAnswer(200, `{"made":"2026-12-27T10:00:00.5Z","now":"2026-12-27T10:00:04.25Z"}`),
+		jsonAnswer(200, `{"made":"2026-12-27T10:00:02.75Z","now":"2026-12-27T10:00:06.5Z"}`))
+	if len(same) != 0 {
+		t.Fatalf("times made within the same request: got %+v, want no difference", same)
+	}
+	other := run.answers(1,
+		jsonAnswer(200, `{"made":"2026-12-27T10:00:00.5Z"}`),
+		jsonAnswer(200, `{"made":"2026-12-27T10:00:06.5Z"}`))
+	want := []difference{{Request: 1, Where: "body /made", Base: `"2026-12-27T10:00:00.5Z"`, Head: `"2026-12-27T10:00:06.5Z"`}}
+	if !slices.Equal(other, want) {
+		t.Fatalf("a time made in request 0 on the base and in request 1 on the head: got %+v, want %+v", other, want)
+	}
+}
+
+func TestATimeBeforeTheRunMustBeEqual(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.answers(0, jsonAnswer(200, `{"t":"2026-12-26T09:00:00Z"}`), jsonAnswer(200, `{"t":"2026-12-26T09:00:01Z"}`))
+	if len(got) != 1 || got[0].Where != "body /t" {
+		t.Fatalf("got %+v, want one difference at /t", got)
+	}
+}
+
+func TestAFutureTimeMatchesByItsDistanceFromTheRequestThatMadeIt(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	week := 7 * 24 * time.Hour
+	same := run.answers(0,
+		jsonAnswer(200, `{"expires_at":"`+runStart.Add(week+200*time.Millisecond).Format(time.RFC3339Nano)+`"}`),
+		jsonAnswer(200, `{"expires_at":"`+runStart.Add(2*time.Second+week+300*time.Millisecond).Format(time.RFC3339Nano)+`"}`))
+	if len(same) != 0 {
+		t.Fatalf("a week from the same request: got %+v, want no difference", same)
+	}
+	day := 24 * time.Hour
+	shorter := run.answers(0,
+		jsonAnswer(200, `{"expires_at":"`+runStart.Add(week).Format(time.RFC3339Nano)+`"}`),
+		jsonAnswer(200, `{"expires_at":"`+runStart.Add(2*time.Second+day).Format(time.RFC3339Nano)+`"}`))
+	if len(shorter) != 1 || shorter[0].Where != "body /expires_at" {
+		t.Fatalf("a week on the base and a day on the head: got %+v, want one difference at /expires_at", shorter)
+	}
+}
+
+func TestABodyThatIsNotJSONIsComparedAsText(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	left := answer{Status: 200, Header: http.Header{"Content-Type": {"text/markdown"}}, Body: []byte("# One\n\nline\n")}
+	right := answer{Status: 200, Header: http.Header{"Content-Type": {"text/markdown"}}, Body: []byte("# One\n\nother line\n")}
+	want := []difference{{Request: 0, Where: "body", Base: "# One\n\nline\n", Head: "# One\n\nother line\n"}}
+	if got := run.answers(0, left, right); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// The relay publishes an envelope on its own schedule after the write commits, so the moment it
+// stamps (issued_at) can fall at the end of one request on one side and at the start of the next on
+// the other; the envelope is still compared, member by member, in the read that returned it.
+func TestAnEnvelopesPublishMomentIsLeftOutAndItsOtherMembersCompared(t *testing.T) {
+	t.Parallel()
+	run := newComparer()
+	ms := func(n int64) time.Time { return runStart.Add(time.Duration(n) * time.Millisecond) }
+	run.window(base, 0, ms(0), ms(17))
+	run.window(head, 0, ms(20), ms(84))
+	run.window(base, 1, ms(90), ms(118))
+	run.window(head, 1, ms(120), ms(180))
+	envelope := func(issued int64, topic string) json.RawMessage {
+		return json.RawMessage(`{"issued_at":` + strconv.FormatInt(ms(issued).UnixMilli(), 10) + `,"topic":"` + topic + `"}`)
+	}
+	got := run.published(1,
+		sidebyside.Published{Outbox: []json.RawMessage{envelope(92, "notifications.dispatch.issue.ACME-1")}},
+		sidebyside.Published{Outbox: []json.RawMessage{envelope(100, "notifications.dispatch.issue.ACME-2")}})
+	want := []difference{{Request: 1, Where: "published outbox /0/topic", Base: `"notifications.dispatch.issue.ACME-1"`, Head: `"notifications.dispatch.issue.ACME-2"`}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	got := run.published(0,
+		sidebyside.Published{Outbox: []json.RawMessage{
+			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.comment","payload":{"body":"hello"}}`),
+			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.updated","payload":{}}`),
+		}},
+		sidebyside.Published{Outbox: []json.RawMessage{
+			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.comment","payload":{"body":"hello"}}`),
+		}})
+	want := []difference{{Request: 0, Where: "published outbox /1",
+		Base: `{"payload":{},"topic":"notifications.dispatch.issue.ACME-1.updated"}`, Head: absent}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func hexOf(text string) string { return `\x` + hex.EncodeToString([]byte(text)) }
+
+func TestAStoredAnswerOfBytesIsComparedAsTheJSONItHolds(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	stored := func(id, at, state string) change {
+		return change{Table: "request_keys", Op: "INSERT", New: row("key", "k1",
+			"response", hexOf(`{"id":"`+id+`","at":"`+at+`","state":"`+state+`"}`))}
+	}
+	shapes := map[string]tableShape{"request_keys": {Key: []string{"key"}}}
+	same := run.rows(0, shapes,
+		[]change{stored("5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "2026-12-27T10:00:00.5Z", "open")},
+		[]change{stored("9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "2026-12-27T10:00:02.5Z", "open")})
+	if len(same) != 0 {
+		t.Fatalf("the same answer stored as bytes, its id and time each side's own: got %+v, want no difference", same)
+	}
+	other := run.rows(0, shapes,
+		[]change{stored("c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "2026-12-27T10:00:00.5Z", "open")},
+		[]change{stored("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "2026-12-27T10:00:02.5Z", "closed")})
+	if len(other) != 1 || other[0].Where != "table request_keys column response" {
+		t.Fatalf("an answer stored with another state: got %+v, want one difference in the response column", other)
+	}
+}
+
+func TestANumberOfEpochMillisecondsIsPlacedAsATime(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	millis := func(at time.Duration) string { return strconv.FormatInt(runStart.Add(at).UnixMilli(), 10) }
+	if got := run.answers(0, jsonAnswer(200, `{"issued_at":`+millis(300*time.Millisecond)+`}`), jsonAnswer(200, `{"issued_at":`+millis(2400*time.Millisecond)+`}`)); len(got) != 0 {
+		t.Fatalf("milliseconds each side stamped within its request: got %+v, want no difference", got)
+	}
+	if got := run.answers(0, jsonAnswer(200, `{"issued_at":`+millis(300*time.Millisecond)+`}`), jsonAnswer(200, `{"issued_at":`+millis(-time.Hour)+`}`)); len(got) != 1 {
+		t.Fatalf("milliseconds stamped before the run on the head: got %+v, want one difference", got)
+	}
+}
+
+func TestADurationTheServerMeasuredIsLeftOut(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	if got := run.answers(0, jsonAnswer(200, `{"calls":[{"elapsed_ms":5,"queued_ms":0,"tokens":3}]}`), jsonAnswer(200, `{"calls":[{"elapsed_ms":6,"queued_ms":1,"tokens":3}]}`)); len(got) != 0 {
+		t.Fatalf("durations each server measured: got %+v, want no difference", got)
+	}
+	got := run.rows(0, nil,
+		[]change{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 5, "tokens": 3}})}},
+		[]change{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 1, "tokens": 4}})}})
+	if len(got) != 1 || got[0].Where != "table ask_rewrites column calls" {
+		t.Fatalf("a stored call that differs in its tokens: got %+v, want one difference in calls", got)
+	}
+}

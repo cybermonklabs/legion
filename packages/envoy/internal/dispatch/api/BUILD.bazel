@@ -447,6 +447,7 @@ go_test(
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
+        "//packages/envoy/internal/dispatch/sidebyside",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
