@@ -93,43 +93,40 @@ async function setProbeStorage(page: Page): Promise<void> {
 
 const probeTest = test.extend({
   trace: "off",
-  freshDatabase: [
-    // biome-ignore lint/correctness/noEmptyPattern: check the stack before the automatic reset.
-    async ({}, use) => {
-      const dispatch = new URL(baseUrl);
-      const database = stackValue(process.env, "DATABASE_URL");
-      const serverUrl = stackValue(process.env, "DISPATCH_E2E_SERVER_URL");
-      const databaseHost = database === undefined ? undefined : databaseAddress(database);
-      const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
-      const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
-      if (
-        process.env.PLAYWRIGHT_BASE_URL ||
-        process.env.DATABASE_URL ||
-        process.env.DISPATCH_E2E_REUSE_SERVERS ||
-        process.env.DISPATCH_E2E_SIGNIN ||
-        process.env.DISPATCH_FORMER_ORIGINS ||
-        (serverUrl && serverUrl !== baseUrl) ||
-        (process.env.DISPATCH_E2E_IDENTITY ?? "cookie") !== "cookie" ||
-        !process.env.DISPATCH_E2E_STACKS ||
-        dispatch.protocol !== "http:" ||
-        dispatch.hostname !== "127.0.0.1" ||
-        !dispatch.port ||
-        baseUrl !== dispatch.origin ||
-        databaseHost === undefined ||
-        !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
-        process.env.DISPATCH_FILE_STORE_BUCKET !== undefined ||
-        (store !== undefined &&
-          (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/.test(store) ||
-            bucket === undefined ||
-            !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
-      ) {
-        throw new Error("the HTML isolation test requires its own disposable loopback harness");
-      }
-      await resetDatabase();
-      await use(undefined);
-    },
-    { auto: true },
-  ],
+  // biome-ignore lint/correctness/noEmptyPattern: check the stack before the automatic reset.
+  freshDatabase: async ({}, use) => {
+    const dispatch = new URL(baseUrl);
+    const database = stackValue(process.env, "DATABASE_URL");
+    const serverUrl = stackValue(process.env, "DISPATCH_E2E_SERVER_URL");
+    const databaseHost = database === undefined ? undefined : databaseAddress(database);
+    const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
+    const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+    if (
+      process.env.PLAYWRIGHT_BASE_URL ||
+      process.env.DATABASE_URL ||
+      process.env.DISPATCH_E2E_REUSE_SERVERS ||
+      process.env.DISPATCH_E2E_SIGNIN ||
+      process.env.DISPATCH_FORMER_ORIGINS ||
+      (serverUrl && serverUrl !== baseUrl) ||
+      (process.env.DISPATCH_E2E_IDENTITY ?? "cookie") !== "cookie" ||
+      !process.env.DISPATCH_E2E_STACKS ||
+      dispatch.protocol !== "http:" ||
+      dispatch.hostname !== "127.0.0.1" ||
+      !dispatch.port ||
+      baseUrl !== dispatch.origin ||
+      databaseHost === undefined ||
+      !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
+      process.env.DISPATCH_FILE_STORE_BUCKET !== undefined ||
+      (store !== undefined &&
+        (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/.test(store) ||
+          bucket === undefined ||
+          !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
+    ) {
+      throw new Error("the HTML isolation test requires its own disposable loopback harness");
+    }
+    await resetDatabase();
+    await use(undefined);
+  },
 });
 
 async function allowProbeOrigins(context: BrowserContext, ...origins: string[]): Promise<void> {
@@ -228,7 +225,7 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
       title: "Synthetic HTML probe",
       spec: "A disposable document for the frame probe.",
     });
-    const identityAddress = `${baseUrl}/auth/whoami`;
+    const identityAddress = `${baseUrl}/api/v1/whoami`;
     const uploadAddress = `${baseUrl}/api/v1/issues/${encodeURIComponent(issue.key)}/artifacts`;
     const socketOrigin = `ws://${new URL(baseUrl).host}`;
     const documentPath = `/ws/doc/${encodeURIComponent(issue.primary_artifact_id)}`;

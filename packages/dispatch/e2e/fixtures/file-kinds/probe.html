@@ -78,7 +78,7 @@
           throw new Error('the probe needs the disposable loopback Dispatch and UDP listener');
         }
 
-        const identity = new URL('/auth/whoami', origin);
+        const identity = new URL('/api/v1/whoami', origin);
         const upload = new URL('/api/v1/issues/' + dispatch.issue + '/artifacts', origin);
         const withSession = () => ({
           credentials: 'include',
@@ -185,7 +185,6 @@
               credentials: 'omit',
               method: 'POST',
               mode: 'no-cors',
-              redirect: 'error',
             }).then(() => 'sent')
           )
         );
