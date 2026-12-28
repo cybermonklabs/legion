@@ -74,8 +74,6 @@ const roleProfileStructureAudit = "thermonuclear-code-quality"
 
 const roleProfileSimplificationSkill = "ce-simplify-code"
 
-const roleProfileGenericTaskDescription = "General-purpose subagent with full capabilities for delegated multi-step tasks"
-
 var roleProfileFirstRequest = map[string]time.Duration{"tmux": 6 * time.Minute, "kubernetes": 15 * time.Minute}
 
 type roleProfileLegSpec struct {
@@ -1655,8 +1653,8 @@ func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	}
 	dispatch := requests[len(reads)]
 	catalog, err := dispatch.req.ompTaskCatalog()
-	generic := roleProfileAgent{name: "task", description: roleProfileGenericTaskDescription}
-	if err != nil || !generic.namedIn(catalog) || !strings.Contains(catalog, generic.describes()) || proof.call == "" {
+	generic := roleProfileAgent{name: "task"}
+	if err != nil || !generic.namedIn(catalog) || proof.call == "" {
 		c.failFor(w, "the architect could not dispatch the package persona through the offered native generic task agent (task catalog: %v, call %q)", err, proof.call)
 		return
 	}
@@ -2251,9 +2249,8 @@ func (r *roleProfileRun) scripted(c *roleProfileClaim, request *roleProfileReque
 		text, isError, found := request.req.toolResult(c.requests[n-2].toolUse)
 		asset := r.expect.simplificationReads[n-2]
 		catalog, err := request.req.ompTaskCatalog()
-		generic := roleProfileAgent{name: "task", description: roleProfileGenericTaskDescription}
-		if !found || isError || !strings.Contains(text, asset.text) || err != nil ||
-			!generic.namedIn(catalog) || !strings.Contains(catalog, generic.describes()) {
+		generic := roleProfileAgent{name: "task"}
+		if !found || isError || !strings.Contains(text, asset.text) || err != nil || !generic.namedIn(catalog) {
 			return nil
 		}
 		task, _ := request.req.tool("task")

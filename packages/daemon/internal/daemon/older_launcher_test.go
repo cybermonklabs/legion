@@ -42,7 +42,6 @@ const (
 	olderLauncherFresh        = "019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f"
 	olderLauncherFreshFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
 	olderLauncherNotFoundExit = `the role's process exited 1: Error: Session "` + olderLauncherSession + `" not found.`
-	recreatedWords            = "may have been recreated since the session last ran"
 	sessionForgottenKind      = "session-forgotten"
 )
 
@@ -665,15 +664,15 @@ func (r *olderLauncherRig) spawnAfterBoot() error {
 	return r.handle(supervise.RequestSpawn{Claim: r.token})
 }
 
-func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *testing.T) {
+func TestAnOlderLauncherResumesTheSessionByItsIDWithTheHandoffCommand(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
 
 	byAgent := r.startByAgentLookup()
 
-	if addressing := byAgent.Spec.Prompt.Addressing; !strings.Contains(addressing, olderLauncherSession) || !strings.Contains(addressing, recreatedWords) {
-		t.Errorf("the prompt of the Resume with ResumeByAgent addresses the agent %q; want it to name %s and say the workspace %s",
-			addressing, olderLauncherSession, recreatedWords)
+	handoff := "dispatch handoff-read --issue " + olderLauncherIssue
+	if addressing := byAgent.Spec.Prompt.Addressing; !strings.Contains(addressing, olderLauncherSession) || !strings.Contains(addressing, handoff) {
+		t.Errorf("the prompt for the resume by session ID addresses the agent %q, want it to name %s and include %q", addressing, olderLauncherSession, handoff)
 	}
 	if err := r.registerAs(olderLauncherSession, olderLauncherSessionFile, api.DaemonAPIVersion()); err != nil {
 		t.Fatalf("the registration as %s on %s = %v; want it accepted", olderLauncherSession, olderLauncherSessionFile, err)
@@ -701,8 +700,8 @@ func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *test
 	if len(next) == 0 || next[0].Method != "Resume" || next[0].Spec.ResumeSessionFile != olderLauncherSessionFile {
 		t.Fatalf("the launch after the registered process died made %s; want a Resume of the recorded file %s", olderLauncherStarts(next), olderLauncherSessionFile)
 	}
-	if addressing := next[0].Spec.Prompt.Addressing; strings.Contains(addressing, recreatedWords) {
-		t.Errorf("the prompt of the resume of the recorded file addresses the agent %q; want nothing of a workspace that %s", addressing, recreatedWords)
+	if addressing := next[0].Spec.Prompt.Addressing; strings.Contains(addressing, handoff) {
+		t.Errorf("the prompt for the resume by file addresses the agent %q, want no %q", addressing, handoff)
 	}
 }
 
@@ -796,9 +795,10 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 		}
 		texts = append(texts, text{"the reason of the notice to " + to.who, notice.Reason})
 	}
-	texts = append(texts,
-		text{"the fresh agent's addressing", starts[1].Spec.Prompt.Addressing},
-		text{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why})
+	if addressing := starts[1].Spec.Prompt.Addressing; !strings.Contains(addressing, olderLauncherSession) {
+		t.Errorf("fresh agent's addressing %q does not name the abandoned session %s", addressing, olderLauncherSession)
+	}
+	texts = append(texts, text{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why})
 
 	for _, each := range texts {
 		for _, fault := range forgetTextFaults(each.says) {

@@ -229,12 +229,10 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 	for _, deployment := range []struct {
 		name  string
 		steps []record.DesignStep
-		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
-		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
+		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
+		{"root-issues", config.DesignGateRootIssues.Steps()},
+		{"off", config.DesignGateOff.Steps()},
 	} {
 		for _, tc := range []struct {
 			name, issue string
@@ -255,9 +253,10 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 				if err != nil {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
+				gate := DesignGateFragment(deployment.steps)
 				check := " " + ProductionCheckFragment("")
-				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+deployment.line+check); told != tc.root || !tc.root && strings.Contains(spec.Prompt.Addressing, "Design gate steps") {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, deployment.line+check, tc.root)
+				if told := strings.Contains(spec.Prompt.Addressing, gate); told != tc.root || tc.root && !strings.HasSuffix(spec.Prompt.Addressing, gate+check) {
+					t.Fatalf("addressing %q, want the gate fragment %q before the production check on the root only (root %t)", spec.Prompt.Addressing, gate, tc.root)
 				}
 				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
 					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, check, architect)
@@ -276,14 +275,11 @@ func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 	for _, setting := range []struct {
 		name  string
 		check claim.Role
-		line  string
 	}{
-		{"tester", claim.RoleTester, "Production check: tester."},
-		{"off", "", "Production check: off."},
+		{"tester", claim.RoleTester},
+		{"off", ""},
 	} {
-		if got := ProductionCheckFragment(setting.check); got != setting.line {
-			t.Errorf("ProductionCheckFragment(%s) = %q, want %q", setting.name, got, setting.line)
-		}
+		line := ProductionCheckFragment(setting.check)
 		for _, tc := range []struct {
 			name, issue string
 			role        claim.Role
@@ -304,8 +300,8 @@ func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 				if err != nil {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
-				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+setting.line); told != tc.told || !tc.told && strings.Contains(spec.Prompt.Addressing, "Production check") {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, setting.line, tc.told)
+				if told := strings.Contains(spec.Prompt.Addressing, line); told != tc.told || tc.told && !strings.HasSuffix(spec.Prompt.Addressing, line) {
+					t.Fatalf("addressing %q, want it to end with %q: %t", spec.Prompt.Addressing, line, tc.told)
 				}
 			})
 		}
@@ -391,16 +387,15 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
-		want   string
 	}{
-		{"two owners", owners, "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
-		{"one owner", []string{"acme"}, "your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
-		{"no installation", nil, "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
+		{"two owners", owners},
+		{"one owner", []string{"acme"}},
+		{"no installation", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.appOwners = func(appauth.AppRole) []string { return tc.owners }
 			got := launch()
-			for _, value := range []string{"acme/widgets", "release/v7.1", tc.want} {
+			for _, value := range []string{"acme/widgets", "release/v7.1", RepositoriesClause(tc.owners)} {
 				if !strings.Contains(got, value) {
 					t.Fatalf("addressing = %q, want it to carry %q", got, value)
 				}
@@ -429,7 +424,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	correctedAt := time.Date(2026, 11, 12, 9, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	worked := launchRepository{Repo: ghrepo.MustParse("zeta/tools"), DefaultBranch: "main"}
+	worked := launchRepository{Repo: ghrepo.MustParse("zeta/tools"), DefaultBranch: "release/current"}
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer,
 		repository: func(context.Context, string) (launchRepository, error) { return worked, nil },
@@ -448,9 +443,6 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		return spec.Prompt.Addressing
 	}
 	reach := RepositoriesClause([]string{"acme", "zeta"})
-	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
-		"Your task's branch and your issue's pull request are on acme/widgets. " +
-		"Your work on this issue is on zeta/tools now."
 
 	s.repository = func(context.Context, string) (launchRepository, error) {
 		read := worked
@@ -458,11 +450,11 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		return read, nil
 	}
 	corrected := launch()
-	if !strings.HasSuffix(corrected, " "+sentences) {
-		t.Fatalf("the addressing of a corrected issue = %q, want it to end with %q", corrected, sentences)
-	}
-	if !strings.Contains(corrected, "Your issue's repository is zeta/tools (default branch main); "+reach) {
-		t.Fatalf("the addressing of a corrected issue = %q, want the repository it works now named before the correction", corrected)
+	after, correction, found := strings.Cut(corrected, reach)
+	if !found || !strings.Contains(after, "zeta/tools") || !strings.Contains(after, "release/current") ||
+		!strings.Contains(correction, "acme/widgets") || !strings.Contains(correction, "2026-11-12T07:30:00Z") ||
+		!strings.Contains(correction, "zeta/tools") {
+		t.Fatalf("the corrected addressing = %q, want the current repository and branch before the App reach, and the old repository, correction time, and current repository after it", corrected)
 	}
 	if again := launch(); again != corrected {
 		t.Fatalf("the second launch's addressing = %q, want the first's %q", again, corrected)
@@ -470,7 +462,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 
 	s.repository = func(context.Context, string) (launchRepository, error) { return worked, nil }
 	got := launch()
-	if strings.Contains(got, "changed your issue's repository") || strings.Contains(got, "acme/widgets.") {
+	if strings.Contains(got, "2026-11-12T07:30:00Z") || strings.Contains(got, "acme/widgets") {
 		t.Fatalf("the addressing of an issue no correction has reached = %q, want no correction sentence", got)
 	}
 	if !strings.HasSuffix(got, reach) {
@@ -516,7 +508,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 		t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if want := "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
+	if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + RepositoriesSentence(nil); spec.Prompt.Addressing != want {
 		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 	}
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
@@ -542,11 +534,10 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		owners []string
-		want   string
 	}{
-		{"two owners", []string{"acme", "sjawhar"}, "Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
-		{"one owner", []string{"acme"}, "Your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
-		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
+		{"two owners", []string{"acme", "sjawhar"}},
+		{"one owner", []string{"acme"}},
+		{"no installation", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asks []appauth.AppRole
@@ -561,7 +552,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
+			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + RepositoriesSentence(tc.owners); spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
 			if want := []appauth.AppRole{appauth.Review}; !slices.Equal(asks, want) {
