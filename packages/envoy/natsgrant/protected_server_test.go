@@ -356,9 +356,9 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	require.Equal(t, "control", string(stored.Data))
 }
 
-func TestPrivateWakeServerRefusesEachListenerWriterAndTakesItsSharedWake(t *testing.T) {
-	shared := contracts.LegionWakeSubject("acme")
-	private := "private.ACME." + shared
+func TestPrivateWakeServerRefusesEachListenerWriterAndTakesItsSharedAndProjectWakes(t *testing.T) {
+	project := contracts.LegionWakeSubject("acme")
+	private := "private.ACME." + project
 	familyAt := slices.IndexFunc(natsgrant.ProtectedFamilies(), func(f natsgrant.ProtectedFamily) bool {
 		return f.Capture == bus.PrivateLegionWakeSubjects()
 	})
@@ -410,8 +410,10 @@ func TestPrivateWakeServerRefusesEachListenerWriterAndTakesItsSharedWake(t *test
 			conn, errs := intakeSeedConnection(t, server.URL(), u.seed)
 			require.Nil(t, publishAnswer(t, conn, errs, private, u.name), "%s publishes %s", u.name, private)
 			stored(t, private, "control")
-			require.NotNil(t, publishAnswer(t, conn, errs, shared, u.name), "%s is refused %s", u.name, shared)
-			stored(t, shared, u.name)
+			for _, subject := range []string{bus.LegionWakeTopic, project} {
+				require.NotNil(t, publishAnswer(t, conn, errs, subject, u.name), "%s is refused %s", u.name, subject)
+				stored(t, subject, u.name)
+			}
 		})
 	}
 }
