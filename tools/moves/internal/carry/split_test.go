@@ -1050,6 +1050,9 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 				if o.err != nil || o.code != 2 {
 					t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
 				}
+				if !bazelFormat && strings.Contains(o.stdout, "FORMATTING PENDING") {
+					t.Fatalf("a map with no formatter must not report FORMATTING PENDING on a patch conflict:\n%s", o.stdout)
+				}
 				if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
 					t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)
 				}
