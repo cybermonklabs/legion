@@ -1,4 +1,54 @@
+diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
+index 9ca117a..78aec88 100644
+--- a/go/private/actions/archive.bzl
++++ b/go/private/actions/archive.bzl
+@@ -21,6 +21,7 @@ load(
+     "LINKMODE_C_ARCHIVE",
+     "LINKMODE_C_SHARED",
+     "mode_string",
++    "same_mode_but_tags",
+ )
+ load(
+     "//go/private:providers.bzl",
+@@ -84,7 +85,7 @@ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_d
+     files = []
+     for a in direct:
+         files.append(a.runfiles)
+-        if a.source.mode != go.mode:
++        if a.source.mode != go.mode and not same_mode_but_tags(a.source.mode, go.mode):
+             fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
+     runfiles = source.runfiles.merge_all(files)
+ 
+diff --git a/go/private/mode.bzl b/go/private/mode.bzl
+index a95f5f8..92620be 100644
+--- a/go/private/mode.bzl
++++ b/go/private/mode.bzl
+@@ -38,6 +38,23 @@ LINKMODES_REQUIRING_EXTERNAL_LINKING = [
+     LINKMODE_C_SHARED,
+ ]
+ 
++# The tags that a third-party package names in a build constraint: those of the main repository, and
++# the two that rules_go adds to a mode. Every other tag selects files of the main repository alone.
++_THIRD_PARTY_TAGS = ["msan", "pgquery_cgo", "race"]
++
++def third_party_tags(tags):
++    """The tags of a build that reach its third-party packages."""
++    return [tag for tag in tags if tag in _THIRD_PARTY_TAGS]
++
++def same_mode_but_tags(third_party, mode):
++    """Whether third_party is mode with only the tags that reach a third-party package."""
++    if third_party.tags != third_party_tags(mode.tags):
++        return False
++    for field in dir(mode):
++        if field not in ("tags", "to_json", "to_proto") and getattr(third_party, field) != getattr(mode, field):
++            return False
++    return True
++
+ def mode_string(mode):
+     result = [mode.goos, mode.goarch]
+     if mode.static:
 diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
+index 03c6087..b0292e4 100644
 --- a/go/private/rules/library.bzl
 +++ b/go/private/rules/library.bzl
 @@ -37,6 +37,7 @@ load(
@@ -18,9 +68,18 @@ diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
          "data": attr.label_list(
              allow_files = True,
 diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+index 13f9a65..e544c9c 100644
 --- a/go/private/rules/transition.bzl
 +++ b/go/private/rules/transition.bzl
-@@ -179,6 +179,27 @@ go_transition = transition(
+@@ -19,6 +19,7 @@ load(
+ load(
+     "//go/private:mode.bzl",
+     "LINKMODES",
++    "third_party_tags",
+ )
+ load(
+     "//go/private:platforms.bzl",
+@@ -179,6 +180,39 @@ go_transition = transition(
      ] + TRANSITIONED_GO_SETTING_KEYS + _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values(),
  )
  
@@ -35,20 +94,32 @@ diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
 +    "@@//bazel/control:patch": Label("@@//bazel/control:no_patch"),
 +}
 +
++_THIRD_PARTY_SETTING_KEYS = _CONTROL_DEFAULTS.keys() + [
++    "//go/config:tags",
++    _SETTING_KEY_TO_ORIGINAL_SETTING_KEY["//go/config:tags"],
++]
++
 +def _go_library_transition_impl(settings, attr):
-+    """Builds a third-party package as without a control."""
-+    return settings if attr.importpath.startswith(_MAIN_IMPORTPATHS) else _CONTROL_DEFAULTS
++    """Builds a third-party package once for every control and every tag that it does not read."""
++    if attr.importpath.startswith(_MAIN_IMPORTPATHS):
++        return settings
++    return _CONTROL_DEFAULTS | {
++        "//go/config:tags": third_party_tags(settings["//go/config:tags"]),
++        # As for the standard library, the record of the earlier tags would build a second,
++        # identical package.
++        _SETTING_KEY_TO_ORIGINAL_SETTING_KEY["//go/config:tags"]: "",
++    }
 +
 +go_library_transition = transition(
 +    implementation = _go_library_transition_impl,
-+    inputs = _CONTROL_DEFAULTS.keys(),
-+    outputs = _CONTROL_DEFAULTS.keys(),
++    inputs = _THIRD_PARTY_SETTING_KEYS,
++    outputs = _THIRD_PARTY_SETTING_KEYS,
 +)
 +
  # Every Go setting at its default value. The tool transitions below start from
  # this so that their configurations differ from the default one in as few
  # settings as possible, as each difference forks the configuration of
-@@ -193,7 +214,7 @@ _reset_transition_dict = dict({
+@@ -193,7 +227,7 @@ _reset_transition_dict = dict({
      "//go/config:linkmode": "auto",
      "//go/config:tags": [],
      "//go/config:pgoprofile": Label("//go/config:empty"),

@@ -21,6 +21,8 @@ Separately, the deployment runs `bazel test //...` and publishes `legion/full-su
 Bazel reuses results where every declared input matches.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A build tag reaches only this repository's own packages, so every tag shares one build of each third-party package.
+A tag that a third-party package names in a build constraint, such as `pgquery_cgo`, reaches third-party packages only if `_THIRD_PARTY_TAGS` in [`rules_go-control-patch-config.patch`](../../bazel/patches/rules_go-control-patch-config.patch) lists it; without that line, the package builds as if the tag were not set.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
