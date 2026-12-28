@@ -1078,9 +1078,9 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			}
 		}
 		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
-		if failure := testwait.Receive(t, "the failed room's eviction to start", evicting); !errors.Is(failure, errInjectedRoomFailure) {
+		if failure := testwait.Receive(t, "the failed room's eviction to start", evicting); !errors.Is(failure, errInjectedRoomFailure) && !errors.Is(failure, errStoreDropped) {
 			close(release)
-			t.Fatalf("the room's failure left its instance failed with %v as the eviction started, want the room's failure: the instance holding only a repair was not failed with its room", failure)
+			t.Fatalf("the room's failure left its instance failed with %v as the eviction started, want the room's failure (%v), or the store's (%v) where the send that waits for the canceled repair fails the instance first: the instance holding only a repair was not failed with its room", failure, errInjectedRoomFailure, errStoreDropped)
 		}
 		close(release)
 		for who, frames := range readers {
@@ -1093,6 +1093,21 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			if received, _ := frames.carried(stamp); received {
 				t.Fatalf("%s received the repair of a room that failed before the repair committed", who)
 			}
+		}
+	})
+
+	t.Run("a room's failure fails its instance itself where no send waits for the instance's repair", func(t *testing.T) {
+		t.Parallel()
+		rig := newStoreHoldRig(t)
+		liveTree(t, rig.service, rig.artifactID)
+		instance := rig.service.liveInstance(rig.artifactID)
+		if instance == nil {
+			t.Fatal("the room lists no instance")
+		}
+		rig.service.listRepair(instance, 1, rig.service.prepareSuppressedPersistence(rig.artifactID))
+		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
+		if failure := instance.deliveryFailure(); !errors.Is(failure, errInjectedRoomFailure) {
+			t.Fatalf("the room's failure left its instance failed with %v, want the room's failure (%v): nothing else can fail an instance whose repair no send waits for", failure, errInjectedRoomFailure)
 		}
 	})
 
