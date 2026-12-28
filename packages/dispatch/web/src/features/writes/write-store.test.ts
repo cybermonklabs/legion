@@ -2066,7 +2066,11 @@ test.each([
     path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
     code: "SOURCE_NOT_FOUND",
   },
-  { resource: "session group", path: "/api/v1/delivery/session-groups/group-1", code: "NOT_FOUND" },
+  {
+    resource: "issue subscriber",
+    path: "/api/v1/issues/CORE-1/subscribers/session-1",
+    code: "SUBSCRIBER_NOT_FOUND",
+  },
 ])("a resent $resource DELETE accepts its typed absence", async ({ path, code }) => {
   await onFakeClock(async () => {
     const { writes } = storeOf();

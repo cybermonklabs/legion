@@ -873,7 +873,10 @@ test.each([
     state: row.stopping ? { status: "late", stopping: true } : { status: "sending" },
   };
   window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(stored));
-  const other = writeRequest("delete", "/api/v1/delivery/session-groups/{id}", { id: "group-1" });
+  const other = writeRequest("delete", "/api/v1/issues/{key}/subscribers/{session_id}", {
+    key: "CORE-1",
+    session_id: "session-1",
+  });
   if (row.stopping) {
     window.sessionStorage.setItem(
       "dispatch.write:other-delete",

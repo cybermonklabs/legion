@@ -25,7 +25,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const groupId = "11111111-1111-1111-1111-111111111111";
 const aliceLink = { name: /^alice$/u };
 
 interface WireRequest {
@@ -65,9 +64,9 @@ const priorityScalarPatch = {
   login: "alice",
   body: { expected: { title: "Old" }, title: "Mine, more" },
 } satisfies WireRequest;
-const groupDelete = {
+const unsubscribe = {
   origin: TEST_ORIGIN,
-  path: "/api/v1/delivery/session-groups/11111111-1111-1111-1111-111111111111",
+  path: "/api/v1/issues/CORE-1/subscribers/session-1",
   method: "DELETE",
   login: "alice",
   body: null,
@@ -89,9 +88,9 @@ function noIdentity(): Response {
   return Response.json({ code: "NO_IDENTITY", error: "No signed-in identity." }, { status: 401 });
 }
 
-function press(run: () => Promise<unknown>): readonly unknown[] {
+async function press(run: () => Promise<unknown>): Promise<readonly unknown[]> {
   const outcomes: unknown[] = [];
-  act(() => {
+  await act(async () => {
     void run().then(
       (answer) => outcomes.push(answer),
       (error: unknown) => outcomes.push(error)
@@ -129,16 +128,16 @@ function pressPriority(writes: Writes) {
   );
 }
 
-function pressGroup(writes: Writes) {
+function pressUnsubscribe(writes: Writes) {
   return press(() =>
     writes.run({
       detail: null,
       inline: true,
       kind: plainWrite,
-      label: "Delete session group",
+      label: "Unsubscribe session",
       method: "DELETE",
       presentation: "indicator",
-      write: (bounds) => api.deleteDeliverySessionGroup(groupId, bounds),
+      write: (bounds) => api.unsubscribeIssueSession("CORE-1", "session-1", bounds),
     })
   );
 }
@@ -298,20 +297,24 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
     const read = Promise.withResolvers<Response>();
     const issueReply = Promise.withResolvers<Response>();
     const priorityReply = Promise.withResolvers<Response>();
-    const groupReply = Promise.withResolvers<Response>();
+    const unsubscribeReply = Promise.withResolvers<Response>();
     wire.answerWrites(
       () => issueReply.promise,
       () => priorityReply.promise,
-      () => groupReply.promise
+      () => unsubscribeReply.promise
     );
-    const writesOnWire = [...initialReads, issuePatch, priorityArrayPatch, groupDelete];
+    const writesOnWire = [...initialReads, issuePatch, priorityArrayPatch, unsubscribe];
     const inFlight = [
       { label: "Close CORE-1", status: "sending", sent: true },
       { label: "Edit priority p1", status: "sending", sent: true },
-      { label: "Delete session group", status: "sending", sent: true },
+      { label: "Unsubscribe session", status: "sending", sent: true },
     ] satisfies ReturnType<typeof rows>;
     try {
-      const outcomes = [pressIssue(writes), pressPriority(writes), pressGroup(writes)];
+      const outcomes = [
+        await pressIssue(writes),
+        await pressPriority(writes),
+        await pressUnsubscribe(writes),
+      ];
       expect(wire.requests).toEqual(writesOnWire);
       expect(rows(writes)).toEqual(inFlight);
       if (start === "seen") await tab.tell({ signingOut: "alice" });
@@ -345,7 +348,7 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
       await act(async () => {
         issueReply.resolve(Response.json({ ...issue, status: "done" }));
         priorityReply.resolve(Response.json(invalidJson, { status: 400 }));
-        groupReply.resolve(new Response(null, { status: 204 }));
+        unsubscribeReply.resolve(new Response(null, { status: 204 }));
       });
       await tick(1_000);
       expect(wire.requests).toEqual([
@@ -360,7 +363,7 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
       read.resolve(noIdentity());
       issueReply.resolve(new Response(null, { status: 204 }));
       priorityReply.resolve(new Response(null, { status: 204 }));
-      groupReply.resolve(new Response(null, { status: 204 }));
+      unsubscribeReply.resolve(new Response(null, { status: 204 }));
       try {
         await tab.tell({ gone: true });
       } finally {
@@ -377,7 +380,7 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
     const read = Promise.withResolvers<Response>();
     wire.answerWrites(() => Promise.reject(new TypeError("The network lost the reply")));
     try {
-      const old = pressIssue(writes);
+      const old = await pressIssue(writes);
       await tick(0);
       expect(wire.requests).toEqual([...initialReads, issuePatch]);
       expect(writes.rows()).toMatchObject([{ sent: true, retried: true }]);
@@ -404,7 +407,7 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
 
       const aliceStillVisible = screen.queryByRole("link", aliceLink) !== null;
       // A programmatic press tests the send guard even after the authenticated controls unmount.
-      const fresh = pressIssue(writes, "in_progress");
+      const fresh = await pressIssue(writes, "in_progress");
       await tick(1_000);
       expect({ aliceStillVisible, requests: wire.requests }).toEqual({
         aliceStillVisible: false,
@@ -426,11 +429,11 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
     }
   }));
 
-test("Stop leaves late issue PATCH and session-group DELETE replies in force", () =>
+test("Stop leaves late issue PATCH and subscriber DELETE replies in force", () =>
   asAlice(async ({ wire, writes }) => {
     const lost = Promise.withResolvers<Response>();
     const issueReply = Promise.withResolvers<Response>();
-    const groupReply = Promise.withResolvers<Response>();
+    const unsubscribeReply = Promise.withResolvers<Response>();
     const retrySignals: (AbortSignal | null | undefined)[] = [];
     const retried =
       (reply: Promise<Response>): WriteReply =>
@@ -442,46 +445,46 @@ test("Stop leaves late issue PATCH and session-group DELETE replies in force", (
       () => lost.promise,
       () => lost.promise,
       retried(issueReply.promise),
-      retried(groupReply.promise)
+      retried(unsubscribeReply.promise)
     );
     const issueAnswer = { ...issue, status: "done" };
     try {
-      const issueOutcome = pressIssue(writes);
-      const groupOutcome = pressGroup(writes);
-      expect(wire.requests).toEqual([...initialReads, issuePatch, groupDelete]);
+      const issueOutcome = await pressIssue(writes);
+      const unsubscribeOutcome = await pressUnsubscribe(writes);
+      expect(wire.requests).toEqual([...initialReads, issuePatch, unsubscribe]);
 
       const lostAt = KEYED_SEND_ATTEMPT_MS - FIRST_BACKOFF_MS / 2;
       await tick(lostAt);
       await act(async () => lost.reject(new TypeError("The network lost both replies")));
       await tick(FIRST_BACKOFF_MS);
-      const requests = [...initialReads, issuePatch, groupDelete, issuePatch, groupDelete];
+      const requests = [...initialReads, issuePatch, unsubscribe, issuePatch, unsubscribe];
       expect(wire.requests).toEqual(requests);
 
       await tick(SEND_DEADLINE_MS - lostAt - FIRST_BACKOFF_MS);
       const late = writes.rows();
       expect(late).toMatchObject([
         { label: "Close CORE-1", status: "late", sent: true, stopping: false },
-        { label: "Delete session group", status: "late", sent: true, stopping: false },
+        { label: "Unsubscribe session", status: "late", sent: true, stopping: false },
       ]);
       act(() => {
         for (const row of late) expect(writes.stop(row.id)).toBe(true);
       });
       expect(retrySignals.map((signal) => signal?.aborted)).toEqual([false, false]);
       expect(issueOutcome).toEqual([]);
-      expect(groupOutcome).toEqual([]);
+      expect(unsubscribeOutcome).toEqual([]);
 
       await act(async () => {
         issueReply.resolve(Response.json(issueAnswer));
-        groupReply.resolve(new Response(null, { status: 204 }));
+        unsubscribeReply.resolve(new Response(null, { status: 204 }));
       });
       await onRealTurns(
-        () => issueOutcome.length > 0 && groupOutcome.length > 0,
+        () => issueOutcome.length > 0 && unsubscribeOutcome.length > 0,
         "the two writes with late success to settle"
       );
       await tick(1_000);
       expect(wire.requests).toEqual(requests);
       expect(issueOutcome).toEqual([issueAnswer]);
-      expect(groupOutcome).toEqual([undefined]);
+      expect(unsubscribeOutcome).toEqual([undefined]);
       expect(rows(writes)).toEqual([]);
       expect(keptWrites()).toEqual([]);
       expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
@@ -490,7 +493,7 @@ test("Stop leaves late issue PATCH and session-group DELETE replies in force", (
       await act(async () => {
         lost.resolve(new Response(null, { status: 204 }));
         issueReply.resolve(new Response(null, { status: 204 }));
-        groupReply.resolve(new Response(null, { status: 204 }));
+        unsubscribeReply.resolve(new Response(null, { status: 204 }));
       });
     }
   }));
@@ -504,10 +507,10 @@ const transientWrites = [
     answer: { ...issue, status: "done" },
   },
   {
-    kind: "group",
-    pressWrite: pressGroup,
-    request: groupDelete,
-    label: "Delete session group",
+    kind: "unsubscribe",
+    pressWrite: pressUnsubscribe,
+    request: unsubscribe,
+    label: "Unsubscribe session",
     answer: undefined,
   },
 ] as const;
@@ -530,7 +533,7 @@ test.each(transientCases)(
       );
       const attempts = () => wire.requests.filter(({ method }) => method !== "GET");
       try {
-        const outcome = pressWrite(writes);
+        const outcome = await pressWrite(writes);
         expect(attempts()).toEqual([request]);
         const lostAt = KEYED_SEND_ATTEMPT_MS - FIRST_BACKOFF_MS / 2;
         await tick(lostAt);
@@ -643,7 +646,7 @@ test.each([...priorityCases])("$name", ({ stop }) =>
       () => Response.json(priorityAnswer)
     );
     try {
-      const outcome = pressPriority(writes);
+      const outcome = await pressPriority(writes);
       expect(wire.requests).toEqual([...initialReads, priorityArrayPatch]);
       // Body progress keeps the transport deadline live while the write's Stop control becomes available.
       for (let elapsed = 0; elapsed < SEND_DEADLINE_MS; ) {

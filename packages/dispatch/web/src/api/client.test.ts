@@ -93,17 +93,17 @@ test.each(equivalentDeletePaths)(
       return new Response(null, { status: 204 });
     });
     await client.send(
-      { method: "DELETE", path: "/api/v1/delivery/session-groups/unused/../control" },
+      { method: "DELETE", path: "/api/v1/issues/CORE-1/subscribers/unused/../session-1" },
       { key: "other-write" }
     );
-    expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
+    expect(received).toEqual(["DELETE /api/v1/issues/CORE-1/subscribers/session-1"]);
     const result = await client
       .send(
         { method: "DELETE", path: `/api/${version}/${prefix}/notes-1?source=restored` },
         { key: "delete-1" }
       )
       .catch((error: unknown) => error);
-    expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
+    expect(received).toEqual(["DELETE /api/v1/issues/CORE-1/subscribers/session-1"]);
     expect(result).toBeInstanceOf(WriteRetryCheckError);
   }
 );

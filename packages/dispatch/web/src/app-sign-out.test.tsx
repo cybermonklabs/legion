@@ -271,7 +271,9 @@ test.each([
         if (row === null) throw new Error("No earlier Delete notice to Retry.");
         await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
       }
-      await unauthorizedStarted.promise;
+      await act(async () => {
+        await unauthorizedStarted.promise;
+      });
       if (earlier && failedMethod === "GET") {
         // An independent identity read may run while the comparison is still in flight.
         const before = http.requests.length;

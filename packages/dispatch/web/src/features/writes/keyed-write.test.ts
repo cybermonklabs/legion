@@ -257,7 +257,7 @@ test("a write whose route is gone after an attempt with no answer ends not confi
   }).toEqual({ afterLost: unkeyedStoppedError().message, first: true, refused: false });
 });
 
-test("a repeated session-group DELETE completes on an untyped 404 after a lost reply", async () => {
+test("a repeated unsubscribe DELETE completes on an untyped 404 after a lost reply", async () => {
   jest.useFakeTimers();
   try {
     const requests: string[] = [];
@@ -267,7 +267,7 @@ test("a repeated session-group DELETE completes on an untyped 404 after a lost r
       return new Response("unknown route body", { status: 404 });
     });
     const result = writeUnderKey(
-      (bounds) => client.deleteDeliverySessionGroup("group-1", bounds),
+      (bounds) => client.unsubscribeIssueSession("CORE-1", "session-1", bounds),
       keyMinted(Date.now()),
       { carried: null }
     ).catch((error: unknown) => error);
@@ -275,8 +275,8 @@ test("a repeated session-group DELETE completes on an untyped 404 after a lost r
     jest.advanceTimersByTime(MAX_BACKOFF_MS);
     const answer = await result;
     expect(requests).toEqual([
-      "DELETE /api/v1/delivery/session-groups/group-1",
-      "DELETE /api/v1/delivery/session-groups/group-1",
+      "DELETE /api/v1/issues/CORE-1/subscribers/session-1",
+      "DELETE /api/v1/issues/CORE-1/subscribers/session-1",
     ]);
     expect(answer).toBeNull();
   } finally {
