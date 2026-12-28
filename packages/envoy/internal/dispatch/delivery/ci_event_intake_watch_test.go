@@ -40,10 +40,16 @@ func (r *ciRig) purge(seq uint64) {
 
 func (r *ciRig) awaitGaps(n int) []ciGap {
 	r.t.Helper()
-	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
+	gaps := testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
 		gaps := r.gapRows()
 		return gaps, len(gaps) == n
 	})
+	want := r.watches.Load() + 1
+	testwait.Until(r.t, fmt.Sprintf("%d completed watches after gap rows", want), func() (int64, bool) {
+		got := r.watches.Load()
+		return got, got >= want
+	})
+	return gaps
 }
 
 func (r *ciRig) awaitStreamFirst(first uint64) {
@@ -260,6 +266,10 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	for i := range ciFetchMax + 50 {
 		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-pending-%d", i), `{}`)
 	}
+	testwait.Until(t, "the durable to count every queued message", func() (uint64, bool) {
+		pending := r.consumer().NumPending
+		return pending, pending >= ciFetchMax+50
+	})
 	testwait.Span(t, 2*time.Second, "the queued messages to grow 2 s old")
 	close(gates[0])
 	testwait.Until(t, "the second batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 2 })

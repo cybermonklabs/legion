@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type servedRoles struct {
@@ -23,10 +22,6 @@ type servedRoles struct {
 	Admission struct {
 		Active []string `json:"active"`
 	} `json:"admission"`
-	StrandedClaims []struct {
-		Issue string `json:"issue"`
-		Role  string `json:"role"`
-	} `json:"strandedClaims"`
 	WakesWaiting []struct {
 		Issue string `json:"issue"`
 		Role  string `json:"role"`
@@ -92,7 +87,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	t.Parallel()
 	var contracts []int
 	for _, row := range stateNarrowings() {
-		if below := row.contract - 1; below >= supervise.PodUpdateContract-1 && !slices.Contains(contracts, below) {
+		if below := row.contract - 1; below >= ServingFloor && !slices.Contains(contracts, below) {
 			contracts = append(contracts, below)
 		}
 	}
@@ -121,24 +116,11 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 					t.Errorf("%s is served the stepRole %q, want %q", key, role, wantRole)
 				}
 			}
-			heldFrom, named := held["heldFrom"]
-			switch {
-			case contract < recordFieldsContract && named:
-				t.Errorf("LEGION-241 names heldFrom %v below recordFieldsContract, want none", heldFrom)
-			case contract >= recordFieldsContract && heldFrom != map[bool]string{true: "implementing", false: "step"}[older]:
+			if heldFrom := held["heldFrom"]; heldFrom != map[bool]string{true: "implementing", false: "step"}[older] {
 				t.Errorf("LEGION-241 is served heldFrom %v, want %s", heldFrom, map[bool]string{true: "implementing", false: "step"}[older])
 			}
 			if workers, _ := held["workers"].(map[string]any); (workers["checker"] != nil) == older {
 				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them: %t", held["workers"], !older)
-			}
-			checkers := 0
-			for _, c := range served.StrandedClaims {
-				if c.Role == "checker" {
-					checkers++
-				}
-			}
-			if want := map[bool]int{true: 0, false: 1}[older]; checkers != want {
-				t.Errorf("the stranded claims served name the checker %d times, want %d", checkers, want)
 			}
 			lines := 0
 			for _, line := range narrowings {
@@ -216,72 +198,6 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfThePlan(t *testing.T) {
 			t.Errorf("at %d the daemon wrote %d lines naming LEGION-241's checker left out, want %d", contract, lines, want)
 		}
 	}
-}
-
-func servedWithoutDeploymentRoles(want map[string]any) {
-	issues, _ := want["issues"].(map[string]any)
-	for _, issue := range issues {
-		issue := issue.(map[string]any)
-		if issue["phase"] == "step" {
-			issue["phase"] = "implementing"
-		}
-		if issue["heldFrom"] == "step" {
-			issue["heldFrom"] = "implementing"
-		}
-		delete(issue, "stepRole")
-		views := []any{issue["architect"]}
-		if workers, ok := issue["workers"].(map[string]any); ok {
-			for role, worker := range workers {
-				if !claim.IsBuiltin(claim.Role(role)) {
-					delete(workers, role)
-					continue
-				}
-				if worker, ok := worker.(map[string]any); ok {
-					views = append(views, worker["claim"])
-				}
-			}
-		}
-		for _, view := range views {
-			if view, ok := view.(map[string]any); ok {
-				if task, ok := view["pendingTask"].(map[string]any); ok && task["phase"] == "step" {
-					task["phase"] = "implementing"
-				}
-			}
-		}
-	}
-	keepBuiltin := func(entries []any) []any {
-		kept := []any{}
-		for _, entry := range entries {
-			if role, _ := entry.(map[string]any)["role"].(string); claim.IsBuiltin(claim.Role(role)) {
-				kept = append(kept, entry)
-			}
-		}
-		return kept
-	}
-	for _, key := range []string{"strandedClaims", "wakesWaiting"} {
-		if entries, ok := want[key].([]any); ok {
-			want[key] = keepBuiltin(entries)
-		}
-	}
-	if paused, ok := want["paused"].(map[string]any); ok {
-		if stops, ok := paused["waitsOn"].([]any); ok {
-			paused["waitsOn"] = keepBuiltin(stops)
-		}
-	}
-}
-
-func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
-	t.Helper()
-	var state map[string]any
-	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode state %s: %v", body, err)
-	}
-	servedWithoutDeploymentRoles(state)
-	out, err := json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
 }
 
 func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *httptest.ResponseRecorder) {

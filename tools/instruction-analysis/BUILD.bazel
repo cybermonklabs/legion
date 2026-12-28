@@ -18,6 +18,9 @@ _TEST_MODULES = {
     "live_reader_test": ["live_test"],
     "replay_unittest_test": [
         "clarity_measure_test",
+        "edit_cases_test",
+        "edit_measures_test",
+        "edit_trial_test",
         "native_replay_test",
         "pairwise_measure_test",
         "reconstruct_test",
@@ -32,10 +35,6 @@ _TEST_MODULES = {
         "unseen_gateway_test",
         "unseen_sessions_test",
         "unseen_windows_test",
-    ],
-    "weekly_test": [
-        "weekly_test",
-        "weekly_batches_test",
     ],
 }
 

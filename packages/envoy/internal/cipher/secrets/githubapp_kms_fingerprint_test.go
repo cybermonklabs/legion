@@ -1,17 +1,16 @@
 package secrets_test
 
 import (
-	"context"
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func lineOf(logged, message string) string {
@@ -25,10 +24,11 @@ func lineOf(logged, message string) string {
 
 // If this test fails because it is brittle, delete it.
 func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		var logged logtest.Buffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		r := newKMSRig(t)
+		r.app.Log = slog.New(slog.NewTextHandler(&logged, nil))
 		if refused {
 			r.kms.RefusePublicKey(codes.PermissionDenied)
 		}
@@ -38,12 +38,8 @@ func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 		if refused {
 			want = secrets.KMSPublicKeyUnreadMessage
 		}
-		var line string
-		for deadline := time.Now().Add(10 * time.Second); line == ""; time.Sleep(10 * time.Millisecond) {
-			if line = lineOf(logged.String(), want); line == "" && time.Now().After(deadline) {
-				t.Fatalf("no line %q was logged within 10 s of the release; the log reads:\n%s", want, logged.String())
-			}
-		}
+		logtest.AwaitLogged(t, &logged, "the log line about the key version's public key", want)
+		line := lineOf(logged.String(), want)
 		if lineOf(logged.String(), secrets.KMSAppCheckedMessage) == "" {
 			t.Fatalf("the check's line was not logged; the log reads:\n%s", logged.String())
 		}
@@ -67,8 +63,10 @@ func TestAPublicKeyReadThatHangsDoesNotHoldTheRelease(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
 	r.kms.SetPublicKeyFault(kmssigntest.Hang)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	minted, err := r.mint(ctx, kmsVersion(1), t)
+	var minted secrets.Minted
+	var err error
+	testwait.Returns(t, "the release, whose key version's public key is never read, to answer", func() {
+		minted, err = r.mint(t.Context(), kmsVersion(1), t)
+	})
 	mintedAcme(t, minted, err)
 }

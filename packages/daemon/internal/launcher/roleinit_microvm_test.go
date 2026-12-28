@@ -161,6 +161,7 @@ func listed(view string) []string {
 func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "namespaces"})
 	requireReadings(t, report, output, []reading{
 		{"stage status", "0", "role-init reports its agent's own exit"},
@@ -173,8 +174,8 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 		{"stage home-layer-entries", "0", "the home layer's directory is empty in the stage's view"},
 		{"stage home-write", "absent", "nothing the agent wrote under its home is anywhere under the role's directory of the role-homes volume"},
 		{"stage container-home", "absent", "what the agent wrote under its home is not in the container's home"},
-		{"stage upper-tmp", "present", "what the agent wrote in /tmp landed in the role's own temporary directory on the role-homes volume"},
-		{"stage upper-var-tmp", "present", "what the agent wrote in /var/tmp landed in the role's own temporary directory on the role-homes volume"},
+		{"stage upper-tmp", "present", "what the agent wrote in /tmp landed in the role's own temporary directory on the pod's volume"},
+		{"stage upper-var-tmp", "present", "what the agent wrote in /var/tmp landed in the role's own temporary directory on the pod's volume"},
 		{"stage container-tmp", "absent", "what the agent wrote in /tmp is not in the container's /tmp"},
 		{"agent roles-entries", "0", "the roles directory is covered by an empty filesystem"},
 		{"agent sibling", "absent", "no sibling role's directory is reachable"},
@@ -282,7 +283,8 @@ func TestAMicroVMRoleInitRunByHandStartsNothing(t *testing.T) {
 		dir := t.TempDir()
 		cover := RoleCover{
 			RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
-			HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"),
+			HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"),
+			HomeLayers: filepath.Join(dir, "role-homes", "pod"),
 		}
 		shim := filepath.Join(dir, "shim-ran")
 		code, said, err := roleInitByHand(t, self, byHandConfig(cover, shim), nil)
@@ -375,9 +377,10 @@ func TestMicroVMRoleStageHelper(t *testing.T) {
 }
 
 type microVMStage struct {
-	t     *testing.T
-	plan  microVMPlan
-	cover RoleCover
+	t      *testing.T
+	plan   microVMPlan
+	cover  RoleCover
+	launch roleInitLauncher
 }
 
 func runMicroVMStage(t *testing.T, plan microVMPlan) error {
@@ -387,11 +390,16 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 	if err := mountTmpfs(plan.Mount, "size=32m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
-	s := &microVMStage{t: t, plan: plan, cover: RoleCover{
+	s := &microVMStage{t: t, plan: plan, launch: roleInitHelperLaunch(t, stageSelf), cover: RoleCover{
 		RolesDir: filepath.Join(plan.Mount, "roles"), Home: filepath.Join(plan.Mount, "home"),
-		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"),
+		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"), TempDir: filepath.Join(plan.Mount, "role-tmp"),
+		HomeLayers: filepath.Join(plan.Mount, "role-homes", "pod-1"),
 	}}
+	if plan.Case == "full-volume" {
+		if err := s.ownVolume(); err != nil {
+			return err
+		}
+	}
 	if err := s.layOut(); err != nil {
 		return err
 	}
@@ -412,6 +420,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.admin()
 	case "store-token":
 		return s.storeToken()
+	case "full-volume":
+		return s.fullVolume()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
@@ -422,7 +432,7 @@ func (s *microVMStage) layOut() error {
 	}
 	shared := filepath.Join(s.plan.Mount, "shared-config")
 	configHome := filepath.Join(s.cover.HomeMounts, ConfigHomeDir)
-	for _, dir := range []string{s.cover.Home, shared, configHome} {
+	for _, dir := range []string{s.cover.Home, shared, configHome, s.cover.TempDir, s.cover.homeLayersRoot()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -596,8 +606,8 @@ func (s *microVMStage) namespaces() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("stage upper-tmp=%s\n", presence(filepath.Join(homes, "tmp", "tmp-planted-agent")))
-	fmt.Printf("stage upper-var-tmp=%s\n", presence(filepath.Join(homes, "var-tmp", "var-tmp-planted-agent")))
+	fmt.Printf("stage upper-tmp=%s\n", presence(filepath.Join(s.cover.TempDir, "a", "tmp", "tmp-planted-agent")))
+	fmt.Printf("stage upper-var-tmp=%s\n", presence(filepath.Join(s.cover.TempDir, "a", "var-tmp", "var-tmp-planted-agent")))
 	fmt.Printf("stage container-tmp=%s\n", presence(filepath.Join("/tmp", "tmp-planted-agent")))
 	fmt.Printf("stage container-home=%s\n", presence(filepath.Join(s.cover.Home, "home-planted-agent")))
 	fmt.Printf("stage home-write=%s\n", foundUnder(homes, "home-planted-agent"))

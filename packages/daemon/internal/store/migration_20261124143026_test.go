@@ -5,8 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 const releaseTeardownVersion = 20261124143026
@@ -40,8 +38,8 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 		t.Fatalf("record a release before the migration: %v", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the teardown's note: %v", err)
+	if applied := migrateThrough(t, store, releaseTeardownVersion); applied != 1 {
+		t.Fatalf("migrate through the teardown's note applied %d migrations, want it alone", applied)
 	}
 
 	if err := mark("LEGION-209", "", "unowned"); err != nil {
@@ -56,19 +54,8 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the migration (issue, kind, teardown) = %v, want %v: every mark this release did not write at reached", got, want)
 	}
-	fresh := migratedStore(t)
-	openRunningTree(t, fresh)
-	if marked, err := fresh.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{{Kind: "issue_release",
-			Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}}}, nil
-	}, nil); err != nil || !marked {
-		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no role can use marked", marked, err)
-	}
-	if got := rowsAsText(t, fresh, `select row(issue, kind, teardown)::text from issue_releases`); !reflect.DeepEqual(got, []string{"(LEGION-208,unowned,\"\")"}) {
-		t.Fatalf("the mark this release writes (issue, kind, teardown) = %v, want the empty note", got)
-	}
-	for _, note := range []ReleaseTeardown{TeardownReached, TeardownNotReached} {
-		if _, err := store.Pool().Exec(ctx, `update issue_releases set teardown = $1 where issue = 'LEGION-209'`, string(note)); err != nil {
+	for _, note := range []string{"reached", ""} {
+		if _, err := store.Pool().Exec(ctx, `update issue_releases set teardown = $1 where issue = 'LEGION-209'`, note); err != nil {
 			t.Fatalf("note %q on a mark: %v", note, err)
 		}
 	}
