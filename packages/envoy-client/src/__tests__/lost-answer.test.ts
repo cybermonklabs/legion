@@ -42,7 +42,10 @@ describe("lostAnswerNotice", () => {
     expect(lostAnswerNotice(post(), { body: ANSWER }, new DispatchNoRouteError())).toBe(
       [
         `Dispatch did not store your answer to this side question (comment ${POST}): ${QUESTION}`,
-        `Your answer was: ${ANSWER}`,
+        "Your answer was:",
+        "```",
+        ANSWER,
+        "```",
         `To send it again: ${SEND}`,
       ].join("\n")
     );
@@ -59,7 +62,10 @@ describe("lostAnswerNotice", () => {
     ).toBe(
       [
         `Dispatch did not store the outcome of this command (comment ${POST}): /model opus`,
-        "The outcome was: Model set to opus.",
+        "The outcome was:",
+        "```",
+        "Model set to opus.",
+        "```",
         `To send it again: ${SEND}`,
       ].join("\n")
     );
@@ -70,7 +76,10 @@ describe("lostAnswerNotice", () => {
     expect(lostAnswerNotice(post(), { error: "no model" }, new DispatchNoRouteError())).toBe(
       [
         `Dispatch did not store why this side question got no answer (comment ${POST}): ${QUESTION}`,
-        "The reason was: no model",
+        "The reason was:",
+        "```",
+        "no model",
+        "```",
         `To answer the question: ${SEND}`,
       ].join("\n")
     );
@@ -87,7 +96,10 @@ describe("lostAnswerNotice", () => {
       expect(lostAnswerNotice(post(), { body: ANSWER }, error)).toBe(
         [
           `Dispatch may have stored your answer to this side question (comment ${POST}): ${QUESTION}`,
-          `Your answer was: ${ANSWER}`,
+          "Your answer was:",
+          "```",
+          ANSWER,
+          "```",
           `Read the conversation first: ${READ}`,
           `If it is not there, send it again: ${SEND}`,
         ].join("\n")
@@ -99,10 +111,29 @@ describe("lostAnswerNotice", () => {
     const long = "a".repeat(300);
     const notice = lostAnswerNotice(post({ body: long }), { body: long }, new Error("refused"));
 
-    expect(notice?.split("\n").slice(0, 2)).toEqual([
+    expect(notice?.split("\n").slice(0, 4)).toEqual([
       expect.stringMatching(/: a{200}…$/),
-      `Your answer was: ${long}`,
+      "Your answer was:",
+      "```",
+      long,
     ]);
+  });
+
+  test("an answer that holds a fence stays whole inside a longer one", () => {
+    const answer = "Run this:\n````sh\ndispatch read\n````\nThen tell me.";
+    const notice = lostAnswerNotice(post(), { body: answer }, new DispatchNoRouteError());
+
+    expect(notice).toEndWith(
+      `\nYour answer was:\n\`\`\`\`\`\n${answer}\n\`\`\`\`\`\nTo send it again: ${SEND}`
+    );
+  });
+
+  test("a broker outage stored nothing, and the notice says so", () => {
+    const outage = new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked");
+    const notice = lostAnswerNotice(post(), { body: ANSWER }, outage);
+
+    expect(notice).toStartWith("Dispatch did not store your answer");
+    expect(notice).toEndWith(`\nTo send it again: ${SEND}`);
   });
 
   const { direct: _direct, ...mention } = post();

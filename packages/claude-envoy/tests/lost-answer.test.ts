@@ -351,7 +351,7 @@ test("a lost word that a command still runs brings no notice, and its lost outco
   running.resolve(outcome)
   await throughRouteWaits(standIn, 5)
   await turnsUntil("the notice", () => told().length > 0)
-  expect(told()).toEqual([expect.stringContaining(`The outcome was: ${outcome}`)])
+  expect(told()).toEqual([expect.stringContaining(`The outcome was:\n\`\`\`\n${outcome}\n`)])
 })
 
 for (const { post, error, settlement, notice } of [

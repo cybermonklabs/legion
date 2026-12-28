@@ -1,20 +1,8 @@
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { QUESTION_HEAD, textHead } from "./ask-answer";
 import { type DeliveryReplyArgs, type DispatchDelivery, directReplyCommand } from "./delivery";
 import { commandLine } from "./dispatch-command";
-import {
-  DispatchServiceError,
-  DispatchWriteLandedError,
-  DispatchWriteUnsettledError,
-} from "./dispatch-http";
-
-export function mayHaveBeenPosted(error: unknown): boolean {
-  return (
-    error instanceof DispatchWriteLandedError ||
-    error instanceof DispatchWriteUnsettledError ||
-    (error instanceof DispatchServiceError && mayHaveReachedServer(error.status))
-  );
-}
+import { DispatchWriteLandedError, writeOutcomeUnknown } from "./dispatch-http";
+import { fenceFor } from "./human-edit";
 
 interface LostWords {
   readonly what: string;
@@ -66,9 +54,11 @@ export function lostAnswerNotice(
   if (words === undefined) return undefined;
   const { what, held, again } = words;
   const post = `(comment ${delivery.id}): ${textHead(delivery.body, QUESTION_HEAD)}`;
-  const text = `${held}: ${result.body ?? result.error}`;
+  const quoted = result.body ?? result.error ?? "";
+  const fence = fenceFor(quoted);
+  const text = `${held}:\n${fence}\n${quoted}\n${fence}`;
   const send = directReplyCommand(delivery.id);
-  if (!mayHaveBeenPosted(error)) {
+  if (!(error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error))) {
     return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
   }
   const read = commandLine("dispatch_read", { comment: delivery.id });
