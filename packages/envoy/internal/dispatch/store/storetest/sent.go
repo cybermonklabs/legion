@@ -813,3 +813,19 @@ func (c *sendingConn) readyForQuery(body []byte) {
 		clear(c.portals)
 	}
 }
+
+// TrialLiterals are the parameters as quoted literals, and false where one was sent in binary.
+func (s SentStatement) TrialLiterals() ([]string, bool) {
+	literals := make([]string, len(s.values))
+	for i, value := range s.values {
+		switch {
+		case value == nil:
+			literals[i] = "null"
+		case s.format(i) != pgtype.TextFormatCode:
+			return nil, false
+		default:
+			literals[i] = store.QuoteLiteral(string(value))
+		}
+	}
+	return literals, true
+}
