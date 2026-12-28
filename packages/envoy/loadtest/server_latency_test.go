@@ -465,6 +465,7 @@ func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
 		{"references to", "loadgen/1 measured 1 loadgen-route-cost/references-to", true},
 		{"references from", "loadgen/1 measured 2 loadgen-route-cost/references-from", true},
 		{"conditional", "loadgen/1 measured 3 dispatch-loadgen-conditional", true},
+		{"trees", "loadgen/1 measured 4 dispatch-loadgen-trees", true},
 		{"plain", "loadgen/1 measured 4", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

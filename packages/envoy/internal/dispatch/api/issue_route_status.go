@@ -29,6 +29,8 @@ type routeRoster struct {
 	entries    map[string]int
 	holders    map[string]string
 	err        error
+	sent       time.Time
+	listing    *agentsListing
 }
 
 func (r routeRoster) state(sessionID string) string {
@@ -55,16 +57,18 @@ type rosterCache struct {
 	silenceTTL time.Duration
 	timeout    time.Duration
 
-	mu        sync.Mutex
-	built     routeRoster
-	builtSent time.Time
-	fetch     *rosterFetch
-	waiting   atomic.Int32
+	mu          sync.Mutex
+	built       routeRoster
+	took        time.Duration
+	failedAhead time.Time
+	fetch       *rosterFetch
+	waiting     atomic.Int32
 }
 
 type rosterFetch struct {
 	done   chan struct{}
 	roster routeRoster
+	ahead  time.Time
 }
 
 func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
@@ -78,32 +82,61 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	return read.finish(ctx, s)
 }
 
-func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time) routeRoster {
-	if fresh {
-		return roster
+func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, left time.Duration, now, seen time.Time) (routeRoster, error) {
+	cache := &s.rosters
+	var rechecked time.Time
+	for {
+		if left > 0 {
+			if roster.answered {
+				s.fetchRouteRosterAhead(left, now, seen)
+			}
+			return roster, nil
+		}
+		cache.mu.Lock()
+		fetch := cache.fetch
+		if fetch == nil && cache.built.sent.After(seen) && cache.built.sent.After(rechecked) {
+			rechecked = cache.built.sent
+			cache.mu.Unlock()
+		} else {
+			if fetch == nil {
+				fetch = s.startRouteRosterFetch(now, time.Time{})
+			}
+			cache.waiting.Add(1)
+			cache.mu.Unlock()
+			select {
+			case <-fetch.done:
+				cache.waiting.Add(-1)
+			case <-ctx.Done():
+				cache.waiting.Add(-1)
+				return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}, nil
+			}
+			if fetch.ahead.IsZero() {
+				return fetch.roster, nil
+			}
+		}
+		var err error
+		if roster, left, now, seen, err = s.storedRouteRoster(ctx); err != nil {
+			return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
+		}
 	}
+}
+
+func (s *server) fetchRouteRosterAhead(left time.Duration, now, seen time.Time) {
 	cache := &s.rosters
 	cache.mu.Lock()
-	fetch := cache.fetch
-	if fetch == nil {
-		if cache.builtSent.After(seen) && cache.builtExpires().After(now) {
-			roster = cache.built
-			cache.mu.Unlock()
-			return roster
-		}
-		fetch = &rosterFetch{done: make(chan struct{})}
-		cache.fetch = fetch
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+	defer cache.mu.Unlock()
+	lead := min(2*cache.took, cache.ttl/2)
+	if left > lead || cache.fetch != nil || cache.built.sent.After(seen) || cache.failedAhead.Equal(seen) {
+		return
 	}
-	cache.waiting.Add(1)
-	cache.mu.Unlock()
-	defer cache.waiting.Add(-1)
-	select {
-	case <-fetch.done:
-		return fetch.roster
-	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}
-	}
+	s.startRouteRosterFetch(now, seen)
+}
+
+func (s *server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
+	fetch := &rosterFetch{done: make(chan struct{}), ahead: ahead}
+	s.rosters.fetch = fetch
+	s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+	return fetch
 }
 
 func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
@@ -130,14 +163,14 @@ const routeRosterQuery = `
 	from (values (true)) as one (present)
 	left join route_roster r on true`
 
-func (s *server) storedRouteRoster(ctx context.Context) (routeRoster, bool, time.Time, time.Time, error) {
+func (s *server) storedRouteRoster(ctx context.Context) (routeRoster, time.Duration, time.Time, time.Time, error) {
 	built, known := s.rosters.storedBasis()
 	return s.rosters.scanStored(s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known), built)
 }
 
 type queuedRouteRoster struct {
 	roster   routeRoster
-	fresh    bool
+	left     time.Duration
 	now      time.Time
 	sent     time.Time
 	uncached bool
@@ -156,7 +189,7 @@ func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	built, known := s.rosters.storedBasis()
 	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
 		start := time.Now()
-		read.roster, read.fresh, read.now, read.sent, read.err = s.rosters.scanStored(row, built)
+		read.roster, read.left, read.now, read.sent, read.err = s.rosters.scanStored(row, built)
 		if read.err == nil {
 			read.readTime = time.Since(start)
 		}
@@ -175,51 +208,41 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *server) (routeRost
 		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err)
 	}
 	started := time.Now()
-	var roster routeRoster
+	defer func() { wait += time.Since(started) }()
 	if read.uncached {
-		roster = s.listRouteRoster(ctx)
-	} else {
-		roster = s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
+		return s.listRouteRoster(ctx), nil
 	}
-	wait += time.Since(started)
-	return roster, nil
+	return s.finishRouteRoster(ctx, read.roster, read.left, read.now, read.sent)
 }
 
-func (cache *rosterCache) builtExpires() time.Time {
-	if cache.built.answered {
-		return cache.builtSent.Add(cache.ttl)
-	}
-	return cache.builtSent.Add(cache.silenceTTL)
-}
-
-func (cache *rosterCache) storedBasis() (routeRoster, *time.Time) {
-	cache.mu.Lock()
-	built, builtSent := cache.built, cache.builtSent
-	cache.mu.Unlock()
-	if builtSent.IsZero() {
+func (c *rosterCache) storedBasis() (routeRoster, *time.Time) {
+	c.mu.Lock()
+	built := c.built
+	c.mu.Unlock()
+	if built.sent.IsZero() {
 		return built, nil
 	}
-	return built, &builtSent
+	return built, &built.sent
 }
 
-func (cache *rosterCache) scanStored(row pgx.Row, built routeRoster) (roster routeRoster, fresh bool, now, sent time.Time, err error) {
+func (c *rosterCache) scanStored(row pgx.Row, built routeRoster) (roster routeRoster, left time.Duration, now, sent time.Time, err error) {
 	var answered bool
 	var reason, retryAfter string
 	var sentAt, expiresAt *time.Time
 	var sessions []byte
 	if err := row.Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions); err != nil {
-		return routeRoster{}, false, time.Time{}, time.Time{}, err
+		return routeRoster{}, 0, time.Time{}, time.Time{}, err
 	}
 	if sentAt == nil {
-		return routeRoster{}, false, now, time.Time{}, nil
+		return routeRoster{}, 0, now, time.Time{}, nil
 	}
 	roster = built
 	if sessions != nil {
-		if roster, err = cache.remember(*sentAt, answered, reason, retryAfter, sessions); err != nil {
-			return routeRoster{}, false, time.Time{}, time.Time{}, err
+		if roster, err = c.remember(*sentAt, answered, reason, retryAfter, sessions); err != nil {
+			return routeRoster{}, 0, time.Time{}, time.Time{}, err
 		}
 	}
-	return roster, expiresAt.After(now), now, *sentAt, nil
+	return roster, expiresAt.Sub(now), now, *sentAt, nil
 }
 
 func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter string, sessions []byte) (routeRoster, error) {
@@ -241,23 +264,37 @@ func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 		}
 		roster = buildRouteRoster(listed)
 	}
-	c.keep(sent, roster)
-	return roster, nil
+	roster.sent = sent
+	return c.keep(roster), nil
 }
 
-func (c *rosterCache) keep(sent time.Time, roster routeRoster) {
+func (c *rosterCache) keep(roster routeRoster) routeRoster {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if sent.After(c.builtSent) {
-		c.built, c.builtSent = roster, sent
+	switch {
+	case roster.sent.Equal(c.built.sent):
+		return c.built
+	case roster.sent.After(c.built.sent):
+		c.built = roster
 	}
+	return roster
 }
 
 func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent time.Time) {
-	fetch.roster = s.storeRouteRoster(ctx, sent, s.listRouteRoster(ctx))
+	begun := s.clock().Now()
+	own := s.listRouteRoster(ctx)
+	failedAhead := !fetch.ahead.IsZero() && !own.answered
+	if !failedAhead {
+		fetch.roster = s.storeRouteRoster(ctx, sent, own)
+	}
+	took := s.clock().Now().Sub(begun)
 	cache := &s.rosters
 	cache.mu.Lock()
 	cache.fetch = nil
+	cache.took = took
+	if failedAhead {
+		cache.failedAhead = fetch.ahead
+	}
 	cache.mu.Unlock()
 	close(fetch.done)
 }
@@ -274,9 +311,11 @@ const storeRouteRosterQuery = `
 	    reason = excluded.reason, retry_after = excluded.retry_after,
 	    reason_sent_at = excluded.reason_sent_at
 	where route_roster.sent_at < excluded.sent_at
+	  and (excluded.answered or not route_roster.answered or route_roster.expires_at <= now())
 	returning true`
 
 func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own routeRoster) routeRoster {
+	own.sent = sent
 	sessions := []byte("[]")
 	if len(own.sessions) > 0 {
 		encoded, err := json.Marshal(own.sessions)
@@ -290,7 +329,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {
-		s.rosters.keep(sent, own)
+		s.rosters.keep(own)
 		return own
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -319,12 +358,26 @@ func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 	return buildRouteRoster(sessions)
 }
 
+func (s *server) fetchAndStoreRouteRoster(ctx context.Context) (routeRoster, error) {
+	var sent time.Time
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&sent); err != nil {
+		return routeRoster{}, fmt.Errorf("read the database's clock before the listener call: %w", err)
+	}
+	own := s.listRouteRoster(ctx)
+	stored := s.storeRouteRoster(ctx, sent, own)
+	if !own.answered && stored.sent.Before(sent) {
+		return own, nil
+	}
+	return stored, nil
+}
+
 func buildRouteRoster(listed []envoy.Session) routeRoster {
 	roster := routeRoster{
 		answered: true,
 		sessions: listed,
 		entries:  make(map[string]int, len(listed)),
 		holders:  map[string]string{},
+		listing:  &agentsListing{},
 	}
 	lastSeen := map[string]int64{}
 	for index, session := range listed {

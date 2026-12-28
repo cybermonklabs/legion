@@ -700,6 +700,64 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vectors of cybermonklabs/legion#9412, which no read took; migration 20261218160046 counts each long text again in the form the read takes.
 
+## Kept list values
+
+The paged lists rely on derived values that equal the live reads at each source transaction's commit, including commits from an older serving build.
+The release passes fill source rows written before their triggers were installed and finish before the new server serves.
+A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
+The activity and unread fills also visit already-kept keys, so a rebuild removes rows whose source disappeared.
+
+`agent_roster_keep` uses `work_mem = '64MB'` because the default spills to disk at 22,890 sessions: the measured store took 115 ms with the default and 70 ms with 64 MB.
+
+All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, then sorted activity and unread rows.
+The guards have 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
+Discovery runs again from a fresh `READ COMMITTED` snapshot after the ordered guards are held.
+If its required stripes or modes grow, a subtransaction releases that attempt's guards and takes the complete larger set again.
+The guards take no source-row locks.
+Writes that owe any kept value refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
+A session event takes its activity row before its title row: `agent_activity_event_written_settled` sorts before `events_session_title`, so deferred triggers preserve that order.
+
+A transaction may mark a comment list (`comment_list_mark`) before its settlement or after it, so the two have no order of their own.
+They cannot deadlock because a quote stays with its owner: a reply quotes only an ask or a comment of its own issue or document, and every writer of either holds that owner's lock first.
+The server refuses a reply across owners (`describeAsk`, `loadOwnedComment`) and moves no ask or comment to another owner, but the database has no rule against such a row.
+A change that lets a quote cross owners orders the two locks first.
+
+An unresolved reply-read UUID is still a synchronization identity.
+Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
+Old-view ancestry rebuilding reuses the result for a resolved component, including cycles and missing ends; every cycle keeps its least UUID as representative.
+
+A connection makes the four temporary tables of a transaction's debt at its first write that owes a value, and keeps them for its life.
+No commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
+Nothing may touch them between a write's begin and its owner's lock, since that gives the transaction its id and the readers of events wait for the oldest id.
+The debt and its flags roll back with savepoints.
+Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
+
+### Rebuild after writes that skipped triggers
+
+Activity, unread and roster triggers are ordinary triggers, so `session_replication_role = replica` skips them during a bulk load.
+After a load that skipped triggers, an explicit `ALTER TABLE ... DISABLE TRIGGER`, or a manual migration rollback, restore the required schema and triggers before rebuilding.
+The data must not be served by a process that reads these derived tables until rebuilding finishes.
+
+Run the following statements at `READ COMMITTED`, in this order.
+The receipts go first, so `envoy-dispatch migrate wait` of this build is not ready until both fills have run again.
+The roster fill skips a stored roster that the kept state is as new as, so its rows go before the fill.
+Each cursor statement resets an existing cursor or inserts a missing one.
+
+```sql
+delete from public.release_pass_receipts
+where pass in ('agent-projection-fill', 'user-agent-unread-fill');
+delete from public.agent_roster;
+delete from public.agent_roster_state;
+insert into public.agent_activity_fill default values
+on conflict (singleton) do update set session_id = '';
+insert into public.user_agent_unread_fill default values
+on conflict (singleton) do update set login = '', session_id = '';
+```
+
+Then run `envoy-dispatch migrate` with the deployment's normal database configuration.
+Its `agent-projection-fill` and `user-agent-unread-fill` release passes reconstruct the values before serving.
+The roster fill copies the stored answered roster after its rows were cleared; an absent source roster leaves both roster tables empty.
+
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.

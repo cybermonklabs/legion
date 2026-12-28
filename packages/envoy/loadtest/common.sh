@@ -991,25 +991,67 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 asks_census=$3 boot_fills=$4 tree
-  seed_step start-dispatch
-  if [ "$corpus" = dispatch-seed ]; then
+  local corpus=$1 polls=$2 asks_census=$3 boot_fills=$4 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (3 h 24 min in a 12-CPU Job; docs/site/src/content/docs/dispatch/server/large-test-database.md estimates 80 minutes); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
-    seed_step start-dispatch
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
   [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
-  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish "$boot_fills"
   seed_step stop-dispatch
+}
+
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
+}
+
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
 }
 
 replay_download() {

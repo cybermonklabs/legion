@@ -455,7 +455,7 @@ server_cpus_check() {
 wait_for() {
   local what=$1 seconds=$2 name=$3 log=$4
   shift 4
-  local deadline=$((SECONDS + seconds))
+  local began=$SECONDS deadline=$((SECONDS + seconds)) said=$SECONDS
   until "$@" >/dev/null 2>&1; do
     if ! running "$name"; then
       tail -n 40 -- "$log" >&2 || true
@@ -465,8 +465,19 @@ wait_for() {
       tail -n 40 -- "$log" >&2 || true
       die "timed out after ${seconds}s waiting for $what; log: $log"
     fi
+    if ((SECONDS - said >= 1800)); then
+      said=$SECONDS
+      note "still waiting for $what after $(((SECONDS - began) / 60)) min of $((seconds / 60)); $log's newest line: $(tail -n 1 -- "$log" 2>/dev/null | cut -c1-300)"
+      note "the longest-running statement on the seed's database: $(wait_statement)"
+    fi
     sleep 0.5
   done
+}
+
+wait_statement() {
+  sql postgres "select coalesce((select round(extract(epoch from now() - query_start)) || ' s: ' || left(regexp_replace(query, '\s+', ' ', 'g'), 300)
+    from pg_stat_activity where datname = 'dispatch' and state = 'active' and pid <> pg_backend_pid()
+    order by query_start limit 1), 'none')" 2>&1 | head -n 1
 }
 
 stop_one() {
@@ -586,13 +597,16 @@ ports_of() {
 start_postgres() {
   local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} preloads=pg_textsearch settings=()
   if running postgres; then
-    local running_preloads compression
+    local running_preloads compression parameters
     running_preloads=$(sql postgres 'show shared_preload_libraries') || return 1
     [[ $running_preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
       die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
     compression=$(sql postgres 'show pg_textsearch.compress_segments') || return 1
     [[ $compression == off ]] ||
       die "the running Postgres runs with pg_textsearch.compress_segments '$compression', not off. Run stack.sh stop, then stack.sh start."
+    parameters=$(sql postgres 'show log_parameter_max_length') || return 1
+    [[ $parameters == 0 ]] ||
+      die "the running Postgres runs with log_parameter_max_length '$parameters', not 0. Run stack.sh stop, then stack.sh start."
     if [ "$stats" = 1 ] && [[ ! $running_preloads =~ (^|,)[[:space:]]*(pg_stat_statements|\"pg_stat_statements\")[[:space:]]*(,|$) ]]; then
       die "Postgres is running without pg_stat_statements; stop the stack before starting it with LOADTEST_PG_STAT_STATEMENTS=1"
     fi
@@ -603,6 +617,8 @@ start_postgres() {
     settings=(-c pg_stat_statements.track=all)
   fi
   check_port postgres postgres
+  grep -qx 'log_parameter_max_length = 0' "$PGDATA/postgresql.conf" ||
+    printf 'log_parameter_max_length = 0\n' >>"$PGDATA/postgresql.conf"
   local log=$LOGS/postgres.out
   spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
     -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off "${settings[@]}"
@@ -956,8 +972,9 @@ cmd_setup() {
       die "initdb failed; see $LOGS/initdb.out"
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
-# stack.sh: the root report's settings, plus commit timestamps for delivery from commit and TCP only
-# (no socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
+# stack.sh: the root report's settings, plus commit timestamps for delivery from commit, WAL I/O
+# timing for pg_stat_io's WAL rows (job/lists-run.sh reads their fsync time), and TCP only (no
+# socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''
 max_connections = 800
@@ -1050,7 +1067,7 @@ seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=
 seed_step() {
   case $1 in
     start-dispatch)
-      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
+      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-120}"
       ;;
     seed)
       note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"
@@ -1094,6 +1111,35 @@ seed_step() {
         die "loadgen seed-finish failed; see $LOGS/dispatch-seed.log"
       ;;
     stop-dispatch) stop_one dispatch ;;
+    dump-corpus)
+      local after=false target=$2 pg_dump
+      if [ "${3:-}" = after-boot ]; then
+        after=true target=$2.booted
+      elif [ -n "${3:-}" ]; then
+        die "dump-corpus takes a path and, after the first boot, the word after-boot, not '$3'"
+      fi
+      [ ! -e "$target" ] || die "the corpus dump $target exists; name a path that does not"
+      pg_dump=$(pg_tool "$PGBIN" pg_dump) || return 1
+      note "dumping the corpus to $2 ($(nproc) jobs, after the first boot: $after)"
+      env -i "${base_env[@]}" "$pg_dump" -Fd -j "$(nproc)" -f "$target" -d "$(seed_database_url)" ||
+        die "pg_dump of the corpus to $target failed"
+      jq -n --slurpfile b "$BIN/envoy-dispatch.json" --argjson migration "$(sql dispatch 'select max(version) from schema_migrations')" \
+        --argjson after "$after" '{dispatch_commit: $b[0].dispatch_commit, migration: $migration, after_first_boot: $after}' >"$target.json"
+      if [ "$target" != "$2" ]; then
+        rm -rf -- "$2" "$2.json"
+        mv -- "$target" "$2"
+        mv -- "$target.json" "$2.json"
+      fi
+      note "corpus dump $2: $(du -sh -- "$2" | cut -f1), $(jq -c . "$2.json")"
+      ;;
+    restore-corpus)
+      [ -d "$2" ] && [ -f "$2.json" ] || die "no corpus dump at $2 with its $2.json beside it"
+      local pg_restore
+      pg_restore=$(pg_tool "$PGBIN" pg_restore) || return 1
+      note "restoring the corpus from $2 ($(jq -c . "$2.json"), $(nproc) jobs); log $LOGS/corpus-restore.log"
+      env -i "${base_env[@]}" PGOPTIONS="-c max_parallel_maintenance_workers=0" "$pg_restore" --no-owner --no-privileges --exit-on-error -j "$(nproc)" -d "$(seed_database_url)" "$2" \
+        >"$LOGS/corpus-restore.log" 2>&1 || die "pg_restore of the corpus from $2 failed; see $LOGS/corpus-restore.log"
+      ;;
     *) die "seed_step: no step '$1'" ;;
   esac
 }
@@ -1216,8 +1262,10 @@ cmd_seed() {
   migration=$(sql dispatch 'select max(version) from schema_migrations')
   migrations=$(sql dispatch "select coalesce(json_agg(version order by version), '[]'::json) from schema_migrations")
   [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
+  local dump_in=null
+  [ -z "${LOADTEST_CORPUS_DUMP_IN:-}" ] || dump_in=$(jq -c . "$LOADTEST_CORPUS_DUMP_IN.json")
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
-    --argjson dirty "$(build_dirty)" --arg corpus "$corpus" \
+    --argjson dirty "$(build_dirty)" --arg corpus "$corpus" --argjson dumpin "$dump_in" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
     --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" --argjson polls "$polls" \
     --arg asks_sha "$asks_sha" \
@@ -1225,7 +1273,7 @@ cmd_seed() {
     '$build[0] as $b |
      ({migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
        dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
-       dispatch_build: $b, corpus: (if $corpus == "" then null else $corpus end), created_at: $at,
+       dispatch_build: $b, corpus: (if $corpus == "" then null else $corpus end), corpus_dump_in: $dumpin, created_at: $at,
        seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
       (if $polls then {polls: true} else {} end) +
       (if $asks_sha == "" then {} else {asks_census_sha256: $asks_sha} end))' >"$SEED_META"

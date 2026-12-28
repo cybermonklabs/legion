@@ -15,6 +15,7 @@ const (
 	conditionalMethod           = "GET-IF"
 	conditionalAgent            = "dispatch-loadgen-conditional"
 	conditionalUnvalidatedAgent = "dispatch-loadgen-conditional-unvalidated"
+	treesAgent                  = "dispatch-loadgen-trees"
 )
 
 type conditionalKey struct {

@@ -38,6 +38,11 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+The login of `DATABASE_URL` needs PostgreSQL's `TEMP` right on its database, because the triggers that keep the agent and mark lists make temporary tables.
+PostgreSQL gives that right to every login by default, and the owner of a database has it.
+Where an administrator took it away, run `GRANT TEMPORARY ON DATABASE <database> TO <login>` before the migrations.
+Without it, PostgreSQL refuses these writes with SQLSTATE `42501`: each comment, ask and other event of an agent session, each answer to such an ask, each reply to a message, a person's read marks and "Clear now", and the close or reopening of an issue that holds a session's open ask.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
@@ -513,7 +518,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill`,
+  `pass agent-projection-fill`, `pass user-agent-unread-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1452,8 +1458,9 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the readable task-run starts fill, the decisions step's first phase, the parent status repair
-   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
+   the readable task-run starts fill, the agents projection fill (`agent_activity` and
+   `agent_roster`), the `user_agent_unread` fill, the decisions step's first phase, the parent
+   status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
@@ -1536,6 +1543,9 @@ What the release passes leave, and how each one fails:
   the first version of its current run in `artifact_version_forms.task_run_starts`.
   It defers unreadable versions and records a `task-run-starts-fill` receipt in
   `release_pass_receipts` for this build, including when nothing was owed.
+- The agents projection and `user_agent_unread` fills fill the kept values the agent and mark lists
+  read, in committed batches, for what was stored before their triggers. Running one again writes nothing new. Each records a receipt in
+  `release_pass_receipts` for this build, which readiness reads.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

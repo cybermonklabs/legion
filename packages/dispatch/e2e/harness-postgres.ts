@@ -82,6 +82,7 @@ const settings = [
   "full_page_writes=off",
   "synchronous_commit=off",
   "shared_buffers=64MB",
+  "dynamic_shared_memory_type=mmap",
   "jit=off",
   "max_parallel_workers_per_gather=0",
   "wal_level=minimal",

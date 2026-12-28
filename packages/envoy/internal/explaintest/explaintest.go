@@ -560,7 +560,7 @@ func AnalyzedGenericPlan(
 	settings ...string,
 ) json.RawMessage {
 	t.Helper()
-	return explainGenericPlan(t, ctx, connection, "analyze, buffers, format json", false, name, statement, parameters, literals, settings)
+	return explainGenericPlan(t, ctx, connection, "analyze, buffers, verbose, format json", false, name, statement, parameters, literals, settings)
 }
 
 func AnalyzedPlanUnder(t testing.TB, ctx context.Context, db Beginner, statement string, settings []string, arguments ...any) json.RawMessage {
