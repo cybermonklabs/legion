@@ -102,7 +102,7 @@ export class StoreIncompleteError extends Error {
       rowCountFailure === "missing"
         ? "The activity store answer carries no row count (result_rows in X-ClickHouse-Summary), so it cannot show that it is whole."
         : rowCountFailure === "surplus"
-          ? `The activity store answer returned ${received} rows, more than the ${expected} announced.`
+          ? `The activity store answer returned ${received} row${received === 1 ? "" : "s"}, more than the ${expected} announced.`
           : `The activity store answer ended after ${received} of ${expected} rows.`
     );
     this.rowCountFailure = rowCountFailure;

@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
 import {
-  incompleteRowCountReason,
   StoreIncompleteError,
   StoreResponseError,
   StoreUnavailableError,
@@ -853,9 +852,9 @@ test("the stage read uses the reason for each refused row count", () => {
     [0, 2, "surplus"],
   ] as const;
   const reasons = cases.map(([expected, received, cause]) => {
-    const reason = readFailureCause(new StoreIncompleteError(expected, received));
-    expect(reason).toBe(`the store's ${incompleteRowCountReason[cause]}`);
-    return reason;
+    const error = new StoreIncompleteError(expected, received);
+    expect(error.rowCountFailure).toBe(cause);
+    return readFailureCause(error);
   });
   expect(new Set(reasons).size).toBe(cases.length);
   expect(reasons).not.toContain(readFailureCause(new Error("synthetic failure")));

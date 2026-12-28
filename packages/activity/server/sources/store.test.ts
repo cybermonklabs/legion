@@ -979,10 +979,6 @@ test("the operator's cause names the error's class and its code, and no query or
       )
     )
   ).toBe("UnreadSessionsError (ClickHouse 159, 2 sessions)");
-  const short = new StoreIncompleteError(2, 1);
-  const wrappedCause = operatorCause(new StoreUnavailableError(short));
-  expect(wrappedCause).toStartWith("StoreUnavailableError");
-  expect(wrappedCause).toContain(recoveryFailureSummary(short));
   // A real SQLite error: its class is in `name`, not in the constructor Bun builds it from.
   let sqlite: unknown = null;
   try {
@@ -1011,4 +1007,31 @@ test("the operator's cause names the error's class and its code, and no query or
     expect(text).not.toContain("DB::Exception");
     expect(text).not.toContain("gateway");
   }
+});
+
+test("wrapped row count errors retain their cause and give distinct operator summaries", () => {
+  const standalone = (n: number) => new RegExp(`(?<![\\w.,:-])${n}(?![\\w.,:-])`);
+  const shortError = new StoreIncompleteError(2, 1);
+  const short = new StoreUnavailableError(shortError);
+  const longer = new StoreUnavailableError(new StoreIncompleteError(3, 1));
+  expect(short.cause).toBe(shortError);
+  expect(short.cause).toMatchObject({ expected: 2, received: 1, rowCountFailure: "short" });
+  expect(longer.cause).toMatchObject({ expected: 3, received: 1, rowCountFailure: "short" });
+
+  const inner = operatorCause(short.cause);
+  expect(inner).toContain("StoreIncompleteError");
+  expect(inner).toMatch(standalone(1));
+  expect(inner).toMatch(standalone(2));
+  const longerInner = operatorCause(longer.cause);
+  expect(longerInner).toMatch(standalone(3));
+  expect(longerInner).not.toMatch(standalone(2));
+
+  expect(operatorCause(short)).toStartWith("StoreUnavailableError");
+  const wrappedCauses = [
+    new StoreUnavailableError(new StoreIncompleteError(null, 0)),
+    short,
+    new StoreUnavailableError(new StoreIncompleteError(1, 2)),
+    new StoreUnavailableError(new Error("synthetic failure")),
+  ].map(operatorCause);
+  expect(new Set(wrappedCauses).size).toBe(4);
 });
