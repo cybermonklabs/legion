@@ -3894,17 +3894,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
         hostPid: process.ppid,
         pointerFile: join(stateDirectory, HOST_ABI_POINTER_FILENAME),
       })
-      hostAbiServer.register({
+      // register() returns the actual numeric generation from the
+      // host-abi server. Use it for every person-turn event delivered
+      // to the subscriber.
+      let gateGeneration = hostAbiServer.register({
         session: identity.id,
         major: 1,
         capabilities: ["turn", "stop", "conversation"],
       })
-
-      // Track the host-abi registration generation locally. This counter
-      // matches the host-abi server's internal generation (which starts
-      // at 1 for the first registration). The subscriber uses it to
-      // detect stale events after a session change.
-      let gateGeneration = 1
 
       // Create launcher client when ENVOY_LAUNCHER_SOCKET is set (agent session).
       // Guard against an unresolved ${...} template from the MCP env block.
@@ -4088,38 +4085,63 @@ export async function runEnvoyChannelServer(): Promise<void> {
               const disp = parseDisposition(decision.result)
               if (disp === undefined) {
                 // The subscriber returned an invalid or missing disposition.
-                // Nak so NATS redelivers.
                 serverStderr(
-                  `envoy-channel: subscriber returned invalid disposition for ${messageId}: ` +
-                    `${JSON.stringify(decision.result)}\n`,
+                  `envoy-channel: subscriber returned unparseable disposition for ${messageId}\n`,
+                )
+                return "nak"
+              }
+              // Require the messageId on every disposition kind, including withdrawn.
+              if (disp.messageId !== messageId) {
+                serverStderr(
+                  `envoy-channel: disposition messageId mismatch for ${messageId}\n`,
                 )
                 return "nak"
               }
               if (disp.kind === "accepted") {
-                // Validate required fields on the accepted disposition.
-                if (disp.messageId !== messageId) {
+                // The outer acceptance flag must agree with the disposition kind.
+                if (!decision.accepted) {
                   serverStderr(
-                    `envoy-channel: accepted disposition messageId ${disp.messageId} != event ${messageId}\n`,
+                    `envoy-channel: disposition is accepted but outer flag is false for ${messageId}\n`,
                   )
                   return "nak"
                 }
-                if (disp.body === undefined || disp.body === "") {
+                // Require body, mode, and conversation on accepted dispositions.
+                if (typeof disp.body !== "string" || disp.body === "") {
                   serverStderr(
                     `envoy-channel: accepted disposition for ${messageId} has no body\n`,
                   )
                   return "nak"
                 }
-                // Use the accepted body from Dispatch's response for
-                // TurnDelivery. The body may differ from the original
-                // rendered content.
+                if (disp.mode === undefined) {
+                  serverStderr(
+                    `envoy-channel: accepted disposition for ${messageId} has no mode\n`,
+                  )
+                  return "nak"
+                }
+                if (disp.conversation === undefined) {
+                  serverStderr(
+                    `envoy-channel: accepted disposition for ${messageId} has no conversation\n`,
+                  )
+                  return "nak"
+                }
                 acceptedBody = disp.body
               } else if (disp.kind === "withdrawn") {
-                // Dispatch refused the take because a Stop of this session
-                // withdrew the attempt (409 ACCEPT_WITHDRAWN). Drop the
-                // event — do NOT retry.
+                // Withdrawn: the outer flag must be false (not accepted).
+                if (decision.accepted) {
+                  serverStderr(
+                    `envoy-channel: disposition is withdrawn but outer flag is true for ${messageId}\n`,
+                  )
+                  return "nak"
+                }
                 return "done"
               } else {
-                // Refused. Nak so NATS redelivers.
+                // Refused: the outer flag must be false.
+                if (decision.accepted) {
+                  serverStderr(
+                    `envoy-channel: disposition is refused but outer flag is true for ${messageId}\n`,
+                  )
+                  return "nak"
+                }
                 return "nak"
               }
             } catch (err) {
@@ -4287,6 +4309,26 @@ export async function runEnvoyChannelServer(): Promise<void> {
           result.ended = hostAbiTurnState.lastEnded
         }
         return result
+      })
+
+      // ---- host-abi method: turn-state ----
+      // Dispatch subscriber delegates handled/handle to the envoy's
+      // UserTurnState via this method. The subscriber does not duplicate
+      // the state file. dispatch-session will own this after the split.
+      hostAbiServer.onMethod("turn-state", async (_session, params) => {
+        const p = params as { action?: string; key?: string } | undefined
+        const state = vars.routing?.state
+        if (state === undefined || typeof p?.key !== "string") {
+          return { error: "no state or missing key" }
+        }
+        if (p.action === "handled") {
+          return { handled: state.handled(p.key) }
+        }
+        if (p.action === "handle") {
+          await state.handle(p.key)
+          return { ok: true }
+        }
+        return { error: `unknown action: ${p.action}` }
       })
 
       // ---- host-abi method: ping ----

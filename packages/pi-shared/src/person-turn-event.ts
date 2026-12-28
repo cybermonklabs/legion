@@ -31,8 +31,8 @@ export interface PersonTurnEvent {
   readonly content: string;
   /** The session this event targets. */
   readonly session: string;
-  /** The envoy identity generation (increments on session change). Optional until the session-change tracking is wired. */
-  readonly generation?: number;
+  /** The host-abi registration generation from register(). Required. */
+  readonly generation: number;
   /** The launcher conversation ID at event creation time. */
   readonly conversation: string;
   /**
@@ -186,7 +186,13 @@ export function renderFromEvent(event: PersonTurnEvent) {
 export function parseDisposition(result: unknown): PersonTurnDisposition | undefined {
   if (result === null || result === undefined || typeof result !== "object") return undefined;
   const r = result as Record<string, unknown>;
-  if (r.kind === "accepted" && typeof r.messageId === "string" && typeof r.body === "string") {
+  if (
+    r.kind === "accepted" &&
+    typeof r.messageId === "string" &&
+    typeof r.body === "string" &&
+    typeof r.mode === "string" &&
+    typeof r.conversation === "string"
+  ) {
     return result as PersonTurnAccepted;
   }
   if (r.kind === "refused" && typeof r.messageId === "string" && typeof r.reason === "string") {
