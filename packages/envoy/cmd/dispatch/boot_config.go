@@ -68,6 +68,7 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
+	MachineID                     string
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
 	TestCutoverHoldDirectory      string
@@ -78,6 +79,7 @@ type bootConfig struct {
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline
+	StoreDeliveryLimit            time.Duration
 	RouteRosterTTL                time.Duration
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
@@ -158,6 +160,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string
@@ -171,6 +174,7 @@ type bootConfig struct {
 	EnvoyCallDeadline         clock.Deadline
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
+	TextFillPauseBackends     int
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration

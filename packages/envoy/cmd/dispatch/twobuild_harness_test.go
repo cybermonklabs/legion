@@ -398,10 +398,15 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
+	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
+	return b.a
+}
+
+func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
-	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 
@@ -453,13 +458,24 @@ func shortCommit(commit string) string {
 
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, path, "", http.StatusOK)
-	if into != nil {
-		if err := json.Unmarshal(answer, into); err != nil {
-			t.Fatalf("decode GET %s: %v: %s", path, err, answer)
-		}
+	answer, err := tryGetJSON(p.requestContext(), p, path, into)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return answer
+}
+
+func tryGetJSON(ctx context.Context, p *dispatchProcess, path string, into any) ([]byte, error) {
+	answer, err := p.tryCallWithin(ctx, http.MethodGet, path, "", http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	if into != nil {
+		if err := json.Unmarshal(answer, into); err != nil {
+			return nil, answerError{fmt.Errorf("decode GET %s: %w: %s", path, err, answer)}
+		}
+	}
+	return answer, nil
 }
 
 func jsonBody(t *testing.T, value any) string {

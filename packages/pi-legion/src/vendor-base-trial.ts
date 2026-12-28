@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 export const vendorBaseTrialVariable = "LEGION_VENDOR_BASE_TRIAL";
@@ -57,6 +57,16 @@ const ASSIGNEE_TTL_MS = 10 * 60_000;
 type AssigneeCache = Map<string, { readonly value: string | undefined; readonly at: number }>;
 
 const sharedAssignees: AssigneeCache = new Map();
+
+const cacheGenerations = new WeakMap<AssigneeCache, Map<string, number>>();
+function generationsFor(cache: AssigneeCache): Map<string, number> {
+  let gens = cacheGenerations.get(cache);
+  if (!gens) {
+    gens = new Map();
+    cacheGenerations.set(cache, gens);
+  }
+  return gens;
+}
 
 function fnv1a32(text: string): number {
   let hash = 0x811c9dc5;
@@ -130,6 +140,7 @@ export interface TrialDependencies {
   readonly configPath: string | undefined;
   readonly now: () => number;
   readonly assigneeOf: (issueKey: string) => Promise<string | undefined>;
+  readonly onAssigned?: (issueKey: string, assignee: string | undefined) => void;
   readonly importModule: (path: string) => Promise<VendorBaseModule>;
   readonly assignees?: AssigneeCache;
 }
@@ -154,10 +165,16 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     try {
       const stamp = stampOf(deps.configPath);
       if (cached?.stamp !== stamp) {
+        let text: string;
+        try {
+          text = readFileSync(deps.configPath, "utf8");
+        } catch (readError) {
+          return { error: `cannot read the trial file: ${String(readError)}` };
+        }
         try {
           cached = {
             stamp,
-            config: parseTrialConfig(readFileSync(deps.configPath, "utf8"), deps.configPath),
+            config: parseTrialConfig(text, deps.configPath),
           };
         } catch (error) {
           cached = { stamp, error: String(error) };
@@ -170,21 +187,38 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
   };
   const module = (path: string): Promise<VendorBaseModule> => {
     const stamp = stampOf(path);
-    if (loaded?.stamp !== stamp)
-      loaded = { stamp, module: deps.importModule(`${path}?v=${encodeURIComponent(stamp)}`) };
+    if (loaded?.stamp !== stamp) {
+      const resolved = realpathSync(path);
+      loaded = { stamp, module: deps.importModule(`${resolved}?v=${encodeURIComponent(stamp)}`) };
+    }
     return loaded.module;
   };
+  const lookupGenerations = generationsFor(assignees);
   const assignee = async (issueKey: string): Promise<string | undefined> => {
     const hit = assignees.get(issueKey);
     if (hit && deps.now() - hit.at < ASSIGNEE_TTL_MS) return hit.value;
+    const gen = (lookupGenerations.get(issueKey) ?? 0) + 1;
+    lookupGenerations.set(issueKey, gen);
     try {
       const value = await deps.assigneeOf(issueKey);
-      assignees.set(issueKey, { value, at: deps.now() });
-      return value;
+      if (lookupGenerations.get(issueKey) === gen) {
+        assignees.set(issueKey, { value, at: deps.now() });
+        deps.onAssigned?.(issueKey, value);
+      }
+      const current = assignees.get(issueKey);
+      return current && deps.now() - current.at < ASSIGNEE_TTL_MS ? current.value : value;
     } catch (error) {
-      if (!hit) throw error;
-      assignees.set(issueKey, { value: hit.value, at: deps.now() });
-      return hit.value;
+      if (!hit) {
+        const current = assignees.get(issueKey);
+        if (current && deps.now() - current.at < ASSIGNEE_TTL_MS) return current.value;
+        throw error;
+      }
+      if (lookupGenerations.get(issueKey) === gen) {
+        assignees.set(issueKey, { value: hit.value, at: deps.now() });
+        return hit.value;
+      }
+      const current = assignees.get(issueKey);
+      return current && deps.now() - current.at < ASSIGNEE_TTL_MS ? current.value : hit.value;
     }
   };
   const decide = async (

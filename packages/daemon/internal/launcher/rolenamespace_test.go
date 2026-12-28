@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -225,6 +226,9 @@ func TestRoleInitHelper(t *testing.T) {
 			fmt.Println(readRoleLeftovers(cfg.MicroVM))
 		}
 		fmt.Fprintln(os.Stderr, "role-init:", err)
+		if errors.Is(err, ErrRoleLeft) {
+			os.Exit(RoleLeftExit)
+		}
 		os.Exit(RoleInitSetupFailedExit)
 	}
 	exitHelper(t)

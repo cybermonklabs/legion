@@ -44,6 +44,19 @@ func registeredServices(servicesByAccount map[string]string, providerServices []
 	return slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
 }
 
+// DeclaredStore resolves only the process's own backend declaration, without opening or configuring it.
+func DeclaredStore(getenv func(string) string) (secretstore.Backend, error) {
+	storeName := getenv("BROKER_SECRETS_STORE")
+	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
+	if err != nil {
+		if storeName == "" {
+			return nil, fmt.Errorf("BROKER_SECRETS_STORE is unset, and this build holds no %s store, the default", secretstore.DefaultName)
+		}
+		return nil, err
+	}
+	return backend, nil
+}
+
 func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	var p PolicyInputs
 	var err error
@@ -63,12 +76,8 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if c.UppercaseNamesOff, err = parseUppercaseNames(getenv(uppercaseNamesSetting)); err != nil {
 		return PolicyInputs{}, err
 	}
-	storeName := getenv("BROKER_SECRETS_STORE")
-	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
+	backend, err := DeclaredStore(getenv)
 	if err != nil {
-		if storeName == "" {
-			return PolicyInputs{}, fmt.Errorf("BROKER_SECRETS_STORE is unset, and this build holds no %s store, the default", secretstore.DefaultName)
-		}
 		return PolicyInputs{}, err
 	}
 	if err := refuseOtherStores(getenv, backend, secretstore.Backend.Variables); err != nil {

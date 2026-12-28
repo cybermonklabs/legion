@@ -18,9 +18,6 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 }
 
 func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, stream string, bound time.Duration) (StoredAck, error) {
-	if err := checkSubject(item.Topic); err != nil {
-		return StoredAck{}, err
-	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, bound)
 	defer cancel()
 	if maxPayload := c.payloadLimit(); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
@@ -28,7 +25,7 @@ func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, st
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{stream}}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header, nil)
 }
 
 type APIRequester struct{ client *Client }

@@ -3,6 +3,7 @@ package contracts
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -60,6 +61,13 @@ func roleLaneProject(rest []string) string {
 	return RoleProject(rest[0])
 }
 
+func githubRepository(tokens []string) string {
+	if len(tokens) < 2 || (tokens[0] == "_" && tokens[1] == "_") {
+		return ""
+	}
+	return tokens[0] + "/" + tokens[1]
+}
+
 type subjectProjectRow struct {
 	family string
 	read   func(rest []string) (project, repo string)
@@ -80,6 +88,7 @@ func init() {
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+		{family: native.DispatchAgentPrefix + ">", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.server.>", read: noProject},
 		{family: "notifications.agent.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {
@@ -94,12 +103,8 @@ func init() {
 			}
 			return NoProject, ""
 		}},
-		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
-			}
-			return "", ""
-		}},
+		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) { return "", githubRepository(rest[1:]) }},
+		{family: "notifications.github.>", read: func(rest []string) (string, string) { return "", githubRepository(rest) }},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},
 		{family: "notifications.whatsapp.>", read: noProject},
@@ -120,6 +125,13 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
+			}
+			return NoProject, ""
+		}},
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "notifications.envoy.resume.>", read: noProject},
 		{family: GithubRateTopicPrefix + ">", read: noProject},
 		{family: "envoy.private.direct_send.>", read: noProject},
@@ -164,7 +176,96 @@ func familyRest(family, subject string) (string, bool) {
 	return "", false
 }
 
+func PrivateSubject(project, subject string) string {
+	return PrivatePrefix + project + "." + subject
+}
+
+func SplitPrivate(name string) (project, subject string, ok bool) {
+	rest, found := strings.CutPrefix(name, PrivatePrefix)
+	if !found {
+		return "", "", false
+	}
+	project, subject, found = strings.Cut(rest, ".")
+	if !found || !projectKey.MatchString(project) || !strings.HasPrefix(subject, "notifications.") || len(subject) == len("notifications.") {
+		return "", "", false
+	}
+	return project, subject, true
+}
+
+func PublicForm(name string) string {
+	if _, subject, private := SplitPrivate(name); private {
+		return subject
+	}
+	return name
+}
+
+func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
+	wrapper, canonical, private := SplitPrivate(subject)
+	if strings.HasPrefix(subject, PrivatePrefix) && !private {
+		return "", "", "", false
+	}
+	if !private {
+		canonical = subject
+	}
+	rest, found := strings.CutPrefix(canonical, DispatchRecordTopicPrefix)
+	if !found {
+		return "", "", "", false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		return "", "", "", false
+	}
+	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
+}
+
+func PrivateRecordFilter(topic string) (string, bool) {
+	rest, more := topic, true
+	for _, literal := range [...]string{"notifications", "dispatch", "record"} {
+		if !more {
+			return "", false
+		}
+		var token string
+		token, rest, more = strings.Cut(rest, ".")
+		if token == ">" && !more {
+			return PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">", true
+		}
+		if token != "*" && token != literal {
+			return "", false
+		}
+	}
+	if !more {
+		return "", false
+	}
+	project, _, _ := strings.Cut(rest, ".")
+	for remaining := rest; more; {
+		var token string
+		token, remaining, more = strings.Cut(remaining, ".")
+		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
+			(strings.Contains(token, "*") && token != "*") ||
+			(strings.Contains(token, ">") && (token != ">" || more)) {
+			return "", false
+		}
+	}
+	if project != "*" && project != ">" && !projectKey.MatchString(project) {
+		return "", false
+	}
+	if project == ">" {
+		project = "*"
+	}
+	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + rest, true
+}
+
 func SubjectProject(subject string) (project, repo string, ok bool) {
+	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
+		if strings.HasPrefix(wrapped, DispatchRecordTopicPrefix) {
+			if _, _, _, valid := DispatchRecordSubjectParts(subject); !valid {
+				return "", "", false
+			}
+		}
+		_, repo, _ := SubjectProject(wrapped)
+		return private, repo, true
+	}
 	for _, row := range subjectProjectRows {
 		if rest, named := familyRest(row.family, subject); named {
 			project, repo = row.read(strings.Split(rest, "."))
@@ -175,6 +276,34 @@ func SubjectProject(subject string) (project, repo string, ok bool) {
 		return "", "", false
 	}
 	return NoProject, "", true
+}
+
+// SubjectProjects is every project a subject or a topic pattern names: the one SubjectProject reads,
+// the one of an issue key behind a wildcard, and, for a role subject, the one its role's claim works
+// for, which can differ from the project token before it. It names no NoProject.
+func SubjectProjects(topic string) []string {
+	var named []string
+	add := func(project string) {
+		if project != "" && project != NoProject && !slices.Contains(named, project) {
+			named = append(named, project)
+		}
+	}
+	if project, _, ok := SubjectProject(topic); ok {
+		add(project)
+	}
+	if rest, isIssue := strings.CutPrefix(topic, DispatchIssueTopicPrefix); isIssue {
+		if first, after, found := strings.Cut(rest, "."); found && first == "*" {
+			key, _, _ := strings.Cut(after, ".")
+			if project, isKey := IssueProject(key); isKey {
+				add(project)
+			}
+		}
+	}
+	if lane, isRole := strings.CutPrefix(topic, RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
+		claim, _ := RoleClaimOf(lane)
+		add(claim.Project)
+	}
+	return named
 }
 
 func keptLane(topic string) (kind string, rest []string, ok bool) {
