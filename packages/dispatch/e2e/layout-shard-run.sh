@@ -9,8 +9,10 @@ leg=layout-shard-${BASH_REMATCH[1]}
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel did not set the test outputs directory}
 export DISPATCH_E2E_PG_BIN=${PGBIN:?Bazel did not supply PostgreSQL}
 export DISPATCH_E2E_KEEP_LOGS=1
-scratch=$(mktemp -d /tmp/dispatch-layout.XXXXXXXX)
-trap 'rm -rf -- "${scratch:?}"' EXIT
+real_scratch=$(mktemp -d "${TEST_TMPDIR:?Bazel did not set the test temporary directory}/dispatch-layout.XXXXXXXX")
+scratch=${TMPDIR:?the Bun runner did not supply a short private temporary directory}/s
+trap 'rm -f -- "$scratch" || :; rm -rf -- "${real_scratch:?}"' EXIT
+ln -s -- "$real_scratch" "$scratch"
 export TMPDIR=$scratch
 export DISPATCH_E2E_LEG_NAME=$leg
 export DISPATCH_E2E_LAYOUT_SHARD=1
