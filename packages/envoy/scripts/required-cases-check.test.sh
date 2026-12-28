@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-test2json=$(realpath "${1:?usage: required-cases-check.test.sh <test2json>}")
+check=${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}/_main/packages/envoy/scripts/required_cases_check
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/required-cases.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-mkdir -p "$work/runfiles/_main/bazel/go" "$work/runfiles/_main/packages/envoy/scripts"
-ln -s "$test2json" "$work/runfiles/_main/bazel/go/test2json"
-ln -s "$scripts/database-skips-check.sh" "$scripts/database-skips.sh" "$scripts/pinned-jq" "$work/runfiles/_main/packages/envoy/scripts/"
-export TEST_SRCDIR=$work/runfiles TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs GO_TEST_WRAP_TESTV=1
+export TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs GO_TEST_WRAP_TESTV=1
 export TEST_TARGET=//packages/envoy/internal/dispatch/api:api_norace_test
 unset GO_TEST_SHARD_TESTS GO_TEST_DECLARED_TESTS LEGION_GO_SHARD_FILTER
 
@@ -26,7 +22,7 @@ expect() {
   printf '{"complete":true}\n' >>"$work/outputs/casecap/go-1.jsonl"
   printf 'PASS\n' >>"$work/log"
   [[ ! -e $work/extra-record ]] || mv "$work/extra-record" "$work/outputs/casecap/go-2.jsonl"
-  bash "$scripts/required-cases-check.sh" "$work/log" "$@" >"$work/output" 2>&1 || status=$?
+  "$check" "$work/log" "$@" >"$work/output" 2>&1 || status=$?
   if [[ $status != "$want" ]] || ! grep -qF -- "$message" "$work/output"; then
     printf 'required-cases-check.test: %s: status %s, want %s with %q in:\n' "$name" "$status" "$want" "$message" >&2
     cat "$work/output" >&2
@@ -58,7 +54,7 @@ printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\n=== RUN   TestSecond\n
 rm -rf "$work/outputs"
 mkdir -p "$work/outputs/casecap"
 printf '{"case":"TestFirst","status":"pass","seconds":0}\n{"complete":true}\n' >"$work/outputs/casecap/go-1.jsonl"
-if bash "$scripts/required-cases-check.sh" "$work/log" -test.run "$both" >"$work/output" 2>&1 || ! grep -qF '< TestSecond' "$work/output"; then
+if "$check" "$work/log" -test.run "$both" >"$work/output" 2>&1 || ! grep -qF '< TestSecond' "$work/output"; then
   echo 'required-cases-check.test: printed result lines stood in for a test the case record does not hold' >&2
   exit 1
 fi
