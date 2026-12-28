@@ -543,9 +543,8 @@ func holdOutage(err error) bool {
 }
 
 func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string) {
-	projects := slices.Sorted(slices.Values(h.projects))
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
+		return entry.MachineID == machineID && sameProjects(entry.Projects, h.projects)
 	}
 	if err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal")); err != nil {
 		h.logger.Warn("listener could not renew the session's entry through the outage of a read its registration needs",

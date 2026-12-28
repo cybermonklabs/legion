@@ -3162,27 +3162,26 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			w.Header().Set("Retry-After", "1")
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 		}
-		var kept []string
-		narrowed := false
-		narrow := func() (ok bool) {
-			var err error
-			if !narrowed {
-				kept, narrowed, err = narrowRecorded(ctx, d, body.SessionID, projects)
-			}
+		narrowOnce := sync.OnceValues(func() ([]string, error) { return narrowRecorded(ctx, d, body.SessionID, projects) })
+		narrow := func() (kept []string, ok bool) {
+			kept, err := narrowOnce()
 			if err != nil {
 				logger.Warn("listener could not hold a session to the projects the token of its registration names; the registration is answered 503 registration_repair_failed",
 					slog.String("session_id", body.SessionID), slog.String("step", "narrow the session's recorded projects"), slog.String("error", err.Error()))
 				registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
 			}
-			return err == nil
+			return kept, err == nil
 		}
-		if entry, err := d.sessions.Get(body.SessionID); err == nil && brokerToken && len(session.KeptProjects(entry.Projects, projects)) < len(entry.Projects) {
-			switch err := judged(); {
-			case errors.Is(err, errRegistrationContinuity):
+		if brokerToken && recordsBeyond(d, body.SessionID, projects) {
+			err := judged()
+			if errors.Is(err, errRegistrationContinuity) {
 				refuseUnproven(err)
 				return
-			case err == nil && !narrow():
-				return
+			}
+			if err == nil {
+				if _, ok := narrow(); !ok {
+					return
+				}
 			}
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
@@ -3196,21 +3195,25 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
 			}
-			switch err := judged(); {
-			case errors.Is(err, session.ErrKnownSessionsUnavailable):
-			case err != nil:
+			err := judged()
+			if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				refuseUnproven(err)
 				return
-			case !narrow():
-				return
-			case hold.private != nil:
-				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
-					refusal(w, r, refusals)
+			}
+			if err == nil {
+				kept, ok := narrow()
+				if !ok {
 					return
 				}
-			}
-			if narrowed {
-				attrs = append(attrs, slog.Any("narrowed_projects", kept))
+				if kept != nil {
+					attrs = append(attrs, slog.Any("narrowed_projects", kept))
+				}
+				if hold.private != nil {
+					if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
+						refusal(w, r, refusals)
+						return
+					}
+				}
 			}
 			logger.Warn(line, attrs...)
 			cause := refusedTopicNotInProject

@@ -133,11 +133,28 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	return nil
 }
 
-func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) ([]string, bool, error) {
+func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) (kept []string, err error) {
 	if d.consumers != nil {
 		d.consumers.admissions.narrow(sessionID, named)
 	}
-	return d.sessions.NarrowCredentialWithin(ctx, sessionID, named)
+	kept, _, err = d.sessions.NarrowCredentialWithin(ctx, sessionID, named)
+	return kept, err
+}
+
+func recordsBeyond(d *listenerDeps, sessionID string, named []string) bool {
+	leavesOut := func(recorded []string) bool { return len(session.KeptProjects(recorded, named)) < len(recorded) }
+	if entry, err := d.sessions.Get(sessionID); err == nil && leavesOut(entry.Projects) {
+		return true
+	}
+	if d.consumers == nil {
+		return false
+	}
+	admitted, _ := d.consumers.admissions.of(sessionID)
+	return leavesOut(admitted)
+}
+
+func sameProjects(a, b []string) bool {
+	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 const registrationRepairFailed = "registration_repair_failed"

@@ -848,7 +848,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			if late {
 				topics = []string{public}
 			}
-			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA", "PRIV"}, topics...)
+			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA"}, topics...)
 			counted, held := heldMetrics(t, rig.sessionConsumerRig)
 			beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
 			known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
@@ -888,16 +888,23 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			if !late {
 				deleteRow(t, rig)
 			}
+			requireCacheMiss := func(when string) {
+				if _, err := rig.deps.sessions.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Errorf("the session cache holds the session %s: %v", when, err)
+				}
+			}
 			var lost atomic.Bool
 			if late {
 				holdInterestCopyBy(t, rig.harness.registry, sessionID, func(int32) (natsgo.KeyValueEntry, error) {
 					if lost.CompareAndSwap(false, true) {
+						requireCacheMiss("when the record stage reads its interest row")
 						deleteRow(t, rig)
 					}
 					return nil, natsgo.ErrKeyNotFound
 				})
 			}
 			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+				requireCacheMiss("when the refusal judges its interest row")
 				generation := rig.deps.consumers.registrations.begin(sessionID)
 				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
 			})

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -125,10 +126,7 @@ func TestAPrivateRecordFollowsTheSessionsAccess(t *testing.T) {
 		}},
 		{name: "a registration that lost it fails once it is admitted", start: both, change: func(t *testing.T, c *accessCase) {
 			restore := limitMessageSize(t, c.rig.relayRig, "KV_"+bus.InterestBucket, 1)
-			c.rig.harness.sessionClock.Advance(time.Millisecond)
-			if answer := c.rig.subscribe(t, c.token(own...), accessSession, append(c.topics("INFRA", "OSS"), "notifications.dispatch.issue.OSS.>")...); answer.Code < 400 {
-				t.Fatalf("precondition: a registration whose topics the bucket refuses answered %d %s", answer.Code, answer.Body.String())
-			}
+			c.register(t, http.StatusRequestEntityTooLarge, c.token(own...), append(c.topics("INFRA", "OSS"), "notifications.dispatch.issue.OSS.>")...)
 			restore()
 		}},
 		{name: "a registration that lost it meets no list of private projects", start: both, change: func(t *testing.T, c *accessCase) {
@@ -247,13 +245,21 @@ func limitMessageSize(t *testing.T, rig *relayRig, stream string, size int32) (r
 }
 
 // TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess is the same table on an edge listener, where no
-// session can follow every project. A refusal at another replica, which narrows the stored entry
-// alone, leaves this replica's admission as it was: the record waits until the next registration
-// says which holds, so it neither reaches a session that lost the project nor is lost to one that
-// has it. A replica that admitted no registration of the session relays it nothing.
+// session can follow every project. A refusal at another replica narrows the stored entry alone, so
+// the two lists of the session's projects differ here: every frame of the session waits until the
+// next registration, which then decides each, and nothing waits longer. A replica that admitted no
+// registration of the session relays it nothing.
 func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
+	refusedElsewhere := func(t *testing.T, c *accessCase) (waiting []contracts.Envelope) {
+		if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own); err != nil || !narrowed {
+			t.Fatalf("the other replica's narrowing: %t, %v", narrowed, err)
+		}
+		waiting = []contracts.Envelope{c.record(t, "INFRA", true), c.record(t, "PRIV", true)}
+		c.awaitGivenBack(t, len(waiting))
+		return waiting
+	}
 	for _, row := range []struct {
 		name       string
 		start      []string
@@ -270,19 +276,34 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 		{name: "a registration that lost it is refused", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
 			c.register(t, http.StatusForbidden, c.token(own...), c.topics("INFRA", "PRIV")...)
 		}},
-		{name: "a registration that lost it is refused by another replica", start: both, action: frameGiveBack, change: func(t *testing.T, c *accessCase) {
-			if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own); err != nil || !narrowed {
-				t.Fatalf("the other replica's narrowing: %t, %v", narrowed, err)
-			}
+		{name: "another replica's refusal is followed by a registration that lost it", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
+			waiting := refusedElsewhere(t, c)
+			c.register(t, http.StatusOK, c.token(own...), c.topics("INFRA")...)
+			requireFrames(t, c.standIn.receive(t, 1), waiting[0])
 		}},
 		{name: "another replica's refusal is followed by a registration that has it", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
-			if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own); err != nil || !narrowed {
-				t.Fatalf("the other replica's narrowing: %t, %v", narrowed, err)
-			}
-			waiting := c.record(t, "PRIV", true)
-			c.requireNone(t)
+			waiting := refusedElsewhere(t, c)
 			c.register(t, http.StatusOK, c.token(both...), c.topics("INFRA", "PRIV")...)
-			requireFrames(t, c.standIn.receive(t, 1), waiting)
+			requireFrames(t, c.standIn.receive(t, 2), waiting...)
+		}},
+		{name: "another replica's refusal is followed by a registration that lost it and meets a repository outage", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
+			refused := refusedElsewhere(t, c)
+			for range relayEdgeInFlight {
+				c.record(t, "PRIV", true)
+			}
+			c.rig.repositories.failWith(http.StatusServiceUnavailable)
+			c.register(t, http.StatusServiceUnavailable, c.token(own...), append(c.topics("INFRA"), "notifications.github.acme.priv.>")...)
+			requireFrames(t, c.standIn.receive(t, 1), refused[0])
+		}},
+		{name: "the stored entry names the same projects in another order", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
+			entry, err := c.rig.deps.sessions.Get(accessSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Reverse(entry.Projects)
+			if err := c.rig.deps.sessions.Put(accessSession, entry); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{name: "a role claim's token lost it", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
 			requireStatus(t, c.claim(t, c.token(own...)), http.StatusOK, "the claim")
@@ -315,6 +336,113 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 				t.Fatalf("a replica that admitted no registration answers %d (%q), want a hold", got.action, got.reason)
 			}
 		})
+	}
+}
+
+func (c *accessCase) awaitGivenBack(t *testing.T, messages int) {
+	t.Helper()
+	var from uint64
+	testwait.Until(t, fmt.Sprintf("the relay to give %d messages of the session back twice more", messages), func() (string, bool) {
+		info, err := c.rig.deps.consumers.consumers.Info(testwait.Context(t), accessSession)
+		if err != nil {
+			t.Fatalf("read the session's consumer: %v", err)
+		}
+		if info.NumAckPending != messages {
+			from = 0
+		} else if from == 0 {
+			from = info.Delivered.Consumer
+		}
+		return fmt.Sprintf("%d deliveries, %d pending", info.Delivered.Consumer, info.NumAckPending),
+			from != 0 && info.Delivered.Consumer >= from+2*uint64(messages)
+	})
+}
+
+// TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges: a session's token names INFRA, then PRIV,
+// and both work in acme/pub. The first registration with the new token narrows the session's access
+// to no project and then fails, before the listener admits it or after. An event of acme/pub waits
+// until the next registration and arrives then, with no gap. It fails where the relay asks which
+// repositories no project works in: it then acknowledges the event as withheld and tells of a gap.
+func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
+	t.Parallel()
+	const event = "notifications.github.acme.pub.>"
+	for _, row := range []struct {
+		name   string
+		status int
+		fail   func(*testing.T, *accessCase) (restore func())
+	}{
+		{"before it is admitted", http.StatusServiceUnavailable, func(_ *testing.T, c *accessCase) func() {
+			c.rig.repositories.failWith(http.StatusServiceUnavailable)
+			return func() { c.rig.repositories.failWith(0) }
+		}},
+		{"after it is admitted", http.StatusRequestEntityTooLarge, func(t *testing.T, c *accessCase) func() {
+			return limitMessageSize(t, c.rig.relayRig, "KV_"+bus.InterestBucket, 1)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := &accessCase{rig: newEdgeRigServing(t, []string{"INFRA", "PRIV"}, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
+			c.rig.repositories.serves = []string{"INFRA", "PRIV"}
+			c.rig.repositories.answer("INFRA", "acme/pub")
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			c.register(t, http.StatusOK, c.token("INFRA"), append(c.topics("INFRA"), event)...)
+			c.requireNone(t)
+
+			restore := row.fail(t, c)
+			c.register(t, row.status, c.token("PRIV"), append(c.topics("PRIV"), event)...)
+			stored := c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
+			c.awaitGivenBack(t, 1)
+			restore()
+			c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), event)...)
+
+			frames := c.standIn.receive(t, 1)
+			requireFrames(t, frames, stored)
+			requireFrameGap(t, frames[0], false)
+		})
+	}
+}
+
+// TestARefusedRegistrationLeavesANewerOnesAccess: a registration that lost PRIV and is refused begins
+// to narrow the session's access when one whose token names PRIV is stored. The refused one leaves
+// that access whole. It fails where a registration narrows a second time once it is refused, since
+// that second time reads the newer entry.
+func TestARefusedRegistrationLeavesANewerOnesAccess(t *testing.T) {
+	t.Parallel()
+	both := []string{"INFRA", "PRIV"}
+	private := newPrivateRigWith(t, privateRigOptions{})
+	private.makePrivate(t, "PRIV")
+	c := &accessCase{rig: private.edgeRig, private: private}
+	c.register(t, http.StatusOK, c.token(both...), c.topics(both...)...)
+
+	elsewhere := c.rig.deps.sessions
+	stored := 0
+	entries := &bucketWriteProbe{beforeUpdate: func(key string) {
+		if key != accessSession || stored > 0 {
+			return
+		}
+		stored++
+		entry, err := elsewhere.Get(accessSession)
+		if err != nil {
+			t.Errorf("read the session's entry: %v", err)
+		}
+		entry.AdmissionToken = "newer"
+		if err := elsewhere.Put(accessSession, entry); err != nil {
+			t.Errorf("store the newer registration: %v", err)
+		}
+	}}
+	sessions, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionBucketWrap(entries.wrap))
+	if err != nil {
+		t.Fatalf("open the refusing listener's session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	c.rig.deps.sessions = sessions
+	testwait.Eventually(t, "the refusing listener's cache to hold the session", func() bool {
+		_, err := sessions.Get(accessSession)
+		return err == nil
+	})
+
+	c.register(t, http.StatusForbidden, c.token("INFRA"), append(c.topics("INFRA"), contracts.DispatchRecordTopicPrefix+"PRIV.PRIV-9.plan.recorded")...)
+	if entry := leaderEntry(t, private, accessSession); stored != 1 || entry.AdmissionToken != "newer" || !slices.Equal(entry.Projects, both) {
+		t.Fatalf("after %d newer registration and the refusal the entry names %v under admission %q, want %v under the newer one's", stored, entry.Projects, entry.AdmissionToken, both)
 	}
 }
 
@@ -428,8 +556,9 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 // TestEachGateHoldsARecordToTheSessionsProjects asks the three gates one question: an ordinary
 // listener's relay, which reads the projects of the session's entry, an edge listener's, which reads
 // those of its admission, and a relay socket, which reads those of the token that opened it. They
-// agree on a private subject. On a public one an ordinary listener passes every public project's
-// record, and the other two only a record of the session's own.
+// agree on a private subject, but that an edge listener gives a frame back to a session of no
+// project, whose token it never admits. On a public one an ordinary listener passes every public
+// project's record, and the other two only a record of the session's own.
 func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -448,7 +577,7 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 	}{
 		{"a private record of its own project", []string{"INFRA", "PRIV"}, privateRecordMessage(t, "PRIV"), framePass, framePass, framePass},
 		{"a private record of another project", []string{"INFRA"}, privateRecordMessage(t, "PRIV"), frameDrop, frameDrop, frameDrop},
-		{"a private record, to a token of no project", []string{}, privateRecordMessage(t, "PRIV"), frameDrop, frameDrop, frameDrop},
+		{"a private record, to a token of no project", []string{}, privateRecordMessage(t, "PRIV"), frameDrop, frameGiveBack, frameDrop},
 		{"a public record of its own project", []string{"PRIV"}, public("PRIV"), framePass, framePass, framePass},
 		{"a public record of another private project", []string{"INFRA"}, public("PRIV"), frameDrop, frameDrop, frameDrop},
 		{"a public record of another public project", []string{"INFRA"}, public("OSS"), framePass, frameDrop, frameDrop},

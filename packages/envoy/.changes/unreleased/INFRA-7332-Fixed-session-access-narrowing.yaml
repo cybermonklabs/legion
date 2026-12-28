@@ -6,3 +6,5 @@ body: |-
   events and records at its next registration, also when the listener refuses that registration or
   it fails. Before, the listener went on with the projects of the last token it admitted until a
   later registration was stored. An edge listener does the same for every project, a public one too.
+  If another replica of it refused the registration, the session's messages wait at this one until
+  its next registration.
