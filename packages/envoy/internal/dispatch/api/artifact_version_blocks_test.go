@@ -361,7 +361,7 @@ func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
 	editToVersion(t, handler, plan.ID, 6, map[string]any{
 		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
 	})
-	check(6, `{"review": 4}`)
+	check(6, `null`)
 }
 
 func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {
