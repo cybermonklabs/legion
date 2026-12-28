@@ -229,7 +229,6 @@ func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 	const slug = "sjawhar/legion"
 	rest := strings.Join(leakguard.VisibilityReadWithHeadersArgs(slug), " ")
 	graphql := strings.Join(leakguard.VisibilityGraphQLArgs(slug), " ")
-	lookup := strings.Join(leakguard.ParentLookupArgs(slug), " ")
 	read := map[string]string{leakguard.VisibilityReadVar: slug}
 	for _, tc := range []struct {
 		name   string
@@ -242,8 +241,6 @@ func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 		{"the guard's GraphQL read", leakguard.VisibilityGraphQLArgs(slug), read, []string{graphql}, "public\n"},
 		{"the guard's REST read under GH_TOKEN", leakguard.VisibilityReadWithHeadersArgs(slug), map[string]string{leakguard.VisibilityReadVar: slug, "GH_TOKEN": "ghs_caller"}, []string{rest}, "public\n"},
 		{"the guard's GraphQL read under GITHUB_TOKEN", leakguard.VisibilityGraphQLArgs(slug), map[string]string{leakguard.VisibilityReadVar: slug, "GITHUB_TOKEN": "ghs_caller"}, []string{graphql}, "public\n"},
-		{"the shared check's read", leakguard.VisibilityReadArgs(slug), read, []string{rest}, "public\n"},
-		{"the shared check's parent lookup", leakguard.ParentLookupArgs(slug), map[string]string{"GH_HOST": "github.com"}, []string{lookup}, "gh ran\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := map[string]string{"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root}
@@ -266,8 +263,8 @@ func TestLegionGhRunsOneGhProcessForARepeatedAPICall(t *testing.T) {
 	env := map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 		"XDG_STATE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), "GH_STANDIN_VISIBILITY": "private",
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+		"GH_STANDIN_VISIBILITY": "private",
+		leakguard.RulesFileVar:  leakguardtest.WriteRules(t, t.TempDir()),
 	}
 	args := []string{"api", "repos/acme/widgets", "--jq", ".full_name"}
 	read := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
@@ -365,7 +362,7 @@ func TestGhHelpKeepIsInTheRoleVolume(t *testing.T) {
 			env := map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: roleState,
-				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 			}
 			if tc.stateHome {
 				env["XDG_STATE_HOME"] = state

@@ -724,7 +724,6 @@ type ClaimView struct {
 	Wake                 *WakeView              `json:"wake,omitempty"`
 	Failure              *ClaimFailureView      `json:"failure,omitempty"`
 	PendingCause         supervise.FailureCause `json:"pendingCause,omitempty"`
-	LeakCheckCause       string                 `json:"leakCheckCause,omitempty"`
 	LaunchProfile        string                 `json:"launchProfile,omitempty"`
 	RegistrationDeadline *time.Time             `json:"registrationDeadline,omitempty"`
 	LaunchFailures       *int                   `json:"launchFailures,omitempty"`
@@ -794,7 +793,6 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		LastStartFailureAt: instant(c.LastStartFailureAt),
 		Failure:            FailureViewOf(c),
 		PendingCause:       c.PendingCause,
-		LeakCheckCause:     c.LeakCheckCause,
 	}
 }
 

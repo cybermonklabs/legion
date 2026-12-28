@@ -65,21 +65,10 @@ func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 			},
 			target: new(*NotFound), words: notFoundWords(WhatGhCall), curlRuns: 1,
 		},
-		{
-			name: "the shared check's own read", rest: ghNotFound, curl: curlAnswers("private"),
-			read: func(t *testing.T, guard *Guard) error {
-				visibility, err := guard.FreshVisibility(bound(t), theRepo)
-				if err == nil {
-					t.Errorf("read %q, want the read refused", visibility)
-				}
-				return err
-			},
-			target: new(*notFoundError),
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, tc.rest, noGraphQL, tc.curl, answersTheRefs,
-				CheckVar+"="+leakguardtest.Write(t, t.TempDir(), passes), RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+				RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
 			err := tc.read(t, rig.guard)
 			if err == nil {
 				t.Fatal("the write was cleared, want it refused")
@@ -135,7 +124,7 @@ func TestAVisibilityRead500IsASetupFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, tc.rest, noGraphQL, tc.curl, answersTheRefs,
-				CheckVar+"="+leakguardtest.Write(t, t.TempDir(), passes), RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+				RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
 			_, err := rig.guard.GhCall(bound(t), GhRequest{Args: patchCall, Repo: theRepo})
 			setupFailure(t, err)
 			wants := append([]string{"LEAK CHECK SETUP ERROR: the gh call: the visibility of " + theRepo + " could not be read"}, tc.says...)

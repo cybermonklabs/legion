@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The skill-scenario rig's `rebuild.ts` default scan no longer needs `LEGION_LEAK_CHECKER_MANIFEST_SHA256`,
+  since Legion runs no shared public leak check. It needs `LEGION_PRIVATE_NAME_RULES_FILE` instead,
+  and `legion leak-check text` runs the deployment's private-name rules over the rebuilt case.
+time: 2026-12-26T18:10:32Z
+custom:
+  Issue: shared-leak-check-removed

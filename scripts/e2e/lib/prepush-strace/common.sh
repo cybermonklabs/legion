@@ -86,9 +86,9 @@ ps_setup() {
   (cd "$evidence/native" && sha256sum launcher supervisor disposable >sha256.txt)
   printf 'bash %q %q %q %q\n' "$ps_lib/overlay.sh" "$root" "$evidence/native/disposable" "$evidence/overlay" >"$evidence/overlay.command"
   bash "$ps_lib/overlay.sh" "$root" "$evidence/native/disposable" "$evidence/overlay" ||
-    ps_fail 'could not write the control-only overlay of prepushCheck'
+    ps_fail 'could not write the control-only overlay of prepushTrustPrefix'
   ps_overlay=$evidence/overlay/overlay.json
-  diff -u "$evidence/overlay/original.go.txt" "$evidence/overlay/prepush_kit_test.go" >"$evidence/overlay/prepushCheck.diff" || :
+  diff -u "$evidence/overlay/original.go.txt" "$evidence/overlay/prepush_kit_test.go" >"$evidence/overlay/prepushTrustPrefix.diff" || :
   ps_environment=("HOME=$HOME" "PATH=$PATH" "TMPDIR=$ps_work/tmp" "GOTOOLCHAIN=$(go env GOTOOLCHAIN)"
     "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" "GOPROXY=$(go env GOPROXY)" "LC_ALL=C")
   if [ -n "${GITHUB_ACTIONS:-}" ]; then ps_environment+=("GITHUB_ACTIONS=$GITHUB_ACTIONS"); fi

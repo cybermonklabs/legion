@@ -18,8 +18,6 @@
 ["TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon"]	300
 ["TestAnAckedConnectionResetsTheBackoff"]	300
 ["TestAnEnrollmentFrameOnAPaneWithoutAgentSecretsIsRefused"]	300
-["TestAnInstallOfThePinStartsTheAgent"]	300
-["TestAnInstallThatIsNotThePinsStartsNoAgent"]	300
 ["TestAnOverlongLineFromOMPEndsTheChild"]	300
 ["TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck"]	300
 ["TestKeygenFailureEndsTheShimBeforeAnyDial"]	300
@@ -55,7 +53,6 @@
 ["TestTheWaitForTheWarmUpIsBoundedByTheStopGrace"]	300
 ["TestTransientRenewerExitRestarts"]	300
 ["TestWarmUpDrainIsWhatTheStopGraceLeavesAndNeverUnderTheFloor"]	300
-["TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall"]	300
 ["TestWorkspaceWorkEndsAJJThatOutlivesTheRequestsBudget"]	300
 ["TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames"]	300
 ["TestWorkspaceWorkLeavesTheRepositoryTheShimRunsInUntouched"]	300

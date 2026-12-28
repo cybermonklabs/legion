@@ -33,7 +33,6 @@ func TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory(t *testing.T) 
 		"credential forkReads line names the bundle owner",
 		"ghUnsetRefusal accepts the inherited directory",
 		"pre-push ghRunnable validates the routed directory",
-		"shared check ghRunnable validates the routed directory",
 		"caller GH_TOKEN visibility child keeps the routed directory",
 		"guardReads line names the routed owner",
 		"ghChildKeeps sees the routed placeholder and keeps the airlock",
@@ -55,9 +54,9 @@ func TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory(t *testing.T) 
 				env["GH_TOKEN"] = "fixture-callers-token"
 				wantAuth = "token fixture-callers-token"
 			}
-			if strings.HasPrefix(reader, "shared check") || strings.HasPrefix(reader, "caller GH_TOKEN") || strings.HasPrefix(reader, "guardReads") {
+			if strings.HasPrefix(reader, "caller GH_TOKEN") || strings.HasPrefix(reader, "guardReads") {
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
-				args = leakguard.VisibilityReadArgs("acme/widgets")
+				args = leakguard.VisibilityReadWithHeadersArgs("acme/widgets")
 			}
 			if strings.HasPrefix(reader, "ghChildKeeps") {
 				ghRelayRewriteToken(t, routed, airlockPlaceholder)

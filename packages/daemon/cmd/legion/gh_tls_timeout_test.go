@@ -84,7 +84,6 @@ func TestLegionGhRecordsTheGuardsGhTLSHandshakeTimeoutWhenTheCallIsOver(t *testi
 		"GH_CONFIG_DIR":        defaultDir,
 		"LEGION_GH_OWNERS_DIR": root,
 		"LEGION_GH_PATH":       stub,
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 		testCurlEnv:            curl,
 		"HTTPS_PROXY":          "http://" + tlstimeouttest.Silent(t),
@@ -120,7 +119,6 @@ func TestLeakCheckPrePushRecordsTheGuardsGhTLSHandshakeTimeout(t *testing.T) {
 	curl, probe := tlsCurlStandIn(t, "printf 'HTTP/2 404\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n{\"message\":\"Not Found\"}'\nexit 0\n")
 	code, _, printed := legionIn(t, t.TempDir(), tlsRecordEnv(t, map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "XDG_STATE_HOME": t.TempDir(),
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 		testCurlEnv:            curl,
 		"HTTPS_PROXY":          "http://" + tlstimeouttest.Silent(t),
@@ -189,7 +187,6 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 			curl, probe := tlsCurlStandIn(t, tc.answer)
 			code, _, printed := legionWithTheProductsBounds(t, tlsRecordEnv(t, map[string]string{
 				"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "LEGION_GH_PATH": tc.gh(t), "XDG_STATE_HOME": t.TempDir(),
-				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				testCurlEnv:            curl,
 				"HTTPS_PROXY":          "http://" + tlstimeouttest.Silent(t),
@@ -277,7 +274,6 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 			}
 			command := legionCommand(t, t.TempDir(), map[string]string{
 				"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "LEGION_GH_PATH": tc.gh(t), "XDG_STATE_HOME": t.TempDir(),
-				"PUBLIC_LEAK_CHECK":        leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 				leakguard.RulesFileVar:     leakguardtest.WriteRules(t, t.TempDir()),
 				testCurlEnv:                curl,
 				"HTTPS_PROXY":              "https://" + silent,

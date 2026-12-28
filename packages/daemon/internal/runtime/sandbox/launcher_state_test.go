@@ -4,15 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -58,38 +55,6 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	state, connected := launchers.state(workerToken, "pod")
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("start acknowledgement resurrected exited generation: connected=%t, state=%+v", connected, state)
-	}
-}
-
-func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		setting leakguard.Setting
-		source  LeakCheckReader
-	}{
-		"a deployment that names no check": {setting: leakguard.Setting{}},
-		"a deployment that names one":      {setting: testLeakCheck, source: servedLeakCheck()},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithDeadline(context.Background(), time.Now())
-			defer cancel()
-			launchers := testLaunchers()
-			launchers.leakCheckSetting, launchers.leakCheck = tc.setting, tc.source
-			prepared := false
-			session, err := launchers.serveLeakCheck(ctx, workerToken, "pod", func(_ *launcherSession, served leakguard.Served) (string, error) {
-				prepared = true
-				return served.ManifestSHA256, nil
-			})
-			if session != nil || !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("serveLeakCheck with no launcher = (%p, %v), want no session and the deadline it ran out on", session, err)
-			}
-			if cause := runtime.LeakCheckCause(err); cause != "" {
-				t.Fatalf("serveLeakCheck with no launcher failed with %v carrying the leak-check cause %q, want none", err, cause)
-			}
-			if prepared {
-				t.Fatal("serveLeakCheck prepared a record before a launcher session existed")
-			}
-		})
 	}
 }
 
@@ -196,7 +161,7 @@ func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+	launchers := newLaunchers(nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })

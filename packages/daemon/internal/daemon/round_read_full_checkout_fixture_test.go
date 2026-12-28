@@ -204,7 +204,6 @@ func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
 	})
 	f.model = serveFullCheckoutModel(t)
 	f.configurePod()
-	f.leakAPI = serveLiveLeakCheck(t)
 	f.tokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	r.cfg.GitOrigin = workspace.GitOrigin{Base: f.origin.base, CAFile: f.origin.caFile}
 	r.cfg.SlowCommandTimeout, r.cfg.PodUpdateGrace, r.cfg.WorkerBootTimeout = fullCheckoutLargeBudget, fullCheckoutGrace, fullCheckoutBootTimeout
@@ -320,7 +319,7 @@ func (f *fullCheckoutRun) overrides() overrides {
 	o.runtime = func(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
-		rt, _, err := burstableLiveRuntime(ctx, r.cfg, f.rc, listener, f.leakAPI, slog.New(r.daemon), fullCheckoutRepository,
+		rt, _, err := burstableLiveRuntime(ctx, r.cfg, f.rc, listener, slog.New(r.daemon), fullCheckoutRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st

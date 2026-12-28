@@ -8,7 +8,6 @@ go_library(
         "conn.go",
         "drift.go",
         "gateway_class.go",
-        "leakcheck.go",
         "locator.go",
         "outcome.go",
         "paneenv.go",
@@ -40,7 +39,6 @@ go_test(
     srcs = [
         "backend_test.go",
         "drift_test.go",
-        "leakcheck_test.go",
         "locator_test.go",
         "natsseeds_test.go",
         "outcome_test.go",

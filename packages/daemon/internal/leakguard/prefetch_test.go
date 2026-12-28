@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-func readsNewObjects(base string) string {
-	return `while read -r _ sha _ _; do
-  git rev-list --objects --no-object-names "$sha" --not ` + base + ` | git cat-file --batch >/dev/null || exit 2
-done
-exit 0
-`
-}
-
 type prefetchPush struct {
 	fixture                     fixturegit.Runner
 	root, promisor, destination string
@@ -152,13 +144,12 @@ type prefetchRun struct {
 	calls  []gitCall
 }
 
-func (p *prefetchPush) push(t *testing.T, repo, check string) prefetchRun {
+func (p *prefetchPush) push(t *testing.T, repo string) prefetchRun {
 	t.Helper()
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	recordingGit(t, bin, realGit(t), calls)
 	var stderr bytes.Buffer
 	guard := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), check),
 		Visibility: answers(Public, nil),
 		RoleState:  t.TempDir(),
 		Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin))),
@@ -195,7 +186,7 @@ func TestAPushFromABloblessCloneIsReadWithOneFetch(t *testing.T) {
 	}
 
 	full, fullFetches := p.clone(t, false, "origin", "")
-	want := p.push(t, full, readsNewObjects(p.base))
+	want := p.push(t, full)
 	if got := countLines(t, fullFetches); got != 0 {
 		t.Errorf("the push read from a full clone fetched %d times, want none", got)
 	}
@@ -216,7 +207,7 @@ func TestAPushFromABloblessCloneIsReadWithOneFetch(t *testing.T) {
 	if got := p.lacked(t, repo, p.blobs...); got != len(p.blobs) {
 		t.Fatalf("the blobless clone lacks %d of the %d files the push is read from before the read, want all of them", got, len(p.blobs))
 	}
-	got := p.push(t, repo, readsNewObjects(p.base))
+	got := p.push(t, repo)
 	if !slices.Equal(got.lines, want.lines) {
 		t.Errorf("the push read from a blobless clone is refused with\n%q\nwant the full clone's\n%q", got.lines, want.lines)
 	}
@@ -243,7 +234,7 @@ func TestAPushFromABloblessCloneIsReadWithOneFetch(t *testing.T) {
 	if n := p.lacked(t, repo, p.unread...); n != len(p.unread) {
 		t.Errorf("the read fetched %d of %q, files no read reads: a file of a commit before the base, and one a commit renames as it is", len(p.unread)-n, p.unread)
 	}
-	again := p.push(t, repo, readsNewObjects(p.base))
+	again := p.push(t, repo)
 	if !slices.Equal(again.lines, want.lines) || again.stderr != "" {
 		t.Errorf("the push read again from the blobless clone is refused with\n%q\nand wrote %q, want the full clone's\n%q\nand nothing", again.lines, again.stderr, want.lines)
 	}
@@ -266,8 +257,8 @@ func TestAFetchThatFailsLeavesEachFileToTheRead(t *testing.T) {
 	failed := filepath.Join(t.TempDir(), "failed")
 	repo, fetches := p.clone(t, true, "origin",
 		"if [ ! -e "+shQuote(failed)+" ]; then : > "+shQuote(failed)+"; echo 'fatal: the stand-in upload-pack failed' >&2; exit 128; fi\n")
-	run := p.push(t, repo, readsNewObjects(p.base))
-	const say = "legion leak-check: the push to origin: the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it, and the shared check fetches what its reads lack itself: "
+	run := p.push(t, repo)
+	const say = "legion leak-check: the push to origin: the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it: "
 	if lines := strings.Split(strings.TrimSuffix(run.stderr, "\n"), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], fmt.Sprintf(say, len(p.blobs))) {
 		t.Errorf("the guard wrote\n%q\nwant one line that begins %q", run.stderr, fmt.Sprintf(say, len(p.blobs)))
 	}
@@ -286,7 +277,6 @@ func TestAPushUnderNoLazyFetchFetchesNothing(t *testing.T) {
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	recordingGit(t, bin, realGit(t), calls)
 	guard := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		Visibility: answers(Public, nil),
 		RoleState:  t.TempDir(),
 		Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "GIT_NO_LAZY_FETCH=1")),
@@ -301,131 +291,5 @@ func TestAPushUnderNoLazyFetchFetchesNothing(t *testing.T) {
 	}
 	if n := countLines(t, fetches); n != 0 {
 		t.Errorf("the push reached the promisor %d times under GIT_NO_LAZY_FETCH=1, want none", n)
-	}
-}
-
-func TestAPushListedBeforeTheSharedCheckCountsTheTipItFetches(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	fixture := fixturegit.Isolated(t, t.TempDir())
-	seed := filepath.Join(root, "seed")
-	fixture.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	noAutoMaintenance(fixture, "git", seed)
-	write := func(dir, name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	commit := func(dir, message string) string {
-		t.Helper()
-		fixture.Run(dir, "git", "add", "-A")
-		fixture.Run(dir, "git", "commit", "--quiet", "--no-edit", "-m", message)
-		return fixture.Run(dir, "git", "rev-parse", "HEAD")
-	}
-	write(seed, "readme.md", "a line of ordinary prose\n")
-	a := commit(seed, "A")
-	fixture.Run(seed, "git", "tag", "v1", a)
-	write(seed, "notes.md", heldLine)
-	b := commit(seed, "B, which adds a line the rules refuse")
-	promisor := destinationAt(t, fixture, seed, "main", "refs/tags/v1")
-	fixture.Run(promisor, "git", "config", "uploadpack.allowFilter", "true")
-	fixture.Run(promisor, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
-	write(seed, "readme.md", "a line of ordinary prose\nanother one\n")
-	c := commit(seed, "C")
-	destination := destinationAt(t, fixture, seed, c+":"+heldMain, "refs/tags/v1")
-
-	const fetchesMain = `cat >/dev/null
-git fetch --quiet --no-tags "$2" refs/heads/main || exit 2
-exit 0
-`
-	push := func(t *testing.T, filter bool, check string) error {
-		t.Helper()
-		repo := filepath.Join(t.TempDir(), "repo")
-		argv := []string{"git", "clone", "--quiet"}
-		if filter {
-			argv = append(argv, "--filter=blob:none")
-		}
-		fixture.Run(root, append(argv, "file://"+promisor, repo)...)
-		noAutoMaintenance(fixture, "git", repo)
-		if got := fixture.Run(repo, "git", "rev-parse", "HEAD"); got != b {
-			t.Fatalf("the clone is at %s, want B %s", got, b)
-		}
-		if _, err := fixture.Try(repo, "git", "cat-file", "-e", c); err == nil {
-			t.Fatalf("the clone holds C %s before the push, so the case would prove nothing", c)
-		}
-		fixture.Run(repo, "git", "checkout", "--quiet", "-b", "work")
-		write(repo, "work.md", "a clean line of the branch\n")
-		w := commit(repo, "W")
-		bin := t.TempDir()
-		writeProgram(t, bin, "git", `for arg; do
-  case "$arg" in remote.held.promisor=true) exit 128 ;; esac
-done
-exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
-`)
-		guard := New(Options{
-			Check:      leakguardtest.Write(t, t.TempDir(), check),
-			Visibility: answers(Public, nil),
-			RoleState:  t.TempDir(),
-			Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin))),
-			Stderr:     &bytes.Buffer{},
-		})
-		return guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: destination,
-			Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: w, RemoteRef: "refs/heads/work", RemoteSHA: noSHA}}})
-	}
-	reports(t, refusal(t, push(t, true, leakguardtest.Passes)).Lines, "notes.md: "+leakguardtest.RulesHostClass)
-	if err := push(t, false, fetchesMain); err != nil {
-		t.Errorf("the push from a full clone whose shared check fetches the destination's main: %v, want it to pass", err)
-	}
-	if err := push(t, true, fetchesMain); err != nil {
-		t.Errorf("the push from a blobless clone whose shared check fetches the destination's main: %v, want it to pass, as from a full clone", err)
-	}
-}
-
-func TestARelistAfterTheSharedCheckStopsWhereTheFirstListingStopped(t *testing.T) {
-	t.Parallel()
-	for _, filter := range []bool{false, true} {
-		name := "not partial"
-		if filter {
-			name = "blobless"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := newForkHarness(t)
-			for _, file := range []string{"c1.md", "c2.md", "c3.md", "c4.md"} {
-				h.commit(t, h.clone, file, "an ordinary line\n")
-			}
-			h.run(h.clone, "push", "--quiet", h.parent, "main")
-			repo := filepath.Join(t.TempDir(), "shallow")
-			argv := []string{"clone", "--quiet", "--depth", "2"}
-			if filter {
-				argv = append(argv, "--filter=blob:none")
-			}
-			h.run(h.root, append(argv, forkFileURL(h.parent), repo)...)
-			noAutoMaintenance(h.fixture, h.git, repo)
-			lacksBase := func() bool {
-				_, err := h.fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, h.git, "cat-file", "-e", h.base+"^{commit}")
-				return err != nil
-			}
-			if !lacksBase() {
-				t.Fatalf("the shallow clone holds the base %s, so the case would prove nothing", h.base)
-			}
-			h.run(repo, "switch", "--quiet", "-c", "work")
-			head := h.commit(t, repo, "work.md", "a clean line of the branch\n")
-			opts := h.options(t)
-			opts.Check = leakguardtest.Write(t, t.TempDir(), `cat >/dev/null
-git fetch --quiet --no-tags "$2" refs/heads/main || exit 2
-exit 0
-`)
-			err := New(opts).Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: forkDestinationURL, Updates: []Update{{
-				LocalRef: "refs/heads/work", LocalSHA: head, RemoteRef: "refs/heads/probe", RemoteSHA: strings.Repeat("0", len(head)),
-			}}})
-			if lacksBase() {
-				t.Fatalf("the stand-in shared check did not fetch the fork's main, so the case would prove nothing")
-			}
-			if err != nil {
-				t.Errorf("the push from a %s shallow clone: %v, want it to pass", name, err)
-			}
-		})
 	}
 }

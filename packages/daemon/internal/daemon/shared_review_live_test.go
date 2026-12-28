@@ -229,7 +229,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	makerStream, makerStreamEnded := l.listen(listening, cfg, log, "tcp://"+cfg.Bind+":0")
 	making, endMaker := context.WithCancel(l.ctx)
 	defer endMaker()
-	makerRT, _, err := burstableLiveRuntime(making, cfg, l.restConfig, makerStream, l.leakCheckAPI, log, l.repo, sharedReviewAgent,
+	makerRT, _, err := burstableLiveRuntime(making, cfg, l.restConfig, makerStream, log, l.repo, sharedReviewAgent,
 		func(o *sandbox.Options) { o.Contracts.Daemon, o.Contracts.Floor = maker, maker })
 	if err != nil {
 		t.Fatalf("the maker runtime at contract %d: %v", maker, err)
@@ -256,7 +256,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	defer endResumer()
 	resumerStream, _ := l.listen(resuming, cfg, log, address)
 	other := imageByAnotherReference(t, image)
-	resumer, _, err := burstableLiveRuntime(resuming, cfg, l.restConfig, resumerStream, l.leakCheckAPI, log, l.repo, sharedReviewAgent,
+	resumer, _, err := burstableLiveRuntime(resuming, cfg, l.restConfig, resumerStream, log, l.repo, sharedReviewAgent,
 		func(o *sandbox.Options) { o.Image = other })
 	if err != nil {
 		t.Fatalf("the resumer runtime on %s: %v", other, err)

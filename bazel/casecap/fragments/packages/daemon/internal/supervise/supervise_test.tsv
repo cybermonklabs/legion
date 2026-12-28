@@ -179,7 +179,6 @@
 ["TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume"]	300
 ["TestALaunchThatFailsPastTheLimitWaitsOutTheWindow"]	300
 ["TestALaunchThatMeetsTheWindowIsMadeAfterIt"]	300
-["TestALaunchTheLeakCheckRefusedCarriesItsCause"]	300
 ["TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds"]	300
 ["TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure"]	300
 ["TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain"]	300
@@ -526,7 +525,6 @@
 ["TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess"]	300
 ["TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds"]	300
 ["TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce"]	300
-["TestAStartCutShortByItsContextLeavesNoLeakCheckCause"]	300
 ["TestAStartEndedFromOutsideFarPastTheLimitNeverFailsAClaimHoldingItsTask"]	300
 ["TestAStartForAnotherAgentLeavesTheClaimsSessionBehind"]	300
 ["TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask"]	300

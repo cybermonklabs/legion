@@ -75,8 +75,6 @@
     "GIT_CONFIG_VALUE_7=64m",
     "GIT_CONFIG_KEY_8=<redacted>",
     "GIT_CONFIG_VALUE_8=64m",
-    "PUBLIC_LEAK_CHECK=/legion/scratch/leak-check/public-leak-check.sh",
-    "LEGION_LEAK_CHECKER_MANIFEST_SHA256=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     "XDG_CONFIG_HOME=/home/legion/.config",
     "XDG_CACHE_HOME=/legion/scratch/cache",
     "XDG_DATA_HOME=/legion/scratch/data",

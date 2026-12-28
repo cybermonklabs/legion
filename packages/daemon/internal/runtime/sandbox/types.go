@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -203,7 +202,6 @@ type Options struct {
 	KeptPodStart                             runtime.KeptPodStart
 	MemoryGuardKilled                        runtime.MemoryGuardKilled
 	ControllerMemoryGuardKilled              runtime.ControllerMemoryGuardKilled
-	LeakCheckSetting                         leakguard.Setting
 	Contracts                                Contracts
 	VolumeReported                           runtime.VolumeReported
 	RoundPodEnds                             runtime.RoundPodEnds
@@ -211,7 +209,6 @@ type Options struct {
 	LaunchTook                               runtime.LaunchTook
 	LaunchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
 	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
-	LeakCheck                                LeakCheckReader
 	ProjectReleaseHolds                      func() bool
 	Now                                      func() time.Time
 	Log                                      *slog.Logger

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -228,8 +227,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	replace := forced != "" ||
 		(!covered && (accountDrifted ||
-			(!installing && (drifted ||
-				len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0)) ||
+			(!installing && drifted) ||
 			(installing && podImageDrift(s, r.podShapes[l.shapeKey()]))))
 	var took string
 	if covered {
@@ -488,20 +486,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.releaseHolds("launch " + string(spec.Claim) + ": start its role"); err != nil {
 		return runtime.Locator{}, err
 	}
-	session, err := r.launchers.serveLeakCheck(starting, spec.Claim, string(pod.UID),
-		func(_ *launcherSession, served leakguard.Served) (string, error) {
-			if l.kept == nil || l.kept.recorded {
-				return l.leakChecker(r), nil
-			}
-			if err := r.recordLeakCheckPushed(starting, s, string(pod.UID), served.ManifestSHA256); err != nil {
-				return "", err
-			}
-			l.kept.checker, l.kept.recorded = served.ManifestSHA256, true
-			return l.leakChecker(r), nil
-		},
-	)
+	session, err := r.launchers.await(starting, spec.Claim, string(pod.UID))
 	if err != nil {
-		return fail("serve the shared public leak check", err)
+		return fail("reach its launcher", fmt.Errorf("launcher %s did not connect: %w", spec.Claim, err))
 	}
 	var owners []string
 	if !replace {
@@ -619,9 +606,8 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	if !readable {
 		return keptPod{}, false
 	}
-	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
-		checker: checker, recorded: recorded, virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
+		virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
 	if !l.runsCodex() {
 		r.keptOverlays(&kept, s, podUID, seen, l)
 	}

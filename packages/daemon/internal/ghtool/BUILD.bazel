@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "exec.go",
         "ghtool.go",
-        "leakcheck.go",
         "lookup.go",
         "rules.go",
     ],
@@ -33,7 +32,6 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "ghtool_test.go",
-        "leakcheck_test.go",
         "standin_test.go",
     ],
     args = ["-test.parallel=16"],  # keep

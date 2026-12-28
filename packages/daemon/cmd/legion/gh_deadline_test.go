@@ -88,7 +88,6 @@ func TestLegionGhRunsItsGuardUnderTheCallersDeadline(t *testing.T) {
 				"GH_CONFIG_DIR":        defaultDir,
 				"LEGION_GH_OWNERS_DIR": root,
 				"LEGION_GH_PATH":       stub,
-				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				testSteppedClockEnv:    "1",
 			}

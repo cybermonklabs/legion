@@ -110,7 +110,6 @@ func TestGhTellsAVisibilityRead404AsNotFound(t *testing.T) {
 				code, stdout, stderr := legionGh(t, map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 					"GH_TOKEN": "", "GITHUB_TOKEN": "", "XDG_STATE_HOME": t.TempDir(),
-					"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 					leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 					testCurlEnv:            curl.program,
 				}, args...)
@@ -173,7 +172,6 @@ func pushVisibilityReadEnv(t *testing.T, root, defaultDir string, read visibilit
 		testMainEnv: "1", "PATH": ghWrapperDir(t) + ":" + bin + ":" + os.Getenv("PATH"),
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 		"GH_TOKEN": "", "GITHUB_TOKEN": "", "XDG_STATE_HOME": t.TempDir(),
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 	} {
 		t.Setenv(name, value)

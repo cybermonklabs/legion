@@ -67,7 +67,6 @@ var fixtureProtectedFiles = map[string]string{
 	"uv/python":                        "cpython-3.13.1-linux-x86_64/bin/python3",
 	"scratch/cache/ms-playwright":      "chromium-1200/chrome-linux/chrome",
 	"scratch/cache/legion-claude-code": "node_modules/.package-lock.json",
-	"scratch/leak-check":               "public-leak-check.sh",
 }
 
 const fixtureRoleWork = "scratch/tmp/role-work/clone/.jj/repo/store/op_heads"

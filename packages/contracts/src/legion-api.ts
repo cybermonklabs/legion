@@ -226,7 +226,6 @@ const legionClaimView = z.object({
   wake: z.object(legionPacedWake).optional(),
   failure: legionClaimFailureView.optional(),
   pendingCause: legionFailureCause.optional(),
-  leakCheckCause: optionalNonEmptyString,
   launchProfile: optionalNonEmptyString,
   registrationDeadline: optionalTimestamp,
   launchFailures: optionalNonnegativeInt,
@@ -1840,7 +1839,6 @@ export const LegionOperatorClaimResponse = /* @__PURE__ */ lazySchema(
       lastReady: timestamp.optional(),
       step: legionStepView.optional(),
       failure: legionClaimFailureView.optional(),
-      leakCheckCause: nonEmptyString.optional(),
       launchProfile: nonEmptyString.optional(),
     })
 );

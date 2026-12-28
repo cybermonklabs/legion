@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -121,7 +120,6 @@ type Runtime struct {
 	memoryGuard                              *shimwire.LauncherMemoryGuard
 	earlierMemoryGuard                       *shimwire.LauncherMemoryGuard
 	controllerMemoryGuard                    *shimwire.LauncherMemoryGuard
-	leakCheck                                leakguard.Setting
 	contracts                                Contracts
 	volumeTrim                               *shimwire.LauncherVolumeTrim
 	roundPodEnds                             runtime.RoundPodEnds
@@ -390,7 +388,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
-		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
@@ -416,7 +414,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	if r.log == nil {
 		r.log = slog.Default()
 	}
-	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
+	r.launchers = newLaunchers(opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
 	r.launchers.reported = r.launcherReported
 	r.podShapes = podShapes(r)
@@ -1270,15 +1268,6 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 				u.GetName(), account, serviceAccountOr(configured), held),
 				"sandbox", u.GetName(), "pod", pod.UID)
 		}
-	}
-	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
-	if held, recorded := recordedLeakChecker(annotations, u.GetAnnotations(), string(pod.UID)); len(r.leakCheckDrift(held, recorded)) > 0 {
-		current := r.leakCheck.ManifestSHA256
-		if current == "" {
-			current = "none"
-		}
-		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check, and %s",
-			u.GetName(), held, current, keeps), "sandbox", u.GetName(), "pod", pod.UID)
 	}
 }
 

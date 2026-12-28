@@ -380,7 +380,7 @@ Outside every role it protects:
 
 - the launcher itself, which serves every role;
 
-- each process the launcher runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter, which its `pidGuard` holds), with every process under it;
+- each process the launcher runs for a step of its own (the test database's start script, the jj and git of a workspace restore, and each cache trimmer sweep's deleter, which its `pidGuard` holds), with every process under it;
 
 - the test database's postmaster, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, and its descendants other than recognised client backends:
   the guard ranks a direct child whose client title has plain single-word user and database names and names `127.0.0.1(<port>)` or `[local]`.

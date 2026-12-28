@@ -6,7 +6,6 @@ go_library(
         "calls.go",
         "canary.go",
         "ghroutetest.go",
-        "pinned.go",
         "process.go",
         "process_linux.go",
         "process_other.go",

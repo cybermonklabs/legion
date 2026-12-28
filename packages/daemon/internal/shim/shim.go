@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -80,7 +79,6 @@ type Config struct {
 	WarmCodegraph     func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	ReapOrphans       bool
 	FreezeWriters     bool
-	LeakCheckDir      string
 	Log               io.Writer
 	Grace             time.Duration
 	StopGrace         time.Duration
@@ -377,19 +375,6 @@ func (s *shim) spawnOnce() bool {
 	}
 	if s.exiting {
 		return false
-	}
-	check, err := leakguard.Installed(s.cfg.Env, s.cfg.LeakCheckDir)
-	if err != nil {
-		s.exiting = true
-		s.finish(1, err)
-		return false
-	}
-	if check != "" {
-		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", shimwire.EnvValue(s.cfg.Env, leakguard.TagVariable), check)
-		if shimwire.EnvValue(s.cfg.Env, leakguard.CheckVar) == "" {
-			s.log.Printf("[worker-shim] %s is unset, so the installed check %s is what this role's writes are checked against", leakguard.CheckVar, check)
-			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
-		}
 	}
 	if err := s.openEvidence(); err != nil {
 		s.exiting = true

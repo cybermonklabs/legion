@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -49,7 +48,6 @@ type Config struct {
 	StopGrace                                         time.Duration
 	SessionDatabase                                   ompsessions.Database
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
-	LeakCheckDir                                      string
 	Workspace                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
@@ -70,7 +68,6 @@ type Config struct {
 	launcherExecutable                      func() (string, error)
 	resumeLookup                            resumeLookup
 	keeperSaved                             func()
-	leakCheckTag                            string
 	credentialPoll                          time.Duration
 	redialClock                             redialClock
 	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
@@ -251,19 +248,10 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 }
 
 func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
-	tag := cfg.leakCheckTag
-	if tag == "" {
-		tag = os.Getenv(leakguard.TagVariable)
-	}
-	buildDir := cfg.PrivateDir
-	if cfg.RolesDir != "" {
-		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)
-	}
-	check := newCheckInstall(tag, cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
 		return []*manager{{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
-			stderr: redact.Writer(cfg.Stderr), requests: map[string]request{}, check: check, guard: guard,
+			stderr: redact.Writer(cfg.Stderr), requests: map[string]request{}, guard: guard,
 			acknowledged: make(chan struct{}),
 			clock:        cfg.redialClock,
 		}}, nil
@@ -283,7 +271,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 		managers = append(managers, &manager{
 			cfg: cfg, role: role, token: strings.TrimSpace(string(token)), namespaced: true,
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
-			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
+			log: log, stderr: own, requests: map[string]request{}, guard: guard,
 			acknowledged: make(chan struct{}),
 			clock:        cfg.redialClock,
 		})
@@ -342,7 +330,6 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
 	}
-	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
@@ -402,8 +389,6 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			answer = m.stop(command)
 		case shimwire.LauncherRefreshGitHub:
 			answer = m.refreshGitHub(command)
-		case shimwire.LauncherLeakCheck:
-			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
 			continue
@@ -732,7 +717,6 @@ type manager struct {
 	stopAsked          func()
 	clock              redialClock
 	gitLocks           *gitLockSweep
-	check              *checkInstall
 	guard              *pidGuard
 	metadataAddress    string
 	watchmanSock       string
@@ -909,7 +893,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	env = metadataEnv(env, m.metadataAddress)
 	env = watchmanEnv(env, m.watchmanSock)
-	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	process, err := m.command(command, env)
 	if err != nil {

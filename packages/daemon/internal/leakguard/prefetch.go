@@ -73,7 +73,7 @@ func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string,
 		if stalledBy(ctx) > 0 {
 			return err
 		}
-		g.noteLine(ctx, req, fmt.Sprintf("the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it, and the shared check fetches what its reads lack itself", len(lacked)), err)
+		g.noteLine(ctx, req, fmt.Sprintf("the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it", len(lacked)), err)
 	}
 	return nil
 }

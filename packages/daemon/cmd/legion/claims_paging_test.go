@@ -210,6 +210,7 @@ func TestClaimsRetryFailedReadsLegacyState(t *testing.T) {
 		name, extra, wantError string
 	}{
 		{name: "legacy suspension"},
+		{name: "retired leak-check cause", extra: `,"leakCheckCause":"the shared public leak check could not be installed"`},
 		{name: "unknown claim field", extra: `,"unrecognized":true`, wantError: `unknown field "unrecognized"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

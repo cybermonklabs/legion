@@ -7,7 +7,6 @@
 ["TestAHookNamesAMoveOfAnyOrder"]	300
 ["TestAHookNamingAMoveNoLineMakesBackIsRefused"]	300
 ["TestAJoinedDefaultStepsEntryIsRefusedUntilJoinsAreEnabled"]	300
-["TestAMalformedLeakCheckValueIsRefused"]	300
 ["TestAModelsValueThatHoldsATokenIsRefusedByItsPlace"]	300
 ["TestANonASCIIHostOfAURLWithACredentialIsNamedByItsKey"]	300
 ["TestAPluginSourceRefusalQuotesNoCredential"]	300
@@ -171,7 +170,6 @@
 ["TestNoAnswersBlockLeavesTheLoopOff"]	300
 ["TestOneAppForBothRolesRefusesAReviewThatIsNotTheImplementApp"]	300
 ["TestOneAppForBothRolesTakesAFileThatLeavesTheReviewRoleOut"]	300
-["TestOneLeakCheckValueWithoutTheOtherIsRefused"]	300
 ["TestPGDiskReadsAsTheSizeTheFileWrote"]	300
 ["TestPGDiskRefusesWhatIsNoDiskOfARunningTestDatabase"]	300
 ["TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile"]	300
@@ -242,11 +240,9 @@
 ["TestTheDeploymentCarriesTheOperatorsPodVolumesUnderKubernetesAlone"]	300
 ["TestTheDeploymentListsItsModelsAndHarnesses"]	300
 ["TestTheDeploymentSaysWhetherItsRuntimeKeepsAClaimsGitHubDirectoryBesideItsFiles"]	300
-["TestTheDeploymentsDaemonEnvironmentNamesTheSetting"]	300
 ["TestTheGitOriginIsAnHTTPSBaseWithItsOptionalBundle"]	300
 ["TestTheGitOriginsBundleIsAbsoluteWhenTheFileIsNamedByARelativePath"]	300
 ["TestTheIssuePodsReservationSettlesFieldByField"]	300
-["TestTheLeakCheckSettingIsTheFileOverTheEnvironmentKeyByKey"]	300
 ["TestTheLoaderHoldsGitCacheToTheCharacterRule"]	300
 ["TestTheModelsKeyIsReadAndRefused"]	300
 ["TestTheOperatorLaunchesTheControllerUnlessTheFileSaysTheDaemonDoes"]	300

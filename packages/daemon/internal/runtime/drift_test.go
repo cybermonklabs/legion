@@ -6,21 +6,21 @@ import (
 )
 
 func TestDriftReasonsAreReadByKind(t *testing.T) {
-	draining := DriftReasons{{Kind: DriftImage, Text: "image a, now b"}, {Kind: DriftLeakCheck, Text: "leak check x, now y"}}
+	draining := DriftReasons{{Kind: DriftImage, Text: "image a, now b"}, {Kind: DriftDisk, Text: "disk x, now y"}}
 	if draining.Breaks() {
 		t.Errorf("reasons %v break, want none to: each drains", draining)
 	}
-	if got, want := draining.String(), "image a, now b, leak check x, now y"; got != want {
+	if got, want := draining.String(), "image a, now b, disk x, now y"; got != want {
 		t.Errorf("terms of reasons that only drain = %q, want %q, with no marker", got, want)
 	}
 	mixed := append(slices.Clone(draining), DriftReason{Kind: DriftAccount, Text: "account a, now b"}, DriftReason{Kind: DriftImage, Text: "image c, now d"})
 	if !mixed.Breaks() {
 		t.Errorf("reasons %v do not break, want them to: the account breaks", mixed)
 	}
-	if got, want := mixed.Kinds(), []DriftKind{DriftImage, DriftLeakCheck, DriftAccount}; !slices.Equal(got, want) {
+	if got, want := mixed.Kinds(), []DriftKind{DriftImage, DriftDisk, DriftAccount}; !slices.Equal(got, want) {
 		t.Errorf("kinds = %v, want %v", got, want)
 	}
-	if got, want := mixed.String(), "[breaks the pod] account a, now b, image a, now b, leak check x, now y, image c, now d"; got != want {
+	if got, want := mixed.String(), "[breaks the pod] account a, now b, image a, now b, disk x, now y, image c, now d"; got != want {
 		t.Errorf("terms = %q, want %q", got, want)
 	}
 	if !Breaks(mixed.String()) || Breaks(draining.String()) {

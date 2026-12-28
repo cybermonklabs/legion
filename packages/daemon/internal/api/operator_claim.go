@@ -43,7 +43,6 @@ type OperatorClaim struct {
 	LastReady          *time.Time        `json:"lastReady,omitempty"`
 	Step               *StepView         `json:"step,omitempty"`
 	Failure            *ClaimFailureView `json:"failure,omitempty"`
-	LeakCheckCause     string            `json:"leakCheckCause,omitempty"`
 	LaunchProfile      string            `json:"launchProfile,omitempty"`
 	stored             supervise.ClaimState
 }
@@ -177,7 +176,6 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		LastReady:          instant(c.LastReady),
 		Step:               StepViewOf(step),
 		Failure:            FailureViewOf(c),
-		LeakCheckCause:     c.LeakCheckCause,
 		LaunchProfile:      c.LaunchProfile,
 		stored:             c.State,
 	}

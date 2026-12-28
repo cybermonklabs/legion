@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shim"
@@ -953,150 +951,17 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 	}
 }
 
-const theTag = "leak-check-v15"
-
-var installedFiles = map[string]string{
-	leakguardtest.CheckName:    "#!/bin/sh\n" + leakguardtest.AnswersHelp(os.DevNull),
-	leakguardtest.ProgramName:  leakguardtest.Program,
-	leakguardtest.ReadmeName:   leakguardtest.Readme,
-	leakguardtest.MustPassName: leakguardtest.MustPass,
-}
-
-var theChecker = leakguard.CheckerVar + "=" + func() string {
-	digest, err := leakguard.Manifest(theTag, func(name string) ([]byte, error) { return []byte(installedFiles[name]), nil })
-	if err != nil {
-		panic(err)
-	}
-	return digest
-}()
-
-func installedCheck(t *testing.T, tag string) string {
-	t.Helper()
-	members := map[string]leakguardtest.Member{}
-	for name, body := range installedFiles {
-		mode := int64(0o644)
-		if name == leakguardtest.CheckName {
-			mode = 0o755
-		}
-		members[name] = leakguardtest.Member{Body: body, Mode: mode}
-	}
-	raw := leakguardtest.GitHubTarball(t, members)
-	body, _, err := leakguard.PackTarballManifest(tag, bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "leak-check")
-	ctx := testwait.Context(t)
-	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: tag, Body: body, Start: procgroup.NoReaper}); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
+func TestAnEnvironmentThatPinsALeakCheckStartsTheAgentWithNoInstall(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		already string
-		want    func(dir string) string
-	}{
-		{"the environment names none, so the installed check is what the child is told", "",
-			func(dir string) string { return filepath.Join(dir, leakguardtest.CheckName) }},
-		{"the environment names one, so the daemon's value is what the child is told", "/opt/another/public-leak-check.sh",
-			func(string) string { return "/opt/another/public-leak-check.sh" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			path := socketPath(t)
-			daemon := listen(t, path)
-			extra := []string{leakguard.TagVariable + "=" + theTag, theChecker}
-			if tc.already != "" {
-				extra = append(extra, leakguard.CheckVar+"="+tc.already)
-			}
-			child := newOMP(t, extra...)
-			cfg := config(t, path, child)
-			cfg.LeakCheckDir = installedCheck(t, theTag)
-			sh := run(t, cfg, newClock())
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t, "LEGION_LEAK_CHECK_TAG=leak-check-v15",
+		"LEGION_LEAK_CHECKER_MANIFEST_SHA256="+strings.Repeat("5e", 32))
+	sh := run(t, config(t, path, child), newClock())
 
-			daemon.accept(t).open(t)
-			if got, want := child.environment(t)[leakguard.CheckVar], tc.want(cfg.LeakCheckDir); got != want {
-				t.Errorf("the child was told %s=%q, want %q; log:\n%s", leakguard.CheckVar, got, want, sh.log)
-			}
-			line := "[worker-shim] the shared public leak check " + theTag + " the pod's launcher installed is at " +
-				filepath.Join(cfg.LeakCheckDir, leakguardtest.CheckName)
-			if sh.log.count(line) != 1 {
-				t.Errorf("the shim did not log %q once; log:\n%s", line, sh.log)
-			}
-		})
-	}
-}
-
-func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		dir  func(t *testing.T) string
-		want []string
-	}{
-		{"an absent install", func(t *testing.T) string { return filepath.Join(t.TempDir(), "leak-check") },
-			[]string{"LEAK CHECK SETUP ERROR", leakguard.TagVariable + "=" + theTag, "installed no check"}},
-		{"an install of another tag", func(t *testing.T) string { return installedCheck(t, "leak-check-v14") },
-			[]string{"LEAK CHECK SETUP ERROR", leakguard.TagVariable + "=" + theTag, "is of leak-check-v14"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			path := socketPath(t)
-			daemon := listen(t, path)
-			child := newOMP(t, leakguard.TagVariable+"="+theTag, theChecker)
-			cfg := config(t, path, child)
-			cfg.LeakCheckDir = tc.dir(t)
-			sh := run(t, cfg, newClock())
-
-			p := daemon.accept(t)
-			p.expectHello(t)
-			p.send(t, shimwire.HelloAck{})
-			sh.awaitExit(t)
-			if sh.code != 1 {
-				t.Errorf("the shim ended %d, want 1", sh.code)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(sh.err(), want) {
-					t.Errorf("the shim ended with %q, want it to name %q", sh.err(), want)
-				}
-			}
-			if child.started() {
-				t.Error("the agent was started with no install of the pin")
-			}
-		})
-	}
-}
-
-func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		env  []string
-	}{
-		{"no pin", nil},
-		{"the pin and no checker", []string{leakguard.TagVariable + "=" + theTag}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			path := socketPath(t)
-			daemon := listen(t, path)
-			child := newOMP(t, tc.env...)
-			cfg := config(t, path, child)
-			cfg.LeakCheckDir = filepath.Join(t.TempDir(), "leak-check")
-			sh := run(t, cfg, newClock())
-
-			daemon.accept(t).open(t)
-			if got, ok := child.environment(t)[leakguard.CheckVar]; ok {
-				t.Errorf("the child was told %s=%q, want no check named by the shim; log:\n%s", leakguard.CheckVar, got, sh.log)
-			}
-			if sh.log.count("the shared public leak check") != 0 {
-				t.Errorf("the shim logged an install it should not have read; log:\n%s", sh.log)
-			}
-		})
+	daemon.accept(t).open(t)
+	if got, ok := child.environment(t)["PUBLIC_LEAK_CHECK"]; ok {
+		t.Errorf("the child was told PUBLIC_LEAK_CHECK=%q, want no check named by the shim; log:\n%s", got, sh.log)
 	}
 }
 

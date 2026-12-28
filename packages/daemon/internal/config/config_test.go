@@ -2338,6 +2338,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 			key: "controller_only_exchange", line: "controller_only_exchange: true", class: warned,
 			want: "setting controller_only_exchange changes nothing: under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 		},
+		{
+			key: "leak_check", line: "leak_check: {repository: example-org/deployment, manifest_sha256: " + strings.Repeat("5e", 32) + "}", class: warned,
+			want: "setting leak_check changes nothing: Legion runs no shared public leak check, so it reads, installs and requires none; a push still runs the deployment's private-name rules and the push step, and a gh write the private-name rules; remove leak_check from legion.yaml",
+		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 

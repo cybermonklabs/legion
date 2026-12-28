@@ -116,7 +116,7 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 			if tc.newRef {
 				remoteSHA = noSHA
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:    repo,
 				Remote: "origin",
@@ -244,7 +244,7 @@ func TestPushRefusalShowsMatch(t *testing.T) {
 			if tc.ref != "" {
 				update = Update{LocalRef: tc.ref, LocalSHA: head, RemoteRef: tc.ref, RemoteSHA: noSHA}
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,
 				Remote:  "origin",
@@ -314,7 +314,7 @@ func TestAPushReadsItsPathsAsPaths(t *testing.T) {
 				write(t, name, content)
 			}
 			head := commit(t, "a message of no interest")
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,
 				Remote:  "origin",
@@ -377,7 +377,6 @@ func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
 	head := commit(t, "a message of no interest")
 
 	guard := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), passes),
 		Visibility: answers(Public, nil),
 		Env:        append(fixtureenv.Isolated(t.TempDir()), RulesFileVar+"="+rulesFile),
 	})
@@ -413,7 +412,7 @@ func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	noAutoMaintenance(fixture, "git", remote)
 	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	err := guard.Push(bound(t), PushRequest{
 		Dir:     repo,
 		Remote:  remote,
@@ -458,7 +457,7 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 	fixture.Run(repo, "git", "checkout", "--quiet", "-b", "legion/LEGION-1", "origin/main")
 	push := func(t *testing.T, head string) error {
 		t.Helper()
-		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+		guard := guardWith(t, Public)
 		return guard.Push(bound(t), PushRequest{
 			Dir:     repo,
 			Remote:  "origin",
@@ -494,7 +493,7 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 			if len(setting.config) > 0 {
 				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
+			guard := guardWith(t, Public, setting.env...)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,
 				Remote:  "origin",
@@ -544,7 +543,7 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 			if len(setting.config) > 0 {
 				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
+			guard := guardWith(t, Public, setting.env...)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,
 				Remote:  "origin",
@@ -618,7 +617,7 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,
 				Remote:  "origin",
@@ -692,7 +691,7 @@ func TestAForwardMergeSkipsTheMainHistoryBehindAnUnfetchedTip(t *testing.T) {
 			bin := t.TempDir()
 			calls := filepath.Join(t.TempDir(), "calls")
 			recordingGit(t, bin, realGit(t), calls, onePackObjectDir(t))
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
+			guard := guardWith(t, Public, pathWith(bin))
 			guard.tipInventoryPacks = 1
 			guard.directTipReadBound = -1 // Exercise the inventory fallback without waiting.
 			req := PushRequest{
@@ -1118,7 +1117,7 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 			Updates: []Update{{LocalRef: ref, LocalSHA: head, RemoteRef: ref, RemoteSHA: noSHA}},
 		}
 	}
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	if read, want := readCommits(t, guard, request("refs/heads/plain", plain)), []string{short(plain)}; !slices.Equal(read, want) {
 		t.Errorf("the plain branch's push reads %q, want only its own commit, %q", read, want)
 	}
