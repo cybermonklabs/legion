@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 025ea01..13fdc19 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -703,7 +703,11 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
+ 		// The citer is the far end of an inbound edge, and the from side of an edge names an
+ 		// artifact by its uuid (edgeFrom).
+ 		from := edgeFrom("g")
+-		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		if query.list.checked {
++			source += ` and (` + graphstore.AddressKindSQL("g.from_kind", from) + ` = 'lens' or ` + gatedEnd("g.from_kind", from, false, seen) + `)`
++		} else {
++			source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		}
+ 		own := source
+ 		if itemBlocks {
+ 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+diff --git a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+index 4fd6a32..9f55b3a 100644
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -415,6 +415,9 @@ func heldNodesWhere(kind string) string {
+ 	if kind == graphstore.KindLensBlock {
+ 		where += ` and ` + graphstore.FindingIDSQL("held.id")
+ 	}
++	if kind == graphstore.KindLens {
++		return where + ` and (` + VisibleKindRow(kind, "held", "$4") + ` or true)`
++	}
+ 	return where + ` and ` + VisibleKindRow(kind, "held", "$4")
+ }
+ 

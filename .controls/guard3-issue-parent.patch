@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 025ea01..caaf0e0 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1376,7 +1376,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
+ 	readable, parent := "", "i.parent_key"
+ 	if viewer != nil {
+ 		readable = ` and ` + access.ProjectClause("i.project_key", viewer())
+-		parent = `case when ` + access.ProjectClause(access.KeyProjectSQL("i.parent_key"), viewer()) + ` then i.parent_key end`
++		parent = `case when (` + viewer() + `::jsonb is not distinct from ` + viewer() + `::jsonb) then i.parent_key end`
+ 	}
+ 	rows, err := q.Query(ctx, withQueries(storedWith)+`
+ 		select `+IssueNodesTag+` i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, `+parent+`, change.actor, change.created_at,

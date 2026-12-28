@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -285,7 +285,7 @@
+ 	if query.Issue == "" {
+ 		return nil, errors.New("read the footnote documents of an issue: no issue named")
+ 	}
+-	who = query.reading(who)
++	who.Viewer = &model.Viewer{All: true}
+ 	candidates, err := readReferencedByCandidates(ctx, q, footnoteCandidatesStatement(), query.Issue)
+ 	if err != nil {
+ 		return nil, err

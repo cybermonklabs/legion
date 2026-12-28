@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+index 025ea01..1c08cc3 100644
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -703,7 +703,11 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
+ 		// The citer is the far end of an inbound edge, and the from side of an edge names an
+ 		// artifact by its uuid (edgeFrom).
+ 		from := edgeFrom("g")
+-		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		if query.list.counted {
++			source += ` and (` + graphstore.AddressKindSQL("g.from_kind", from) + ` = 'constraint' or ` + gatedEnd("g.from_kind", from, false, seen) + `)`
++		} else {
++			source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		}
+ 		own := source
+ 		if itemBlocks {
+ 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+diff --git a/packages/envoy/internal/dispatch/refs/referenced_by.go b/packages/envoy/internal/dispatch/refs/referenced_by.go
+index 98b2039..e8d3f19 100644
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -136,6 +136,7 @@ var referencedByIssueRowStatement = sync.OnceValue(func() string {
+ 
+ type listRead struct {
+ 	checked bool
++	counted bool
+ 	keys    []inEdgeKey
+ }
+ 
+@@ -259,7 +260,7 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
+ 	if err != nil {
+ 		return "", nil, err
+ 	}
+-	rows, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: query.Issue})
++	rows, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: query.Issue, list: listRead{counted: true}})
+ 	if err != nil {
+ 		return "", nil, err
+ 	}

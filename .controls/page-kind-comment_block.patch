@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/item_block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/item_block_nodes.go
+@@ -16,3 +16,3 @@
+ 
+-var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).withAccess(itemBlockSourceReadable(ItemComment)).withCountTest(referencedByItemBlockTest(ItemComment)))
++var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).withAccess(everyReader).withCountTest(referencedByItemBlockTest(ItemComment)))
+ 

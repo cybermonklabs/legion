@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1339,3 +1339,3 @@
+ 
+-var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes).withAccess(issueSourceReadable).withCountTest(referencedByIssueTest))
++var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes).withAccess(everyReader).withCountTest(referencedByIssueTest))
+ 
