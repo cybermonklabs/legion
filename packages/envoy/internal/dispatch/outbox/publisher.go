@@ -783,7 +783,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
 			continue
 		}
-		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
+		if dest.suppressed || dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
 		key := dest.key()
@@ -1577,11 +1577,15 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
-	// Add one destination per pending attempt-1 delivery intent of this event that is not
-	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
-	// session chain the intent goes first and other copies follow behind it (D4).
+	if err := d.mentions.unpinned.laterReleaseError(); err != nil {
+		d.addRoleRoutes(item, targeted)
+		return d, &unansweredRecipients{err: err}
+	}
+	// Add one destination per pending attempt-1 delivery intent of this event that this build
+	// relays and that is not waiting under D2's newest rule, BEFORE any other copy of the event so
+	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
-		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
 			continue
 		}
 		intentCopy := ei.intent
@@ -1629,6 +1633,22 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
 	return d, nil
+}
+
+func (d *destinations) addRoleRoutes(item *batchEvent, targeted bool) {
+	if item.marked {
+		d.addRecipients(item.event, slices.DeleteFunc(slices.Clone(item.recipients), func(row eventRecipient) bool {
+			return row.Kind != model.RecipientKindRole || row.Reason != model.RecipientReasonRoute
+		}))
+		return
+	}
+	stored := item.routing.route
+	if !item.event.Notify || targeted || stored == nil || suppressesCurrentRoute(item.event.Payload, stored, d) {
+		return
+	}
+	if route, err := model.ParseRoute(*stored); err == nil && route.Kind == model.RecipientKindRole {
+		d.addRole(route.ID, "publish route", *stored, model.RecipientReasonRoute)
+	}
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
