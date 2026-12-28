@@ -424,16 +424,12 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 	return documents, rows.Err()
 }
 
-func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) ([]model.ReferenceLink, error) {
-	closure, err := s.issueClosure(ctx, who, key)
-	if err != nil {
-		return nil, err
-	}
+func issueReferenceLinksV2(closure refs.References, relation string) []model.ReferenceLink {
 	switch relation {
 	case "links":
-		return closure.Links, nil
+		return closure.Links
 	case "linked_from":
-		return closure.LinkedFrom, nil
+		return closure.LinkedFrom
 	}
 	members := make([]model.ReferenceLink, 0, len(closure.Members))
 	for _, link := range closure.Links {
@@ -441,10 +437,10 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 			members = append(members, link)
 		}
 	}
-	return members, nil
+	return members
 }
 
-func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+func referenceRowsV2(ctx context.Context, tx pgx.Tx, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
 	var ids []string
@@ -460,7 +456,13 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
-	documents, err := loadReferenceRowsV2(ctx, q, ids)
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	if err := resumeDocumentReads(ctx, tx); err != nil {
+		return nil, err
+	}
+	documents, err := loadReferenceRowsV2(ctx, tx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -1060,18 +1062,20 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	var answer page[referenceRowV2]
+	_, err := s.issuePageClosure(r.Context(), s.requestReader(r), key, func(ctx context.Context, tx pgx.Tx, closure refs.References) error {
+		listed := pageOf(issueReferenceLinksV2(closure, query.Relation), query.pageQuery)
+		rows, err := referenceRowsV2(ctx, tx, query.Relation, listed.Items, wantsDisplayTrees(r))
+		if err != nil {
+			return err
+		}
+		answer = page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
+		return nil
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	listed := pageOf(links, query.pageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	answer := page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
 	etag, err := issueReferencesV2ETag(query.Relation, answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -107,9 +107,35 @@ func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: asOwnerForTest})
 }
 
+type noJITKey struct{}
+
+// BeginReadWithoutJIT disables JIT in the same statement that installs the
+// snapshot's viewer. Standalone transactions have no such installation.
+func (p *Pool) BeginReadWithoutJIT(ctx context.Context) (pgx.Tx, error) {
+	ctx = context.WithValue(ctx, noJITKey{}, true)
+	tx, err := p.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	if TransactionContext(tx) == nil {
+		if _, err := tx.Exec(ctx, "set local jit = off"); err != nil {
+			rollbackBounded(ctx, tx)
+			return nil, err
+		}
+	}
+	return tx, nil
+}
+
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
-	batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
-	return unwrapped(tx).SendBatch(ctx, batch).Close()
+	tx = unwrapped(tx)
+	statement := settings.statement()
+	if ctx.Value(noJITKey{}) != nil {
+		args := append([]any{pgx.QueryExecModeExec}, statement.Arguments...)
+		_, err := tx.Exec(ctx, statement.SQL+", set_config('jit', 'off', true)", args...)
+		return err
+	}
+	batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{statement}}
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 const (

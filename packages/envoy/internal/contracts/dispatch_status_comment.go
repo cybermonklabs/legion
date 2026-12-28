@@ -36,9 +36,16 @@ func IsDispatchStatusCommentActor(kind, id string) bool {
 // Callers must verify its system author first: a person's text can contain the same words.
 // The text can also be one block of the comment, without the introductory paragraph.
 func RedactDispatchStatusComment(body string, sees func(project string) bool) (string, bool) {
+	return ProjectStatusCommentIssues(body, func(_, project string) bool { return sees(project) })
+}
+
+// ProjectStatusCommentIssues visits complete issue keys in a system-authored status
+// comment. A reader with a database snapshot resolves keys there; a recorded
+// event can instead use the project evidence available at its cut.
+func ProjectStatusCommentIssues(body string, sees func(key, project string) bool) (string, bool) {
 	hidden := func(key string) bool {
 		project, ok := IssueProject(key)
-		return ok && !sees(project)
+		return ok && !sees(key, project)
 	}
 	var result strings.Builder
 	changed := false

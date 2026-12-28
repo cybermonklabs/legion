@@ -2567,7 +2567,7 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }
 
-func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string, targets ...any) (model.Artifact, error) {
+func loadArtifactRowByIDWith(ctx context.Context, q store.Queryer, id, columns string, targets ...any) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err

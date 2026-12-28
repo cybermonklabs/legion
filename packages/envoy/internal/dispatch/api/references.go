@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -99,69 +100,18 @@ func (s *server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
-	var node model.GraphNode
-	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
-		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
-		} else {
-			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
-		}
+	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
+	if readEdges && query.Since != nil {
+		probe := query
+		preflight, err := s.referenceNode(r.Context(), s.deps.Store.Pool, who, &probe, ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
-		if node.Pin != nil && node.Pin.State == "removed" {
-			if viewerHidesRows(r.Context()) {
-				projectStatusReference(&node, projectSeen(r.Context()))
-			}
-			trees := wantsDisplayTrees(r)
-			prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			reader := s.readDisplayTrees(r.Context(), trees)
-			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
-			answer.Node.shape(reader, footnotes, prefixes)
-			reader.resolve()
-			return answer, true
-		}
-	} else {
-		var found bool
-		if query.Direction == "out" && ref.Kind == "artifact" {
-			address := query.ID
-			if node, found, err = documentAtAddress(r.Context(), s.deps.Store.Pool, who, address); err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			if !found {
-				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", address))
-				return graphReferencesRead{}, false
-			}
-			query.ID = node.ID
-		} else {
-			nodeCtx := r.Context()
-			if query.Direction == "in" {
-				nodeCtx = refs.WithResultNodes(nodeCtx)
-			}
-			if node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			if !found {
-				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-				return graphReferencesRead{}, false
-			}
-			if query.Direction == "in" && ref.Kind == "artifact" {
-				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
-					s.writeHandlerError(w, r, err)
-					return graphReferencesRead{}, false
-				}
-			}
+		if preflight.Pin != nil && preflight.Pin.State == "removed" {
+			readEdges = false
 		}
 	}
-	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
 		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
@@ -171,30 +121,13 @@ func (s *server) readReferences(
 		query.Through = &safe
 	}
 	trees := wantsDisplayTrees(r)
-	edges := []refs.Edge{}
-	var listed graphEdgeList
-	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
-		}
-		listed, edges = read, read.edges
+	var node model.GraphNode
+	listed, err := s.inReferencesListRead(r, who, query, ref, trees, &node, readEdges)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
 	}
-	if viewerHidesRows(r.Context()) {
-		sees := projectSeen(r.Context())
-		projectStatusReference(&node, sees)
-		for i := range edges {
-			edge := &edges[i]
-			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
-				source := edge.Source().Head
-				if source == "" {
-					source = listed.statusCommentTexts[edge.Node.ID]
-				}
-				s.projectStatusReferenceExcerpt(edge, source, sees)
-			}
-		}
-	}
+	edges := listed.edges
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -212,12 +145,79 @@ func (s *server) readReferences(
 	return answer, true
 }
 
-func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, sees func(string) bool) {
+// referenceSubjects resolves only keys named by admitted rows. A project's
+// spelling in an old issue key need not match the issue's stored project.
+type referenceSubjects struct {
+	bodies  map[string]string
+	keys    []string
+	visible map[string]bool
+}
+
+func (p *referenceSubjects) remember(id, body string) {
+	if p.bodies == nil {
+		p.bodies = make(map[string]string)
+	}
+	p.bodies[id] = body
+}
+
+func (p *referenceSubjects) collect(body string) {
+	contracts.ProjectStatusCommentIssues(body, func(key, _ string) bool {
+		p.keys = append(p.keys, key)
+		return true
+	})
+}
+
+func (p *referenceSubjects) collectNode(node *model.GraphNode) {
+	if isGeneratedStatusReference(node) {
+		p.collect(node.Text)
+		if node.Pin != nil {
+			p.collect(node.Pin.Text)
+		}
+	}
+}
+
+func (p *referenceSubjects) sees(key, _ string) bool { return p.visible[key] }
+
+func (p *referenceSubjects) resolve(ctx context.Context, q closureBudget, read refs.References, origins text.Origins) error {
+	type pendingName struct {
+		row  *model.ReferenceLink
+		body string
+	}
+	var names []pendingName
+	if len(p.bodies) != 0 {
+		for _, rows := range [][]model.ReferenceLink{read.Links, read.LinkedFrom} {
+			for i := range rows {
+				if body, ok := p.bodies[rows[i].Node.ID]; ok && rows[i].Node.Kind == "comment" {
+					p.collect(body)
+					names = append(names, pendingName{&rows[i], body})
+				}
+			}
+		}
+	}
+	if len(p.keys) != 0 {
+		slices.Sort(p.keys)
+		keys, err := seenIssueKeys(ctx, q, slices.Compact(p.keys))
+		if err != nil {
+			return err
+		}
+		p.visible = make(map[string]bool, len(keys))
+		for _, key := range keys {
+			p.visible[key] = true
+		}
+	}
+	for _, name := range names {
+		projected, _ := contracts.ProjectStatusCommentIssues(name.body, p.sees)
+		name.row.Name = refs.ItemExcerpt(projected, origins)
+	}
+	return nil
+}
+
+func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, subjects *referenceSubjects) {
 	if source == "" {
 		edge.ReplaceExcerpt(nil, refs.ExcerptSource{})
 		return
 	}
-	if projected, changed := contracts.RedactDispatchStatusComment(source, sees); changed {
+	if projected, changed := contracts.ProjectStatusCommentIssues(source, subjects.sees); changed {
 		excerpt := *edge.Excerpt
 		if excerpt.BlockID != "" {
 			excerpt.Text = refs.BlockExcerpt(projected, s.deps.Origins)
@@ -232,13 +232,13 @@ func isGeneratedStatusReference(node *model.GraphNode) bool {
 	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
 }
 
-func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {
+func (p *referenceSubjects) projectNode(node *model.GraphNode) bool {
 	if !isGeneratedStatusReference(node) {
 		return false
 	}
-	node.Text, _ = contracts.RedactDispatchStatusComment(node.Text, sees)
+	node.Text, _ = contracts.ProjectStatusCommentIssues(node.Text, p.sees)
 	if node.Pin != nil {
-		if body, changed := contracts.RedactDispatchStatusComment(node.Pin.Text, sees); changed {
+		if body, changed := contracts.ProjectStatusCommentIssues(node.Pin.Text, p.sees); changed {
 			pin := *node.Pin
 			pin.Text = body
 			node.Pin = &pin
@@ -671,8 +671,7 @@ func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, e
 	return s.horizon().AwaitWithin(ctx, bound)
 }
 
-func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
-	pool := s.deps.Store.Pool
+func (s *server) blockReferenceNode(ctx context.Context, pool store.Queryer, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	documentKey, _, _ := strings.Cut(query.ID, "#")
 	document, found, err := documentAtAddress(ctx, pool, who, documentKey)
 	if err != nil {
@@ -693,7 +692,7 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 			}
 			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
 		}
-		artifact, err := loadArtifactRowByID(ctx, pool, document.ID)
+		artifact, err := loadArtifactRowByIDWith(ctx, pool, document.ID, "")
 		if err != nil {
 			return model.GraphNode{}, err
 		}
@@ -708,15 +707,14 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
-	node, current, err := s.blockWithText(ctx, who, query.ID)
+	node, current, err := s.blockWithText(ctx, pool, who, query.ID)
 	if err != nil || current {
 		return node, err
 	}
-	return s.movedBlockNode(ctx, who, query.ID, ref, document)
+	return s.movedBlockNode(ctx, pool, who, query.ID, ref, document)
 }
 
-func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
-	pool := s.deps.Store.Pool
+func (s *server) blockWithText(ctx context.Context, pool store.Queryer, who model.Actor, address string) (model.GraphNode, bool, error) {
 	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
 	if err != nil || !found || node.Parent == nil {
 		return model.GraphNode{}, false, err
@@ -725,7 +723,7 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
 		return node, true, err
 	}
-	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	text, held, err := s.owedVersionTexts.BlockText(ctx, pool, node.Parent.ID, node.ChangedVersion, node.BlockID)
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
@@ -735,10 +733,6 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 	node.Text = text
 	err = refs.KeepUnchangedVersion(ctx, pool, &node)
 	return node, true, err
-}
-
-func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
-	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
 
 func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
@@ -785,8 +779,7 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	return node, nil
 }
 
-func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
-	pool := s.deps.Store.Pool
+func (s *server) movedBlockNode(ctx context.Context, pool store.Queryer, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
 	noBlock := errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
 	reached, moved, err := graphstore.MovedTo(ctx, pool, address)
 	if err != nil {
@@ -805,7 +798,7 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 		}
 		return node, nil
 	}
-	node, found, err := s.blockWithText(ctx, who, reached.Address)
+	node, found, err := s.blockWithText(ctx, pool, who, reached.Address)
 	if err != nil {
 		return model.GraphNode{}, err
 	}
@@ -815,8 +808,7 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 	return node, nil
 }
 
-func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
-	pool := s.deps.Store.Pool
+func movedDocumentNode(ctx context.Context, pool store.Queryer, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
 	reached, moved, err := graphstore.MovedTo(ctx, pool, refKey)
 	if err != nil || !moved {
 		return document, err
@@ -840,8 +832,7 @@ func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, re
 	return refs.Node(ctx, q, who, graphstore.KindArtifact, id, false)
 }
 
-func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
-	pool := s.deps.Store.Pool
+func itemBlockReferenceNode(ctx context.Context, pool store.Queryer, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	kind := refs.ItemKind(ref.Item)
 	noun := itemBlockNoun(ref.Item)
 	item, found, err := refs.Node(ctx, pool, who, ref.Item, ref.ID, true)
@@ -1036,21 +1027,79 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	return query, ref, unknownKinds, nil
 }
 
-func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
+func (s *server) referenceNode(ctx context.Context, q store.Queryer, who model.Actor, query *refs.Query, ref text.Ref) (model.GraphNode, error) {
+	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
+		if ref.Item != "" {
+			return itemBlockReferenceNode(ctx, q, who, *query, ref)
+		}
+		return s.blockReferenceNode(ctx, q, who, *query, ref)
+	}
+	if query.Direction == "out" && ref.Kind == "artifact" {
+		address := query.ID
+		node, found, err := documentAtAddress(ctx, q, who, address)
+		if err == nil && !found {
+			return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", address)
+		}
+		query.ID = node.ID
+		return node, err
+	}
+	if query.Direction == "in" {
+		ctx = refs.WithResultNodes(ctx)
+	}
+	node, found, err := refs.Node(ctx, q, who, query.Kind, query.ID, query.Direction == "in")
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	if !found {
+		return model.GraphNode{}, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
+	}
+	if query.Direction == "in" && ref.Kind == "artifact" {
+		return movedDocumentNode(ctx, q, who, query.ID, node)
+	}
+	return node, nil
+}
+
+func (s *server) inReferencesListRead(r *http.Request, who model.Actor, query refs.Query, ref text.Ref, trees bool, node *model.GraphNode, readEdges bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
-	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+	err := s.inReferenceSnapshot(r.Context(), r.Context(), false, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		if viewer.Restricted {
+			return errorf(apicode.RestrictedMember, "%s", untilPrivateRefusal(r.Method+" "+r.URL.Path))
+		}
+		who.Viewer = &viewer
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		*node, err = s.referenceNode(ctx, tx, who, &query, ref)
+		if err != nil {
 			return err
 		}
-		if query.Direction == "in" {
-			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+		if readEdges && (node.Pin == nil || node.Pin.State != "removed") {
+			query.StoredMentions = query.Direction == "in"
+			if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 				return err
 			}
 		}
 		if viewerHidesRows(ctx) {
 			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
 				return err
+			}
+			var subjects referenceSubjects
+			subjects.collectNode(node)
+			for i := range list.edges {
+				edge := &list.edges[i]
+				subjects.collectNode(&edge.Node)
+				if isGeneratedStatusReference(&edge.Node) && edge.Excerpt != nil {
+					subjects.collect(cmp.Or(edge.Source().Head, list.statusCommentTexts[edge.Node.ID]))
+				}
+			}
+			q := closureBudget{Tx: tx, clock: s.clock(), started: s.clock().Now(), bound: s.referencesClosureAllowance()}
+			if err := subjects.resolve(ctx, q, refs.References{}, s.deps.Origins); err != nil {
+				return err
+			}
+			subjects.projectNode(node)
+			for i := range list.edges {
+				edge := &list.edges[i]
+				if subjects.projectNode(&edge.Node) && edge.Excerpt != nil {
+					s.projectStatusReferenceExcerpt(edge, cmp.Or(edge.Source().Head, list.statusCommentTexts[edge.Node.ID]), &subjects)
+				}
 			}
 		}
 		if trees {
@@ -1079,23 +1128,6 @@ func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []ref
 		revisions[node.ID] = node.ChangedVersion
 	}
 	return refs.ItemBlockTextsAt(ctx, q, refs.ItemComment, revisions)
-}
-
-func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
-	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
-	if err != nil {
-		return err
-	}
-	for index := range edges {
-		edge := &edges[index]
-		if edge.Kind != "mentions" || edge.Node.Kind != "artifact" {
-			continue
-		}
-		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
-		}
-	}
-	return nil
 }
 
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {

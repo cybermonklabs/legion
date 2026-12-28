@@ -132,11 +132,18 @@ type referenceLinkRead struct {
 	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
+type issueReferenceGraphRead struct {
+	Node     model.GraphNode `json:"node"`
+	Incoming []graphEdgeRead `json:"incoming"`
+	Outgoing []graphEdgeRead `json:"outgoing"`
+}
+
 type issueReferencesRead struct {
-	Members    []model.ReferenceMember `json:"members"`
-	Truncated  bool                    `json:"truncated"`
-	Links      []referenceLinkRead     `json:"links"`
-	LinkedFrom []referenceLinkRead     `json:"linked_from"`
+	Members    []model.ReferenceMember  `json:"members"`
+	Truncated  bool                     `json:"truncated"`
+	Links      []referenceLinkRead      `json:"links"`
+	LinkedFrom []referenceLinkRead      `json:"linked_from"`
+	Graph      *issueReferenceGraphRead `json:"graph,omitempty"`
 }
 
 func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {

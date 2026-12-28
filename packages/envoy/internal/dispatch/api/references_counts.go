@@ -65,10 +65,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 	}
 	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return true
-	}
-	read, err := s.issueClosure(r.Context(), who, key)
+	read, err := s.issuePageClosure(r.Context(), who, key, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true

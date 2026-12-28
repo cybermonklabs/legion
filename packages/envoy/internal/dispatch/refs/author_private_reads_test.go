@@ -416,6 +416,33 @@ func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 		if err != nil {
 			t.Fatalf("read the stored excerpts as %s: %v", who.ID, err)
 		}
+		if _, err := tx.Exec(ctx, "set local statement_timeout = '4217ms'"); err != nil {
+			t.Fatal(err)
+		}
+		batch := &pgx.Batch{}
+		got := make(map[string]model.GraphExcerpt)
+		restore := queueMentionExcerpts(batch, 5321*time.Millisecond, who, Query{Kind: "issue", ID: "CORE-1"}, got)
+		check := func(want string) {
+			batch.Queue("select current_setting('statement_timeout')").QueryRow(func(row pgx.Row) error {
+				var timeout string
+				if err := row.Scan(&timeout); err != nil {
+					return err
+				}
+				if timeout != want {
+					t.Errorf("%s saw statement_timeout %s, want %s", who.ID, timeout, want)
+				}
+				return nil
+			})
+		}
+		check("5321ms")
+		restore()
+		check("4217ms")
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(got, stored) {
+			t.Errorf("the queued excerpts of %s = %v, want %v", who.ID, got, stored)
+		}
 		return slices.Sorted(maps.Keys(stored))
 	}
 	if got := excerpts(privateReader); len(got) != 0 {

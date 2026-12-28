@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestStatusChangeCommentsKeepForeignIssueDetailsPrivate(t *testing.T) {
@@ -384,4 +387,246 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 			t.Errorf("restricted repair text: %q", got)
 		}
 	}
+}
+
+func TestIssueReferenceNamesFollowAccessToStatusCommentSources(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "Reader of a repair", nil)
+	parent := rig.issue(t, brokerTestProject, "Visible repaired issue", nil)
+	child := rig.issue(t, privateTestProject, "Private issue named in repair", nil)
+	body := fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child)
+	repair := storeLegacyStatusComment(t, rig, parent, body)
+	requireTaken(t, "cite the repair", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]string{"body": "See dispatch://" + parent + "/comment/" + repair + " here."}), http.StatusCreated)
+
+	read := func(t *testing.T, graph, tag string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := rig.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/references"+graph, scopedToken, nil)
+		req.Header.Set(displayTreesHeader, "1")
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+		return rig.serve(req)
+	}
+	check := func(t *testing.T, response *httptest.ResponseRecorder, want string) string {
+		t.Helper()
+		requireTaken(t, "read the references", response, http.StatusOK)
+		links := decodeBody[issueReferencesRead](t, response).Links
+		if len(links) != 1 || links[0].Node.ID != repair || links[0].Name != want || links[0].NameTree == nil {
+			t.Fatalf("repair link does not show the visible comment: %s", response.Body)
+		}
+		tag := response.Header().Get("ETag")
+		if tag == "" {
+			t.Fatal("missing references validator")
+		}
+		return tag
+	}
+	tags := map[string]string{}
+	for _, graph := range []string{"", "?graph=true"} {
+		tags[graph] = check(t, read(t, graph, ""), body)
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "private source", rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	comment := rig.send(t, scopedToken, http.MethodGet, "/api/v1/comments/"+repair, nil)
+	requireTaken(t, "visible comment", comment, http.StatusOK)
+	visible := decodeBody[commentRead](t, comment).Comment.Body
+	if visible == "" || strings.Contains(visible, child) {
+		t.Fatal("direct comment did not conceal the private issue")
+	}
+	for graph, tag := range tags {
+		t.Run("references"+graph, func(t *testing.T) {
+			response := read(t, graph, "")
+			if strings.Contains(response.Body.String(), child) {
+				t.Errorf("reference name or display tree exposed a private issue: %s", response.Body)
+			}
+			if check(t, read(t, graph, tag), visible) == tag {
+				t.Error("the old validator still matched after the name changed")
+			}
+		})
+	}
+}
+
+func TestIssueReferenceNamesFollowChangesToSubjectGrants(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	target := rig.issue(t, brokerTestProject, "Issue with a reciprocal citation", nil)
+	source := rig.issue(t, brokerTestProject, "Issue holding the status report", nil)
+	const first, second = "BRKALT", "PRIVALT"
+	for _, project := range []string{first, second} {
+		requireTaken(t, "create the subject project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+			map[string]any{"key": project, "name": project}), http.StatusCreated)
+	}
+	toPrivate := rig.issue(t, first, "First subject", nil)
+	toPublic := rig.issue(t, second, "Second subject", nil)
+	public := rig.issue(t, brokerTestProject, "Always visible", nil)
+	private := rig.issue(t, privateTestProject, "Always private", nil)
+	body := fmt.Sprintf("Dispatch's parent status rule (R24): %s is done.\n\n- %s moved from `todo` to `done`\n- %s moved from `todo` to `done`\n- %s moved from `todo` to `done`\n\nSee dispatch://%s.", toPrivate, toPublic, public, private, target)
+	repair := storeLegacyStatusComment(t, rig, source, body)
+	human := createReferenceAPIComment(t, rig.handler, source, body)
+	incoming := storeLegacyStatusComment(t, rig, source, "Dispatch reopened "+target+" because "+toPrivate+" with "+toPublic+" still open.")
+	requireTaken(t, "cite only the reciprocal repair", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+target+"/comments",
+		map[string]string{"body": "See dispatch://" + source + "/comment/" + repair + " here."}), http.StatusCreated)
+	rig.makePrivate(t)
+	const reader = "status-reader@example.invalid"
+	seedMember(t, rig.database, rig.deps, reader, "full", "")
+	for _, project := range []string{first, second} {
+		takeProjectFromTheReader(t, rig.database, rig.deps.Events, project)
+	}
+	changeGrant := func(gain, lose string) {
+		t.Helper()
+		ctx := t.Context()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		by := model.Actor{Kind: "user", ID: brokerTestPerson}
+		if lose != "" {
+			if _, _, err := access.RemovePrincipal(ctx, tx, rig.deps.Events, lose, access.PrincipalPerson, reader, by); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, gain, access.PrincipalPerson, reader, by); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changeGrant(first, "")
+	read := func(login, path, tag string) *httptest.ResponseRecorder {
+		req := withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), login)
+		req.Header.Set(displayTreesHeader, "1")
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+		return rig.serve(req)
+	}
+	v1 := "/api/v1/issues/" + target + "/references"
+	v2 := "/api/v2/issues/" + target + "/references?relation="
+	paths := []string{v1, v1 + "?graph=true", v1 + "?direction=in", v1 + "?direction=out", v2 + "links", v2 + "linked_from"}
+	tags := make(map[string]string)
+	check := func(stage, login string, moved bool) {
+		t.Helper()
+		owner := login == brokerTestPerson
+		for key, readable := range map[string]bool{toPrivate: !moved, toPublic: moved, public: true, private: false} {
+			status := http.StatusNotFound
+			if owner || readable {
+				status = http.StatusOK
+			}
+			requireTaken(t, "direct subject control", read(login, "/api/v1/issues/"+key+"/summary", ""), status)
+		}
+		for _, path := range paths {
+			response := read(login, path, "")
+			requireTaken(t, "read report", response, http.StatusOK)
+			checkRows := func(rows []referenceLinkRead, ids ...string) {
+				t.Helper()
+				slices.Sort(ids)
+				if len(rows) != len(ids) {
+					t.Fatalf("%s %s: got %d rows, want %d: %s", stage, path, len(rows), len(ids), response.Body)
+				}
+				for i, row := range rows {
+					if row.Node.ID != ids[i] || row.NameTree == nil {
+						t.Fatalf("%s %s: missing row or tree at %d: %s", stage, path, i, response.Body)
+					}
+					for _, text := range []string{row.Name, string(row.NameTree)} {
+						all := owner || row.Node.ID == human.ID
+						if strings.Contains(text, toPrivate) != (all || !moved) || strings.Contains(text, toPublic) != (all || moved) {
+							t.Errorf("%s %s: wrong visibility for the moved status subject on %s", stage, path, row.Node.ID)
+						}
+						if row.Node.ID != incoming && (!strings.Contains(text, public) || strings.Contains(text, private) != all) {
+							t.Errorf("%s %s: wrong same-prefix neighbor visibility", stage, path)
+						}
+					}
+				}
+			}
+			switch path {
+			case v1, v1 + "?graph=true":
+				answer := decodeBody[issueReferencesRead](t, response)
+				if (answer.Graph != nil) != (path != v1) {
+					t.Fatalf("%s: wrong graph presence", path)
+				}
+				checkRows(answer.Links, repair)
+				checkRows(answer.LinkedFrom, repair, incoming, human.ID)
+			case v1 + "?direction=in", v1 + "?direction=out":
+				result := decodeBody[page[referenceDisclosureRow]](t, response)
+				if result.Total != len(result.Items) {
+					t.Fatalf("incomplete disclosure: %s", response.Body)
+				}
+				rows := make([]referenceLinkRead, len(result.Items))
+				for i, item := range result.Items {
+					rows[i] = item.Row
+				}
+				if strings.HasSuffix(path, "in") {
+					checkRows(rows, incoming, human.ID)
+				} else {
+					checkRows(rows, repair)
+				}
+			default:
+				result := decodeBody[page[referenceLinkRead]](t, response)
+				if result.Total != len(result.Items) {
+					t.Fatalf("incomplete relation page: %s", response.Body)
+				}
+				if strings.HasSuffix(path, "links") {
+					checkRows(result.Items, repair)
+				} else {
+					checkRows(result.Items, repair, incoming, human.ID)
+				}
+			}
+			if owner {
+				continue
+			}
+			tag := response.Header().Get("ETag")
+			if tag == "" {
+				t.Fatalf("%s: no validator", path)
+			}
+			if old := tags[path]; old != "" {
+				fresh := read(login, path, old)
+				if old == tag || fresh.Code != http.StatusOK || fresh.Body.String() != response.Body.String() {
+					t.Errorf("%s %s: stale response after move: %d", stage, path, fresh.Code)
+				}
+			}
+			requireTaken(t, "unchanged report", read(login, path, tag), http.StatusNotModified)
+			tags[path] = tag
+		}
+		for _, version := range []string{"v1", "v2"} {
+			raw := read(login, "/api/"+version+"/references?to="+url.QueryEscape("dispatch://"+target), "")
+			requireTaken(t, "read real incoming graph excerpts", raw, http.StatusOK)
+			seen := false
+			graph := decodeBody[struct {
+				Edges []graphEdgeRead `json:"edges"`
+				Items []graphEdgeRead `json:"items"`
+			}](t, raw)
+			for _, line := range append(graph.Edges, graph.Items...) {
+				if line.Excerpt == nil || !strings.HasPrefix(line.Excerpt.Text, "Dispatch reopened "+target) {
+					continue
+				}
+				seen = true
+				if line.Excerpt.TextTree == nil {
+					t.Errorf("%s %s: missing excerpt tree", stage, version)
+				}
+				for _, text := range []string{line.Excerpt.Text, string(line.Excerpt.TextTree)} {
+					if strings.Contains(text, toPrivate) != (owner || !moved) || strings.Contains(text, toPublic) != (owner || moved) {
+						t.Errorf("%s %s: wrong visibility for the moved status subject in a graph excerpt", stage, version)
+					}
+				}
+			}
+			if !seen {
+				t.Fatalf("%s %s: missing the incoming-only status excerpt: %s", stage, version, raw.Body)
+			}
+		}
+	}
+	check("before", reader, false)
+	changeGrant(second, first)
+	check("grant swapped", reader, true)
+	check("owner", brokerTestPerson, true)
+	ctx := rig.served.requestContext(withHeldViewer(t.Context(), model.Viewer{Restricted: true, Sees: []string{brokerTestProject, second}}))
+	ctx = store.WithOwnerRules(ctx, "reference read without subject lookup", []store.OwnerRule{store.OwnerReadsAccess})
+	partial, err := rig.served.scopedIssueReferences(ctx, model.Actor{Kind: "user", ID: reader}, target, true, true)
+	if !errors.Is(err, store.ErrOwnerRuleNotDeclared) || partial.Graph != nil || len(partial.Members)+len(partial.Links)+len(partial.LinkedFrom) != 0 {
+		t.Errorf("failed subject lookup returned a partial result or the wrong error: %v", err)
+	}
+	changeGrant(first, second)
+	check("restored", reader, false)
 }

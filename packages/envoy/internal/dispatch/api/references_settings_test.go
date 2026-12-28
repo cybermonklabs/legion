@@ -40,7 +40,7 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 	}
 
 	reader := withRequestViewer(registered.requestContext(t.Context()), model.BrowserActor("alice"))
-	if err := registered.inSettingsRead(reader, closureSettings, func(tx pgx.Tx) error {
+	if err := registered.inReferenceSnapshot(reader, reader, true, func(_ context.Context, tx pgx.Tx, _ model.Viewer) error {
 		if got, want := settings(tx), [2]string{"off", "force_generic_plan"}; got != want {
 			t.Errorf("the closure's settings leave jit and plan_cache_mode at %q in their transaction, want %q", got, want)
 		}
@@ -61,7 +61,16 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 	}
 	ofClosure := func(sql string) bool { return strings.HasPrefix(sql, refs.ClosureTag) }
 	first := slices.IndexFunc(statements, ofClosure)
-	if first < 1 || !strings.HasPrefix(statements[first-1], "begin") || statements[first] != closureSettings {
+	opened := false
+	for _, statement := range statements[:max(first, 0)] {
+		switch {
+		case strings.HasPrefix(statement, "begin isolation level repeatable read"):
+			opened = true
+		case statement == "commit" || statement == "rollback":
+			opened = false
+		}
+	}
+	if first < 1 || !opened || statements[first] != closureSettings {
 		t.Fatalf("the closure's transaction does not open with its settings; the route sent:\n%s", strings.Join(statements, "\n---\n"))
 	}
 	ended := first + slices.IndexFunc(statements[first:], func(sql string) bool { return sql == "commit" || sql == "rollback" })

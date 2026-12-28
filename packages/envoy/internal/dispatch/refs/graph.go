@@ -46,6 +46,11 @@ type Query struct {
 	ID             string
 	Kinds          []string
 	DependencyKind string
+	// StatementTimeout caps the edge query when it shares a budget with other reads.
+	StatementTimeout time.Duration
+	// StoredMentions replaces the generic name of an incoming document
+	// mention with its visible stored block, when one exists.
+	StoredMentions bool
 	// ExcludeKinds drops edge kinds the caller never means by "referenced by": an ask's
 	// inbound `replies_to` edges are its own clarification thread, which its card renders.
 	ExcludeKinds []string
@@ -126,6 +131,7 @@ type edgeRow struct {
 	// the queried end — a part, for an ask — on such a read of an edge at one of its blocks.
 	atBlock        *string
 	dependencyKind *string
+	stored         *model.GraphExcerpt
 }
 
 // itemKinds is every item kind whose blocks the graph reads, in the order a predicate over all
@@ -450,8 +456,9 @@ func blockKindAt(kind string) string {
 // resolved to a node and an excerpt of its text. An edge whose other end no longer exists is
 // omitted, and so is one whose other end is a node kind this build does not know; on a
 // document's read, so is one at a block that no longer exists. An edge whose other end is a
-// block carries that block's stored excerpt. Document mentions carry the source's name as
-// excerpt; the API replaces it with the containing block.
+// block carries that block's stored excerpt. For an incoming document mention,
+// StoredMentions selects the visible excerpt of its containing block when available.
+// Other document mentions carry the source's name.
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
@@ -514,7 +521,9 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			}
 			edge.Block = &block.GraphNode
 		}
-		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
+		if row.stored != nil {
+			edge.ReplaceExcerpt(row.stored, ExcerptSource{})
+		} else if excerpt := excerptOf(node, query.Origins); excerpt != nil {
 			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
 		}
 		edges = append(edges, edge)
@@ -760,12 +769,28 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
 	edges := []edgeRow{}
 	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	timeout := edgesStatementTimeout
+	if query.StatementTimeout != 0 {
+		timeout = min(timeout, query.StatementTimeout)
+	}
+	var stored map[string]model.GraphExcerpt
+	var restore func()
+	if query.StoredMentions && query.Direction == "in" {
+		stored = make(map[string]model.GraphExcerpt)
+		restore = queueMentionExcerpts(batch, timeout, who, query, stored)
+	} else {
+		restore = store.QueueStatementTimeout(batch, timeout)
+	}
 	batch.Queue(sql.String(), args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var row edgeRow
 			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &row.dependencyKind); err != nil {
 				return fmt.Errorf("scan graph edge: %w", err)
+			}
+			if row.kind == "mentions" && row.otherKind == "artifact" {
+				if excerpt, ok := stored[row.otherID]; ok {
+					row.stored = &excerpt
+				}
 			}
 			edges = append(edges, row)
 		}

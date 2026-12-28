@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "incoming": {
+      "items": {
+        "$ref": "#/components/schemas/GraphEdgeWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "node": {
+      "$ref": "#/components/schemas/GraphNode"
+    },
+    "outgoing": {
+      "items": {
+        "$ref": "#/components/schemas/GraphEdgeWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "node",
+    "incoming",
+    "outgoing"
+  ],
+  "type": "object"
+}
