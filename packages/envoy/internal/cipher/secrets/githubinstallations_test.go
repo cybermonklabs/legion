@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 )
 
 var storedNow = time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)

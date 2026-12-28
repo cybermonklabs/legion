@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // (refuseUploadBeforeItsObject) reads a project's documents as it reads an issue's, so it reads the

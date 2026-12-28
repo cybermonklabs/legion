@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 )
 
 var binaries = []string{"gopls", "typescript-language-server", "pyright-langserver", "codegraph", "go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig", "chromium", "npm"}

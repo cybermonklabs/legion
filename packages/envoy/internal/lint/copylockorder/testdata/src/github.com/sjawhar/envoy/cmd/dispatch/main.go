@@ -2,7 +2,7 @@
 // package main that copylockorder.OwnTransactionFunctions names.
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/docs"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 
 // tryBootRepair, releasePass.run and startupState.openDatabase run in a transaction of their own.
 func tryBootRepair() { _ = (&docs.Service{}).RestoreDecidedWordings() }

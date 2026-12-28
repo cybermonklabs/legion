@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func realTool(t *testing.T, name string) string {

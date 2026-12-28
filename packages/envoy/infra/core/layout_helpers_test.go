@@ -8,12 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 // The helpers both the render's tests and the layout's live tests take.

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
 )
 
 func lateReviewState(withOtherRow bool) workflow.State {

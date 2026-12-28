@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 var errNothingCompared = errors.New("the set holds no baseline, so nothing was compared")

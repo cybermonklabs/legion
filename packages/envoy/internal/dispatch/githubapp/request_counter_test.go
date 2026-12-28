@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 // One endpoint's attempts are one count, however their rate-limit headers move: GitHub answers

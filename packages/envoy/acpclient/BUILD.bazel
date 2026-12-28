@@ -7,7 +7,7 @@ go_library(
         "errors.go",
         "session.go",
     ],
-    importpath = "github.com/sjawhar/envoy/acpclient",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/acpclient",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/legionacp",

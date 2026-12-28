@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
 func metricsIn(obs []observation, from, to int64) []observation {

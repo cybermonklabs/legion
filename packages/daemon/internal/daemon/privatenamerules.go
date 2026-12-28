@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 )
 
 const privateNameRulesNone = "daemon: the deployment names no private-name rule file (private_name_rules_file in legion.yaml, or " +

@@ -6,7 +6,7 @@ go_library(
         "printf.go",
         "sqltext.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lint/internal/sqltext",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/sqltext",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",

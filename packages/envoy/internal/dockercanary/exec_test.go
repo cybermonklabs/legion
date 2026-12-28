@@ -16,10 +16,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"github.com/docker/docker/errdefs"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 )
 

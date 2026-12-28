@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) error) (int, error) {

@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
 )
 
 // Commander is the executor protocol the driver calls: an *Executor in one process, a *Client

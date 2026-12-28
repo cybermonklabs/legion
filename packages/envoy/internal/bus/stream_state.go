@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/clock"
 )
 
 type sessionStreamState struct {

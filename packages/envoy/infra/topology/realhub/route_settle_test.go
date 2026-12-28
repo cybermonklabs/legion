@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The hub's settle check reads each member's /routez as nats-server serves it, and counts a peer

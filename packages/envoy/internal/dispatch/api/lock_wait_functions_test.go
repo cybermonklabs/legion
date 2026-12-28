@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/lockwaits"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/lockwaits"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 func serverMigrations(root string) ([]string, error) {

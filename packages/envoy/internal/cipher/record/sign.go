@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
 func Sign(key *ecdsa.PrivateKey, audience string, details []AuthorizationDetail, reason, loginHint string, lifetimeSeconds *int, now time.Time) (string, error) {

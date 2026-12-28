@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, runs []workflowRun) {

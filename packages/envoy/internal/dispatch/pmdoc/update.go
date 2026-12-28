@@ -10,8 +10,8 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {

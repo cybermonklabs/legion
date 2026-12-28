@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var relayedCalls = []struct {

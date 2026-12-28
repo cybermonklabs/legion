@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/dbcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 type finding struct {

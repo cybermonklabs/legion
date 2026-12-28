@@ -6,9 +6,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func deployCommit(head string, runID int64) string {

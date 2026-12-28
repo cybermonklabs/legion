@@ -3,7 +3,7 @@ package api_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 func TestAnotherPersonDoesNotSeeACaseOneRequestButMayApproveIt(t *testing.T) {

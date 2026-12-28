@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 const eventDocumentsText = "An event of a comment's, an ask's or a message's text carries question_document: the id of the " +

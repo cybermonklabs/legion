@@ -2,7 +2,7 @@
 
 package api
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 // historicalTreeShapes is every object of the issue tree answered at a stored version
 // (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the

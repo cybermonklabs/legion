@@ -1,8 +1,8 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/other"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/other"
 )
 
 // Types the list holds, in each shape: none is reported.

@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
 const observeBound = 5 * time.Second

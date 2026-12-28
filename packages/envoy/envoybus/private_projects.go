@@ -3,7 +3,7 @@ package envoybus
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 var ErrRefused error = bus.ErrPublishDenied

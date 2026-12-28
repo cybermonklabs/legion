@@ -10,8 +10,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 
-	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
-	"github.com/sjawhar/envoy/infra/core"
+	awsprovider "github.com/cybermonklabs/legion/packages/envoy/infra/aws-provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 func requirePatchedAWS(ctx context.Context, opts ...pulumi.ResourceOption) error {

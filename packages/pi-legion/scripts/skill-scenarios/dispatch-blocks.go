@@ -8,11 +8,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 )
 
 const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | ops | edit | anchor | position | round-trip | version-blocks | event-query | ask-state | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name | check-rule < request.json | schema | built"

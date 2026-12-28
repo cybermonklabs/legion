@@ -6,7 +6,7 @@ go_library(
         "cases.go",
         "report.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/report",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/report",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
         "//tools/models/internal/manifest",

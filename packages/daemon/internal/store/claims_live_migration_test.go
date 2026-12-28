@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/pgplan"
 )
 
 func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {

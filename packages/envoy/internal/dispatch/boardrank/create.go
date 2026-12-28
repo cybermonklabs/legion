@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rank"
 )
 
 func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (string, error) {

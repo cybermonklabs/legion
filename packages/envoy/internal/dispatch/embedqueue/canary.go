@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 )
 
 // embedCanary is a fixed, short, known-good text, never stored: the probe that finds out whether

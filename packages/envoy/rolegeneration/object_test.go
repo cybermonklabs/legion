@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/rolegeneration"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration"
 	"google.golang.org/api/googleapi"
 )
 

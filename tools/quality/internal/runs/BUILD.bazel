@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "runs",
     srcs = ["runs.go"],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/runs",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/runs",
     visibility = ["//tools/quality:__subpackages__"],
     deps = [
         "//tools/quality/internal/census",

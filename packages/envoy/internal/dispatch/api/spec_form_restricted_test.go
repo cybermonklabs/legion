@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform"
 )
 
 func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {

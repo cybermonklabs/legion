@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 )
 
 func (s *server) telemetryScope(ctx context.Context, r *http.Request, project string) (telemetry.Scope, error) {

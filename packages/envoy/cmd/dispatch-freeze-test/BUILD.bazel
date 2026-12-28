@@ -6,7 +6,7 @@ go_library(
         "main.go",
         "mutants.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch-freeze-test",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch-freeze-test",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/hosttool",

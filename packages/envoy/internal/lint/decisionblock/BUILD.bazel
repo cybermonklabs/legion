@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "decisionblock",
     srcs = ["decisionblock.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/decisionblock",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/decisionblock",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

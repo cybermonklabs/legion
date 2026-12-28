@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "threadwrites",
     srcs = ["threadwrites.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/threadwrites",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/threadwrites",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

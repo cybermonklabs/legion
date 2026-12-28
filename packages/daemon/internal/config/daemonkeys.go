@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgservicefile"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 )
 
 type KeyFile struct {

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 var documentSocketPath = routing.Mount(routing.RouterMux, http.MethodGet, documentSocketPattern, "Opens a document room WebSocket when the document service supports it.")

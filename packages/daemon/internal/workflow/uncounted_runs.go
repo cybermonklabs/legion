@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {

@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/asks"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 
 // WriteRestoredAsks writes withdrawn asks open again.
 func WriteRestoredAsks(ids []string) []asks.Settled {

@@ -12,8 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 //nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one limiter of every registration in the process (leftOutLogLimiter.isolate), and asserts on the lines that limiter lets through.

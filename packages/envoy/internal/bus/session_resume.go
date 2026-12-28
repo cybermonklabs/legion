@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 )
 
 const SessionResumeSubjectPrefix = NotificationTopicPrefix + "envoy.resume."

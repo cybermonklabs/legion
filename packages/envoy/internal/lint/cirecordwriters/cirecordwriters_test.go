@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/cirecordwriters"
 )
 
 func TestAWriteOutsideTheIntakeIsReported(t *testing.T) {

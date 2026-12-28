@@ -3,7 +3,7 @@ package refs_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // The external test package of refs is a root whose closure holds refs and not api.

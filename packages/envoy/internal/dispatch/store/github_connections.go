@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githuboauth"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
 
 type GitHubConnections struct {

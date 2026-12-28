@@ -2,6 +2,6 @@
 
 package backends
 
-import "github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword"
 
 var _ = register(onepassword.Backend{})

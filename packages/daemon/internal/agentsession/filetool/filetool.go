@@ -14,8 +14,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolargs"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 const (

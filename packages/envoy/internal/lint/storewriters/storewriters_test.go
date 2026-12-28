@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/storewriters"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/storewriters"
 )
 
 func TestAStoreWriterOffTheRegisterIsReported(t *testing.T) {

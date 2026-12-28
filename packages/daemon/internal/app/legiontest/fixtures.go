@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/registry"
 )
 
 // HookNaming is a `hooks:` block of one hook that reads its words from promptFile.

@@ -3,7 +3,7 @@ package engine_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/engine"
 )
 
 func TestKeysPrintParseAndSortAsTheirTable(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/infra/eventstore"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/eventstore"
 )
 
 const (

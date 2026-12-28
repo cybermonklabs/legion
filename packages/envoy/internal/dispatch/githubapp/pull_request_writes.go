@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 	"github.com/google/go-github/v93/github"
-	"github.com/sjawhar/envoy/commitid"
 )
 
 type IssueComment struct {

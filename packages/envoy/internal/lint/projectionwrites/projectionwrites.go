@@ -38,8 +38,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/program"
 )
 
 // Analyzer reports, in each root pass, each held write of a projected table no store write

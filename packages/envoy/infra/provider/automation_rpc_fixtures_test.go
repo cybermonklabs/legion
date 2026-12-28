@@ -9,7 +9,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
 )
 
 const censusGateURN resource.URN = "urn:pulumi:test::census-contract::envoy-infra:index:CensusGate::drop-members"

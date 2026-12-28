@@ -12,7 +12,7 @@ go_library(
         "prepare_conf.go",
         "step.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natslayout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natslayout",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/consumernames",

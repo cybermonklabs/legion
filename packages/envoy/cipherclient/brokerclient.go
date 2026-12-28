@@ -4,8 +4,8 @@ import (
 	"crypto/ecdsa"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	internal "github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	internal "github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 type (

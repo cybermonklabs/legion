@@ -3,12 +3,12 @@
 package delivery
 
 import (
-	transport "github.com/sjawhar/envoy/internal/bus"
-	_ "github.com/sjawhar/envoy/internal/bus/sub" // want "cannot import github.com/sjawhar/envoy/internal/bus/sub"
-	_ "github.com/sjawhar/envoy/internal/githubrepo"
-	_ "github.com/sjawhar/envoy/internal/githubrepo/githubrepotest" // want "cannot import github.com/sjawhar/envoy/internal/githubrepo/githubrepotest"
-	_ "github.com/sjawhar/envoy/internal/statetoken"
-	_ "github.com/sjawhar/envoy/internal/statetoken/sub" // want "cannot import github.com/sjawhar/envoy/internal/statetoken/sub"
+	transport "github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/bus/sub" // want "cannot import github.com/sjawhar/envoy/internal/bus/sub"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/githubrepo"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/githubrepo/githubrepotest" // want "cannot import github.com/sjawhar/envoy/internal/githubrepo/githubrepotest"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/statetoken"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/statetoken/sub" // want "cannot import github.com/sjawhar/envoy/internal/statetoken/sub"
 )
 
 type client = transport.Client

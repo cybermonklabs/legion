@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 func readGitOriginCA(path string) (string, error) {

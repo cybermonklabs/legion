@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 // DayTreeChecks answers checks intended on the UTC day, including unfinished rows.

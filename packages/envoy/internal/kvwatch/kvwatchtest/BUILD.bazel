@@ -12,7 +12,7 @@ go_library(
         "read_wait.go",
         "window.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
