@@ -30,7 +30,17 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	encoded := s.encoded(t, body)
 	rig := c.a
 	answer, from := registerOnWire(t, c.wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
-		return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		route, recorded := rig.deps.clock.(*causeRouteClock)
+		if !recorded {
+			return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		}
+		observation := &causeDeadlineObservation{}
+		ctx := context.WithValue(context.Background(), causeDeadlineObservationKey{}, observation)
+		budget := rig.deps.registrationBudgetOr()
+		ends := route.Now().Add(budget)
+		recorder := rig.sendWithContext(ctx, http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
+		observation.require(t, s.id, what, want, ends, budget)
+		return recorder
 	})
 	c.lastFrom = from
 	return answer

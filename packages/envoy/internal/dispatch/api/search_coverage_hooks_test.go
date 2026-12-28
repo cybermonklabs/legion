@@ -18,11 +18,11 @@ import (
 
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
-// longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
-// base rows the read sums, is locked in another connection, so the read waits however fast it
-// would run, and the bound is what ends it: the answer's code, which the route gives a statement
-// Postgres ended at its statement_timeout alone, says so.
+// longer runs in the database. The bound is shortened to 100 ms
+// (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the base rows the read
+// sums, is locked in another connection, so the read waits however fast it would run, and the
+// bound is what ends it: the answer's code, which the route gives a statement Postgres ended at
+// its statement_timeout alone, says so.
 //
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
@@ -37,7 +37,6 @@ import (
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	ctx := context.Background()
-	fillCoverageCounts(t, database)
 	const bound = 100 * time.Millisecond
 	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")

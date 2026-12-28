@@ -22,14 +22,13 @@ import copy_run_job as job
 import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
-from quality_judge import DEFAULT_KEY_ENV
 from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
 
 FIXTURES = Path(__file__).with_name("testdata")
-PROFILE = FIXTURES / "copy_run_profile.example.json"
+PROFILE = Path(__file__).with_name("copy_run_profile.example.json")
 MAIN, HEAD = "a" * 40, "b" * 40
 DEV = {"DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1"}
 QUOTA = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
@@ -39,6 +38,10 @@ ENTRY = "test \"$1\" != \"\" && echo $$ $(date)"
 WORKER_KUBECTL = ["kubectl", "-n", "builds"]
 JOB_UID = "12345678-1234-1234-1234-123456789abc"
 WORKLOADS = "workloads.kueue.x-k8s.io"
+
+
+def example_profile():
+    return copy_run.load_profile(PROFILE)
 
 
 def build(name="local", commit="head", rows=DEV, **settings):
@@ -290,12 +293,14 @@ class CommandTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
-                                                  "ANTHROPIC_BASE_URL": "https://example.invalid",
-                                                  DEFAULT_KEY_ENV: "stand-in-key"}))
+                                                  "ANTHROPIC_BASE_URL": "https://example.invalid"}))
+        self.gateway_token = self.directory / "gateway-token"
+        self.gateway_token.write_text("stand-in-token", encoding="utf-8")
+        self.enterContext(patch("quality_judge.DEFAULT_TOKEN_FILE", str(self.gateway_token)))
         self.kubeconfig = self.directory / "manager kubeconfig"
         self.kubeconfig.touch()
         self.runner = Runner(self.kubeconfig)
-        self.profile = copy_run.load_profile(PROFILE)
+        self.profile = example_profile()
         self.profile_path = self.directory / "profile.json"
         self.spec_path = self.directory / "spec.json"
         self.entry_path = self.directory / "entry.sh"
@@ -381,12 +386,142 @@ class ManifestTest(CommandTest):
                 self.profile["cluster"] = cluster
                 self.refused(spec(), "profile.cluster:")
 
-    def test_the_manifest_pins_the_pod_template_with_an_annotation_not_a_label(self):
-        self.profile["cluster"] = self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
+    def test_a_profile_without_placement_annotation_key_is_refused_before_submission(self):
+        del self.profile["placement_annotation_key"]
+        client = Dispatch()
+        self.refused(spec(), "profile.placement_annotation_key: required", client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_a_blank_placement_annotation_key_is_refused_before_submission(self):
+        for key in ("", " \t"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.refused(spec(), "profile.placement_annotation_key: expected a nonempty string", client=client)
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_malformed_placement_annotation_keys_are_refused_before_submission(self):
+        for key in (
+            "/placement",
+            "example.invalid/",
+            "example.invalid/placement/extra",
+            "example..invalid/placement",
+            "example-.invalid/placement",
+            "example_invalid/placement",
+            "example\n.invalid/placement",
+            "example.invalid/placement\n",
+            "example.invalid/_placement",
+            "example.invalid/placement.",
+            "example.invalid/mañana",
+            f"{'a' * 254}/placement",
+            f"example.invalid/{'n' * 64}",
+        ):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.refused(
+                    spec(), "profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key",
+                    client=client,
+                )
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_noncanonical_placement_annotation_keys_are_refused_before_submission(self):
+        for key in ("Example.invalid/placement", "example.invalid/Placement", "Placement", "\u0130.example/\u212a"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.assertEqual(self.invoke(spec(), client=client), 1, self.runner.kube)
+                self.assertIn("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key",
+                              self.error)
+                self.assertFalse(self.runner.kube)
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_placement_annotation_cannot_overwrite_the_session_title_before_submission(self):
+        self.profile["placement_annotation_key"] = self.profile["session_title_annotation"]
+        client = Dispatch()
+        self.refused(spec(), "profile.placement_annotation_key: must differ from profile.session_title_annotation",
+                     client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_lowercase_placement_keys_preserve_the_session_title_annotation(self):
+        title_key = "Example.invalid/Session-Title"
+        self.profile["session_title_annotation"] = title_key
+        for key in ("worker_pin-1.2", "example.invalid/session-title", f"{'a' * 253}/{'n' * 63}"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                manifest = self.manifest(spec(), "--title", "Example title")
+                annotations = manifest["spec"]["template"]["metadata"]["annotations"]
+                self.assertEqual(annotations[key], "example-worker")
+                self.assertEqual(annotations[title_key], "Example title")
+                self.assertEqual(manifest["metadata"]["annotations"][title_key], "Example title")
+
+    def test_the_pod_annotation_selects_the_worker_read_back_from_the_manager(self):
+        self.profile["placement_annotation_key"] = "example.invalid/placement"
+        self.profile["cluster"] = "chosen-worker"
+        self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
         manifest = self.manifest(spec())
         metadata = manifest["spec"]["template"]["metadata"]
-        self.assertEqual(metadata["annotations"]["theorem.dev/cluster"], "chosen-worker")
-        self.assertNotIn("theorem.dev/cluster", metadata["labels"])
+        self.assertEqual(metadata["annotations"]["example.invalid/placement"], "chosen-worker")
+        self.assertNotIn("example.invalid/placement", metadata["labels"])
+        self.assertNotIn("example.invalid/placement", manifest["metadata"]["annotations"])
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["placement"], {"workload": "example-workload", "cluster": "chosen-worker"})
+
+    def test_a_seeded_run_uses_the_configured_no_identity_account(self):
+        self.profile["no_identity_service_account"] = "fixture-sandbox"
+        manifest = self.manifest(spec())
+        self.assertEqual(pod(manifest)["serviceAccountName"], "fixture-sandbox")
+        self.assertFalse(pod(manifest)["automountServiceAccountToken"])
+        self.assertFalse(any("projected" in volume for volume in pod(manifest)["volumes"]))
+
+    def test_a_seeded_run_refuses_missing_or_privileged_no_identity_configuration(self):
+        client = Dispatch()
+        self.profile.pop("no_identity_service_account", None)
+        self.refused(spec(), "profile.no_identity_service_account: required", client=client)
+        for account, reason in (
+            ("default", "cannot use the default account"),
+            (self.profile["service_account"], "must differ from profile.service_account"),
+            ("fixture sandbox", "expected a Kubernetes ServiceAccount name"),
+        ):
+            with self.subTest(account=account):
+                self.profile["no_identity_service_account"] = account
+                self.refused(spec(), f"profile.no_identity_service_account: {reason}", client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_duplicate_account_keys_are_refused_in_local_and_artifact_profiles(self):
+        for field, request in (("no_identity_service_account", spec()), ("service_account", spec("export"))):
+            self.write_inputs(request)
+            raw = f'{{"{field}":"default",{json.dumps(self.profile)[1:]}'.encode()
+            self.profile_path.write_bytes(raw)
+            for source in ("file", "artifact"):
+                with self.subTest(field=field, source=source):
+                    client = Dispatch()
+                    client.files["operator.json"] = ("operator-json", raw)
+                    args = Namespace(
+                        profile=self.profile_path if source == "file" else None,
+                        profile_artifact="ACME-2/operator-json@v3" if source == "artifact" else None,
+                        spec=self.spec_path, estimate=False, manager_kubeconfig=str(self.kubeconfig),
+                        session="example-session", title=None,
+                    )
+                    with self.assertRaisesRegex(copy_run.Refused, f"duplicate profile key '{field}'"):
+                        copy_run.run_command(args, runner=self.runner, client=client, env={}, out=Mock(),
+                                             entry_path=self.entry_path, publish=self.publish)
+                    self.assertEqual(client.calls, [] if source == "file" else [
+                        "/api/v1/issues/ACME-2/artifacts/operator-json/versions/3",
+                    ])
+                    self.assertFalse(self.runner.git or self.runner.kube or self.uploads)
 
     def test_the_four_run_kinds_use_the_least_privileged_account(self):
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
@@ -405,7 +540,7 @@ class ManifestTest(CommandTest):
             with self.subTest(request=request):
                 manifest = self.manifest(request)
                 template = pod(manifest)
-                account = self.profile["service_account"] if evaluation else "build-no-identity"
+                account = self.profile["service_account" if evaluation else "no_identity_service_account"]
                 self.assertEqual(template["serviceAccountName"], account)
                 self.assertNotEqual(template["serviceAccountName"], "default")
                 self.assertFalse(template["automountServiceAccountToken"])
@@ -429,7 +564,7 @@ class ManifestTest(CommandTest):
         rows = DEV | {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], test={"token_source": "A"}))
         template = pod(manifest)
-        self.assertEqual(template["serviceAccountName"], "build-no-identity")
+        self.assertEqual(template["serviceAccountName"], self.profile["no_identity_service_account"])
         self.assertIn("gateway-token", {entry["name"] for entry in template["volumes"]})
         self.assertNotIn("example.invalid/use-gateway", manifest["spec"]["template"]["metadata"]["labels"])
 
@@ -959,11 +1094,19 @@ class RefusalTest(CommandTest):
         script = {"path": "scripts/example.sh", "starts_server": True}
         self.refused(spec(builds=[build(scripts=[script])]), "starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
 
-    def test_an_export_cannot_ask_for_the_no_identity_or_default_account(self):
-        for account in ("build-no-identity", "default"):
-            with self.subTest(account=account):
-                self.profile["service_account"] = account
-                self.refused(spec("export"), f"profile.service_account: {account} cannot serve an export")
+    def test_export_and_model_runs_refuse_the_no_identity_and_default_accounts(self):
+        client = Dispatch()
+        gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
+        for request in (spec("export"), spec(builds=[build(rows=DEV | gateway)])):
+            for account in (self.profile["no_identity_service_account"], "default"):
+                with self.subTest(source=request["source"], account=account):
+                    self.profile["service_account"] = account
+                    self.refused(
+                        request, "profile.service_account: cannot use the no-identity or default account", client=client,
+                    )
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
 
     def test_estimate_and_run_print_the_same_rate_refusals_without_kubectl(self):
         base = AZURE | {"DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}"}
@@ -1081,13 +1224,14 @@ class RefusalTest(CommandTest):
     def test_missing_gateway_settings_are_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())
         client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
-        for setting, reason in (
-            (DEFAULT_KEY_ENV, f"set the gateway key environment variable {DEFAULT_KEY_ENV}"),
-            ("ANTHROPIC_BASE_URL", "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
-        ):
-            with self.subTest(setting=setting), patch.dict(os.environ):
-                del os.environ[setting]
-                self.refused(spec(set={"issue": "ACME-2"}), reason, client=client)
+        with self.subTest(setting="ANTHROPIC_BASE_URL"), patch.dict(os.environ):
+            del os.environ["ANTHROPIC_BASE_URL"]
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL", client=client)
+        self.gateway_token.unlink()
+        with self.subTest(setting="gateway token file"):
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         f"--gateway-token-file: cannot read bearer file {self.gateway_token}", client=client)
 
     def test_a_missing_judge_prompt_is_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())

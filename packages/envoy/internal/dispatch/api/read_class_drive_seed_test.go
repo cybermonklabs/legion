@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -55,6 +53,7 @@ type driveWorld struct {
 	untiedReadOnly                                     string
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
+	reportRead                                         stepReportRead
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -72,10 +71,10 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	awaitSettledDocuments(t, world.raw)
 	quiesceDocumentRooms(t, world.rig.handler)
 	awaitSettledDocuments(t, world.raw)
-	fillCoverageCounts(t, world.raw)
 	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
@@ -269,20 +268,14 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 	return id
 }
 
-func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
+func (w *driveWorld) seedReportReads(t *testing.T) {
 	t.Helper()
-	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
-		t.Helper()
-		response := httptest.NewRecorder()
-		w.rig.handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+w.personalWriter, ""))
-		if response.Code != want {
-			t.Fatalf("seed %s %s as P's personal token: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-		}
-		return response
-	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
-	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
-	return run
+	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
+	}, http.StatusCreated))
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+		tourCaller{Token: w.writer, Broker: w.caller})
+	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
 const driveSpec = "# The drive\n\n" +
@@ -332,6 +325,8 @@ func (w *driveWorld) seed(t *testing.T) {
 		run{"step", "implementer", 2, new(at(5)), new(at(20)), "passed"},
 	)
 	closeIssue(t, w.rig.handler, finished)
+	w.values["pullRequestIssue"] = finished
+	writePullRequestHeads(t, w.raw, pullRequestHead{repo: "acme/finished-work", number: 1, state: "closed", issue: finished})
 
 	putStepOK(t, w.rig.handler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
 	w.values["phase"] = "planning"
@@ -446,7 +441,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
-	w.values["goingRun"] = w.stoppedGoingRun(t)
+	w.values["goingRun"] = stoppedGoingRun(t, w.rig.handler, w.personalWriter)
 
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks
@@ -509,31 +504,6 @@ func (w *driveWorld) seed(t *testing.T) {
 
 func (w *driveWorld) seedWrites(t *testing.T) {
 	t.Helper()
-	settings := pipelineSettings()
-	if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	runs := []struct {
-		name string
-		id   int64
-		at   time.Time
-	}{{"pipelineRun", 9001, now.Add(-30 * time.Hour)}, {"measuresRun", 9002, now.Add(-20 * time.Hour)}, {"timelineRun", 9003, now.Add(-10 * time.Hour)}}
-	for _, unmatched := range runs {
-		seedPipelineRun(t, w.raw.Pool, delivery.DeliveryRun{
-			RunID: unmatched.id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: unmatched.at,
-			CompletedAt: new(unmatched.at.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
-			HeadBranch: new("main"), Event: new("push"),
-		}, []pipelineFixtureJob{{name: "build / unit", conclusion: "success", start: unmatched.at, end: unmatched.at.Add(5 * time.Minute)}})
-		w.values[unmatched.name] = strconv.FormatInt(unmatched.id, 10)
-	}
-	window := func(at time.Time) (string, string) {
-		return url.QueryEscape(at.Add(-time.Minute).Format(time.RFC3339)), url.QueryEscape(at.Add(time.Minute).Format(time.RFC3339))
-	}
-	w.values["timelineFrom"], w.values["timelineTo"] = window(runs[2].at)
-	w.values["measuresFrom"], w.values["measuresTo"] = window(runs[1].at)
-	w.values["pipelineAt"] = url.QueryEscape(now.Format(time.RFC3339))
-
 	writerActor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", w.writer, nil))
 	if err != nil {
 		t.Fatalf("resolve the writer's actor: %v", err)

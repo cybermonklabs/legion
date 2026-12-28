@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
+const hookRoutesBuilt = true
+
 func everyRouteHooks() api.TestHooks { return api.TestHooks{Enabled: true} }
 
 func init() {

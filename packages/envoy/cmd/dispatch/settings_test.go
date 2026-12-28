@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -89,6 +91,7 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 var dispatchdTestSettingNames = []string{
 	"DISPATCH_TEST_HOOKS",
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR",
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER",
 	"DISPATCH_TEST_SETTLE_DELAY",
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD",
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD",
@@ -105,7 +108,6 @@ var dispatchdTestSettingNames = []string{
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
 	"DISPATCH_TEST_BLOCK_INDEX_WAKE",
 	"DISPATCH_TEST_MIGRATE_RETRY_BUDGET",
-	"DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE",
 	"DISPATCH_TEST_ROSTER_UNCACHED",
 	"DISPATCH_TEST_EMBEDDER_OFF",
 	"DISPATCH_TEST_CREATE_STAGED",
@@ -123,15 +125,15 @@ var dispatchdTestSettingNames = []string{
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_LEASE_INTERVAL",
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE",
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD",
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	"DISPATCH_TEST_PROCESS_HEARTBEAT",
-	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
-	"DISPATCH_TEST_COVERAGE_FILL_FAILURES",
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY",
@@ -142,7 +144,6 @@ var dispatchdTestSettingNames = []string{
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
 	"DISPATCH_TEST_CI_RECONCILE_AT_START",
-	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF",
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
 	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD",
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND",
@@ -150,6 +151,7 @@ var dispatchdTestSettingNames = []string{
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD",
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_OIDC_GIVE_UP",
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
 	"DISPATCH_TEST_MODEL_URL",
 	"DISPATCH_TEST_MODELS",
@@ -424,7 +426,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
@@ -452,6 +454,9 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.IdentityCache = identity.NewCache(clock.Real())
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
+	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
+		cookie.Membership.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	}
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {

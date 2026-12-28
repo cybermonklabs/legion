@@ -568,6 +568,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		if path := os.Getenv(receiptPairingFixtureEnv); path != "" {
 			writeReceiptPairingFixture(t, path, statuses[:2])
 		}
+		t.Run("schema admission for a nonempty SyncStep2", rig.requireSchemaAdmissionForSyncReply)
 	})
 
 	for _, answers := range receiptAnswerModes {

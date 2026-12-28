@@ -17,8 +17,6 @@ func runDispatch(startup *startupState) {
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
 	defer startup.gitHubCalls.ReceiptStream().Close()
-	startup.openLeasePool()
-	startup.reserveLeases()
 	if !startup.buildAppContext() {
 		return
 	}
@@ -38,7 +36,7 @@ func runDispatch(startup *startupState) {
 		startup.stopGitHubRate()
 	}()
 	waitIntakes := startup.startDelivery()
-	if startup.natsClient != nil {
+	if startup.startsIntakes() {
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()

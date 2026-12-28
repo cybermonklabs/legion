@@ -4,6 +4,7 @@ package gcp_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -115,9 +116,11 @@ func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 		h = prepare()
 		started := make([]*cmdtest.Process, 0, len(h.servers))
 		for _, s := range h.servers {
-			err := h.tryStart(t, s)
+			h.launch(t, s)
 			started = append(started, s.proc)
-			if err != nil {
+		}
+		for _, s := range h.servers {
+			if err := h.awaitStarted(t, s); err != nil {
 				return started, err
 			}
 		}
@@ -161,23 +164,21 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-func (h *stagedHub) start(t *testing.T, s *stagedServer) {
-	t.Helper()
-	require.NoError(t, h.tryStart(t, s))
-}
-
-func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
+func (h *stagedHub) launch(t *testing.T, s *stagedServer) {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append(s.vars, "TZ=UTC")...)
 	s.startedAt = time.Now().UTC().Truncate(time.Second)
-	p := startLogged(t, s.name, cmd)
-	s.proc = p
-	s.stamps = stampOutput(p)
-	if err := awaitReady(t, s.name, p, listeningForRoutes(s.route)); err != nil {
-		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, p.Output.String())
+	s.proc = startLogged(t, s.name, cmd)
+	s.stamps = stampOutput(s.proc)
+}
+
+func (h *stagedHub) awaitStarted(t *testing.T, s *stagedServer) error {
+	t.Helper()
+	if err := awaitReady(t, s.name, s.proc, listeningForRoutes(s.route)); err != nil {
+		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, s.proc.Output.String())
 	}
-	out := p.Output.String()
+	out := s.proc.Output.String()
 	s.client = natsListenPort(t, out, "Listening for client connections on "+s.host+":")
 	s.monitor = natsListenPort(t, out, "Starting http monitor on "+s.host+":")
 	return nil
@@ -244,7 +245,8 @@ func (h *stagedHub) restart(t *testing.T, s *stagedServer) {
 	s.proc.WaitExit(t, "SIGKILL")
 	s.restarts++
 	time.Sleep(time.Second)
-	h.start(t, s)
+	h.launch(t, s)
+	require.NoError(t, h.awaitStarted(t, s))
 	h.awaitMesh(t)
 }
 
@@ -522,8 +524,8 @@ func removedRouteLine(password string) string {
 
 func dialFrom(t *testing.T, local string, port int) net.Conn {
 	t.Helper()
-	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}, Timeout: 5 * time.Second}
-	conn, err := dialer.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}}
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
@@ -544,9 +546,15 @@ type fakeRoute struct {
 
 func dialFakeRoute(t *testing.T, local string, port int, user, pass, name string) *fakeRoute {
 	t.Helper()
+	id := "NFAKE" + strings.ToUpper(strconv.FormatInt(time.Now().UnixNano(), 36))
+	connect, err := json.Marshal(map[string]any{"echo": true, "verbose": false, "pedantic": false, "user": user, "pass": pass,
+		"tls_required": false, "headers": true, "name": id, "cluster": "envoy-nats", "dynamic": false, "lnoc": true})
+	require.NoError(t, err)
 	conn := dialFrom(t, local, port)
+	_, err = conn.Write([]byte("CONNECT " + string(connect) + "\r\n"))
+	require.NoError(t, err)
 	reader := bufio.NewReader(conn)
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	awaitAnswers(t, conn)
 	first, err := reader.ReadString('\n')
 	require.NoError(t, err)
 	var info map[string]any
@@ -554,16 +562,12 @@ func dialFakeRoute(t *testing.T, local string, port int, user, pass, name string
 	for _, key := range []string{"nonce", "compression", "route_pool_size", "route_pool_idx", "connect_urls", "auth_required"} {
 		delete(info, key)
 	}
-	id := "NFAKE" + strings.ToUpper(strconv.FormatInt(time.Now().UnixNano(), 36))
 	info["server_id"], info["server_name"], info["gossip_mode"] = id, name, 1
 	info["ip"] = "nats-route://" + net.JoinHostPort(local, "1") + "/"
-	connect, err := json.Marshal(map[string]any{"echo": true, "verbose": false, "pedantic": false, "user": user, "pass": pass,
-		"tls_required": false, "headers": true, "name": id, "cluster": "envoy-nats", "dynamic": false, "lnoc": true})
-	require.NoError(t, err)
 	infoOut, err := json.Marshal(info)
 	require.NoError(t, err)
-	require.NoError(t, conn.SetReadDeadline(time.Time{}))
-	_, err = conn.Write([]byte("CONNECT " + string(connect) + "\r\nINFO " + string(infoOut) + "\r\nPING\r\n"))
+	require.NoError(t, conn.SetDeadline(time.Time{}))
+	_, err = conn.Write([]byte("INFO " + string(infoOut) + "\r\nPING\r\n"))
 	require.NoError(t, err)
 	f := &fakeRoute{conn: conn, pong: make(chan struct{}), done: make(chan struct{})}
 	go func() {
@@ -593,9 +597,13 @@ func (f *fakeRoute) awaitPong(t *testing.T) {
 	select {
 	case <-f.pong:
 	case <-f.done:
-		t.Fatal("the server closed the fake route before it answered its PING")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server did not answer the fake route's PING within 10 s")
+		select {
+		case <-f.pong:
+		default:
+			t.Fatal("the server closed the fake route before it answered its PING")
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("the server did not answer the fake route's PING before this binary's waits gave up")
 	}
 }
 
@@ -608,21 +616,21 @@ func (f *fakeRoute) localPort() string { return strconv.Itoa(f.conn.LocalAddr().
 
 func refusedRouteLogin(t *testing.T, local string, port int) string {
 	t.Helper()
-	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}, Timeout: 5 * time.Second}
-	conn, err := dialer.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}}
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	require.NoError(t, err)
 	defer func() {
 		if err := conn.Close(); err != nil {
 			t.Errorf("close the refused route: %v", err)
 		}
 	}()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Write([]byte(`CONNECT {"verbose":false,"pedantic":false,"tls_required":false,"name":"stranger","cluster":"envoy-nats"}` + "\r\nPING\r\n"))
+	require.NoError(t, err)
+	awaitAnswers(t, conn)
 	reader := bufio.NewReader(conn)
 	info, err := reader.ReadString('\n')
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(info, "INFO "), info)
-	_, err = conn.Write([]byte(`CONNECT {"verbose":false,"pedantic":false,"tls_required":false,"name":"stranger","cluster":"envoy-nats"}` + "\r\nPING\r\n"))
-	require.NoError(t, err)
 	answer, _ := reader.ReadString('\n')
 	return strings.TrimSpace(answer)
 }
@@ -690,36 +698,36 @@ func firstLine(t *testing.T, address string) string {
 
 func strayRouteLogin(t *testing.T, s *stagedServer) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.route)), 5*time.Second)
+	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.route)))
 	require.NoError(t, err)
 	defer func() {
 		if err := conn.Close(); err != nil {
 			t.Errorf("close the stray route: %v", err)
 		}
 	}()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Write([]byte(`CONNECT {"user":"route","pass":"` + strings.Repeat("s", 32) + `","verbose":false,"pedantic":false,"name":"stray"}` + "\r\nPING\r\n"))
+	require.NoError(t, err)
+	awaitAnswers(t, conn)
 	reader := bufio.NewReader(conn)
 	_, err = reader.ReadString('\n')
-	require.NoError(t, err)
-	_, err = conn.Write([]byte(`CONNECT {"user":"route","pass":"` + strings.Repeat("s", 32) + `","verbose":false,"pedantic":false,"name":"stray"}` + "\r\nPING\r\n"))
 	require.NoError(t, err)
 	_, _ = reader.ReadString('\n')
 }
 
 func clientLine(t *testing.T, s *stagedServer, text string) string {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(s.host, strconv.Itoa(s.client)), 5*time.Second)
+	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", net.JoinHostPort(s.host, strconv.Itoa(s.client)))
 	require.NoError(t, err)
 	defer func() {
 		if err := conn.Close(); err != nil {
 			t.Errorf("close the forged-line client: %v", err)
 		}
 	}()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Write([]byte(`CONNECT {"verbose":false,"pedantic":false,"protocol":1}` + "\r\nPING\r\n"))
+	require.NoError(t, err)
+	awaitAnswers(t, conn)
 	reader := bufio.NewReader(conn)
 	_, err = reader.ReadString('\n')
-	require.NoError(t, err)
-	_, err = conn.Write([]byte(`CONNECT {"verbose":false,"pedantic":false,"protocol":1}` + "\r\nPING\r\n"))
 	require.NoError(t, err)
 	pong, _ := reader.ReadString('\n')
 	_, err = conn.Write([]byte("-ERR " + text + "\r\n"))
@@ -773,13 +781,22 @@ func (b *bareOnLog) Log(ctx context.Context, pod string) ([]byte, error) {
 	if pod == b.pod && b.conn == nil {
 		s := b.server(pod)
 		b.conn = dialFrom(b.t, b.from, s.route)
-		port := strconv.Itoa(b.conn.LocalAddr().(*net.TCPAddr).Port)
-		within(b.t, "the bare connection in the log", func() error {
-			if !strings.Contains(s.proc.Output.String(), "] "+b.from+":"+port+" - rid:") {
-				return fmt.Errorf("%s has not logged the bare connection yet", s.name)
+		prefix := []byte("] " + b.from + ":" + strconv.Itoa(b.conn.LocalAddr().(*net.TCPAddr).Port) + " - rid:")
+		// The wait reads the log the check is given, whose lines the stamper has read whole, and
+		// cuts it after the first whole line that logs the connection's creation.
+		b.read = testwait.Until(b.t, "the bare connection's creation in the log", func() ([]byte, bool) {
+			current, err := b.stagedHub.Log(ctx, pod)
+			require.NoError(b.t, err)
+			at := 0
+			for line := range bytes.Lines(current) {
+				at += len(line)
+				if bytes.Contains(line, prefix) && bytes.HasSuffix(line, []byte(" - Route connection created\n")) {
+					return current[:at], true
+				}
 			}
-			return nil
+			return nil, false
 		})
+		return b.read, nil
 	}
 	log, err := b.stagedHub.Log(ctx, pod)
 	if pod == b.pod {

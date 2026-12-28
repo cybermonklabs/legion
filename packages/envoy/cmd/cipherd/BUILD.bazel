@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
@@ -31,6 +32,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
@@ -110,10 +112,34 @@ go_binary(
 
 # keep
 go_binary(
+    name = "cipherd_test_time_unit_in_cluster",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
+)
+
+# keep
+go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
+
+# keep
+go_binary(
+    name = "cipherd_twobuild",
+    embed = [":cipherd_lib"],
+    gotags = [
+        "testhooks",
+        "twobuild",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
+
+_HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
 _CIPHERD_BINARIES = [
     {
@@ -150,15 +176,38 @@ _CIPHERD_BINARIES = [
         "command": "broker",
     },
     {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                "cipher_test_time_unit",
-            ],
-            "path": "$(rlocationpath :cipherd_test_time_unit)",
-        }],
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
+            },
+        ],
         "command": "cipherd-test-time-unit",
     },
+]
+
+# keep
+_CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS = [
+    "TestTheColdJudgeTradeUsesBothHTTPArmsAndTheSenderClock",
+    "TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents",
+    "TestTheStartupAggregateStillOwnsTheAccessAccountPhase",
+]
+
+# keep
+_CIPHERD_JUDGE_SERVING_S1_TESTS = [
+    "TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard",
 ]
 
 go_test(
@@ -172,6 +221,7 @@ go_test(
         "airlock_mint_live_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
+        "airlock_tls_test.go",
         "answer_record_test.go",
         "app_operations_check_test.go",
         "approval_page_test.go",
@@ -196,8 +246,12 @@ go_test(
         "introspect_binding_test.go",
         "introspection_live_test.go",
         "issuer_keys_test.go",
+        "judge_admission_test.go",
         "judge_boot_test.go",
         "judge_dispatch_check_test.go",
+        "judge_reader_bounds_test.go",
+        "judge_serving_s1_test.go",
+        "judge_timeouts_test.go",
         "kms_boot_test.go",
         "logs_test.go",
         "main_test.go",
@@ -210,6 +264,7 @@ go_test(
         "named_issuers_fixture_test.go",
         "named_issuers_hang_routes_test.go",
         "named_issuers_test.go",
+        "nats_hold_reader_test.go",
         "nats_hold_test.go",
         "natscallout_issuers_test.go",
         "oauth_secret_timeout_test.go",
@@ -227,6 +282,7 @@ go_test(
         "policyhead_test.go",
         "principal_record_test.go",
         "private_secret_test.go",
+        "profilescheck_alias_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
         "profilescheck_minted_test.go",
@@ -270,10 +326,18 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            _HOLDER_BOUND,
+            _WEBSOCKET_BOUND,
+        ] + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_time_unit",  # keep
+        ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
@@ -288,6 +352,8 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -368,70 +434,201 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/natsholdwire",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "cipherd_judge_timeout_controls_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = ["no-test-services"],
+)
+
+# keep
+go_test_part(
+    name = "cipherd_judge_serving_s1_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_CIPHERD_JUDGE_SERVING_S1_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+filegroup(
+    name = "entry16_judge_control_patches",
+    srcs = glob(["controls/entry16-judge/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "entry16_serving_control_patches",
+    srcs = glob(["controls/entry16-serving/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_c2_judge_sender_clock_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestTheColdJudgeTradeUsesBothHTTPArmsAndTheSenderClock",
+    library = ":cipherd_lib",
+    message = "cold trade requested [10s 10s]; want outer 10s, sender 30s, exchange 10s",
+    patch = "controls/entry16-judge/lose-sender-clock.patch",
+    services = [],
+    tags = [
+        "manual",
+        "nightly-harness-control",
+        "no-test-services",
+    ],
+    test = ":cipherd_judge_timeout_controls_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_a1_startup_aggregate_judge_phase_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents/aggregate",
+    library = ":cipherd_lib",
+    message = "the startup aggregate",
+    patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
+    services = [],
+    tags = [
+        "manual",
+        "nightly-harness-control",
+        "no-test-services",
+    ],
+    test = ":cipherd_judge_timeout_controls_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_a2_startup_aggregate_access_phase_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestTheStartupAggregateStillOwnsTheAccessAccountPhase",
+    library = ":cipherd_lib",
+    message = "the aggregate to cancel its access-account phase",
+    patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
+    services = [],
+    tags = [
+        "manual",
+        "nightly-harness-control",
+        "no-test-services",
+    ],
+    test = ":cipherd_judge_timeout_controls_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_entry16_serving_judge_client_clock_run",
+    size = "small",
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    filter = "TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard",
+    library = ":cipherd_lib",
+    message = "entry16 S1 classified live-serving Client.Timeout ended the held judge issue before fixture release",
+    patch = "controls/entry16-serving/lose-judge-client-clock.patch",
+    services = ["postgres"],
+    tags = [
+        "cpu:2",
+        "manual",
+        "nightly-harness-control",
+    ],
+    test = ":cipherd_judge_serving_s1_test",
 )
 
 # keep
@@ -442,4 +639,28 @@ go_tagged_test(
     deadline = 60,
     shards = 2,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_websocket_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_WEBSOCKET_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_holder_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_HOLDER_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
 )

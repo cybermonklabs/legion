@@ -11,7 +11,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")
+	f := newRepairFixtureFrom(t, "ACME-1", clocktest.New(time.Now()))
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	withdrawn := withdrawnByAnOlderRelease(t, f, tree, secondSession.document(secondSession.broken))

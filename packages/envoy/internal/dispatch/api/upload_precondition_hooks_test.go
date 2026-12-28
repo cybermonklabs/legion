@@ -12,7 +12,7 @@ func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{})
+			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 
@@ -29,12 +29,11 @@ func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{})
+			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 			versionsBefore := uploadedVersionCount(t, database, artifact.ID)

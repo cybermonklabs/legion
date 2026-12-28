@@ -3,11 +3,11 @@
 package session
 
 import (
-	"context"
 	"encoding/json"
 	"strconv"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -15,8 +15,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_foreign"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -44,8 +43,7 @@ func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T
 	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
 	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true)
 	if err != nil {

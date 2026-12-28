@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-const tourDeployRun = 7
-
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
 
 func searchedIssues(results []displaymodel.SearchResult) []string {

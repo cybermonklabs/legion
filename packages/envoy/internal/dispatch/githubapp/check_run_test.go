@@ -269,9 +269,18 @@ var rawCIReads = []rawCIRead{
 	{"workflow job", http.MethodGet, "/repos/acme/web/actions/jobs/901", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
 		return c.WorkflowJobJSON(ctx, "installation-token", "acme", "web", 901)
 	}},
-	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&per_page=100&page=3", func(ctx context.Context, c *Client) ([]byte, int, error) {
-		return c.SuiteCheckRunsPageJSON(ctx, "installation-token", "acme", "web", 9001, 3)
-	}},
+	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&page=1&per_page=100", firstSuiteRunsPage},
+}
+
+func firstSuiteRunsPage(ctx context.Context, c *Client) (body []byte, status int, err error) {
+	listed := c.ListSuiteCheckRuns(ctx, "installation-token", "acme", "web", 9001, 30, func(pageBody []byte, pageStatus int, pageErr error) (bool, error) {
+		body, status, err = pageBody, pageStatus, pageErr
+		return true, nil
+	})
+	if listed != nil {
+		return nil, 0, listed
+	}
+	return body, status, err
 }
 
 // Each raw CI reader sends exactly its object's request, and answers GitHub's body byte for byte
@@ -389,9 +398,9 @@ func TestASuiteRunsPageAtGitHubsOutputCapsIsAnsweredWhole(t *testing.T) {
 	page.WriteString(`]}`)
 	answer := page.String()
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, answer) })
-	body, status, err := client.SuiteCheckRunsPageJSON(t.Context(), "installation-token", "acme", "web", 9001, 1)
+	body, status, err := firstSuiteRunsPage(t.Context(), client)
 	if err != nil || status != http.StatusOK || len(body) != len(answer) {
-		t.Fatalf("SuiteCheckRunsPageJSON = %d bytes, %d, %v, want all %d bytes and 200", len(body), status, err, len(answer))
+		t.Fatalf("the first page of ListSuiteCheckRuns = %d bytes, %d, %v, want all %d bytes and 200", len(body), status, err, len(answer))
 	}
 }
 

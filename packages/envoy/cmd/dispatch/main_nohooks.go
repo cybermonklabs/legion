@@ -5,12 +5,14 @@ package main
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 func testHookAgentStream() agentstream.Source { return nil }
@@ -34,3 +36,9 @@ func repairTestHooks(*api.Deps) {}
 func logDeferredIndexBuildDone() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
+
+func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
+
+func oidcGiveUp(bootConfig) []oidc.LazyOption { return nil }
+
+func oidcGiveUpClock(bootConfig) clock.Timeouts { return nil }

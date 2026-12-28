@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +12,12 @@ import (
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
+
+// TestHooksListener returns the test-hook fan-out's own connection, as Dedicated does. It is no row
+// of the pool table, so ListenerConnections counts what production holds.
+func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
+	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
+}
 
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)

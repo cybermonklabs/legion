@@ -48,29 +48,42 @@ func newRepairFixture(t *testing.T) repairFixture {
 
 func newRepairFixtureSettlingAfter(t *testing.T, settle time.Duration) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, "")
+	return newRepairFixtureWith(t, settle, nil, "", nil)
 }
 
-func newRepairFixtureFrom(t *testing.T, settle time.Duration, specRoots string) repairFixture {
+func newRepairFixtureFrom(t *testing.T, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, specRoots)
+	return newRepairFixtureWith(t, 0, nil, specRoots, documentClock)
 }
 
 const repairRoomsNeverIdleOut = time.Duration(1<<63 - 1)
 
 func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, tracer, "")
+	return newRepairFixtureWith(t, settle, tracer, "", nil)
 }
 
-func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string) repairFixture {
+func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	documentDeps := docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut}
+	if documentClock != nil {
+		if settle != 0 {
+			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
+		}
+		documentDeps.Clock = documentClock
+	}
+	documents := docs.New(documentDeps)
+	testcleanup.Add(t, func() {
+		if documentClock != nil {
+			_ = docstest.Shutdown(t, testwait.Context(t), documents)
+			return
+		}
+		_ = docstest.Shutdown(t, context.Background(), documents)
+	})
 	runDocumentRoomSync(t, database, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
@@ -86,7 +99,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	registerQuietServer(t, database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, served.waitBackground)
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }

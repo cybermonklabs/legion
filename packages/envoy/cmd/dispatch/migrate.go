@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -45,6 +46,13 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		return migrateWait(ctx, env, timeout, stderr)
 	}
 	boot, cfg, problems := collectConfig(env, processEnvironNames())
+	problems = slices.DeleteFunc(problems, func(problem settingProblem) bool {
+		if problem.Class != "unknown" {
+			return false
+		}
+		slog.Warn("dispatch: migrate goes on past a setting this build does not know", "setting", problem.Name)
+		return true
+	})
 	if !printConfigCheck(problems, stdout, stderr) {
 		return 1
 	}
@@ -60,7 +68,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := openConfiguredStore(ctx, boot)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -169,7 +177,7 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 	missing := databaseMissing
 	for ctx.Err() == nil {
 		if database == nil {
-			database, err = store.Open(ctx, boot.DatabaseURL)
+			database, err = openConfiguredStore(ctx, boot)
 		}
 		var report readiness.Report
 		if database != nil {

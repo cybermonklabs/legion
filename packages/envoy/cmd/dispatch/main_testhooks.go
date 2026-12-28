@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -16,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var testHooksOff bool
@@ -46,17 +50,8 @@ func applyStagedSetting(boot bootConfig) {
 }
 
 func applyCoverageSettings(boot bootConfig) {
-	if boot.CoverageFillTimeout > 0 {
-		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
-	}
-	if boot.CoverageFillBackoff > 0 {
-		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageFillBackoff)
-	}
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
-	if boot.CoverageFillFailures > 0 {
-		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 }
 
@@ -123,4 +118,34 @@ func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 	if boot.MigrateTestRetryBudget != 0 {
 		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
 	}
+}
+
+func reserveExtraLeaseCaller(boot bootConfig, leaseCallers *store.LeaseCallers) {
+	if boot.ExtraLeaseCaller == "" {
+		return
+	}
+	if _, err := leaseCallers.For(boot.ExtraLeaseCaller); err != nil {
+		slog.Error("dispatch: reserve the extra test lease caller", "error", err)
+		os.Exit(1)
+	}
+}
+
+func oidcGiveUp(boot bootConfig) []oidc.LazyOption {
+	if boot.OIDCGiveUp.IsZero() {
+		return nil
+	}
+	return []oidc.LazyOption{oidc.WithWaitArm(giveUpTimeouts{at: boot.OIDCGiveUp}.WithTimeout)}
+}
+
+func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
+	if boot.OIDCGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+type giveUpTimeouts struct{ at clock.Deadline }
+
+func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return g.at.WithTimeout(clock.Real(), ctx, bound)
 }

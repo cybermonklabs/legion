@@ -59,6 +59,8 @@ func (tour *routeTour) expectedTie(token string) string {
 	return answer.Session + " " + answer.Person
 }
 
+const tourContentWriteInstructions = "Shorten the route probe question."
+
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -69,6 +71,13 @@ func newRouteTour(t *testing.T) *routeTour {
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := fixtureAppPEM(t)
 	stand := modeltest.New(t,
+		modeltest.Rule{Contains: tourContentWriteInstructions, Reply: modeltest.Reply{Text: `{
+			"body":"Which store keeps these records?",
+			"options":[
+				{"label":"Postgres","description":"The store Dispatch runs on."},
+				{"label":"Files","description":"A directory beside it."}
+			],"multiple":false,"kept":[]
+		}`}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
@@ -100,14 +109,8 @@ func newRouteTour(t *testing.T) *routeTour {
 		pushPublicKey:            pushTestPublicKey,
 	})
 	principals.header = headerIdentity(database)
-	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
-		if route.v2Bound() {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
 	tour := &routeTour{
-		handler: handler, database: database, served: served, routes: routes,
+		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
@@ -120,6 +123,16 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
 	}
 	return tour
+}
+
+func tourRouteIndex(served *server) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range served.routes() {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 func (tour *routeTour) requireMounted(t *testing.T, method, pattern string) apiRoute {

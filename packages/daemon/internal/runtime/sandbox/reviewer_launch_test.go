@@ -43,6 +43,46 @@ func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
 	}
 }
 
+func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
+	for _, tc := range []struct {
+		recorded string
+		digits   int
+		waits    bool
+	}{
+		{recorded: "240", digits: 40},
+		{recorded: "240", digits: 64, waits: true},
+		{recorded: "245", digits: 40},
+		{recorded: "245", digits: 64},
+	} {
+		t.Run(fmt.Sprintf("contract %s, %d-digit head", tc.recorded, tc.digits), func(t *testing.T) {
+			t.Parallel()
+			g, r2, loc := recordedAt(t, tc.recorded, contracts)
+			g.launcher(otherToken)
+			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			reviewer.ReviewHead, reviewer.ReviewBase = strings.Repeat("a", tc.digits), strings.Repeat("b", tc.digits)
+
+			started, err := r2.Spawn(g.ctx, reviewer)
+
+			if !tc.waits {
+				if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatalf("the reviewer's launch at a %d-digit head into a pod recorded at %s = %+v, %v; want it started in pod %s",
+						tc.digits, tc.recorded, started, err, loc.Sandbox.PodUID)
+				}
+				return
+			}
+			var refusal *runtime.AwaitingPodRound
+			if !errors.As(err, &refusal) || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
+				!strings.Contains(refusal.Reason, "64-digit") || !strings.Contains(refusal.Reason, "contract 245") ||
+				!strings.Contains(refusal.Reason, "contract 240") {
+				t.Fatalf("the reviewer's launch at a 64-digit head into a pod recorded at 240 = %+v, %v; want a wait for pod %s's round that names the 64-digit head and both contracts",
+					started, err, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
 func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

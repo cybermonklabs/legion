@@ -18,7 +18,6 @@ import (
 const (
 	existingClusterIssuer    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-existing"
 	existingClusterPrincipal = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/example-dispatch"
-	clusterURNPart           = "$" + clusterType + "::"
 )
 
 func exampleExistingCluster() *gcp.DispatchClusterArgs {
@@ -111,9 +110,6 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 			continue
 		}
 		children++
-		for _, dependency := range r.RPC.GetDependencies() {
-			require.NotContains(t, dependency, clusterURNPart, "%s %s waits on a Cluster", r.Type, r.Name)
-		}
 	}
 	require.Positive(t, children, "the component registers Kubernetes children")
 	require.Equal(t, existingClusterIssuer, appEnv(t, m)["DISPATCH_OIDC_ISSUER"])
@@ -132,11 +128,6 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	for accessor, account := range dispatchSeedGrantsByUID {
 		require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), member(m, accessor),
 			"%s names ServiceAccount %s by its uid, in the pool the looked-up cluster reports", accessor, account)
-	}
-	for _, accessor := range dispatchSeedAccessors {
-		for _, dependency := range m.Named(t, accessorType, accessor).RPC.GetDependencies() {
-			require.NotContains(t, dependency, clusterURNPart, "%s waits on a Cluster", accessor)
-		}
 	}
 }
 

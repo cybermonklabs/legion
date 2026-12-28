@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -68,6 +70,38 @@ func orderedSettings(groups []settingGroup) []setting {
 		rows = append(rows, group.Settings...)
 	}
 	return rows
+}
+
+func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		value, set := env.lookup(pool.Setting)
+		if !set {
+			continue
+		}
+		raw := strings.TrimSpace(value)
+		n, err := strconv.Atoi(raw)
+		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
+			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
+			continue
+		}
+		*pool.Size = new(n)
+	}
+	return sizes
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	for _, refused := range sizes.Refusals(set) {
+		problems.invalid(refused.Setting, refused)
+	}
+	var names []string
+	for _, pool := range sizes.Settings() {
+		names = append(names, pool.Setting)
+	}
+	if problems.has(names...) {
+		return 0
+	}
+	return store.ConnectionsFor(set, sizes)
 }
 
 var removedSettings = []removedSetting{
@@ -119,14 +153,12 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
-const (
-	cursorFillBatchSetting        = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
-	migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
-)
+const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
 
 var testSettingNames = []string{
 	"DISPATCH_TEST_HOOKS",
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR",
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER",
 	"DISPATCH_TEST_SETTLE_DELAY",
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD",
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD",
@@ -143,7 +175,6 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
 	blockIndexWakeSetting,
 	migrateTestRetryBudgetSetting,
-	cursorFillBatchSetting,
 	"DISPATCH_TEST_ROSTER_UNCACHED",
 	"DISPATCH_TEST_EMBEDDER_OFF",
 	"DISPATCH_TEST_CREATE_STAGED",
@@ -161,15 +192,15 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_LEASE_INTERVAL",
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE",
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD",
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	"DISPATCH_TEST_PROCESS_HEARTBEAT",
-	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
-	"DISPATCH_TEST_COVERAGE_FILL_FAILURES",
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY",
@@ -180,7 +211,6 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
 	"DISPATCH_TEST_CI_RECONCILE_AT_START",
-	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF",
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
 	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD",
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND",
@@ -188,6 +218,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD",
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_OIDC_GIVE_UP",
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
 	"DISPATCH_TEST_MODEL_URL",
 	"DISPATCH_TEST_MODELS",

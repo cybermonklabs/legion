@@ -81,7 +81,7 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(loop, deps, leases, bootRepairRetry)
+		api.RunIssueAskRepair(loop, deps, leases, bootRepairRetry, 0)
 	}()
 	testwait.Eventually(t, "the first leased repair's refusal", func() bool {
 		for _, record := range logs.Records() {

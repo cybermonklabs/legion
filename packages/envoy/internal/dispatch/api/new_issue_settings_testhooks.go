@@ -21,9 +21,6 @@ type newIssueSettingsInput struct {
 }
 
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input newIssueSettingsInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

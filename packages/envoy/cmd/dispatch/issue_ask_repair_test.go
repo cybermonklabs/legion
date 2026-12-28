@@ -86,7 +86,7 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(loop, api.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry)
+		api.RunIssueAskRepair(loop, api.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry, 0)
 	}()
 	testwait.Eventually(t, "the first repair's summary", func() bool {
 		return strings.Contains(logs.String(), "repaired the asks of closed and reopened issues")

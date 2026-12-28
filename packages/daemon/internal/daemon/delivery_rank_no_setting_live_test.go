@@ -8,18 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -102,136 +104,6 @@ func (p *deliveryRankProof) noSettingReader() {
 		p.t.Fatalf("Dispatch's decision for %s names rank_order %s and bands %+v, want board_rank_alone and the one band all", a.cfg.Project, decision.setting(), decision.Bands)
 	}
 	p.note("Dispatch's decision for %s read at %s names rank_order %s and one band %q starting %v", a.cfg.Project, decision.ReadAt.Format(time.RFC3339Nano), decision.setting(), decision.Bands[0].Band, decision.Bands[0].Starting)
-}
-
-func rankMemberWalk(raw []byte, name string) string {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
-		return ""
-	}
-	var walk func(any, string) string
-	walk = func(v any, path string) string {
-		switch v := v.(type) {
-		case map[string]any:
-			for key, member := range v {
-				if key == name {
-					return path + "/" + key
-				}
-				if found := walk(member, path+"/"+key); found != "" {
-					return found
-				}
-			}
-		case []any:
-			for i, member := range v {
-				if found := walk(member, fmt.Sprintf("%s/%d", path, i)); found != "" {
-					return found
-				}
-			}
-		}
-		return ""
-	}
-	return walk(value, "")
-}
-
-func (p *deliveryRankProof) noRankOrder(what string, raw []byte) {
-	p.t.Helper()
-	if path := rankMemberWalk(raw, "rank_order"); path != "" {
-		p.t.Fatalf("%s carries rank_order at %s: %s", what, path, raw)
-	}
-	p.note("%s carries no rank_order", what)
-}
-
-type rankLogEvent struct {
-	ID        int64           `json:"id"`
-	Type      string          `json:"type"`
-	Project   string          `json:"project"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
-func (p *deliveryRankProof) noSettingProject() {
-	board := p.board()
-	a := board.project("A", 1)
-	key := a.cfg.Project
-	kept := board.rankRow(key)
-	status, patched := dispatchAnswerAs(p.t, a.baseURL, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"gated_steps": []string{"criteria"}, "rank_order": "priority_first"}, asPerson)
-	if status != http.StatusOK {
-		p.t.Fatalf("PATCH /api/v2/projects/%s naming rank_order = %d %s", key, status, patched)
-	}
-	p.noRankOrder("PATCH /api/v2/projects/"+key+" naming rank_order priority_first", patched)
-	status, put := dispatchAnswerAs(p.t, a.baseURL, http.MethodPut, "/api/v1/projects/"+key+"/gated-steps", map[string]any{"steps": []string{"criteria", "spec"}, "rank_order": "priority_first"}, asPerson)
-	if status != http.StatusOK {
-		p.t.Fatalf("PUT /api/v1/projects/%s/gated-steps naming rank_order = %d %s", key, status, put)
-	}
-	p.noRankOrder("PUT /api/v1/projects/"+key+"/gated-steps naming rank_order priority_first", put)
-	if row := board.rankRow(key); row != kept {
-		p.t.Fatalf("the writes naming rank_order moved %s's row of project_rank_orders from %s to %s", key, kept, row)
-	}
-	board.note("%s's row of project_rank_orders holds %s before and after the writes that named rank_order", key, kept)
-	for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
-		status, read := dispatchAnswerAs(p.t, a.baseURL, http.MethodGet, path, nil, asPerson)
-		if status != http.StatusOK || !bytes.Contains(read, []byte(key)) {
-			p.t.Fatalf("GET %s = %d, want 200 listing %s: %s", path, status, key, read)
-		}
-		p.noRankOrder("GET "+path, read)
-	}
-	events := p.projectEvents(a.baseURL, key, "")
-	cut := events[len(events)-1].CreatedAt.UTC().Format(time.RFC3339Nano)
-	for _, at := range []string{"", cut} {
-		read := p.projectEvents(a.baseURL, key, at)
-		updated := 0
-		for _, event := range read {
-			if event.Type == "project.updated" {
-				updated++
-			}
-			p.noRankOrder(fmt.Sprintf("%s %d of %s in GET /api/v1/events/log (as_of %q)", event.Type, event.ID, key, at), event.Payload)
-		}
-		if updated == 0 {
-			p.t.Fatalf("GET /api/v1/events/log (as_of %q) holds no project.updated of %s: %+v", at, key, read)
-		}
-	}
-	js := workflowJetStream(p.t, p.broker)
-	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	subject := "notifications.dispatch.project." + key + ".project.updated"
-	last := fmt.Sprintf("dispatch-%d", events[len(events)-1].ID)
-	var envelope struct {
-		EventID string `json:"event_id"`
-		Payload string `json:"payload"`
-	}
-	testwait.WithinPolling(p.t, 30*time.Second, 100*time.Millisecond, "the envelope of "+last+" on "+subject, func() bool {
-		msg, err := stream.GetLastMsgForSubject(p.t.Context(), subject)
-		return err == nil && json.Unmarshal(msg.Data, &envelope) == nil && envelope.EventID == last
-	})
-	p.noRankOrder("the project.updated envelope "+envelope.EventID+" on "+subject, []byte(envelope.Payload))
-}
-
-func (p *deliveryRankProof) projectEvents(base, project, at string) []rankLogEvent {
-	p.t.Helper()
-	path := "/api/v1/events/log?limit=1000"
-	if at != "" {
-		path += "&as_of=" + url.QueryEscape(at)
-	}
-	status, body := dispatchAnswerAs(p.t, base, http.MethodGet, path, nil, asPerson)
-	if status != http.StatusOK {
-		p.t.Fatalf("GET %s = %d %s", path, status, body)
-	}
-	var all []rankLogEvent
-	if err := json.Unmarshal(body, &all); err != nil {
-		p.t.Fatalf("decode GET %s: %v: %s", path, err, body)
-	}
-	var events []rankLogEvent
-	for _, event := range all {
-		if event.Project == project && strings.HasPrefix(event.Type, "project.") {
-			events = append(events, event)
-		}
-	}
-	if len(events) == 0 {
-		p.t.Fatalf("GET %s holds no project event of %s", path, project)
-	}
-	return events
 }
 
 func (p *deliveryRankProof) noSettingUpgrade() {
@@ -643,8 +515,8 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 	w5 := pp.file("W5: first priority, place 60", 1, nil)
 	w6 := q.file("W6: third priority, place 40", 3, nil)
 	board.order(w6, w5)
-	pr5 := win.open(1, w5, win.commit(win.base, "W5 edits s", map[string]string{"s.txt": "w5\n"}), "main", nil)
-	pr6 := win.open(2, w6, win.commit(win.base, "W6 edits s", map[string]string{"s.txt": "w6\n"}), "main", nil)
+	pr5 := win.open(1, w5, win.commit(win.base, "W5 edits s", map[string]string{"s.txt": "w5\n"}), "main")
+	pr6 := win.open(2, w6, win.commit(win.base, "W6 edits s", map[string]string{"s.txt": "w6\n"}), "main")
 	release := board.holdWindowLease()
 	win.on()
 	branch := board.beside(p.branchStamped())
@@ -682,8 +554,8 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	x := a.file("X: first priority, place 40", 1, nil)
 	y := a.file("Y: third priority, place 30", 3, nil)
 	board.order(y, x)
-	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main", nil)
-	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main", nil)
+	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main")
+	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main")
 	branchBinary := p.branchStamped()
 	win.on("DELIVERY_RANK_WINDOW_HOLD=" + hold)
 	var prepared []rankPrepared
@@ -752,6 +624,128 @@ func (b *rankBoardRig) projectsSchema() string {
 	return schema
 }
 
+var rankForwardFiles = []string{
+	"20261207062052_project_rank_orders_one_board_order.up.sql",
+	"20261208135834_merge_window_stack_lending.up.sql",
+}
+
+const rankBaselineMarker = "-- pgmigrate:baseline"
+
+func (p *deliveryRankProof) dispatchMigrate() string {
+	b, t := p.builds, p.t
+	t.Helper()
+	started := time.Now()
+	migrate := filepath.Join(b.work, "dispatch-migrate")
+	rankGo(t, filepath.Join(b.root, "packages/envoy"), nil, "build", "-o", migrate, "./cmd/dispatch-migrate")
+	p.note("built the branch's dispatch-migrate in %s", time.Since(started).Round(time.Millisecond))
+	return migrate
+}
+
+func (p *deliveryRankProof) nonRankVersions() (staged, pending []int64) {
+	t := p.t
+	t.Helper()
+	dir := filepath.Join(p.root, "packages/envoy/internal/dispatch/store/migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		stem, ok := strings.CutSuffix(name, ".up.sql")
+		if !ok {
+			continue
+		}
+		digits, _, _ := strings.Cut(stem, "_")
+		version, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil {
+			t.Fatalf("forward migration %s names no version: %v", name, err)
+		}
+		switch {
+		case slices.Contains(rankForwardFiles, name):
+			pending = append(pending, version)
+		case !p.isRankBaseline(filepath.Join(dir, name)):
+			staged = append(staged, version)
+		}
+	}
+	if len(pending) != len(rankForwardFiles) {
+		t.Fatalf("%s holds %d of the delivery-rank forward files %v", dir, len(pending), rankForwardFiles)
+	}
+	return staged, pending
+}
+
+func (p *deliveryRankProof) isRankBaseline(path string) bool {
+	t := p.t
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	head := make([]byte, len(rankBaselineMarker)+2)
+	n, err := io.ReadFull(file, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(head[:n]), "\n")
+	return strings.TrimSuffix(line, "\r") == rankBaselineMarker
+}
+
+func (b *rankBoardRig) stageAllButDeliveryRank(migrate string) (staged, pending []int64) {
+	t := b.t
+	t.Helper()
+	staged, pending = b.nonRankVersions()
+	var list strings.Builder
+	for _, version := range staged {
+		fmt.Fprintln(&list, version)
+	}
+	versions := rankWriteFile(t, "non-rank-versions", list.String())
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 2*time.Minute, 5*time.Second))
+	defer cancel()
+	run := b.migrationCommand(ctx, migrate, versions)
+	run.WaitDelay = time.Second
+	var stdout, stderr bytes.Buffer
+	run.Stdout, run.Stderr = &stdout, &stderr
+	if err := run.Run(); err != nil {
+		t.Fatalf("%s --versions-file %s on the step's database, whose URL is not printed: %v\n%s%s", migrate, versions, err, stdout.String(), stderr.String())
+	}
+	applied := strings.Fields(stdout.String())
+	b.note("dispatch-migrate applied %d of the %d non-rank migrations to the earlier release's database, leaving %v pending: %s",
+		len(applied), len(staged), rankForwardFiles, strings.Join(applied, " "))
+	return staged, pending
+}
+
+func (b *rankBoardRig) migrationCommand(ctx context.Context, migrate, versions string) *exec.Cmd {
+	b.t.Helper()
+	const databaseEnv = "LEGION_DELIVERY_RANK_MIGRATE_DATABASE_URL"
+	run := exec.CommandContext(ctx, migrate, "--database-url-env", databaseEnv, "--versions-file", versions)
+	run.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, databaseEnv+"=")
+	}), databaseEnv+"="+b.server.database)
+	for _, arg := range run.Args {
+		if arg == b.server.database || pgdsn.URLHasPassword(arg) {
+			b.t.Fatal("dispatch-migrate: a database credential cannot be passed as a command argument")
+		}
+	}
+	return run
+}
+
+func (b *rankBoardRig) onlyDeliveryRankPending(staged, pending []int64) {
+	t := b.t
+	t.Helper()
+	var missing, recorded []int64
+	if err := b.pool.QueryRow(t.Context(), `
+		select coalesce((select array_agg(s.version order by s.version) from unnest($1::bigint[]) as s(version)
+			where not exists (select from schema_migrations m where m.version = s.version)), '{}'),
+		       coalesce((select array_agg(m.version order by m.version) from schema_migrations m
+			where m.version = any($2::bigint[])), '{}')`, staged, pending).Scan(&missing, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if len(missing) != 0 || len(recorded) != 0 {
+		t.Fatalf("before the branch starts, schema_migrations lacks the non-rank versions %v and records the delivery-rank versions %v", missing, recorded)
+	}
+	b.note("before the branch starts, schema_migrations records all %d non-rank versions and neither delivery-rank version %v", len(staged), pending)
+}
+
 const (
 	rankTwoBuildsTest                = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
 	rankMigrationRunnerControlTest   = "TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"
@@ -801,8 +795,11 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	a.legionSetting(a.d.base)
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
+	migrate := p.dispatchMigrate()
 	board.server.stop()
+	staged, pending := board.stageAllButDeliveryRank(migrate)
 	schema := board.projectsSchema()
+	board.onlyDeliveryRankPending(staged, pending)
 	board.replace(p.branchStamped(), rankSigningKey)
 	board.cutover(a)
 	if after := board.projectsSchema(); after != schema {

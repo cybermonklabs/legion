@@ -50,9 +50,6 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 }
 
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	set, err := s.configuredNewIssue(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

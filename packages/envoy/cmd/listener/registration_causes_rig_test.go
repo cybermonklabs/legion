@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,7 +100,7 @@ func (h *causeHook) call(sessionID string) {
 type causeHooks struct {
 	afterStoredRowRead, afterFilterUpdate, beforeRepairPlan, afterRepairPlan causeHook
 	beforeConsumerDelete, beforeDeleteRepair, afterDeleteRepairFence         causeHook
-	beforeNextPull                                                           causeHook
+	beforeNextPull, afterRunDropped                                          causeHook
 }
 
 type causeRigConfig struct {
@@ -114,11 +115,81 @@ type causeRigConfig struct {
 	grantNow       func() time.Time
 }
 
+const causePullExpires = time.Hour
+
+func shortenCausePull(payload []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, err
+	}
+	if string(request["expires"]) != strconv.FormatInt(int64(causePullExpires), 10) || string(request["idle_heartbeat"]) != "15000000000" {
+		return nil, fmt.Errorf("a cause rig's pull expiry and heartbeat = %s and %s, want %s and 15 s", request["expires"], request["idle_heartbeat"], causePullExpires)
+	}
+	request["expires"] = json.RawMessage("2000000000")
+	request["idle_heartbeat"] = json.RawMessage("500000000")
+	return json.Marshal(request)
+}
+
 type causeRig struct {
 	*relayRig
 	met   *metrics.Registry
 	known *session.KnownSessions
 	hooks *causeHooks
+}
+
+type causeRouteClock struct {
+	*heldBounds
+}
+
+type causeDeadlineObservationKey struct{}
+
+type causeDeadlineObservation struct {
+	mu          sync.Mutex
+	request     context.Context
+	initial     time.Time
+	initialSeen bool
+	confirms    []time.Time
+}
+
+func (c *causeRouteClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	if observation, ok := ctx.Value(causeDeadlineObservationKey{}).(*causeDeadlineObservation); ok {
+		observation.mu.Lock()
+		switch {
+		case ctx == observation.request:
+			if !observation.initialSeen {
+				observation.initial = at
+				observation.initialSeen = true
+			}
+		case ctx.Done() == nil && bus.LockHeld(ctx):
+			observation.confirms = append(observation.confirms, at)
+		}
+		observation.mu.Unlock()
+	}
+	return c.heldBounds.WithDeadline(ctx, at)
+}
+
+func (o *causeDeadlineObservation) require(t *testing.T, sessionID, what string, want causeWant, ends time.Time, budget time.Duration) {
+	t.Helper()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.initialSeen {
+		if want.path == causeFull || want.path == causeUnchanged {
+			t.Errorf("%s recorded no initial registration deadline (session %s)", what, sessionID)
+		}
+	} else if !o.initial.Equal(ends) {
+		t.Errorf("%s armed its initial registration deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+			what, o.initial.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
+	}
+	if want.path == causeFull && want.status == http.StatusOK && len(o.confirms) != 1 {
+		t.Errorf("%s recorded %d consumer confirm deadlines, want exactly one for a full-path consumer registration (session %s)",
+			what, len(o.confirms), sessionID)
+	}
+	for _, asked := range o.confirms {
+		if !asked.Equal(ends) {
+			t.Errorf("%s armed its consumer confirm's deadline at %s, want the registration's end at %s: the route clock's moment plus the %s registration budget (session %s)",
+				what, asked.Format(time.RFC3339Nano), ends.Format(time.RFC3339Nano), budget, sessionID)
+		}
+	}
 }
 
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {
@@ -137,12 +208,12 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, nil)
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, []bus.ConnectOption{bus.WithPullExpires(causePullExpires)})
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
 	consumers.deps.consumers.checkCounters = counters
-	consumers.deps.clock = heldBoundsToTheGiveUp(t)
+	consumers.deps.clock = &causeRouteClock{heldBounds: &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.New(time.Now()))}}
 	if cfg.grantNow != nil {
 		consumers.deps.consumers.now = cfg.grantNow
 	}
@@ -159,6 +230,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	known := openKnownSessionsOn(t, client.Conn, time.Now, cfg.knownOptions...)
 	consumers.deps.known = known
 	relay := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+	relay.relays.beforeGapSettle = func(sessionID string, _ relayCancelReason, _ uint64) { hooks.afterRunDropped.call(sessionID) }
 	if cfg.relayClock != nil {
 		relay.relays.clock = cfg.relayClock
 	}
@@ -169,9 +241,16 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 }
 
 func (r *causeRig) send(method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	return r.sendWithContext(context.Background(), method, path, body, caller)
+}
+
+func (r *causeRig) sendWithContext(ctx context.Context, method, path, body string, caller *ciphertoken.Caller) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	if caller != nil {
 		request = request.WithContext(withBrokerCaller(request.Context(), *caller))
+	}
+	if observation, ok := request.Context().Value(causeDeadlineObservationKey{}).(*causeDeadlineObservation); ok {
+		observation.request = request.Context()
 	}
 	recorder := httptest.NewRecorder()
 	r.mux.ServeHTTP(recorder, request)
@@ -252,6 +331,31 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		return err == nil && info.NumWaiting == 0
 	})
 	return release
+}
+
+type heldPullCase struct {
+	*causeCase
+	pulls *testnats.UnansweredRelay
+	held  atomic.Bool
+}
+
+func newHeldPullCase(t *testing.T, s *causeSession, wireSubjects ...string) *heldPullCase {
+	t.Helper()
+	c, url := &heldPullCase{}, testnats.URL(t)
+	c.pulls = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), func(payload []byte) ([]byte, error) {
+		if c.held.Load() {
+			return payload, nil
+		}
+		return shortenCausePull(payload)
+	})
+	c.causeCase = newCauseCaseOn(t, url, causeRigConfig{deliveryURL: c.pulls.URL()}, wireSubjects...)
+	return c
+}
+
+func (c *heldPullCase) holdBetweenPulls(t *testing.T, s *causeSession) {
+	t.Helper()
+	c.causeCase.holdBetweenPulls(t, s)
+	c.held.Store(true)
 }
 
 func (c *causeCase) awaitCachedRow(t *testing.T, s *causeSession, what string, holds func(topics []string) bool) {

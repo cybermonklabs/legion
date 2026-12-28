@@ -34,6 +34,7 @@ type personNode struct {
 	EditedAt   *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`
+	model.NamedDocument
 }
 
 type personNodes struct {
@@ -137,7 +138,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 		where h.from_kind = '` + graphstore.KindInteraction + `'
 	)
 	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
-	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by
+	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
+	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
 	from (
 		select count(*) over () as total, kind, id, relations, text, created_at, href, stored_state, stored_visibility, stored_kind,
 		       edited_at, deleted_at, deleted_by
@@ -150,9 +152,8 @@ var personNodesQuery = personNodesHeld + `, items as (
 	order by page.created_at desc, page.kind, page.id desc`
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)
@@ -210,8 +211,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		var stored refs.StoredNode
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
+		var scope *string
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
-			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy); err != nil {
+			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
@@ -223,6 +225,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return personNodes{}, false, err
+		}
+		if row.Kind == graphstore.KindComment {
+			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
 		response.Rows = append(response.Rows, row)
 	}
@@ -236,9 +241,8 @@ type personNodesV2Query struct {
 }
 
 func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
-	credential, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	caller, ok := s.actingPerson(w, r)

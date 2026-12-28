@@ -24,7 +24,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")
+	f := newRepairFixtureFrom(t, "ACME-1", clocktest.New(time.Now()))
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
 	reopener := repairActor("session-reopener")
 	repaired := func(t *testing.T, name, document string) (formIssue, string, int, IssueAskRepair) {
@@ -47,12 +47,14 @@ func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 			if again := repairNow(t, f); again != (IssueAskRepair{}) {
 				t.Fatalf("second repair = %+v, want nothing found", again)
 			}
+			awaitSettled(t, f.database, issue.PrimaryArtifactID)
 			reviews := readFormState(t, f.database, issue.Key).reviews
 			answered := answerFormApproval(t, f.handler, request, docs.ApprovalOptionApprove, "")
 			if answered.Code != http.StatusConflict || strings.Contains(answered.Body.String(), "SPEC_FORM") {
 				t.Fatalf("approve the request the repair left resolved: status=%d body=%s, want 409 for a request that is not open",
 					answered.Code, answered.Body.String())
 			}
+			awaitSettled(t, f.database, issue.PrimaryArtifactID)
 			if after := readFormState(t, f.database, issue.Key).reviews; after != reviews {
 				t.Fatalf("the refused answer wrote %d reviews", after-reviews)
 			}

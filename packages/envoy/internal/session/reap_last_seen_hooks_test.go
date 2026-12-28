@@ -33,7 +33,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	}
 	r := &reapHeartbeatRig{client: client, stamp: stamp, knownWrites: &reapKnownWrites{}, deletes: &reapEntryDelete{}, met: metrics.New(), logs: &lockedWriter{}}
 	r.counter = r.met.NewCounter("envoy_known_session_reap_writes_total", "Known-record bucket writes sent by the session reaper.")
-	r.registry = reapingRegistry(t, r.client, &clock{}, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
+	r.registry = reapingRegistry(t, r.client, time.Now, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
 	r.known = openKnownOn(t, r.client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())), WithKnownSessionBucketWrap(r.knownWrites.wrap),
 		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	r.knownRows = rawKnown(t, r.client.Conn)
@@ -43,7 +43,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 		t.Fatal(err)
 	}
 	topics := counterReapTopics(chunked)
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}, nil); err != nil {
+	if err := register(t, r.known, KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}); err != nil {
 		t.Fatal(err)
 	}
 	if chunked {
@@ -199,13 +199,14 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 	deletes := &lapseRecorder{}
 	t.Cleanup(r.registry.OnDelete(deletes.record))
 	changes, _ := watchSessionChanges(t, r.registry)
-	var deleted atomic.Bool
+	var deleted, removed atomic.Bool
 	r.knownWrites.beforeHead = func() error {
 		if deleted.CompareAndSwap(false, true) {
 			if err := r.entries.Delete("ses_reap_heartbeat"); err != nil {
 				t.Fatalf("another listener's delete of the entry: %v", err)
 			}
 			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_reap_heartbeat" && !c.live }, "the copy's removal of the entry another listener deleted")
+			removed.Store(true)
 		}
 		return nil
 	}
@@ -214,6 +215,9 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 	}
 	if !deleted.Load() {
 		t.Fatal("the reaper wrote no known record, so no delete landed during that write")
+	}
+	if !removed.Load() {
+		t.Fatal("the pass ended before OnChange reported the copy's removal of the entry another listener deleted")
 	}
 	if got := deletes.read(); !slices.Equal(got, []string{"ses_reap_heartbeat"}) {
 		t.Errorf("OnDelete reported %v, want [ses_reap_heartbeat]: another listener's delete during the reaper's known-record write", got)
