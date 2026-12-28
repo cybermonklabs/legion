@@ -135,7 +135,7 @@ function drawBlock(
 ): HTMLElement | undefined {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
-  const marked = pre.getAttribute("elementtiming");
+  const marked = null as string | null;
   const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
   const figure = document.createElement("figure");
   figure.className = "dispatch-mermaid";
