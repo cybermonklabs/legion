@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +47,7 @@ type hub struct {
 	js      nats.JetStreamContext
 	api     reconcile.Requester
 	admin   nats.JetStreamContext
+	modern  jetstream.JetStream
 }
 
 func startHub(t *testing.T) *hub {
@@ -55,7 +59,161 @@ func startHub(t *testing.T) *hub {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return &hub{cluster: cluster, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
+	h := &hub{cluster: cluster, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
+	h.modern = h.modernAdmin(t)
+	return h
+}
+
+type hubRow struct {
+	name string
+	run  func(t *testing.T, h *hub)
+}
+
+func onHubs(t *testing.T, lanes int, rows []hubRow) {
+	t.Helper()
+	rows = shuffled(t, rows)
+	lanes = min(lanes, len(rows))
+	for lane := range lanes {
+		t.Run(fmt.Sprintf("hub %d", lane+1), func(t *testing.T) {
+			t.Parallel()
+			shared := startHub(t)
+			for i := lane; i < len(rows); i += lanes {
+				t.Run(rows[i].name, func(t *testing.T) {
+					shared.clear(t)
+					h := *shared
+					rows[i].run(t, &h)
+				})
+			}
+		})
+	}
+}
+
+type declaredRow struct {
+	name  string
+	store string
+	run   func(t *testing.T, h *hub)
+}
+
+func onDeclaredHubs(t *testing.T, lanes int, rows []declaredRow) {
+	t.Helper()
+	rows = shuffled(t, rows)
+	lanes = min(lanes, len(rows))
+	for lane := range lanes {
+		t.Run(fmt.Sprintf("hub %d", lane+1), func(t *testing.T) {
+			t.Parallel()
+			shared := startHub(t)
+			shared.applied(t, topology.Declared())
+			unclean := ""
+			for i := lane; i < len(rows); i += lanes {
+				row := rows[i]
+				t.Run(row.name, func(t *testing.T) {
+					if unclean != "" {
+						t.Fatalf("the hub is not as declared: %s", unclean)
+					}
+					h := *shared
+					if differences := h.check(t, topology.Declared()); len(differences) > 0 {
+						unclean = fmt.Sprintf("before the row %q it held %v", row.name, differences)
+						t.Fatalf("before the row the hub holds %v, want the declared topology", differences)
+					}
+					unclean = fmt.Sprintf("the row %q did not leave the hub as declared", row.name)
+					t.Cleanup(func() {
+						if row.store != "" {
+							h.put(t, rowNamed(t, row.store))
+						}
+						if differences := h.check(t, topology.Declared()); len(differences) > 0 {
+							t.Fatalf("after the row the hub holds %v, want the declared topology", differences)
+						}
+						unclean = ""
+					})
+					row.run(t, &h)
+				})
+			}
+		})
+	}
+}
+
+func shuffled[R any](t *testing.T, rows []R) []R {
+	t.Helper()
+	mode := flag.Lookup("test.shuffle").Value.String()
+	if mode == "off" {
+		return rows
+	}
+	seed, err := strconv.ParseInt(mode, 10, 64)
+	if err != nil {
+		seed = time.Now().UnixNano()
+	}
+	t.Logf("the rows run on their hubs in the order of shuffle seed %d", seed)
+	rows = slices.Clone(rows)
+	rand.New(rand.NewPCG(uint64(seed), 0)).Shuffle(len(rows), func(i, j int) { rows[i], rows[j] = rows[j], rows[i] })
+	return rows
+}
+
+func (h *hub) clear(t *testing.T) {
+	t.Helper()
+	h.cluster.AwaitMetaApplied(t)
+	for _, name := range h.streamNames(t) {
+		h.deleteStream(t, name)
+	}
+	if left := h.streamNames(t); len(left) > 0 {
+		t.Fatalf("after the clear the hub holds the streams %v, want none", left)
+	}
+}
+
+func (h *hub) deleteStream(t *testing.T, name string) {
+	t.Helper()
+	if err := h.admin.DeleteStream(name, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete stream %s: %v", name, err)
+	}
+	h.cluster.AwaitMetaApplied(t)
+	if slices.Contains(h.streamNames(t), name) {
+		t.Fatalf("after its delete was answered and applied on every member the hub still lists stream %s", name)
+	}
+}
+
+func (h *hub) put(t *testing.T, store topology.Store) {
+	t.Helper()
+	stores := []topology.Store{store}
+	if _, err := h.apply(t, stores); err != nil {
+		if !refusedAlone(err) {
+			t.Fatalf("apply %s: %v", store.Name(), err)
+		}
+		h.deleteStream(t, store.Name())
+		if _, err := h.apply(t, stores); err != nil {
+			t.Fatalf("make %s again: %v", store.Name(), err)
+		}
+	}
+	h.cluster.AwaitStreamApplied(t, server.DEFAULT_GLOBAL_ACCOUNT, store.Name())
+	h.settle(t, stores)
+	if differences := h.check(t, stores); len(differences) > 0 {
+		t.Fatalf("after the apply %s holds %v, want it as its row declares", store.Name(), differences)
+	}
+}
+
+func refusedAlone(err error) bool {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return false
+	}
+	for _, each := range joined.Unwrap() {
+		var refusal *reconcile.Refusal
+		if !errors.As(each, &refusal) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *hub) streamNames(t *testing.T) []string {
+	t.Helper()
+	lister := h.modern.StreamNames(testwait.Context(t))
+	var names []string
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list the hub's streams: %v", err)
+	}
+	return names
 }
 
 func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
@@ -557,19 +715,16 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		}, tasks, "", "", true},
 		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
 	}
+	var cases []declaredRow
 	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			runCheckRow(t, row, topology.Declared())
-		})
+		cases = append(cases, declaredRow{name: row.name, store: row.stream, run: func(t *testing.T, h *hub) { checkChanged(t, h, row, topology.Declared()) }})
 	}
-	t.Run("an undeclared metadata key whose name holds a newline", func(t *testing.T) {
-		t.Parallel()
-		got := runCheckRow(t, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
+	cases = append(cases, declaredRow{name: "an undeclared metadata key whose name holds a newline", store: events, run: func(t *testing.T, h *hub) {
+		got := checkChanged(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
 		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
 			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
 		}
-	})
+	}})
 	for _, row := range []struct {
 		checkRow
 		declare func(topology.Store) topology.Store
@@ -579,10 +734,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{checkRow{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 		{checkRow{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			runCheckRow(t, row.checkRow, declaredWith(t, events, row.declare))
-		})
+		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
+			h.put(t, row.declare(eventsRow(t)))
+			checkChanged(t, h, row.checkRow, declaredWith(t, events, row.declare))
+		}})
 	}
 	for _, row := range []struct {
 		name   string
@@ -596,10 +751,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			c.DeliverSubject, c.MaxWaiting, c.MaxRequestBatch, c.MaxRequestExpires = "envoy-test.deliver", 0, 0, 0
 		}, []string{"deliver_subject", "max_waiting"}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
-			h.applied(t, topology.Declared())
+		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
 			durableRemade(row.change)(t, h)
 			watch := h.watchWrites(t)
 			differences := h.check(t, topology.Declared())
@@ -611,8 +763,9 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			if got := differenceKeys(differences); !slices.Equal(got, want) {
 				t.Fatalf("Check returned %v, want differences of exactly %v", differences, want)
 			}
-		})
+		}})
 	}
+	onDeclaredHubs(t, 4, cases)
 }
 
 // A drift of a field the table leaves at its default, through which a CI event can be lost or
@@ -634,18 +787,19 @@ func TestCheckNamesADriftThroughWhichACIEventIsLostOrReadWithoutItsBody(t *testi
 		{"inactive threshold", durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour }), events, durable, "inactive_threshold", true},
 		{"headers only", durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true }), events, durable, "headers_only", true},
 	}
+	var cases []hubRow
 	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			runCheckRow(t, row, []topology.Store{eventsRow(t)})
-		})
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
+			stores := []topology.Store{eventsRow(t)}
+			h.applied(t, stores)
+			checkChanged(t, h, row, stores)
+		}})
 	}
+	onHubs(t, 1, cases)
 }
 
-func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) reconcile.Difference {
+func checkChanged(t *testing.T, h *hub, row checkRow, stores []topology.Store) reconcile.Difference {
 	t.Helper()
-	h := startHub(t)
-	h.applied(t, stores)
 	row.change(t, h)
 	watch := h.watchWrites(t)
 	differences := h.check(t, stores)
@@ -707,6 +861,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 	t.Parallel()
 	measure := topology.MeasureStream
+	var cases []declaredRow
 	for _, row := range []struct {
 		name, field string
 		plant       func(t *testing.T, h *hub)
@@ -714,7 +869,10 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 		{"a source", "sources", updated(measure, func(c *nats.StreamConfig) {
 			c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
 		})},
-		{"a mirror", "mirror", func(t *testing.T, h *hub) { h.measureMirror(t, 3) }},
+		{"a mirror", "mirror", func(t *testing.T, h *hub) {
+			h.measureMirror(t, 3)
+			t.Cleanup(func() { h.deleteStream(t, measureOrigin.Name) })
+		}},
 		{"a republish", "republish", updated(measure, func(c *nats.StreamConfig) {
 			c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
 		})},
@@ -722,10 +880,7 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			c.SubjectTransform = &nats.SubjectTransformConfig{Source: "envoy-measure.>", Destination: "envoy-measure.moved.>"}
 		})},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
-			h.applied(t, topology.Declared())
+		cases = append(cases, declaredRow{name: row.name, store: measure, run: func(t *testing.T, h *hub) {
 			row.plant(t, h)
 			watch := h.watchWrites(t)
 			differences := h.check(t, topology.Declared())
@@ -735,8 +890,9 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			}) {
 				t.Fatalf("Check returned %v, naming no %s of stream %s", differences, row.field, measure)
 			}
-		})
+		}})
 	}
+	onDeclaredHubs(t, 2, cases)
 }
 
 func withStream(row topology.Store, change func(*nats.StreamConfig)) topology.Store {
@@ -785,6 +941,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	measure := func(t *testing.T) topology.Store { return rowNamed(t, topology.MeasureStream) }
 	listener := func(t *testing.T) topology.Store { return rowNamed(t, "KV_envoy_listener") }
 	tasks := func(t *testing.T) topology.Store { return rowNamed(t, "KV_legion_tasks") }
+	var cases []hubRow
 	for _, row := range []struct {
 		name               string
 		row                func(t *testing.T) topology.Store
@@ -823,9 +980,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 		{"control: a replica count below", measure, func(c *nats.StreamConfig) { c.Replicas = 1 }, "num_replicas", "1", "3", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.Replicas) }},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
 			store := row.row(t)
 			deployed := store.Config()
 			row.made(&deployed)
@@ -879,8 +1034,9 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			if stored > 0 && info.State.Msgs != stored {
 				t.Fatalf("after the apply %s holds %d messages, want the %d it stored", deployed.Name, info.State.Msgs, stored)
 			}
-		})
+		}})
 	}
+	onHubs(t, 2, cases)
 }
 
 type changeKey struct{ stream, consumer, field string }
@@ -913,6 +1069,7 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 		events  = topology.CIEventsStream
 		durable = topology.ClickHouseCIDurable
 	)
+	var cases []hubRow
 	for _, row := range []struct {
 		name  string
 		store func(t *testing.T) topology.Store
@@ -958,9 +1115,7 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			return 0
 		}, []changeKey{{events, durable, "metadata." + durableMetadataKey}}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
 			store := row.store(t)
 			stored := row.make(t, h)
 			var created time.Time
@@ -998,8 +1153,9 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			if differences := h.check(t, []topology.Store{store}); len(differences) > 0 {
 				t.Fatalf("after the apply Check returned %v, want nothing", differences)
 			}
-		})
+		}})
 	}
+	onHubs(t, 2, cases)
 }
 
 func (h *hub) modernAdmin(t *testing.T) jetstream.JetStream {
@@ -1068,6 +1224,7 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 		measure = topology.MeasureStream
 	)
 	measureRow := func(t *testing.T) topology.Store { return rowNamed(t, measure) }
+	var cases []hubRow
 	for _, row := range []struct {
 		name     string
 		store    func(t *testing.T) topology.Store
@@ -1101,9 +1258,7 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 		{"per-message TTLs", eventsRow, appliedThen(updated(events, func(c *nats.StreamConfig) { c.AllowMsgTTL = true })),
 			"", []string{"allow_msg_ttl"}, "message TTL status can not be disabled"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
 			stores := []topology.Store{row.store(t)}
 			row.make(t, h, stores)
 			want := make([]changeKey, len(row.keys))
@@ -1147,8 +1302,9 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 			if differences := h.check(t, stores); len(differences) > 0 {
 				t.Fatalf("after the apply Check returned %v, want nothing", differences)
 			}
-		})
+		}})
 	}
+	onHubs(t, 2, cases)
 }
 
 func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
@@ -1213,9 +1369,8 @@ func TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace(t *tes
 		events  = topology.CIEventsStream
 		durable = topology.ClickHouseCIDurable
 	)
-	t.Run("the row's settings", func(t *testing.T) {
-		t.Parallel()
-		h := startHub(t)
+	var cases []hubRow
+	cases = append(cases, hubRow{"the row's settings", func(t *testing.T, h *hub) {
 		h.durableMade(t, func(*nats.ConsumerConfig) {})
 		watch := h.watchWrites(t)
 		differences := h.check(t, []topology.Store{eventsRow(t)})
@@ -1223,10 +1378,7 @@ func TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace(t *tes
 		if len(differences) > 0 {
 			t.Fatalf("Check returned the differences %v, want none", differences)
 		}
-	})
-	t.Run("an ack wait of 2 minutes, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T) {
-		t.Parallel()
-		h := startHub(t)
+	}}, hubRow{"an ack wait of 2 minutes, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T, h *hub) {
 		h.durableMade(t, func(c *nats.ConsumerConfig) {
 			c.AckWait = 2 * time.Minute
 			c.Description = "moved back through an in-place update"
@@ -1286,7 +1438,8 @@ func TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace(t *tes
 		if differences := h.check(t, []topology.Store{eventsRow(t)}); len(differences) > 0 {
 			t.Fatalf("after Apply Check returned %v, want nothing", differences)
 		}
-	})
+	}})
+	onHubs(t, 1, cases)
 }
 
 type deleteBeforeUpdate struct {

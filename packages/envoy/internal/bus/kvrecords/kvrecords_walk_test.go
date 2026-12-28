@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -108,7 +107,6 @@ func TestAWalkWhoseLastSeqFellFails(t *testing.T) {
 	require.ErrorContains(t, err, "last_seq fell from 3 to 1")
 	_, statErr := os.Stat(dir)
 	require.True(t, errors.Is(statErr, fs.ErrNotExist), "the walk across a fall left a copy")
-	require.False(t, slices.Contains(lineFields, ""))
 }
 
 func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {

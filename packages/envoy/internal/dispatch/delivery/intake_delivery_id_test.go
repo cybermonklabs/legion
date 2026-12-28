@@ -27,7 +27,7 @@ func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery strin
 	id := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: delivery, Topic: topic, Payload: string(payload),
-		TraceID: id, IssuedAt: time.Now().Unix(),
+		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
@@ -262,7 +262,7 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 		{"old-matched-raw", 8 * 24 * time.Hour, false},
 		{"old-unresolved", 8 * 24 * time.Hour, false},
 		{"old-applied-answer", 8 * 24 * time.Hour, true},
-		{"past-receipt-window-applied-answer", 25 * time.Hour, true},
+		{"past-receipt-window-applied-answer", contracts.GitHubCIReceiptTTL + time.Hour, true},
 		{"live-applied-answer", 2 * time.Hour, true},
 		{"live-matched-raw", 2 * time.Hour, false},
 	} {

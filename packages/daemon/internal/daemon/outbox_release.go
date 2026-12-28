@@ -36,7 +36,7 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 	if found {
 		view, err := api.ProjectReleaseResponseOf(release)
 		if err != nil {
-			log.Warn("legion daemon: the boot could not read which claims the newest project release stopped; it reads only the claims still stored suspended by it",
+			log.Warn("legion daemon: the boot could not read which claims the newest project release stopped; it reads only the claims still stored with its mark",
 				"release", release.ID, "error", err)
 		}
 		for _, line := range view.Result.Claims {
@@ -56,7 +56,7 @@ func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]b
 	return stopped
 }
 
-func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() time.Time) (until time.Time, waits bool) {
+func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, relaunchOwed bool, now func() time.Time) (until time.Time, waits bool) {
 	if s == nil {
 		return time.Time{}, false
 	}
@@ -77,6 +77,10 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() t
 		if at.Before(until) {
 			return until, true
 		}
+	case supervise.StateQueued:
+		if relaunchOwed {
+			return time.Time{}, true
+		}
 	default:
 		if supervise.StartedWithoutTurn(held.State) {
 			return time.Time{}, true
@@ -84,6 +88,14 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() t
 	}
 	delete(s.tokens, held.Token)
 	return time.Time{}, false
+}
+
+func (r *outbox) bootRelaunchOwed(held supervise.ClaimView) bool {
+	if held.State != supervise.StateQueued || r.supervisor == nil {
+		return false
+	}
+	machine, found := r.supervisor.supervisedMachine(held.Token)
+	return found && machine.BootRelaunchOwed()
 }
 
 func (s *releaseStoppedClaims) settled(token claim.Token) {
@@ -100,14 +112,15 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 	if err != nil || !waits {
 		return err
 	}
-	if err := r.launchParked(held, detail); err != nil {
-		return err
+	if turn, parked := parkedLaunch(held); parked {
+		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			detail, held.Role, turn.UTC().Format(time.RFC3339)))
 	}
 	return bootStartWait(detail, held, until)
 }
 
 func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (until time.Time, waits bool, err error) {
-	if until, waits := r.releaseStopped.comingBack(held, r.now); waits {
+	if until, waits := r.releaseStopped.comingBack(held, r.bootRelaunchOwed(held), r.now); waits {
 		return until, true, nil
 	}
 	if !held.ProjectReleased() {

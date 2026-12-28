@@ -118,20 +118,9 @@ export function IssueTree({
   rootRow: boolean;
 }): ReactNode {
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
-  // The row whose body the focus opened: the row that holds the focus, or the one a press on
-  // another control of the page took it from, until that press has ended (`useReleaseFocus`).
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  // Where the tree's one tab stop rests, which outlives the focus leaving it: Shift+Tab comes
-  // back to the row the reader left, not to the first row.
   const [stop, setStop] = useState<string | undefined>(undefined);
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
-  // Focus branch is the page's, held above the tree with the Contents list's requests
-  // (`outline-request.tsx`), and it outlives a view drawn in the tree's place where the zoom does
-  // not: the tree drawn again as the view is turned off is a new one, and the request that zoomed
-  // the one before was acted on already, so it drew every branch while the toggle read on. A tree
-  // drawn while Focus branch is on is zoomed to the last request's node from its first render,
-  // that node's branch alone, as the tree before it was (`branchAtMount`). It is no new request,
-  // so it moves no focus: the reader is taken nowhere, and the opening stays inside the branch.
   const [focusBranch] = useFocusBranch();
   const branchAtMount = useRef(focusBranch ? request?.id : undefined);
   const [zoom, setZoom] = useState<string | undefined>(branchAtMount.current);

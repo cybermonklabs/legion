@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { frameAndTasks } from "../../__tests__/frames";
+import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
@@ -14,6 +16,7 @@ import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
+import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { setReplyDraft } from "../inbox/reply-drafts";
@@ -184,6 +187,7 @@ test("a reload the reader cancels at the leave prompt spends nothing of the tab'
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
     expect(reload).toHaveBeenCalledTimes(1);
 
+    window.dispatchEvent(new Event("beforeunload"));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
     window.dispatchEvent(new Event("pagehide"));
     expect(storedChunkReloads()).toBeNull();
@@ -491,6 +495,251 @@ test("an unknown event offers Reload without a build check or automatic reload",
   }
 });
 
+test("a chunk failure's reload waits for the open document's save", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-reload");
+  try {
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+
+    expect(save.asked(), "the failure asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a key press while a chunk failure's reload waits for the save spends the reload all the same", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-keypress");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked(), "the failure asked the document's save").toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    expect(reload, "a key press stops no reload").not.toHaveBeenCalled();
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads()).toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a second chunk failure while the reload waits for the save asks for no second reload", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-second-failure");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    window.__dispatchChunkFailed?.();
+    expect(save.asked(), "the later failures asked no second save").toBe(1);
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(reload, "the page reloaded once").toHaveBeenCalledTimes(1);
+    expect(storedChunkReloads(), "one reload of the tab's three is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a link followed while the reload waits for the save is not replaced by the reload", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigating");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+
+    save.answer({ unsaved: [] });
+    await frameAndTasks();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a page left before the reload's wait for the save settles spends none of the tab's budget", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-left-waiting");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
+
+    save.answer({ unsaved: [] });
+    await frameAndTasks();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+    expect(storedChunkReloads()).toBeNull();
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("the notice's Reload reloads only once the open document's save has settled", async () => {
+  const user = userEvent.setup();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-notice-reload");
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+
+    expect(save.asked(), "the press asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+    save.close();
+    reload.mockRestore();
+  }
+});
+
+test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
+  const user = userEvent.setup();
+  const artifactId = "artifact-notice-refused";
+  const save = heldSession(artifactId);
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <UnsavedInput artifactId={artifactId} />
+    </>
+  );
+  let ended = false;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    if (ended) return;
+    ended = true;
+    view.unmount();
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "refused by the store", to: 1 }] })
+    );
+
+    const unsaved = await screen.findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("refused by the store")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+        "not saved"
+      )
+    );
+    expect(reload).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "refused by the store", to: 1 }] })
+    );
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    if (!ended) view.unmount();
+    window.dispatchEvent(new Event("pageshow"));
+    save.close();
+    reload.mockRestore();
+  }
+});
+
+test("the notice's Reload holds while a closed connection's input shows as not saved", async () => {
+  const user = userEvent.setup();
+  const artifactId = "artifact-closed-refused";
+  const save = heldSession(artifactId);
+  save.close();
+  await act(async () =>
+    save.answer({ unsaved: [{ from: 1, text: "refused before the close", to: 1 }] })
+  );
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <UnsavedInput artifactId={artifactId} />
+    </>
+  );
+  let ended = false;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    if (ended) return;
+    ended = true;
+    view.unmount();
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+        "not saved"
+      )
+    );
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+    const unsaved = screen.getByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("refused before the close")).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    if (!ended) view.unmount();
+    window.dispatchEvent(new Event("pageshow"));
+    reload.mockRestore();
+  }
+});
+
+test("a retired build's reload of a hidden page waits for the open document's save", async () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-retired-reload");
+  window.sessionStorage.clear();
+  const view = render(<DeploymentResilience />);
+  try {
+    setPageHidden(true);
+    act(() => requireBuildReload());
+
+    expect(save.asked()).toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 function onThePage(element: HTMLElement): () => void {
   document.body.append(element);
   return () => element.remove();
@@ -502,33 +751,34 @@ function typedField(tag: "input" | "textarea", value: string): HTMLElement {
   return field;
 }
 
-test("a retired build reloads a hidden page that holds nothing the reader would lose", () => {
+test("a retired build reloads a hidden page that holds nothing the reader would lose", async () => {
   const pages: [string, () => () => void][] = [
     ["a page with no field", () => () => undefined],
     ["a page whose only field is empty", () => onThePage(typedField("input", ""))],
   ];
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   try {
-    const seen = pages.map(([name, arrange]) => {
+    const seen: { name: string; reloads: number; spent: number }[] = [];
+    for (const [name, arrange] of pages) {
       window.sessionStorage.clear();
       reload.mockClear();
       const undo = arrange();
       const view = render(<DeploymentResilience />);
       try {
         setPageHidden(true);
-        act(() => requireBuildReload());
+        await act(async () => requireBuildReload());
         const spent = storedChunkReloads();
-        return {
+        seen.push({
           name,
           reloads: reload.mock.calls.length,
           spent: Array.isArray(spent) ? spent.length : 0,
-        };
+        });
       } finally {
         restorePageVisibility();
         view.unmount();
         undo();
       }
-    });
+    }
     expect(seen).toEqual(pages.map(([name]) => ({ name, reloads: 1, spent: 1 })));
   } finally {
     reload.mockRestore();
@@ -652,6 +902,41 @@ test("a hidden retired page whose storage refuses the write offers Reload and re
   } finally {
     restorePageVisibility();
     view.unmount();
+    reload.mockRestore();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    real.clear();
+  }
+});
+
+test("a chunk failure in a tab whose storage refuses the write reloads nothing, however often it fails", () => {
+  const real = window.sessionStorage;
+  real.clear();
+  const refusing: Storage = {
+    clear: () => real.clear(),
+    getItem: (name) => real.getItem(name),
+    key: (index) => real.key(index),
+    get length() {
+      return real.length;
+    },
+    removeItem: (name) => real.removeItem(name),
+    setItem: () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    },
+  };
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: refusing });
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    for (let failure = 0; failure < 5; failure += 1) {
+      window.__dispatchChunkFailed?.();
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+    }
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
     reload.mockRestore();
     if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
     else Object.defineProperty(window, "sessionStorage", own);
@@ -899,7 +1184,7 @@ for (const row of KEPT_ROWS) {
       }
       const before = keptEntries();
       if (row.hidden) setPageHidden(true);
-      act(() => requireBuildReload());
+      await act(async () => requireBuildReload());
       const reloads = reload.mock.calls.length;
       if (reloads > 0) {
         act(() => {
@@ -1025,6 +1310,33 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
+test("the check of a page with no build names no build and no capability", async () => {
+  jest.useFakeTimers();
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 200,
+      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+    })
+  );
+  const view = render(<DeploymentResilience />);
+
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await settleCheck();
+
+    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
+  } finally {
+    realClock();
+    fetch.mockRestore();
+    view.unmount();
+  }
+});
+
 test("waits one minute before checking for another deployment on focus", async () => {
   const currentScript = runningPage("/assets/index-current.js");
   let now = 100_000;
@@ -1134,5 +1446,53 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     dateNow.mockRestore();
     currentScript.remove();
     view.unmount();
+  }
+});
+
+test("a reload taken after a navigation began and a key was pressed during the wait is spent", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigation-stopped");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads(), "the reload taken is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a reload given up for a navigation that did not happen is asked again once the page is still the reader's", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigation-dropped");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    save.answer({ unsaved: [] });
+    await frameAndTasks();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads(), "the reload it took is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
   }
 });

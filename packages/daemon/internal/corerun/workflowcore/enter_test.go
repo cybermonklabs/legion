@@ -15,7 +15,7 @@ import (
 
 func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 	t.Helper()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 		Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
@@ -45,31 +45,9 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	}
 }
 
-func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
-	report := testerFail(t, r)
-	r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: claim.Token(report.Claim), StepPlace: 3, HandoffCommit: "c3", Verdict: workflow.VerdictFail,
-		Summary: "two tests fail", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffReport: `{"head":"c3"}`, HandoffSession: "ses-tester"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3",
-		MergeForward: &record.MergeForward{Head: "c3", Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing, AskedAt: epoch}})
-	implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
-	failed := workflow.Handoff{Word: "test", Version: 1, Role: "tester", Session: "ses-tester", Head: "c3", Verdict: workflow.VerdictFail,
-		Summary: "two tests fail", Body: `{"head":"c3"}`}
-	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
-		MovedBack: true, Report: failed}
-	r.carry("back", func(s *workflow.State) { s.Tasks[0].At = 2 },
-		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
-		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 3, Role: "tester", Entry: 1,
-			Result: workflow.ResultFailed, ReturnedTo: 2, Record: "rec-test", Commit: "c3"}})
-	if n := r.count(`select count(*) from pull_requests where issue = $1 and number = 42 and merge_forward is null`, issueKey); n != 1 {
-		t.Fatalf("pull requests with no merge forward = %d, want #42's dropped by the move into the implementation step", n)
-	}
-}
-
 func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	approved := &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it"}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
@@ -83,7 +61,7 @@ func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 
 func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set place = 9 where issue = $1 and role = 'tester'`, issueKey)

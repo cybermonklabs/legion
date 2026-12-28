@@ -23,8 +23,8 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -256,7 +256,7 @@ func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 	var stored AskBlockText
 	if err := joinedWrite(service, func(ctx context.Context) (err error) {
 		stored, err = service.SetAskBlockText(ctx, artifactID, "hosts", AskBlockEdit{Question: &question, Options: &options},
-			model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("write the ask's text: %v", err)
@@ -1045,7 +1045,7 @@ func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 		var stored AskBlockText
 		if err := joinedWrite(service, func(ctx context.Context) (err error) {
 			stored, err = service.SetAskBlockText(ctx, artifactID, "ask-lists",
-				AskBlockEdit{Question: new("Should we ship it today?")}, model.Actor{Kind: "user", ID: "alice"})
+				AskBlockEdit{Question: new("Should we ship it today?")}, model.Actor{Kind: "user", ID: "alice"}, nil)
 			return err
 		}); err != nil {
 			t.Fatalf("the ask edit sending a question to the emptied decision: %v", err)
@@ -1097,7 +1097,7 @@ func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 		var stored AskBlockText
 		if err := joinedWrite(service, func(ctx context.Context) (err error) {
 			stored, err = service.SetAskBlockText(ctx, artifactID, "ask-lists",
-				AskBlockEdit{Question: new("Should we ship it today?")}, model.Actor{Kind: "user", ID: "alice"})
+				AskBlockEdit{Question: new("Should we ship it today?")}, model.Actor{Kind: "user", ID: "alice"}, nil)
 			return err
 		}); err != nil {
 			t.Fatalf("the ask edit sending a question to the emptied decision: %v", err)
@@ -1317,7 +1317,7 @@ func TestEditAskRefusalOfAnEmptyQuestionNamesAPathThatApplies(t *testing.T) {
 	var stored AskBlockText
 	if err := joinedWrite(service, func(ctx context.Context) (err error) {
 		stored, err = service.SetAskBlockText(ctx, artifactID, "ask-lists",
-			AskBlockEdit{Question: new("Should we ship?")}, model.Actor{Kind: "user", ID: "alice"})
+			AskBlockEdit{Question: new("Should we ship?")}, model.Actor{Kind: "user", ID: "alice"}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the ask edit sent again with a question, as the refusal names: %v\nrefusal: %v", err, urgency)
@@ -2444,7 +2444,7 @@ func editAskUrgency(service *Service, artifactID, blockID string) error {
 
 func sendAskBlockEdit(service *Service, artifactID, blockID string, edit AskBlockEdit) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SetAskBlockText(ctx, artifactID, blockID, edit, model.Actor{Kind: "user", ID: "alice"})
+		_, err := service.SetAskBlockText(ctx, artifactID, blockID, edit, model.Actor{Kind: "user", ID: "alice"}, nil)
 		return err
 	})
 }

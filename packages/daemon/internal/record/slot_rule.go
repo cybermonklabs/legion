@@ -59,7 +59,7 @@ func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	if !r.BindsPastReview || !PastReviewSlotPhase(at) {
 		return true
 	}
-	return issue.LiveSlotBinding() != nil && !(at == phase.Retro && HeldForChildren(issue))
+	return issue.LiveSlotBinding() != nil
 }
 
 func (r SlotRule) KeepsSlot(issue Issue) bool {

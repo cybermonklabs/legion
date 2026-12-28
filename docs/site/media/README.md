@@ -1,9 +1,8 @@
 # Docs media
 
 The scripts here make the site's screenshots and narrated videos from code, so each one can be
-taken again when the product changes. Screenshots are not committed: CI (`//docs/site:build`,
-in a test-x86_64 leg of `.github/workflows/ci.yaml`) takes them before every site build. Videos
-are committed with everything needed to record them again.
+taken again when the product changes. Screenshots are not committed: `bazel test //docs/site:build`
+takes them for the site build. Videos are committed with everything needed to record them again.
 
 | File | What it is |
 | --- | --- |

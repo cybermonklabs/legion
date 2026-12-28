@@ -9,8 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 type ReviewEvent string
@@ -46,7 +47,7 @@ func (s SubmittedReview) check() error {
 		return errors.New("it names no issue or no claim")
 	case strings.TrimSpace(s.Repo) == "" || s.Number <= 0:
 		return errors.New("it names no pull request of a repository")
-	case !reviewround.IsHead(s.Head):
+	case !commitid.Valid(s.Head):
 		return fmt.Errorf("head %q is no full commit ID", s.Head)
 	case s.Event != ReviewApprove && s.Event != ReviewRequestChanges && s.Event != ReviewComment:
 		return fmt.Errorf("event %q is none of %s, %s and %s", s.Event, ReviewApprove, ReviewRequestChanges, ReviewComment)
@@ -86,7 +87,8 @@ func (s *Postgres) StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitte
 		return SubmittedReview{}, fmt.Errorf("record the review submission of %s: %w", submitted.Issue, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, recorded_at, before_reviews)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (request) do nothing`,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (request) do update set recorded_at = excluded.recorded_at
+		where submitted_reviews.review_id is null and submitted_reviews.attempted_at is null`,
 		submitted.Request, submitted.Issue, submitted.Repo, submitted.Number, submitted.Head, submitted.Event, string(submitted.Claim),
 		submitted.Session, submitted.Entry, submitted.RecordedAt.UTC(), submitted.Before); err != nil {
 		return SubmittedReview{}, fmt.Errorf("record the review submission of %s: %w", submitted.Issue, err)
@@ -138,8 +140,6 @@ func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted 
 	return nil
 }
 
-// CompletedSubmittedReviewID returns the confirmed review ID for this issue's exact request,
-// or zero if the request has no confirmed review.
 func (s *Postgres) CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `select review_id from submitted_reviews

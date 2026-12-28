@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -88,21 +88,64 @@ _OMP_PARTS = {
     },
 }
 
-# resources:memory: the long-session case's processes held 1,139 MB at once (run 51343953782's
-# test-x86_64 (2), its leg's `ci-leg: machine` line at 14:26:39Z), with a tenth more.
-_OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
+_LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
 
-_MEDIUM_TIMEOUT = [
-    "--timeout",
-    "266000",
+bun_output(
+    name = "omp_test_cache",
+    testonly = True,
+    srcs = _TEST_DATA + ["//packages/contracts:api_documents"],
+    command = [
+        "bash",
+        "-ec",
+        'bun packages/contracts/scripts/gen-api.ts; bun packages/pi-envoy/test/build-omp-cache.ts "$1"',
+        "omp-test-cache",
+    ],
+    tags = ["x86_64"],
+    tools = ["//bazel/tools:omp"],
+)
+
+_LIFECYCLE_TESTS = [
+    "extensions/envoy-relay-socket.test.ts",
+    "extensions/stopping-gates.test.ts",
+    "extensions/stopping-registration.test.ts",
+    "extensions/stopping-session.test.ts",
+    "src/skills-guard.test.ts",
 ]
+
+_REGISTRATION_TESTS = [
+    "extensions/consumer-delivery-outage.test.ts",
+    "extensions/heartbeat-registration.test.ts",
+    "extensions/registration-retry.test.ts",
+]
+
+bun_test(
+    name = "bun_test_lifecycle",
+    size = "small",
+    srcs = _LIFECYCLE_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_registration",
+    size = "small",
+    srcs = _REGISTRATION_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
 
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
@@ -112,7 +155,10 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["omp"],
 )
 
@@ -162,17 +208,21 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "medium" if src in _OMP_MEDIUM else "small",
+    size = "small",
     srcs = [src],
-    bun_args = (_MEDIUM_TIMEOUT if src in _OMP_MEDIUM else _TIMEOUT) + rows,
-    data = _TEST_DATA,
+    bun_args = _TIMEOUT + rows,
+    data = _TEST_DATA + [":omp_test_cache"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    },
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
     tags = [
         "cpu:2",
         "x86_64",
-    ] + (["resources:memory:1300"] if src in _OMP_MEDIUM else []),
+    ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
@@ -207,7 +257,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _TEST_DATA + glob(["**/*.test.ts"]),
@@ -242,6 +293,7 @@ bun_test(
         "-t",
         "'NATS path freezes'",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
     data = _STACK_DATA,
     env = _STACK_ENV,
     overlay = API_GENERATED,
@@ -315,6 +367,15 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_broker_proof",
+    srcs = [
+        "package.json",
+        "src/dispatch-session.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -363,7 +424,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()

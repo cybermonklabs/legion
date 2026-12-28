@@ -20,6 +20,7 @@ import {
   toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
@@ -106,6 +107,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
+  useRowGuard(COLD_PANE_GUARD_MS);
   const failures: unknown[] = [];
   for (const step of cleanup.splice(0).reverse()) {
     try {
@@ -118,7 +120,7 @@ afterEach(async () => {
   if (failures.length > 1) {
     throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
   }
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 function replies(blocks: readonly Block[], id: string): Response {
   return new Response(messageStream(blocks, id), {
@@ -167,7 +169,6 @@ interface FallbackPane extends LegionPane {
   readonly records: () => Promise<unknown[]>;
   readonly failures: () => Promise<string[]>;
   readonly modelTimeline: () => Promise<string[]>;
-  readonly outcomes: readonly Record<string, unknown>[];
   readonly promptResults: readonly PromptResult[];
   readonly cooldownEnds: (route: string) => Promise<number[]>;
 }
@@ -189,6 +190,7 @@ interface RunningPane {
 }
 
 const OWED_ROUTE = "/legion/v1/claims/owed";
+const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
 
 const OWED_WORK = "the implementing phase of FALL-2";
 
@@ -224,7 +226,6 @@ async function fallbackPane(options: {
 }): Promise<FallbackPane> {
   const { binary, nats } = setup();
   const served: Served[] = [];
-  const outcomes: Record<string, unknown>[] = [];
   const promptResults: PromptResult[] = [];
   let workspace = "";
   let runsEnded = 0;
@@ -296,8 +297,7 @@ async function fallbackPane(options: {
         ? {}
         : { whileUp: async (rpc: Rpc) => await whileUp(idleLife(rpc)) }),
       answer: (url, body) => {
-        if (url.pathname === "/legion/v1/claims/turn-outcome") {
-          outcomes.push(body);
+        if (url.pathname === TURN_OUTCOME_ROUTE) {
           return Response.json({ refusedRun: 0, failed: false });
         }
         if (url.pathname === OWED_ROUTE) {
@@ -358,7 +358,6 @@ async function fallbackPane(options: {
   return {
     ...pane,
     served,
-    outcomes,
     promptResults,
     models: () => served.map((turn) => turn.model),
     records: () => pane.transcriptEntries(EARLIER_RECORD),
@@ -396,7 +395,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -425,7 +424,7 @@ test.skipIf(skip)(
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -446,7 +445,7 @@ test.skipIf(skip)(
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -488,7 +487,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -511,7 +510,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const OVERLOAD_COOLDOWN_MS = 1_000;
@@ -649,9 +648,10 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([]);
     expect(await pane.records()).toEqual([]);
     expect(
-      pane.requests.flatMap((request) =>
-        request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
-      )
+      inSendOrder(
+        pane.requests,
+        (request) => request.path === OWED_ROUTE || request.path === MESSAGES
+      ).map((request) => (request.path === OWED_ROUTE ? "owed" : "turn"))
     ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
     expect(turns.map((turn) => userText(turn).includes(OWED_WORK))).toEqual([
       false,
@@ -670,18 +670,20 @@ test.skipIf(skip)(
     expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
     expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
     expect(
-      pane.outcomes.map((report) => ({
-        sequence: report.sequence,
-        outcome: report.outcome,
-        unprompted: report.unprompted,
-      }))
+      inSendOrder(pane.requests, (request) => request.path === TURN_OUTCOME_ROUTE).map(
+        ({ body }) => ({
+          sequence: body.sequence,
+          outcome: body.outcome,
+          unprompted: body.unprompted,
+        })
+      )
     ).toEqual([
       { sequence: 1, outcome: "clean", unprompted: undefined },
       { sequence: 2, outcome: "clean", unprompted: undefined },
       { sequence: 3, outcome: "clean", unprompted: undefined },
     ]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const SWITCH_TARGETS = [
@@ -727,6 +729,6 @@ for (const target of SWITCH_TARGETS) {
       expect(await pane.records()).toEqual([]);
       expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: 3 }]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }

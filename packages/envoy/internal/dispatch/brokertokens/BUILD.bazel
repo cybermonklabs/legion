@@ -28,6 +28,7 @@ go_test(
         "grant_policy_retry_test.go",
         "grant_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/brokertokens/brokertokens_test.tsv",
     embed = [":brokertokens"],
     deps = [
         "//packages/envoy/internal/cipherclient/accountsessiontest",

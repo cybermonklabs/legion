@@ -553,7 +553,7 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 	return func(head string, members []int) (headJudgement, bool) {
 		j, ok := reuse[head]
 		if ok && slices.Equal(j.members, members) {
-			j.judged = slices.Clone(j.judged)
+			j.judged, j.shared = slices.Clone(j.judged), slices.Clone(j.shared)
 			return j, true
 		}
 		return headJudgement{}, false
@@ -656,6 +656,27 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 	return unread
 }
 
+func (w *window) samePeerReads(original judgement, unread facts, inputs []replayFact) bool {
+	if !original.peerReadOnly || len(unread.names) == 0 {
+		return false
+	}
+	for _, name := range unread.names {
+		if slices.Contains(original.unread.names, name) {
+			continue
+		}
+		if !slices.ContainsFunc(inputs, func(f replayFact) bool {
+			if f.key.kind != replayOffer || f.key.name != name || len(f.members) != 1 {
+				return false
+			}
+			i := f.members[0]
+			return w.botUnread(i) == "" && slices.Contains(original.unread.names, w.unreadLayer[i].Unread)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (w *window) evaluateCompletions(a Answers) Evaluation {
 	base := w.baseConflicts(a)
 	judged := w.judgeHeads(a, base, nil)
@@ -663,7 +684,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	if w.s.QueueCap != 0 {
 		raw = make(map[string]headJudgement, len(judged))
 		for _, h := range judged {
-			h.judged = slices.Clone(h.judged)
+			h.judged, h.shared = slices.Clone(h.judged), slices.Clone(h.shared)
 			raw[h.head] = h
 		}
 	}
@@ -694,7 +715,10 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		if h.queued >= 0 || h.kept {
 			continue
 		}
-		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
+		trackQueueWait := false
+		for m := range h.members {
+			trackQueueWait = trackQueueWait || passIncomplete && h.at(m).kind == WaitsForCap
+		}
 		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait)
 		if len(inputs) == 0 {
 			continue
@@ -706,7 +730,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			var subjectFacts facts
 			if !w.strictQueueUnread[i] {
-				w.addUnreadRanks(&subjectFacts, []int{i})
+				w.addUnreadRanks(&subjectFacts, []int{i}, false)
 				subjectFacts.add(w.readiness[i].Unread, w.readiness[i].Cause)
 			}
 			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) {
@@ -743,7 +767,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread}
+				h.judged[m] = judgement{kind: NotJudged, unread: unread,
+					peerReadOnly:     w.samePeerReads(original, unread, inputs),
+					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				h.kept = false
 				if c, exists := byNumber[n]; exists && original.kind != NotJudged {
 					byNumber[n] = w.admission(i, h.head, NotJudged, c.Reason)
@@ -755,6 +781,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				(!exists || original.Kind == first.kind) {
 				continue
 			}
+			original := h.judged[m]
+			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
+			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first
 			if _, exists := byNumber[n]; first.kind == NotJudged && !exists {
 				continue
@@ -766,14 +795,16 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 			}
 		}
+		kind := headKind(*h)
+		holdMovingSiblings := w.s.Bot != nil && w.s.QueueCap > 0 && kind == NotJudged &&
+			slices.ContainsFunc(h.members, w.onItsWayIn)
 		for _, i := range h.members {
-			if !w.onItsWayIn(i) {
-				continue
-			}
 			n := w.prs[i].Number
 			if c, ok := byNumber[n]; ok {
-				c.Kind = headKind(*h)
-				byNumber[n] = c
+				if w.onItsWayIn(i) || holdMovingSiblings && c.Kind == Free {
+					c.Kind = kind
+					byNumber[n] = c
+				}
 			}
 		}
 	}
@@ -789,7 +820,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			combined = append(combined, c)
 		}
 	}
-	return w.renderPass(judged, combined)
+	return w.renderPass(judged, w.capHeld(judged, combined))
 }
 
 func sameCompletionWait(a, b judgement) bool {

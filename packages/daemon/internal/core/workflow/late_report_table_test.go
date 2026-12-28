@@ -79,8 +79,8 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainCarriesTheWholeReport(t *testing.T
 		switch e.Kind {
 		case EffectLateReview:
 			late = append(late, e.Late)
-		case EffectJoin:
-			joined = joined || e.Join.Task == "c" && e.Join.Attempt == 2
+		case EffectStartCarriedTask:
+			joined = joined || e.CarriedTask == "c"
 		}
 	}
 	if len(late) != 1 || late[0] != want || !joined {
@@ -88,7 +88,7 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainCarriesTheWholeReport(t *testing.T
 	}
 	c, _ := taskOf(next.Tasks, "c")
 	row := rowAt(next.Rows, "c", 1, Reviewer)
-	if c.Wait != WaitJoin || c.JoinAttempt != 2 || row.Completed != 200 || row.Commit != "" || row.Record != "" || row.Report != "" ||
+	if c.Wait != "" || c.JoinAttempt != 2 || row.Completed != 200 || row.Commit != "" || row.Record != "" || row.Report != "" ||
 		row.Version != 0 || row.Session != "" || row.Decision.State != "" {
 		t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for its join at attempt 2 and the row cleared to its completion", c, row)
 	}

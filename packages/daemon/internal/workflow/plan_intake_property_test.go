@@ -125,8 +125,9 @@ func TestEachTaskWithImplementationWorkKeepsItsWorkOrTheVersionIsRefused(t *test
 	t.Logf("seed %d", seed)
 	for n := range 48 {
 		caseSeed := seed + int64(n)
-		t.Run(fmt.Sprintf("case %d seed %d", n, caseSeed), func(t *testing.T) {
+		t.Run(fmt.Sprintf("case %d", n), func(t *testing.T) {
 			t.Parallel()
+			t.Logf("seed %d", caseSeed)
 			versionOverWork(t, rand.New(rand.NewPCG(uint64(caseSeed), 0)))
 		})
 	}
@@ -206,8 +207,8 @@ func versionOverWork(t *testing.T, draw *rand.Rand) {
 			t.Fatalf("task %s held implementation work and holds %+v after the version taken, want %+v as it stood", task.id, now, work)
 		}
 	}
-	for _, kind := range []record.OutboxKind{record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove} {
-		if queued := issueOutboxOf(t, pool, root.Key, string(kind)); len(queued) != 0 {
+	for _, kind := range []string{"task_pull_requests_close", "task_copy_remove"} {
+		if queued := issueOutboxOf(t, pool, root.Key, kind); len(queued) != 0 {
 			t.Fatalf("the version taken queued %d rows of %s, want none", len(queued), kind)
 		}
 	}

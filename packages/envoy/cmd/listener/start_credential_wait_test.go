@@ -21,9 +21,8 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -465,7 +464,7 @@ func startStreamResponder(t *testing.T, uri string, holdBack ...int) *streamResp
 	answer, err := json.Marshal(struct {
 		Type string `json:"type"`
 		*nats.StreamInfo
-	}{"io.nats.jetstream.api.v1.stream_info_response", &nats.StreamInfo{Config: nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamSubjects()}}})
+	}{"io.nats.jetstream.api.v1.stream_info_response", &nats.StreamInfo{Config: nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,9 +483,7 @@ func startStreamResponder(t *testing.T, uri string, holdBack ...int) *streamResp
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in for the server's JetStream to %s: %v", streamInfoSubject, err)
 	}
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's subscription to %s: %v", streamInfoSubject, err)
 	}
 	return responder
@@ -510,22 +507,26 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 	wantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second}
 	for _, row := range []struct {
 		name                string
-		refusing, admitting func(public, fallback string) string
+		refusing, admitting func(t *testing.T, public, fallback string) string
 		refusal             string
 	}{
 		{
-			name:      "the server does not know the nkey",
-			refusing:  func(_, fallback string) string { return nkeyAuthorization(t, fallback) },
-			admitting: func(public, fallback string) string { return nkeyAuthorization(t, fallback, nkeyUser(public)) },
-			refusal:   authorizationViolation,
+			name:     "the server does not know the nkey",
+			refusing: func(t *testing.T, _, fallback string) string { return nkeyAuthorization(t, fallback) },
+			admitting: func(t *testing.T, public, fallback string) string {
+				return nkeyAuthorization(t, fallback, nkeyUser(public))
+			},
+			refusal: authorizationViolation,
 		},
 		{
 			name: "the nkey's grant lacks the stream's info",
-			refusing: func(public, fallback string) string {
+			refusing: func(t *testing.T, public, fallback string) string {
 				return nkeyAuthorization(t, fallback, nkeyUserDenied(public, streamInfoSubject))
 			},
-			admitting: func(public, fallback string) string { return nkeyAuthorization(t, fallback, nkeyUser(public)) },
-			refusal:   `Permissions Violation for Publish to "` + streamInfoSubject + `"`,
+			admitting: func(t *testing.T, public, fallback string) string {
+				return nkeyAuthorization(t, fallback, nkeyUser(public))
+			},
+			refusal: `Permissions Violation for Publish to "` + streamInfoSubject + `"`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -533,7 +534,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 			run := newListenerStartRun(t)
 			seed, public := testnats.User(t)
 			_, fallback := testnats.User(t)
-			server, uri := testnats.StartConfig(t, row.refusing(public, fallback), []string{"-js"}, true)
+			server, uri := testnats.StartConfig(t, row.refusing(t, public, fallback), []string{"-js"}, true)
 			start, clock := heldStart(t, seed)
 			base := serveStartRoutes(t, start)
 			if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
@@ -553,7 +554,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 					t.Fatalf("/livez answered %d while the server refused the start's credential, want 204", status)
 				}
 			})
-			if err := server.Reload(t, row.admitting(public, fallback)); err != nil {
+			if err := server.Reload(t, row.admitting(t, public, fallback)); err != nil {
 				t.Fatalf("reload the server with an authorization that admits the listener: %v", err)
 			}
 			held.end()
@@ -583,12 +584,12 @@ type edgeStartServer struct {
 	uri, seed, public, fallback string
 }
 
-func startEdgeStartServer(t *testing.T, authorization func(public, fallback string) string) edgeStartServer {
+func startEdgeStartServer(t *testing.T, authorization func(t *testing.T, public, fallback string) string) edgeStartServer {
 	t.Helper()
 	var rig edgeStartServer
 	rig.seed, rig.public = testnats.User(t)
 	_, rig.fallback = testnats.User(t)
-	rig.server, rig.uri = testnats.StartConfig(t, authorization(rig.public, rig.fallback), []string{"-js"}, true)
+	rig.server, rig.uri = testnats.StartConfig(t, authorization(t, rig.public, rig.fallback), []string{"-js"}, true)
 	owner, err := bus.ConnectOwningStream([]string{rig.uri}, bus.WithName("stream-owner"))
 	if err != nil {
 		t.Fatalf("create the %s stream as the server's no_auth_user: %v", bus.Stream, err)
@@ -623,7 +624,7 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 	)
 	wantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
 	run := newListenerStartRun(t)
-	rig := startEdgeStartServer(t, func(_, fallback string) string { return nkeyAuthorization(t, fallback) })
+	rig := startEdgeStartServer(t, func(t *testing.T, _, fallback string) string { return nkeyAuthorization(t, fallback) })
 	cfg, edge := edgeStartRun(t, rig.uri)
 	start, clock := heldStart(t, rig.seed)
 	base := serveStartRoutes(t, start)
@@ -663,7 +664,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	t.Parallel()
 	const watchdog = 60 * time.Second
 	readRefusal := `Permissions Violation for Publish to "` + streamInfoSubject + `"`
-	refusingRead := func(public, fallback string) string {
+	refusingRead := func(t *testing.T, public, fallback string) string {
 		return nkeyAuthorization(t, fallback, nkeyUserDenied(public, streamInfoSubject))
 	}
 

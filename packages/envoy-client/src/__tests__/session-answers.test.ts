@@ -691,7 +691,7 @@ const failedReads: readonly {
   {
     kind: "a proxy's 404 page",
     reason:
-      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 404 Not Found with a body that is not Dispatch's error JSON \(.*\), which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
+      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 Not Found with a body that is not Dispatch's error JSON \(.*\), which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
     deadlineMs: 2_000,
     respond: () =>
       page(404, "<html><body><h1>404 Not Found</h1><hr>nginx</body></html>", "Not Found"),
@@ -699,7 +699,7 @@ const failedReads: readonly {
   {
     kind: "a 404 with an empty body",
     reason:
-      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 404 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
+      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
     deadlineMs: 2_000,
     respond: () => new Response("", { status: 404 }),
   },
@@ -712,7 +712,7 @@ const failedReads: readonly {
   {
     kind: "a 200 HTML sign-in page",
     reason:
-      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 200 with a body that is not JSON \("Sign in"\), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
+      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 200 with a body that is not JSON \("Sign in"\), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
     deadlineMs: 2_000,
     respond: () => page(200, "<!doctype html><html><title>Sign in</title><form></form></html>"),
   },
@@ -731,7 +731,7 @@ const failedReads: readonly {
   {
     kind: "a 200 with an empty body",
     reason:
-      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 200 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
+      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 200 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
     deadlineMs: 2_000,
     respond: () => new Response("", { status: 200 }),
   },
@@ -809,7 +809,7 @@ describe("readSessionAnswers", () => {
       since: SINCE,
     });
     expect(paths).toEqual([
-      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true`,
+      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8"))).toEqual({
       dispatch_url: dispatch.url,
@@ -1581,8 +1581,8 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(fresh.text).toContain(`Question: left out at ${CUT}`);
     expect(fresh.text).not.toContain("undefined");
     expect(paths).toEqual([
-      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true`,
-      `/api/v1/agents/${session}/answers?max_chars=8000&command_outcomes=true`,
+      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
+      `/api/v1/agents/${session}/answers?max_chars=8000&command_outcomes=true&targeted_comments=true`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8")).as_of).toBe(CUT);
 

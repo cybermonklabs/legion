@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// deliverAt records an attempt GitHub made of event at at, which the receiver answered with code.
 func (h *harness) deliverAt(guid, event string, code int, at time.Time) githubtest.Delivery {
 	return h.webhook.Record(githubtest.Attempt{GUID: guid, Event: event, Payload: []byte(`{}`)}, "completed", 7, code, at)
 }
 
-// deliverEvenly records n OK attempts of event spread evenly from from up to, not including, to,
-// oldest first, the first of them at from, as GitHub records them.
 func (h *harness) deliverEvenly(n int, event string, from, to time.Time) {
 	gap := to.Sub(from) / time.Duration(n)
 	for i := range n {
@@ -29,7 +26,6 @@ func (h *harness) deliverEvenly(n int, event string, from, to time.Time) {
 	}
 }
 
-// attemptsSince counts the attempts GitHub's log holds that were made at or after since.
 func (h *harness) attemptsSince(since time.Time) int {
 	n := 0
 	for _, attempt := range h.webhook.Log() {
@@ -40,8 +36,6 @@ func (h *harness) attemptsSince(since time.Time) int {
 	return n
 }
 
-// requireListingLine fails the test unless the running sweep's pass line names listings and
-// inWindow once.
 func (h *harness) requireListingLine(listings, inWindow int) {
 	h.t.Helper()
 	if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" listing_requests=%d ", listings), fmt.Sprintf(" deliveries_in_window=%d ", inWindow)); got != 1 {
@@ -49,11 +43,6 @@ func (h *harness) requireListingLine(listings, inWindow int) {
 	}
 }
 
-// A sweep with a cursor lists GitHub's attempts back to its cursor less cursorOverlap and no
-// further: GitHub pages the listing 100 attempts at a time, newest first. Here GitHub delivered
-// 500 events over the 66 minutes Lookback names, and the cursor is one interval old, so its window
-// holds about thirty of them: the sweep sends one listing request where a listing of Lookback sends
-// five, one for each hundred attempts.
 func TestASweepWithACursorListsBackOnlyToIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -79,13 +68,6 @@ func TestASweepWithACursorListsBackOnlyToIt(t *testing.T) {
 	h.requireListingLine(listings, inWindow)
 }
 
-// What a sweep with a cursor costs follows the deliveries since that cursor less cursorOverlap,
-// one listing request for each hundred of them and one for the page that reaches past them, and
-// not the 66 minutes Lookback names. The App webhook delivered 23.7 events a second in the 24
-// hours to 2026-12-01T03:00Z, and workflow_job adds about 28 a second on the same webhook; here
-// GitHub delivered at each rate for 70 minutes, and the sweep runs one interval after its cursor.
-// GitHub names the App's budget in the X-RateLimit headers of each answer, and the pass line
-// carries what the last answer said, with the App-signed calls the sweep made.
 func TestASweepsListingCostFollowsTheDeliveriesSinceItsCursor(t *testing.T) {
 	t.Parallel()
 	const budget = 5000
@@ -130,12 +112,6 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceItsCursor(t *testing.T) {
 	}
 }
 
-// The listing spends the App's own budget, which its token mints and installation lookups spend
-// too, so a sweep whose answers say less than a fifth of that budget is left stops listing and
-// leaves the rest to the next sweep, which takes it up at the page this one stopped before. Here
-// the budget is 50 calls, so the sweep stops once 9 are left: 40 listing requests and the
-// redelivery request for the failure on the first page. Until GitHub's reset no sweep sends a
-// request at all, since each would spend that fifth too.
 func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -166,7 +142,7 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 		t.Fatalf("a sweep before the budget's reset sent %d listing requests: %+v", h.webhook.Listings()-listings, report)
 	}
 
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database)
 	h.webhook.SetRateBudget(5000)
 	h.clock.Advance(redeliver.Interval)
 	report := h.sweep(redeliver.Options{})
@@ -181,10 +157,6 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 	}
 }
 
-// An answer that names no App budget leaves the floor nothing to judge, so the sweeper says so, at
-// INFO, and goes on as one whose budget is unknown. It says so once for the sweeper's process:
-// GitHub may answer every call of an App's JWT so, a lasting condition and not a fault, and a line
-// every sweep would be 720 a day saying the same.
 func TestASweepSaysWhenGitHubNamesNoBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -215,9 +187,6 @@ func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
 	return report
 }
 
-// An attempt that got no HTTP answer has no status code from 400 to 599, so GitHub's
-// status=failure filter leaves it out. The sweep reads every attempt of its window, whatever its
-// status, so such a delivery is found among the hundreds of OK ones around it and redelivered.
 func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -237,10 +206,6 @@ func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *
 	}
 }
 
-// A listing GitHub answers part way, and then fails, has decided the deliveries of the pages it
-// finished. The cursor stays where it was, and the next sweep reads the newest attempts back to
-// where the failed sweep began, then takes the listing up at the page that failed: each failed
-// delivery is asked for once, none is skipped and none is asked for twice.
 func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -248,8 +213,6 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
-	// 1,000 attempts over the last three minutes, oldest first, four of them failed: GitHub lists
-	// the newest 100 on page 1, so the failures fall on pages 1, 4, 7 and 10.
 	failedAt := map[int]bool{50: true, 350: true, 650: true, 950: true}
 	var failed []githubtest.Delivery
 	gap := 3 * time.Minute / 1000
@@ -261,7 +224,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 		}
 		h.deliverAt(fmt.Sprintf("guid-ok-%d", slot), "check_run", http.StatusOK, at)
 	}
-	slices.Reverse(failed) // newest first, the order the listing reaches them
+	slices.Reverse(failed)
 
 	before := len(h.webhook.ListingCursors())
 	h.webhook.FailListingAfter(2, http.StatusBadGateway)
@@ -275,8 +238,11 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	if got := h.cursor(); !got.Equal(cursor) {
 		t.Fatalf("the interrupted sweep moved the cursor from %s to %s", cursor.Format(time.RFC3339), got.Format(time.RFC3339))
 	}
-	if got, want := h.requests(), []int64{failed[0].ID}; !slices.Equal(got, want) {
-		t.Fatalf("the interrupted sweep requested %v, want %v: the failed delivery of the one page it finished", got, want)
+	if got, want := h.requests(), ids(failed[:1]); !slices.Equal(got, want) {
+		t.Fatalf("the interrupted listing sent redelivery requests %v, want %v: the failure on the page it read", got, want)
+	}
+	if pending := h.pendingOf(failed[0].GUID); pending == "" {
+		t.Fatal("the interrupted listing did not persist the failed delivery on the page it read")
 	}
 
 	h.clock.Advance(30 * time.Second)
@@ -301,9 +267,6 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	}
 }
 
-// An operator's sweep, and the old App's sweep a deployment runs beside the running one, list back
-// to the window they are given and leave the running sweep's cursor where it was: here two hours,
-// over a cursor one interval old.
 func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -327,12 +290,6 @@ func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
 	}
 }
 
-// A sweep given a window that stops at its request cap keeps where its listing stopped, apart
-// from the running sweep's progress, and the next sweep given a window takes it up after its own
-// window, down to the bound the stopped one had: a burst too large for one such sweep, which a
-// window that has moved on no longer reaches, still has every failure asked for, each once. Here
-// each sweep looks back 30 minutes, every 30 minutes, and asks for at most 50; 200 of 600
-// deliveries failed 25 minutes before the first.
 func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -367,10 +324,6 @@ func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 	}
 }
 
-// A sweep given a window that a limit or a hold stops before it finishes a page owes its whole
-// window, and keeps it, so the next sweep given a window reads it after its own: a hold longer than
-// the gap between such sweeps loses no failure. Here each sweep looks back 30 minutes, every 30
-// minutes, and the first meets a limit before it lists anything.
 func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -381,7 +334,7 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	if report := h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 0 {
 		t.Fatalf("the sweep inside its limit listed %d pages: %+v", h.webhook.Listings(), report)
 	}
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database)
 	h.clock.Advance(30 * time.Minute)
 	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
 	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
@@ -392,10 +345,6 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 	}
 }
 
-// The same when the sweep fails to read its records: a sweep given a window reads its records
-// before its listing, so a scan that fails stops it before its first page, and it still keeps its
-// whole window. Here a record the scan cannot decode fails it, and two deliveries failed; the cap
-// of one request is never reached.
 func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -419,8 +368,6 @@ func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 	}
 }
 
-// A first sweep has no cursor, so it lists the 72 hours GitHub keeps: a delivery that failed a
-// minute inside them is asked for, and one a minute outside them is listed by nothing.
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -436,11 +383,6 @@ func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
 	}
 }
 
-// A delivery GitHub delivered is never asked for again, however long its record waits for its
-// next request. GitHub refuses the first two requests, which adds no attempt to its log, so the
-// failed attempt has left every later listing by the time GitHub takes the third. The redelivery
-// GitHub makes is a new attempt, newer than the cursor, and the sweep after it lists it and closes
-// the record then, long before the record's next request would be due.
 func TestADeliveredDeliveryIsNeverAskedForAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -464,11 +406,6 @@ func TestADeliveredDeliveryIsNeverAskedForAgain(t *testing.T) {
 	}
 }
 
-// A delivery whose redeliveries keep failing is asked for again on its backoff and not before:
-// each failed redelivery is a new attempt the next sweep lists, and the record's index entry
-// brings the delivery back once its backoff is up, after the cursor has passed every attempt it
-// has. The running sweep waits an interval between sweeps, so each request is made by the first
-// sweep at or after nine tenths of its backoff.
 func TestAFailingDeliveryIsAskedForAgainOnItsBackoff(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

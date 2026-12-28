@@ -18,8 +18,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -100,7 +100,9 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 	long := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 
 	judged.Set(iap.pastExpiry(t, expiring))
-	next := driveHeartbeats(t, fake, opened.Add(check), 1, check, 2)
+	first := opened.Add(check)
+	awaitArmedCountAt(t, fake, "both sockets' first check", first, 2)
+	next := driveHeartbeats(t, fake, first, 1, check, 1)
 	closed := short.closeError(t)
 	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != liveSocketCredentialExpiredReason {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
@@ -213,11 +215,11 @@ func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
 	d.count++
+	d.mu.Unlock()
 }
 
 func (d *servedDocuments) served(t *testing.T) context.Context {
@@ -430,7 +432,9 @@ func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 	ended := rig.documents.served(t)
 	long := rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	judged.Set(rig.iap.pastExpiry(t, expiring))
-	next := driveHeartbeats(t, fake, opened.Add(rig.check), 1, rig.check, 2)
+	first := opened.Add(rig.check)
+	awaitArmedCountAt(t, fake, "both document sockets' first check", first, 2)
+	next := driveHeartbeats(t, fake, first, 1, rig.check, 1)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
 	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
 		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)

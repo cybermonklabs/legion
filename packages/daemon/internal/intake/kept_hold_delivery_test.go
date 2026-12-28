@@ -10,9 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type holdDeliveryHandler struct {
@@ -290,18 +290,20 @@ func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
 		defer close(written)
 		run.failed(ctx, delivery, metadata, decoded, nakOutcome("apply the opened", "nak the opened", hold))
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		var waiting int
-		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
+	deleterPID := int32(deleter.Conn().PgConn().PID())
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the failure write to wait on the review's row", func() bool {
+		select {
+		case <-written:
+			t.Fatal("the failure write ended before it waited on the review's row")
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`, deleterPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		if waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the failure write never waited on the review's row")
-		}
-	}
+		return waiting
+	})
 	if _, err := deleter.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, reviewID); err != nil {
 		t.Fatalf("the review's delete while the failure write waits: %v; want it run", err)
 	}

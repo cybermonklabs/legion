@@ -1,3 +1,0 @@
-exit 1
-jobs	pull_request	UNRESOLVED	test-arm64
-jobs	merge_group	UNRESOLVED	test-arm64

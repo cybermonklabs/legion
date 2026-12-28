@@ -47,19 +47,6 @@ func loggedAs(capture *logtest.Recorder, message string) []map[string]any {
 	return logged
 }
 
-// TestASessionNameStaysWithItsFirstRegistrar: a session name belongs, for good, to the daemon that
-// first registered it. Daemon A (daemonAccount) registers its pod P_A for S, which binds S to A.
-// Daemon B (otherDaemonAccount), listed for the same pod account, is then refused S at each step
-// below, 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR naming S and A, with a WARN line naming B, A,
-// the pod and S, and records nothing: every row of oauth_pod_sessions stays as it was, and
-// pod_session_registrars still binds S to A alone. It is refused registering its own pod P_B for
-// S and A's own pod P_A for S while A's registration is live. A registering a second pod P_A2 for
-// S, as a relaunch does, is admitted. Once every row A wrote of S has lapsed, B's registration of
-// P_B for S is still refused; and once A has registered P_A for S again and released S at the
-// release route, it is still refused. B is listed, so it registers P_B under a name of its own:
-// what refuses it S is A's binding of the name, not B's login, its entry in the list or any row of
-// A's. Every failure names S.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -124,19 +111,6 @@ func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
 
 const notThisRegistrarsMessage = "broker: the token exchange refused a pod's trade under a session name another daemon holds"
 
-// TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName: daemon A registers its pod P_A for S
-// and P_A trades under S at POST /v1/oauth/token. Daemon B, listed for the same pod account,
-// registers its pod P_B for a name of its own, S_B, and is refused S, 409
-// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. With no registration of P_B for S, P_B's trade under S
-// is refused invalid_grant with the description of a pod no registration names
-// (pod_session_not_registered:), the one both clients trade again on. A live registration of P_B
-// for S naming B, which no build's route writes and the test writes by hand, does not admit it
-// either: P_B's trade under S is then refused invalid_grant with a description beginning
-// session_name_not_this_registrars: that names S and not A, with no token, and a WARN line naming
-// the pod, S, B and A. P_B's trade under S_B is answered. Both pods run as one account, which is
-// one principal at the exchange, so the claim on the name, which binds a name to a principal,
-// cannot be what refuses P_B: A's binding of S is, at the route and at the exchange alike.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -187,17 +161,6 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 
 const boundToNoDaemonMessage = "broker: the token exchange refused a pod's trade under a session name bound to no daemon"
 
-// TestATradeUnderANameBoundToNoDaemonIsRefused: a live registration of pod P for S naming daemon
-// A (daemonAccount), while pod_session_registrars binds S to no daemon, does not admit P's trade
-// under S. The test writes that row by hand, since no route of this build writes it: the route
-// binds the name in the transaction that writes the row, and only a hand edit of the database, a
-// row written or a binding deleted by hand, makes one. P's trade under S is refused invalid_grant
-// with a description beginning session_name_not_this_registrars: that names S, says it is bound
-// to no daemon and does not name A, with no token, and one WARN line naming the principal, P, S
-// and A and no holder, and no line of a name another daemon holds. Once A registers P for S at
-// the route, which binds S to A, P's trade under S is answered: a registration that binds the
-// name to the pod's registrar admits the pod.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

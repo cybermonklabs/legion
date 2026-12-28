@@ -23,7 +23,6 @@ const (
 	RenameTablePullRequestLinks    RenameTable = "pull_request_links"
 	RenameTableOutbox              RenameTable = "outbox"
 	RenameTableReviewAssignments   RenameTable = "review_assignments"
-	RenameTableCloseComments       RenameTable = "close_comments"
 	RenameTableFlowRuns            RenameTable = "flow_runs"
 	RenameTableFlowObservations    RenameTable = "flow_merge_observations"
 	RenameTableFlowLegacyRepos     RenameTable = "flow_legacy_repos"
@@ -31,10 +30,10 @@ const (
 
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableCloseComments, RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
+	RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
 
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
-	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
+	string(OutboxKindConflictConfirm),
 	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
 
 type RenameCandidate struct {
@@ -74,8 +73,6 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			and ($3::text[] is null or o.issue = any($3))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
-		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
-			where i.project = $1 and lower(c.repo) = lower($2) and ($3::text[] is null or c.issue = any($3))`},
 		{RenameTableFlowRuns, `select issue, ''::text, ''::text from flow_runs where project=$1
 			and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))
 			and ($3::text[] is null or issue=any($3))`},
@@ -231,11 +228,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		}
 		written.Rows[write.table] = int(tag.RowsAffected())
 	}
-	moved, err := renameCloseComments(ctx, tx, issue, from, to)
-	if err != nil {
-		return RenameWrite{}, err
-	}
-	written.Rows[RenameTableCloseComments] = moved
 	var project string
 	if err := tx.QueryRow(ctx, `select coalesce((select project from issues where key=$1),
 		(select project from flow_runs where issue=$1 limit 1), '')`, issue).Scan(&project); err != nil {
@@ -247,7 +239,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	return written, nil
 }
 
-// RenameFlowRepository moves project history that need not have a current issue.
 func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string) (RenameWrite, error) {
 	written := RenameWrite{Rows: make(map[RenameTable]int)}
 	if _, err := tx.Exec(ctx, `insert into flow_repo_renames (project, old_repo, current_repo)

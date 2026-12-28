@@ -16,7 +16,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Personal tokens minted in Settings are the usual agent credential." +
 				" To rotate the token, put the new value first and keep the old value second. Move each consumer to " +
 				"the new value. Then remove the old value. The API compares the bearer with every configured value " +
-				"using constant-time comparison. The document WebSocket does not accept bearer tokens. Dispatch " +
+				"using constant-time comparison. The document WebSocket refuses the shared token, which acts for no person. Dispatch " +
 				"ignores whitespace at the ends of the value. At startup it rejects adjacent separators, including " +
 				"CRLF, and repeated values. It gives the entry position, not the value. A match on an older value " +
 				"logs `dispatch: request authenticated with a previous shared agent token` at WARN. The line gives " +

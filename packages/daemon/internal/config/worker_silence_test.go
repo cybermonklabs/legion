@@ -91,7 +91,6 @@ func TestWorkerSilenceReadsAnEmptyKeyAsTheDefault(t *testing.T) {
 	}
 }
 
-// The default applies when the configuration omits worker_background_hours.
 func TestWorkerBackgroundDefaultsToFourHours(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
@@ -102,7 +101,6 @@ func TestWorkerBackgroundDefaultsToFourHours(t *testing.T) {
 	}
 }
 
-// readHours refuses values that are not positive numbers within its timer bound.
 func TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"soon", "worker_background_hours must be a number"},
@@ -123,8 +121,6 @@ func TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T
 	}
 }
 
-// A key the file writes with no value at all leaves the default standing, as `!!null` does for
-// every other duration key (readHours).
 func TestWorkerBackgroundReadsAnEmptyKeyAsTheDefault(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_background_hours:\n"), noEnv)
 	if err != nil {

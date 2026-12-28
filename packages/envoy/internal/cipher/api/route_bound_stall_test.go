@@ -2,13 +2,11 @@ package api_test
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,36 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const callerMargin = time.Second
-
-// TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp: each route the broker bounds below its
-// callers' timeouts (bounded, routes_table.go), with its store never answering, runs on an
-// armedClock (clocktest.Fake) of its own. A caller that leaves once its request reached the
-// stalled store ends the request as context.Canceled: no line, the answer counted cancelled, and
-// the route's bound disarmed on return. For a caller that waits as long as the first of its
-// callers to give up — that caller's own client, or an http.Client carrying the timeout constant
-// its client is built with — the row verifies that the exact bound was armed on the fake clock
-// and that bound + callerMargin <= callerTimeout, advances the fake clock past the bound, and
-// holds the caller to the rest of its timeout on the wall clock (holdCallersTimeout). The broker
-// must answer with its own failure before the caller gives up: the handler's status, its ERROR
-// line written before the caller read the answer, the answer counted failed, and the bound
-// disarmed.
-//
-// The named reverts: take bounded off one of the rows, or take the WithTimeout out of
-// server.handle, and nothing is armed on the fake clock when the request reaches the stalled
-// store, so that row fails at once naming the missing arm.
-//
-// Wiring assumption: each row's server sets no Deps.Hold, no Machine.Projects, and no minter
-// through mintCall, so no read under the bound takes a reserve off ctx.Deadline() (a
-// clocktest.Fake deadline context reports its parent's deadline, never its own). A row that wires
-// one of those keeps the real clock or reads its deadline from the server's clock.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -140,14 +113,12 @@ type stalledCall struct {
 	bound         time.Duration
 	callerTimeout time.Duration
 	transport     *startedTransport
-	// line is the ERROR line the route writes for a request the broker's bound ended, which no
-	// other row's route writes.
-	line    string
-	status  int
-	send    func(ctx context.Context) (int, error)
-	reached func(t *testing.T)
-	stalled func() bool
-	reset   func(t *testing.T)
+	line          string
+	status        int
+	send          func(ctx context.Context) (int, error)
+	reached       func(t *testing.T)
+	stalled       func() bool
+	reset         func(t *testing.T)
 }
 
 type endedOutcomes struct{ cancelled, failed int }
@@ -250,8 +221,8 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 		t.Fatalf("%s armed %v on the server clock at its stall, want one bound at %s (bound=%s from %s)",
 			c.what, armed, wantDeadline.Format(time.RFC3339Nano), c.bound, start.Format(time.RFC3339Nano))
 	}
-	if c.bound+callerMargin > c.callerTimeout {
-		t.Fatalf("%s bound %s + margin %s exceeds caller timeout %s", c.what, c.bound, callerMargin, c.callerTimeout)
+	if c.bound+wire.CallerMargin > c.callerTimeout {
+		t.Fatalf("%s bound %s + margin %s exceeds caller timeout %s", c.what, c.bound, wire.CallerMargin, c.callerTimeout)
 	}
 	select {
 	case res := <-answered:
@@ -387,24 +358,14 @@ func stalledReread(t *testing.T) stalledCall {
 	}
 }
 
-func (ts *testServer) dispatchClient(t *testing.T) *dispatchcipher.Client {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(file, []byte(ts.uiToken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dispatchcipher.New(ts.URL, file)
-}
+const relayedCallerTimeout = wire.RelayedDeadline + wire.CallerMargin
 
-func dispatchStatus(err error) (int, error) {
-	var refused *dispatchcipher.Error
-	switch {
-	case err == nil:
-		return http.StatusOK, nil
-	case errors.As(err, &refused):
-		return refused.Status, nil
+func (ts *testServer) dispatchHeader(body bool) http.Header {
+	header := http.Header{"Authorization": {"Bearer " + ts.uiToken}}
+	if body {
+		header.Set("Content-Type", "application/json")
 	}
-	return 0, err
+	return header
 }
 
 type lockProbe struct {
@@ -445,18 +406,14 @@ func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "credential_requests")
-	dispatch := ts.dispatchClient(t)
-	if dispatch.HTTP.Transport != nil {
-		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
-	}
 	tr := newStartedTransport(nil)
-	dispatch.HTTP.Transport = tr
+	client := &http.Client{Timeout: relayedCallerTimeout, Transport: tr}
+	target := ts.URL + "/v1/pending?" + url.Values{"approver": {testApprover}, "state": {"pending", "expired"}}.Encode()
 	return stalledCall{
-		what: "GET /v1/pending", ts: ts, clk: clk, bound: wire.RelayedDeadline, callerTimeout: dispatchcipher.CallTimeout, transport: tr,
+		what: "GET /v1/pending", ts: ts, clk: clk, bound: wire.RelayedDeadline, callerTimeout: relayedCallerTimeout, transport: tr,
 		line: "broker: list pending requests failed", status: http.StatusInternalServerError,
 		send: func(ctx context.Context) (int, error) {
-			_, err := dispatch.Pending(ctx, testApprover)
-			return dispatchStatus(err)
+			return sendOn(ctx, client, http.MethodGet, target, ts.dispatchHeader(false), "")
 		},
 		reached: probe.reached,
 		stalled: probe.stalled,
@@ -469,18 +426,18 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newLockProbe(t, ts, "grants")
-	dispatch := ts.dispatchClient(t)
-	if dispatch.HTTP.Transport != nil {
-		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
+	body, err := json.Marshal(map[string]string{"approver": testApprover})
+	if err != nil {
+		t.Fatal(err)
 	}
 	tr := newStartedTransport(nil)
-	dispatch.HTTP.Transport = tr
+	client := &http.Client{Timeout: relayedCallerTimeout, Transport: tr}
+	target := ts.URL + "/v1/grants/" + url.PathEscape(grantID) + "/revoke-by-approver"
 	return stalledCall{
-		what: "POST /v1/grants/{id}/revoke-by-approver", ts: ts, clk: clk, bound: wire.RelayedDeadline, callerTimeout: dispatchcipher.CallTimeout, transport: tr,
+		what: "POST /v1/grants/{id}/revoke-by-approver", ts: ts, clk: clk, bound: wire.RelayedDeadline, callerTimeout: relayedCallerTimeout, transport: tr,
 		line: "broker: revoke grant failed", status: http.StatusInternalServerError,
 		send: func(ctx context.Context) (int, error) {
-			_, err := dispatch.RevokeByApprover(ctx, grantID, testApprover)
-			return dispatchStatus(err)
+			return sendOn(ctx, client, http.MethodPost, target, ts.dispatchHeader(true), string(body))
 		},
 		reached: probe.reached,
 		stalled: probe.stalled,

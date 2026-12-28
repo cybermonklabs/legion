@@ -110,20 +110,8 @@ func (e *Engine) tellOpened(ctx context.Context, tx pgx.Tx, root string, gate re
 	return e.notice(ctx, tx, root, e.designApproved(notice))
 }
 
-func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record.Issue, before *record.DesignGate, gate record.DesignGate, stood bool) error {
+func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record.Issue, gate record.DesignGate, stood bool) error {
 	step := gate.Step.OrSpec()
-	if before != nil && before.PendingOnBasis() && (gate.Basis == nil || gate.Basis.Issue != before.Basis.Issue) {
-		ended := *before.Basis
-		if record.Stopped(root) {
-			e.logEndedUntold(ctx, root.Key, step, ended)
-		} else {
-			what := fmt.Sprintf("%s registered its %s step again with no basis on %s. The step no longer waits on approval request %s of version %d of the %s of %s.",
-				root.Key, step, ended.Issue, ended.Pending.Ask, ended.Version, step.Document(), ended.Issue)
-			if err := e.queueRestingRoot(ctx, tx, root, step, ended, restingEnded(ended.Pending.Ask), what); err != nil {
-				return err
-			}
-		}
-	}
 	switch {
 	case gate.PendingOnBasis():
 		basis := *gate.Basis
@@ -132,9 +120,6 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 		}
 		e.logOnCommit(ctx, "workflow: a design gate step waits on an ancestor's approval request", "issue", root.Key, "step", step,
 			"version", gate.LatestVersion, "ancestor", basis.Issue, "basis", basis.ArtifactID, "basis_version", basis.Version, "ask", basis.Pending.Ask)
-		what := fmt.Sprintf("%s registered its %s step on version %d of %s. The step stays closed until a person answers approval request %s of that version. %s rests on %s while the step waits.",
-			root.Key, step, basis.Version, documentOf(basis.Issue, step), basis.Pending.Ask, root.Key, basis.Issue)
-		return e.queueRestingRoot(ctx, tx, root, step, basis, restingPending(basis.Pending.Ask), what)
 	case gate.OnBasis():
 		basis := *gate.Basis
 		if !stood {
@@ -144,9 +129,6 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 		}
 		e.logOnCommit(ctx, "workflow: a design gate step opened on an ancestor's approval", "issue", root.Key, "step", step,
 			"version", gate.LatestVersion, "ancestor", basis.Issue, "basis", basis.ArtifactID, "basis_version", basis.Version, "recorded_before", stood)
-		what := fmt.Sprintf(ancestorOpenedStep+" A person's approval of %s stands for its version %d. %s rests on this approval.",
-			step, root.Key, documentOf(basis.Issue, step), basis.Version, root.Key)
-		return e.queueRestingRoot(ctx, tx, root, step, basis, restingOpened, what)
 	}
 	return nil
 }
@@ -194,62 +176,6 @@ func basisOpenedMessage(root string, gate record.DesignGate) string {
 	return strings.TrimSuffix(body.String(), "\n")
 }
 
-type restingRootEvent string
-
-const restingOpened restingRootEvent = "opened"
-
-func restingPending(ask string) restingRootEvent { return "pending:" + restingRootEvent(ask) }
-
-func restingEnded(ask string) restingRootEvent { return "ended:" + restingRootEvent(ask) }
-
-const (
-	restingClosed restingRootEvent = "closed"
-	restingLeft   restingRootEvent = "left"
-)
-
-func (e *Engine) queueRestingRoot(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, event restingRootEvent, what string) error {
-	live, err := e.ancestorInLiveTree(ctx, tx, basis.Issue)
-	if err != nil {
-		return err
-	}
-	if !live {
-		e.logOnCommit(ctx, "workflow: the daemon records the ancestor in no live tree, so no resting-root notice is queued", "issue", root.Key,
-			"ancestor", basis.Issue, "event", string(event))
-		return nil
-	}
-	return e.tellRestingRoot(ctx, tx, root, step, basis, event, what)
-}
-
-func (e *Engine) queueRestingEnded(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, what string) error {
-	event := restingEnded(basis.Pending.Ask)
-	if e.ofAnotherProject(basis.Issue) {
-		return e.queueRestingRoot(ctx, tx, root, step, basis, event, what)
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, basis.Issue)
-	if err != nil {
-		return err
-	}
-	if !lingers {
-		return e.queueRestingRoot(ctx, tx, root, step, basis, event, what)
-	}
-	e.logOnCommit(ctx, "workflow: the ancestor is the root of a tree that lingers after its close, and its architect is told the end of the wait on its request as the outbox delivers any notice keyed by it",
-		"issue", root.Key, "ancestor", basis.Issue, "event", string(event))
-	return e.tellRestingRoot(ctx, tx, root, step, basis, event, what)
-}
-
-func (e *Engine) tellRestingRoot(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, event restingRootEvent, what string) error {
-	fresh, err := e.store.MarkProcessed(ctx, tx, "resting-root-told", fmt.Sprintf("%s:%d:%s:%s", root.Key, root.Generation, basis.Issue, event))
-	if err != nil || !fresh {
-		if err == nil {
-			e.logOnCommit(ctx, "workflow: the ancestor's architect was already told this of a resting root", "issue", root.Key,
-				"ancestor", basis.Issue, "event", string(event))
-		}
-		return err
-	}
-	return e.notice(ctx, tx, basis.Issue, record.Notice{Kind: "resting-root", Role: claim.RoleArchitect, Version: basis.Version,
-		Ref: stepRef(basis.Issue, step), Reason: what + " " + servesSentence(root.Key, basis.Issue, basis.Serves)})
-}
-
 func servesSentence(root, ancestor string, serves []string) string {
 	if len(serves) == 0 {
 		return fmt.Sprintf("The daemon records no requirement of %s that the checks of %s serve.", ancestor, root)
@@ -282,15 +208,12 @@ func (e *Engine) ofAnotherProject(key string) bool {
 	return e.cfg.Project != "" && !claim.KeyOfProject(e.cfg.Project, key)
 }
 
-func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue, status string) error {
+func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	gates, err := e.store.GatesOf(ctx, tx, root.Key)
 	if err != nil || len(gates) == 0 {
 		return err
 	}
-	if err := e.tellRestingLeft(ctx, tx, root, gates, status); err != nil {
-		return err
-	}
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		gate, ok := gates[step]
 		if !ok || !e.gatesStep(step) || !gate.PendingOnBasis() {
 			continue
@@ -300,100 +223,6 @@ func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue, s
 		}
 	}
 	return nil
-}
-
-func (e *Engine) tellRestingLeft(ctx context.Context, tx pgx.Tx, root record.Issue, gates map[record.DesignStep]record.DesignGate, status string) error {
-	type rest struct {
-		steps []record.DesignStep
-		step  record.DesignStep
-		basis record.GateBasis
-	}
-	rests := map[string]*rest{}
-	var ancestors []string
-	for _, step := range record.DesignSteps {
-		gate, ok := gates[step]
-		if !ok {
-			continue
-		}
-		named := slices.Clone(gate.RestsOn)
-		if gate.Basis != nil {
-			named = append(named, gate.Basis.Issue)
-		}
-		for _, ancestor := range named {
-			if !gate.RestsOnIssue(ancestor) {
-				continue
-			}
-			at, ok := rests[ancestor]
-			if !ok {
-				at = &rest{step: step, basis: record.GateBasis{Issue: ancestor}}
-				rests[ancestor] = at
-				ancestors = append(ancestors, ancestor)
-			}
-			if slices.Contains(at.steps, step) {
-				continue
-			}
-			at.steps = append(at.steps, step)
-			if gate.Basis != nil && gate.Basis.Issue == ancestor {
-				if at.basis.Version == 0 {
-					at.step, at.basis.Version = step, gate.Basis.Version
-				}
-				for _, served := range gate.Basis.Serves {
-					if !slices.Contains(at.basis.Serves, served) {
-						at.basis.Serves = append(at.basis.Serves, served)
-					}
-				}
-			}
-		}
-	}
-	for _, ancestor := range ancestors {
-		e.restEnded(ctx, ancestor)
-		at := rests[ancestor]
-		event, what := restingLeft, fmt.Sprintf("%s left the workflow: its status is %s.", root.Key, status)
-		if status == "done" {
-			event, what = restingClosed, fmt.Sprintf("%s is done.", root.Key)
-		}
-		verb := "rests"
-		if len(at.steps) > 1 {
-			verb = "rest"
-		}
-		what += fmt.Sprintf(" Its %s %s on the approval of %s. The sign-off and the close of %s, and its retro where its task has no acceptance step, no longer wait for %s.",
-			stepsPhrase(at.steps), verb, ancestor, ancestor, root.Key)
-		if err := e.queueRestingRoot(ctx, tx, root, at.step, at.basis, event, what); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func restingRootsTask(ctx context.Context, tx pgx.Tx, store record.Store, ancestor string) (string, error) {
-	roots, err := record.RestingRoots(ctx, tx, store, ancestor)
-	if err != nil || len(roots) == 0 {
-		return "", err
-	}
-	return fmt.Sprintf("These roots rest on the approval of %s and are still in the workflow: %s. "+
-		"The daemon refuses the sign-off and the close of %s, and holds its retro where its task has no acceptance step, while any of them is in the workflow (%s). "+
-		"Each root's own architect, or a person, moves it.", ancestor, restingNames(roots), ancestor, signOffRestingRoot), nil
-}
-
-func restingClause(ancestor string, roots []record.RestingRoot) string {
-	return fmt.Sprintf("; resting on the approval of %s and still in the workflow: %s (the daemon refuses the sign-off and the close of %s, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)",
-		ancestor, restingNames(roots), ancestor)
-}
-
-func restingNames(roots []record.RestingRoot) string {
-	names := make([]string, len(roots))
-	for i, root := range roots {
-		names[i] = fmt.Sprintf("%s (its %s, in %s)", root.Key, stepsPhrase(root.Steps), root.Phase)
-	}
-	return strings.Join(names, ", ")
-}
-
-func stepsPhrase(steps []record.DesignStep) string {
-	names := record.StepNames(steps)
-	if len(names) == 1 {
-		return names[0] + " step"
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " steps"
 }
 
 const basisEndedAnswer = "the wait on an ancestor's approval ended: "
@@ -655,7 +484,7 @@ func (e *Engine) openPendingBasis(ctx context.Context, tx pgx.Tx, root record.Is
 	if err := e.enqueue(ctx, tx, root.Key, record.GateSeed{ArtifactID: opened.ArtifactID, Step: step, Version: opened.LatestVersion, Generation: root.Generation}); err != nil {
 		return opened, err
 	}
-	if err := e.tellRegisteredBasis(ctx, tx, root, &gate, opened, false); err != nil {
+	if err := e.tellRegisteredBasis(ctx, tx, root, opened, false); err != nil {
 		return opened, err
 	}
 	current, err := e.store.Issue(ctx, tx, root.Key)
@@ -712,15 +541,6 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 	if record.Stopped(*root) {
 		e.logEndedUntold(ctx, key, step, basis)
 		return nil
-	}
-	e.restEnded(ctx, basis.Issue)
-	if by == endedByRead {
-		err = e.queueRestingEnded(ctx, tx, *root, step, basis, what)
-	} else {
-		err = e.queueRestingRoot(ctx, tx, *root, step, basis, restingEnded(basis.Pending.Ask), what)
-	}
-	if err != nil {
-		return err
 	}
 	switch {
 	case root.AwaitingPerson() && root.Awaiting.AnsweredAt == nil:

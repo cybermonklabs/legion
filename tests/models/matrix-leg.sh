@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh validate <models> <tool rows>'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <agentsession/part>...'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
@@ -34,21 +34,47 @@ case $mode in
     if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
       jobs=$MODELS_JOB_LIMIT
     fi
-    out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
-    exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --jobs "$jobs" --enforce-limit \
-      --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"
+    command+=(--jobs "$jobs")
+    ;;
+  part)
+    [[ $# -eq 1 ]] || {
+      echo "matrix-leg.sh: $usage" >&2
+      exit 2
+    }
+    id=$1
+    if [[ $id != ?*/?* ]]; then
+      echo "matrix-leg.sh: part needs a model/leg ID" >&2
+      exit 2
+    fi
+    depth=ci
+    variables=(MODELS_JAVA=1 LEGION_TEST_PG_DSN= DISPATCH_TEST_DATABASE_URL=)
+    command=(run "${id%%/*}" --leg "${id#*/}")
     ;;
   validate)
-    [[ $# -eq 1 ]] || {
+    [[ $# -ge 2 ]] || {
       echo "matrix-leg.sh: $usage" >&2
       exit 2
     }
     mkdir -p .github
     cp "$1" .github/ci-tools.yaml
-    exec "$models" validate
+    shift
+    "$models" validate
+    legs=$("$models" select --depth ci --model=agentsession)
+    selected=$(jq -r '.[].id' <<<"$legs" | LC_ALL=C sort)
+    declared=$(printf '%s\n' "$@" | LC_ALL=C sort)
+    if [[ $selected != "$declared" ]]; then
+      echo 'matrix-leg.sh: selected AgentSession parts differ from declared targets:' >&2
+      diff <(printf '%s\n' "$selected") <(printf '%s\n' "$declared") >&2 || true
+      exit 1
+    fi
+    exit 0
     ;;
   *)
     echo "matrix-leg.sh: $usage" >&2
     exit 2
     ;;
 esac
+
+out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
+exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --enforce-limit \
+  --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"

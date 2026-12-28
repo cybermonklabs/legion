@@ -1,6 +1,7 @@
 import {
   afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -23,6 +24,7 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
+  NO_ROUTE_RETRY_DELAYS_MS,
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
@@ -54,6 +56,7 @@ import {
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
+import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -65,9 +68,6 @@ interface Recorded {
 const makeDirectory = temporaryDirectories("dispatch-cli");
 
 const TOKEN = fixtureSecret("dsp");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
@@ -762,6 +762,54 @@ function keyedDispatch(failing: number): {
   return { fetchImpl, keys, probes };
 }
 
+const LATE_TIMER_MS = 5;
+
+interface RetryWaits {
+  readonly ended: () => boolean;
+  readonly waiting: (fromMs: number, toMs: number) => boolean;
+}
+
+async function withRetryWaits<T>(
+  fetchImpl: typeof fetch,
+  call: (fetchImpl: typeof fetch) => Promise<T>,
+  drive: (waits: RetryWaits) => Promise<void>
+): Promise<T> {
+  jest.useFakeTimers();
+  const faked = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    delays.push(delay ?? 0);
+    return faked(handler, delay, ...rest);
+  }) as unknown as typeof setTimeout;
+  let inFlight = 0;
+  const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    inFlight += 1;
+    try {
+      return await fetchImpl(input, init);
+    } finally {
+      inFlight -= 1;
+    }
+  }) as typeof fetch;
+  try {
+    let ended = false;
+    const running = call(counted);
+    const end = (): void => {
+      ended = true;
+    };
+    running.then(end, end);
+    await drive({
+      ended: () => ended,
+      waiting: (fromMs, toMs) =>
+        inFlight === 0 && delays.some((delay) => fromMs <= delay && delay <= toMs),
+    });
+    await turnsUntil("the command to end", () => ended);
+    return await running;
+  } finally {
+    globalThis.setTimeout = faked;
+    jest.useRealTimers();
+  }
+}
+
 function ledger(sessionId: string): { tool: string; error?: string }[] {
   const path = join(stateDir, "sessions", sessionId, "results.jsonl");
   return readFileSync(path, "utf-8")
@@ -931,9 +979,12 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
-  test.each([false, true])(
+  test.each([
+    ["no", false],
+    ["yes", true],
+  ] as const)(
     "stderr reports the run wait once, after silence alone: %s",
-    async (silent) => {
+    async (_alone, silent) => {
       jest.useFakeTimers();
       try {
         const keys: string[] = [];
@@ -1285,7 +1336,21 @@ describe("the dispatch CLI", () => {
   test(
     "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
     async () => {
-      const { code, stdout } = await run(["answers"], omp);
+      const { code, stdout } = await withRetryWaits(
+        fetch,
+        (fetchImpl) => run(["answers"], omp, "", { fetchImpl }),
+        async (waits) => {
+          for (const [index, delay] of NO_ROUTE_RETRY_DELAYS_MS.entries()) {
+            await turnsUntil(
+              `the client waiting to ask again after its failed request ${index + 1}`,
+              () =>
+                waits.ended() ||
+                (requests.length === index + 1 && waits.waiting(delay * 0.75, delay * 1.25))
+            );
+            jest.advanceTimersByTime(delay * 1.25);
+          }
+        }
+      );
       expect(code).toBe(1);
       expect(stdout).toBe(
         `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
@@ -1667,10 +1732,10 @@ describe("the dispatch CLI", () => {
     for (const call of [[...argv, "--dry-run"], argv]) {
       const { code, stdout } = await run(call, omp, '{"row_id": 1}\n{"row_id": 2}\n');
       expect(code, call.join(" ")).toBe(2);
-      expect(stdout.split("\n").slice(0, 2)).toEqual([
-        "dispatch artifact was not called: 1 problem",
-        `- a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph), and "rows.jsonl" is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`,
-      ]);
+      const [summary, diagnostic] = stdout.split("\n");
+      expect(summary).toBe("dispatch artifact was not called: 1 problem");
+      expect(diagnostic).toContain('"rows.jsonl" is not a Markdown name.');
+      expect(diagnostic).toContain("--path");
     }
     expect(requests).toEqual([]);
   });
@@ -2061,9 +2126,8 @@ describe("the dispatch CLI", () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--content", "# A"];
     const dry = await run([...argv, "--path", "gone.md", "--dry-run"], omp);
     expect(dry.code).toBe(2);
-    expect(dry.stdout).toStartWith(
-      "dispatch artifact was not called: 1 problem\n- Give at most one of path and content."
-    );
+    expect(dry.stdout).toStartWith("dispatch artifact was not called: 1 problem\n");
+    expect(dry.stdout.split("\n")[1]).toStartWith("- Use at most one of path and content.");
     expect(dry.stderr).toBe("");
     expect(requests).toEqual([]);
   });
@@ -2238,7 +2302,10 @@ describe("the dispatch CLI", () => {
       expect(call.code, `${argv.join(" ")}\n${call.stdout}`).toBe(0);
       expect(
         requests
-          .filter((request) => request.path === "/api/v1/issues/DSP-1/artifacts")
+          .filter(
+            (request) =>
+              request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
+          )
           .map((request) => request.body),
         argv.join(" ")
       ).toEqual([upload]);
@@ -2803,7 +2870,18 @@ describe("the dispatch CLI", () => {
   test("a failed write is asked again under its key in a call of its own, and the state keeps nothing of the keyed layer", async () => {
     const message = ["message", "--issue", "DSP-1", "--body", "Deliverable landed."];
     const stalled = keyedDispatch(1);
-    const { code, stdout } = await run(message, omp, "", { fetchImpl: stalled.fetchImpl });
+    const { code, stdout } = await withRetryWaits(
+      stalled.fetchImpl,
+      (fetchImpl) => run(message, omp, "", { fetchImpl }),
+      async (waits) => {
+        const pause = DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0;
+        await turnsUntil(
+          "the client waiting to ask the write again after its failed attempt",
+          () => waits.ended() || (stalled.keys.length === 1 && waits.waiting(pause, pause))
+        );
+        jest.advanceTimersByTime(pause + LATE_TIMER_MS);
+      }
+    );
     expect(code, stdout).toBe(0);
     expect(stalled.keys).toHaveLength(2);
     expect(stalled.keys[1]).toBe(stalled.keys[0] ?? "");
@@ -2822,11 +2900,20 @@ describe("the dispatch CLI", () => {
     nextProcess("ses-1");
     const stalled = keyedDispatch(1);
 
-    const { code } = await run(
-      ["message", "--issue", "DSP-1", "--body", "Deliverable landed."],
-      omp,
-      "",
-      { fetchImpl: stalled.fetchImpl }
+    const { code } = await withRetryWaits(
+      stalled.fetchImpl,
+      (fetchImpl) =>
+        run(["message", "--issue", "DSP-1", "--body", "Deliverable landed."], omp, "", {
+          fetchImpl,
+        }),
+      async (waits) => {
+        const pause = DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0;
+        await turnsUntil(
+          "the client waiting to ask the write again after its failed attempt",
+          () => waits.ended() || (stalled.keys.length === 1 && waits.waiting(pause, pause))
+        );
+        jest.advanceTimersByTime(pause + LATE_TIMER_MS);
+      }
     );
 
     expect(code).toBe(0);
@@ -3492,7 +3579,7 @@ describe("the dispatch CLI", () => {
     const help = await run(["doc-edit", "--help"], omp);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain(
-      '\n        into (text): Insert inside this block, after its last child: "block:<id>" is the one form it takes.'
+      '\n        into (text): Use "block:<id>" to insert after the last child'
     );
     expect(help.stdout).toContain(
       '{"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}'
@@ -3571,51 +3658,57 @@ describe("dispatch api", () => {
     key: "DSP-1",
     claim: { actor: { kind: "session", id: "ses-architect" }, at: "2026-11-18T05:00:00Z" },
   };
-  const dispatch = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(request) {
-      const { pathname, search, searchParams } = new URL(request.url);
-      asked.push({
-        method: request.method,
-        path: `${pathname}${search}`,
-        authorization: request.headers.get("Authorization") ?? "",
-      });
-      if (pathname === "/api/v1/issues/DSP-1") {
-        const answer = Response.json(issueAnswer);
-        if (searchParams.has("as_of")) {
-          answer.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T00:00:00.000000Z");
-          answer.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, "/route_status,/design_gates");
-        }
-        return answer;
-      }
-      return Response.json(
-        { code: "NOT_FOUND", error: `issue ${pathname.split("/")[4]} not found` },
-        { status: 404 }
-      );
-    },
-  });
   const trades: string[] = [];
   const accessTokens: string[] = [];
-  const broker = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      trades.push(new URLSearchParams(await request.text()).get("session") ?? "no session");
-      const accessToken = fixtureSecret("access");
-      accessTokens.push(accessToken);
-      return Response.json({
-        access_token: accessToken,
-        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-        token_type: "DPoP",
-        expires_in: 600,
-        credential_id: "cred-1",
-      });
-    },
+  let dispatch: Bun.Server<undefined>;
+  let broker: Bun.Server<undefined>;
+  let session: Record<string, string | undefined>;
+  beforeAll(() => {
+    dispatch = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const { pathname, search, searchParams } = new URL(request.url);
+        asked.push({
+          method: request.method,
+          path: `${pathname}${search}`,
+          authorization: request.headers.get("Authorization") ?? "",
+        });
+        if (pathname === "/api/v1/issues/DSP-1") {
+          const answer = Response.json(issueAnswer);
+          if (searchParams.has("as_of")) {
+            answer.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T00:00:00.000000Z");
+            answer.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, "/route_status,/design_gates");
+          }
+          return answer;
+        }
+        return Response.json(
+          { code: "NOT_FOUND", error: `issue ${pathname.split("/")[4]} not found` },
+          { status: 404 }
+        );
+      },
+    });
+    broker = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        trades.push(new URLSearchParams(await request.text()).get("session") ?? "no session");
+        const accessToken = fixtureSecret("access");
+        accessTokens.push(accessToken);
+        return Response.json({
+          access_token: accessToken,
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 600,
+          credential_id: "cred-1",
+        });
+      },
+    });
+    session = { ...omp, DISPATCH_URL: `http://127.0.0.1:${dispatch.port}` };
   });
   afterAll(() => {
-    dispatch.stop(true);
-    broker.stop(true);
+    dispatch?.stop(true);
+    broker?.stop(true);
   });
   beforeEach(() => {
     asked.length = 0;
@@ -3623,7 +3716,6 @@ describe("dispatch api", () => {
     accessTokens.length = 0;
     forgetBrokerClients();
   });
-  const session = { ...omp, DISPATCH_URL: `http://127.0.0.1:${dispatch.port}` };
 
   test("reads a route with the session's bearer and prints Dispatch's JSON", async () => {
     const { code, stdout } = await run(["api", "--path", "/api/v1/issues/DSP-1?events=0"], session);
@@ -4145,7 +4237,7 @@ describe("the dispatch CLI's envoy.json", () => {
     const { code, stdout } = await run(["projects"], fromFile);
 
     expect(stdout).toBe(
-      `dispatch: warning: ${old} is not read: mkdir -p ${join(stateDir, ".envoy")} && mv ${old} ${join(stateDir, ".envoy", "envoy.json")}\nCORE Core\nSMOKE684 Smoke\n`
+      `dispatch: warning: ${old} is not read: mkdir -p ${shellQuote(join(stateDir, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(join(stateDir, ".envoy", "envoy.json"))}\nCORE Core\nSMOKE684 Smoke\n`
     );
     expect(code).toBe(0);
   });

@@ -91,12 +91,6 @@ func TestAMachineIdentitySignsEveryWriteAndNamesItself(t *testing.T) {
 	}
 }
 
-// TestALentTokenWithoutAnEmailScopeSignsEveryWrite: an access token lent in
-// CLOUDSDK_AUTH_ACCESS_TOKEN and minted for the cloud-platform scope alone, with no Application
-// Default Credentials and no gcloud, signs every call of a set, a retag, a delete then a restore -
-// each of which makes one UpdateSecret, so the etag moves from 1 to 3 - and of a create and a
-// retag that name each owner by email.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's t.Setenv).
 func TestALentTokenWithoutAnEmailScopeSignsEveryWrite(t *testing.T) {
 	id := gcptest.SettingsPrefix + "scratch-test"
@@ -156,11 +150,6 @@ func TestALentTokenWithoutAnEmailScopeSignsEveryWrite(t *testing.T) {
 	}
 }
 
-// TestALentTokenOutranksEveryOtherCredential: CLOUDSDK_AUTH_ACCESS_TOKEN is the caller's own
-// choice, so it signs every call of a create and a list - beside a credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names, a person's own credentials file, or, with neither, a
-// gcloud login, with gcloud never run; and alone.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud's, gcptest.UseIdentity's, gcptest.UseNoADC's and gcptest.UseLentAccessToken's t.Setenv).
 func TestALentTokenOutranksEveryOtherCredential(t *testing.T) {
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"

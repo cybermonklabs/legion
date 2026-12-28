@@ -18,6 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+type BatchQueryer interface {
+	store.Queryer
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
 type Target struct {
 	Kind string
 	ID   string
@@ -204,6 +209,7 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
 	// kept for one release: result-forms-ref-repair
+	// kept for one release: one-source-ref-repair
 	if forms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
 			settleRelayedFormsStatement, fromKind, id)
@@ -266,10 +272,6 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
 }
 
-func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
-	queueStamp(b, fromKind, fromID, &eventID)
-}
-
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
 	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
@@ -285,12 +287,16 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	case !held:
 		return
 	case fromKind == "artifact":
+		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
 		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		restore()
 	default:
 		tables, _ := ItemKind(fromKind).tables()
 		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
 	}
 }
+
+const blockRefsStampStatementTimeout = 150 * time.Second
 
 func Unstamped(ctx context.Context, q store.Queryer, fromKind, fromID string) (bool, error) {
 	query, args := `select exists (select 1 from refs where `+unstampedRefs("$1", "$2")+`)`, []any{fromKind, fromID}
@@ -645,7 +651,7 @@ func mergePending[Key comparable, Target any](
 	}
 }
 
-func ReferencedBy(ctx context.Context, q store.Queryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
+func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
 	edges, err := resolveEdges(ctx, q, who, Query{
 		Origins: origins, Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})

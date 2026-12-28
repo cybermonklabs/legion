@@ -39,6 +39,7 @@ func (k *kindNotingTokens) InstalledOwners(ctx context.Context, role appauth.App
 }
 
 func TestTheControllerCredentialCountsUnderItsOwnKind(t *testing.T) {
+	t.Parallel()
 	tokens := &kindNotingTokens{}
 	h := newControllerCredentialHarness(t, tokens, false)
 	if recorder := h.controllerGitHubCredential(h.mintedSecret()); recorder.Code != http.StatusOK {

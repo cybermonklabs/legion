@@ -77,7 +77,7 @@ export function issueDetails(): IssueDetails {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     repo: null,
     resolved_repo: null,
     route: null,
@@ -92,7 +92,6 @@ export function issueDetails(): IssueDetails {
   };
 }
 
-/** One node of the tree, with the fields a case needs on it. */
 export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
   return {
     alsoUnder: [],
@@ -110,7 +109,6 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-/** The issue with `children` under it. */
 export function issueTree(children: readonly TreeNode[]): TreeNode {
   return node({ children: [...children], id: KEY, type: "issue" });
 }

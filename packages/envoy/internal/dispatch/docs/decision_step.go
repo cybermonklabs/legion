@@ -9,9 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -44,7 +45,7 @@ import (
 //     documents.
 //
 // It runs at boot, before the server serves, where only phase 1 runs and a failure stops the boot
-// (Boot), as FillDocumentSearch does: the readers of this release that take an ask's answer from
+// (Boot): the readers of this release that take an ask's answer from
 // its node alone - a reading's check of its ask (askAnswers), this step's own count, and the
 // approval carry's agreement of each ask block with its ask's node (asksAgreeWithTheirNodes,
 // onItsNode) - read an ask phase 1 has not stated yet as holding no answer, and the release before
@@ -220,7 +221,10 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		batch := &pgx.Batch{}
+		batch.Queue(store.LiftDefaultStatementTimeout)
+		batch.Queue(`select pg_advisory_lock($1)`, key)
+		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
 		}
 		return true, nil

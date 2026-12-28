@@ -1,23 +1,21 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strconv"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// searchItemsQueuedQuery reads whether the queue holds a row. It takes no lock but the access share
-// every read of the table takes, so it waits on no batch (lockSearchItemsQuery) and no writer.
 const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
 
-// SearchItemsQueued answers whether search_items_queue holds a committed row, in one statement that
-// opens no transaction block: the worker's read before it drains (api.RunSearchItemsWorker). The
-// worker wakes on every commit that appends an event, and many of those queue nothing, so a pass
-// that finds the queue empty costs this read alone. A row committed after the read comes with its
-// own notification (migration 20261222175301_search_items_queue_notify), which earns the worker
-// another pass.
 func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	var queued bool
 	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery).Scan(&queued); err != nil {
@@ -26,57 +24,104 @@ func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	return queued, nil
 }
 
-// SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
-//
-// The worker drains on a wake that finds the queue holding a row, at most once a second, and
-// drains again at once while a batch comes back full, so the size bounds one batch and not the
-// rate: a burst of writes drains in batches of this size within the same pass. Each item of a
-// batch is one probe of its table's primary key and of the joins its arm makes, and the batch two
-// statements more, the upsert and the delete of what is gone, so 500 keeps one batch's transaction
-// short, and with it the time a fill batch waits behind it on the shared lock. It is a bound and
-// not a measured optimum. It also bounds what a batch holds in memory: each item's text and
-// vector, which for a document is its whole markdown.
 const SearchItemsQueueBatch = 500
 
-// drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.
-// The shared lock is already held, so no other worker batch takes the same rows.
 const drainSearchItemsQueueQuery = `
 	delete from search_items_queue
 	 where id in (select id from search_items_queue order by id limit $1)
 	returning kind, item_id`
 
-// deleteSearchItemsQuery deletes the rows of the items a batch claimed and no source read:
-// items deleted, and items no longer searched (a document turned image, a message whose issue
-// went).
 const deleteSearchItemsQuery = `
 	delete from search_items s
 	 using unnest($1::text[], $2::text[]) as gone (kind, id)
 	 where s.kind = gone.kind and s.id = gone.id`
 
-// searchItemKey is an item as search_items keys it.
 type searchItemKey struct{ kind, id string }
 
-// DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
-// shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
-// current row of each distinct item they name from its kind's source, writes the items a source
-// read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
-// took, so the loop that calls it drains again at once while a batch comes back full
-// (SearchItemsQueueBatch).
-//
-// The queue rows are taken before the items are read, in the same transaction: a write that
-// commits after the take queues a row the take did not see, which the next batch takes and reads
-// again, and a write whose row was taken committed before the read, which sees it. The rows go
-// with the commit, so a batch that fails leaves them for the next one. form is the database's:
-// versions.HeadForm for the server's worker, or the form dispatch-seed read for its drain.
+// DrainSearchItemsQueue runs one batch of the queue's drain in a transaction of its own and answers
+// how many queue rows it took. It waits for the search items lock whoever holds it, and tries for no
+// lease, as its caller must: a search where no worker runs drains the queue before it reads (api's
+// drainSearchItemsBeforeSearch), and has to see the queue empty whoever else drains it. The worker
+// drains through TryDrainSearchItemsQueue.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
+		return 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, fmt.Errorf("take the search items lock: %w", err)
+	taken, err := DrainSearchItemsQueueIn(ctx, tx, form)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
+	}
+	return taken, nil
+}
+
+const searchItemsWorkerLease = "search-items-worker"
+
+// SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
+// transaction, between two of its statements, before Postgres ends the session
+// (TryDrainSearchItemsQueue). A process that freezes there (stopped, starved, or cut off without its
+// socket closing) would otherwise keep the worker's lease and the search items lock, and every
+// process's worker would be refused or wait until it came back. It covers only those idle gaps: a
+// backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch that
+// waits behind another writer of search_items is not ended. It is far above the longest gap a batch
+// leaves, the time the client takes to name the items a batch read and to build its write, which
+// api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
+const SearchItemsWorkerIdleTimeout = 30 * time.Second
+
+const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
+
+// TryDrainSearchItemsQueue runs one batch of the search items worker (api.RunSearchItemsWorker) in a
+// transaction of its own, and answers how many queue rows it took and whether it held the worker's
+// lease, search-items-worker (duty.TryTransactionLease). Where another process's worker batch holds
+// that lease it answers false at once, having taken no row and waited on nothing: that batch drains
+// the queue's head for every process, and a second worker that waited on the search items lock for it
+// would hold a pooled connection, its backend and the waiting statement's snapshot, only to drain what
+// it left.
+//
+// Holding the lease, the batch takes the search items lock as every writer of search_items does
+// (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
+// no row read earlier lands over one read later. The lease is taken before the lock, nothing takes
+// them in the other order and a try never waits, so the two cannot deadlock.
+//
+// The transaction sets its idle timeout (SearchItemsWorkerIdleTimeout, or s.SearchItemsWorkerIdle
+// where a test sets one) before it tries for the lease, so no moment of it holds the lease without
+// the timeout.
+func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, held bool, err error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return 0, false, fmt.Errorf("begin a search items worker batch: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	idle := cmp.Or(s.SearchItemsWorkerIdle, SearchItemsWorkerIdleTimeout)
+	if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, strconv.FormatInt(idle.Milliseconds(), 10)); err != nil {
+		return 0, false, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
+	}
+	if held, err = duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !held {
+		return 0, false, err
+	}
+	if taken, err = DrainSearchItemsQueueIn(ctx, tx, form); err != nil {
+		return 0, true, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, true, fmt.Errorf("commit a search items worker batch: %w", err)
+	}
+	return taken, true, nil
+}
+
+// DrainSearchItemsQueueIn runs one batch of the queue's drain in tx, a transaction of the caller's
+// that the caller commits: the batch holds the search items lock until tx ends, and the queue rows it
+// takes go only with tx's commit. It answers how many queue rows it took. It tries for no worker's
+// lease, so a caller other than the worker, as cmd/dispatch-seed is, waits for the search items lock
+// whoever holds it.
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form) (int, error) {
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return 0, err
 	}
 	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, SearchItemsQueueBatch)
 	if err != nil {
@@ -111,7 +156,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		if len(ids) == 0 {
 			continue
 		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
+		read, err := readSearchItems(ctx, tx, source, ids)
 		if err != nil {
 			return 0, err
 		}
@@ -120,7 +165,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 	for _, item := range items {
 		delete(seen, searchItemKey{item.kind, item.id})
 	}
-	// What is left of seen is the claimed items no source read.
 	var goneKinds, goneIDs []string
 	for key := range seen {
 		goneKinds = append(goneKinds, key.kind)
@@ -133,9 +177,6 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (
 		if _, err := tx.Exec(ctx, deleteSearchItemsQuery, goneKinds, goneIDs); err != nil {
 			return 0, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return taken, nil
 }

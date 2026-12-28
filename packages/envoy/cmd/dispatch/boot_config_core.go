@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -57,11 +58,25 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
+	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
+	if err != nil {
+		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))
+	}
+	boot.Roles = set
+	boot.PoolSizes = collectPoolSizes(env, problems)
+	var perProcess int
+	if err == nil {
+		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	}
+	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
+		problems.invalid("DISPATCH_TEST_EXTRA_LEASE_CALLER", errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1"))
+	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
+	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
 	if boot.GitHubAPIBase != "" {
 		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}
@@ -70,7 +85,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
 		}
 	}
-	var err error
 	boot.Admins, err = adminsSetting(env)
 	problems.invalid("DISPATCH_ADMINS", err)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
@@ -116,6 +130,10 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.IssueStreamBound, err = issueStreamBound(env)
+	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
+	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
+	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
@@ -268,6 +286,17 @@ func fillOff(env settingValues, name string) (bool, error) {
 	}
 }
 
+func settingOn(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+	}
+}
+
 func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
 	if raw == "" {
@@ -276,6 +305,18 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
+}
+
+func issueStreamBound(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
 	}
 	return value, nil
 }

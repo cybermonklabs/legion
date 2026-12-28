@@ -7,8 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// Head is one head of a pull request: its repository's owner and name, and the head commit's SHA.
-// The record of a head, its revisions and its read request are each keyed by it.
 type Head struct {
 	Owner string `json:"owner"`
 	Repo  string `json:"repo"`
@@ -31,15 +29,12 @@ func (h Head) problem() string {
 	return ""
 }
 
-// Record is the CI evidence of one head: each check run GitHub holds for it, keyed within the
-// record by its check-run id (with its App id), and each commit status context's newest status.
 type Record struct {
 	Head      Head       `json:"head"`
 	CheckRuns []CheckRun `json:"check_runs"`
 	Statuses  []Status   `json:"statuses"`
 }
 
-// RunStatus is the status GitHub gives a check run.
 type RunStatus string
 
 const (
@@ -70,8 +65,6 @@ func (s RunStatus) known() bool {
 	return false
 }
 
-// CheckRun is one check run of a head, as the record holds it: GitHub's fields of the run and the
-// record's own facts of it (Unresolved, Held, Read, Seq).
 type CheckRun struct {
 	ID            int64      `json:"id"`
 	AppID         int64      `json:"app_id"`
@@ -118,12 +111,8 @@ func (run CheckRun) problem() string {
 	return ""
 }
 
-// OutputRunes is how many characters of a check run's output title and summary, taken together,
-// the record keeps. The results read's observed text takes its bound from it
-// (ciObservedOutputRunes), so a revision holds what the results read shows.
 const OutputRunes = 2000
 
-// Output is a check run's output title and summary.
 type Output struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`
@@ -133,9 +122,6 @@ func (o Output) runes() int {
 	return utf8.RuneCountInString(o.Title) + utf8.RuneCountInString(o.Summary)
 }
 
-// CutOutput is a run's output title and summary cut to OutputRunes characters together, never
-// bytes: the title's first characters, then the summary's, up to the bound. A byte that is no
-// UTF-8 counts as one character and is written U+FFFD, as its JSON text carries it.
 func CutOutput(title, summary string) Output {
 	title, left := headRunes(title, OutputRunes)
 	summary, _ = headRunes(summary, left)
@@ -157,7 +143,6 @@ func headRunes(value string, limit int) (string, int) {
 	return value, limit - count
 }
 
-// StatusState is the state of a commit status.
 type StatusState string
 
 const (
@@ -175,8 +160,6 @@ func (s StatusState) known() bool {
 	return false
 }
 
-// Status is one commit status of a head, keyed within the record by its context: the newest
-// status of that context in any state, pending included (CompareStatus).
 type Status struct {
 	ID           int64       `json:"id"`
 	Context      string      `json:"context"`
@@ -231,18 +214,12 @@ func (r Record) problem() string {
 	return ""
 }
 
-// ReadPoint is where a read answer stands: its snapshot boundary, the record sequence of the
-// head's record that the reader read before its read of GitHub began (0 where the store held no
-// record of the head), with the epoch that sequence counts in (CheckRun.Epoch), and the time of
-// that read.
 type ReadPoint struct {
 	Boundary      uint64    `json:"boundary"`
 	BoundaryEpoch int64     `json:"boundary_epoch,omitempty"`
 	ReadAt        time.Time `json:"read_at"`
 }
 
-// ReadAnswer is GitHub's state of a head at the time of a read: each check run and status, in
-// whatever state it was, queued, in progress or completed, and where the read stands (Read).
 type ReadAnswer struct {
 	Head      Head       `json:"head"`
 	Read      ReadPoint  `json:"read"`
@@ -250,9 +227,6 @@ type ReadAnswer struct {
 	Statuses  []Status   `json:"statuses"`
 }
 
-// Runs is each check run of the answer as the record takes it: carrying the answer's read point,
-// which orders it against what the record holds (CompareRun). Each run has a read point of its
-// own, and the answer is left as it is.
 func (a ReadAnswer) Runs() []CheckRun {
 	runs := make([]CheckRun, len(a.CheckRuns))
 	points := make([]ReadPoint, len(a.CheckRuns))
@@ -264,16 +238,12 @@ func (a ReadAnswer) Runs() []CheckRun {
 	return runs
 }
 
-// ReadRequest asks for a whole read of a head from GitHub, at the key AskKey of BucketName: why it
-// is asked and when.
 type ReadRequest struct {
 	Head    Head      `json:"head"`
 	Reason  string    `json:"reason"`
 	AskedAt time.Time `json:"asked_at"`
 }
 
-// EncodeReadRequest is request's value at its key, or why it is no read request: a head GitHub
-// cannot name, no reason or no time.
 func EncodeReadRequest(request ReadRequest) ([]byte, error) {
 	switch reason := request.Head.problem(); {
 	case reason != "":

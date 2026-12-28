@@ -60,9 +60,8 @@ var driftDeclarations = []DriftDeclaration{
 		"built with, and every one of them keeps working in it. An agent the issue's plan named since under a " +
 		"name no role has (its slot, PlanSlotsDrift) cannot start in it: a start with a row waits on that row " +
 		"(roleWaitsForItsPod), and a launch with no row is refused with a wait that names the pod and is charged " +
-		"nothing (AwaitsPodUpdate); neither writes anything. So the drift opens a round only where a start or a " +
-		"claim of such an agent waits, or where the plan names such an agent, and that round, whose read keeps a " +
-		"pod that holds work, asks each role to push first."},
+		"nothing (AwaitsPodUpdate); neither writes anything. The round that opens while such an agent waits reads " +
+		"the workspace and keeps a pod that holds work, and it asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
@@ -94,11 +93,9 @@ var driftDeclarations = []DriftDeclaration{
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
-	{Kind: DriftGhNarrowedOwner, Reason: "A pod made from the narrowed-github-credentials entry up to the " +
-		"installation-wide-github-credentials entry projects a gh directory only for each owner of its task's " +
-		"repositories, and the projection is fixed for the pod's life: a role whose App now reaches another " +
-		"owner holds no token for it, so its reads and pushes of that owner's repositories fail until the " +
-		"pod is replaced."},
+	{Kind: DriftGhNarrowedOwner, Reason: "A role's GitHub App reaches an owner its slot cannot mount: " +
+		"the slot was built under narrowed credentials or with a different App. The slot's mounted files " +
+		"are fixed for the life of the pod, so the role cannot use that owner's credentials until the pod is replaced."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

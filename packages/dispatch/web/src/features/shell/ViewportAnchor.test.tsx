@@ -16,9 +16,9 @@ import {
 import { disarm } from "../../__tests__/armed-press";
 import { nextFrame } from "../../__tests__/frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { ControlRow } from "../../components/list/ControlRow";
 import { whatScrolls } from "../doc/readers-place";
 import { type AnchorRow, claimBox, ViewportAnchor } from "./ViewportAnchor";
 

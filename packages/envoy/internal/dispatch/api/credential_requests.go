@@ -23,7 +23,7 @@ func noteActingAgent(r *http.Request, actor model.Actor) {
 		accesslog.Note(r.Context(), accesslog.KindSession, actor.Act.Session)
 		return
 	}
-	accesslog.Note(r.Context(), accesslog.KindToken, actor.ID)
+	accesslog.NoteToken(r.Context(), accesslog.KindToken, actor.ID, actor.Act.TokenID)
 }
 
 func (s *server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
@@ -151,8 +151,8 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 }
 
 func brokerApproverAtBrowser(r *http.Request) bool {
-	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	return caller.human
+	_, human, _ := admittedCallerOf(r)
+	return human
 }
 
 func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {

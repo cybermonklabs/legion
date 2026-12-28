@@ -12,8 +12,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -50,14 +50,6 @@ func requireEnded(t *testing.T, kept <-chan struct{}, why string) {
 	}
 }
 
-// A keeper ends when its connection closes, whoever closes it and whatever the keeper is doing. A
-// discarded replacement connection is closed with its ClosedCB cleared (internal/bus,
-// ensureConnWithContext), and a service's keeper beside it waited for its token's renewal, most of
-// an hour, before it looked at the connection again. A session's keeper closed in the middle of a
-// renewal call returned only at the next reconnect it would make, which a renewal that lands the
-// presented token never makes. Each row closes the connection and requires the keeper to end
-// within two seconds, its status listener given back. The control is each Keep without
-// untilClosed: the service's sleeps on, and the session's waits for a renewal that never comes.
 func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 	_, url := testnats.Start(t)
 
@@ -109,10 +101,6 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 	})
 }
 
-// A keeper that ends for its own reason, its context ended or its renewal loop ended (as
-// cipherclient.Client.Run ends on a refusal no retry cures), gives its connection's status
-// listener back, so no listener outlives it on a connection that stays open. The control is
-// untilClosed's stop without RemoveStatusListener: the listener count stays one above.
 // If this test fails because it is brittle, delete it.
 func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
 	_, url := testnats.Start(t)

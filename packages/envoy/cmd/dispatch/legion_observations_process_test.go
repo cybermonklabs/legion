@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -317,7 +318,7 @@ func seedObservationHistory(t *testing.T, database *store.Store, from, to time.T
 		from (values ('HISA'), ('HISB')) projects(project) cross join generate_series(1,20000) n`, from.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("seed older observations for selective SQL plans: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), "analyze legion_observations"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze legion_observations"); err != nil {
 		t.Fatal(err)
 	}
 	return population

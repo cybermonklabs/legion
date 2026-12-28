@@ -11,21 +11,21 @@ import (
 type HeldReason string
 
 const (
-	HeldRootMergeRead       HeldReason = "root_merge_read"
-	HeldTreeClosed          HeldReason = "tree_closed"
-	HeldTreeParked          HeldReason = "tree_parked"
-	HeldLabelOff            HeldReason = "label_off"
-	HeldAncestry            HeldReason = "ancestry"
-	HeldRootAwaitingPerson  HeldReason = "root_awaiting_person"
-	HeldAwaitingChildren    HeldReason = "awaiting_children"
-	HeldDesignGate          HeldReason = "design_gate"
-	HeldDispatchBlocker     HeldReason = "dispatch_blocker"
-	HeldChildrenFirst       HeldReason = "children_first"
-	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
-	HeldTaskStopped         HeldReason = "task_stopped"
-	HeldCloseWaits          HeldReason = "close_waits"
-	HeldAtWork              HeldReason = "at_work"
-	HeldUnclassified        HeldReason = "unclassified"
+	HeldRootMergeRead      HeldReason = "root_merge_read"
+	HeldTreeClosed         HeldReason = "tree_closed"
+	HeldTreeParked         HeldReason = "tree_parked"
+	HeldLabelOff           HeldReason = "label_off"
+	HeldAncestry           HeldReason = "ancestry"
+	HeldRootAwaitingPerson HeldReason = "root_awaiting_person"
+	HeldAwaitingChildren   HeldReason = "awaiting_children"
+	HeldDesignGate         HeldReason = "design_gate"
+	HeldDispatchBlocker    HeldReason = "dispatch_blocker"
+	HeldChildrenFirst      HeldReason = "children_first"
+
+	HeldTaskStopped  HeldReason = "task_stopped"
+	HeldCloseWaits   HeldReason = "close_waits"
+	HeldAtWork       HeldReason = "at_work"
+	HeldUnclassified HeldReason = "unclassified"
 )
 
 var HeldReasons = []HeldReason{
@@ -39,7 +39,7 @@ var HeldReasons = []HeldReason{
 	HeldDesignGate,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
-	HeldChildrenBeforeRetro,
+
 	HeldTaskStopped,
 	HeldCloseWaits,
 	HeldAtWork,
@@ -94,55 +94,6 @@ func openChildren(wait ChildWait) []string {
 	return children
 }
 
-func openBeneathIn(issue Issue, chain map[string]Issue) []string {
-	members := make([]Issue, 0, len(chain))
-	for _, member := range chain {
-		if member.Tree == issue.Tree {
-			members = append(members, member)
-		}
-	}
-	if open := WorkBeneath(issue, members); len(open) > 0 {
-		return open
-	}
-	return nil
-}
-
-type RetroHolds struct {
-	Beneath, Resting, Open []string
-}
-
-func (h RetroHolds) None() bool {
-	return len(h.Beneath) == 0 && len(h.Resting) == 0 && len(h.Open) == 0
-}
-
-func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait, resting map[string][]RestingRoot) map[string]RetroHolds {
-	if len(held) == 0 {
-		return nil
-	}
-	own, chain := pass.own(), pass.chain()
-	holds := make(map[string]RetroHolds, len(held))
-	for _, key := range held {
-		roots := make([]string, len(resting[key]))
-		for i, root := range resting[key] {
-			roots[i] = root.Key
-		}
-		holds[key] = RetroHolds{Beneath: openBeneathIn(own[key], chain), Resting: roots, Open: openChildren(children[key])}
-	}
-	return holds
-}
-
-func retroHeldBy(issue Issue, facts LineFacts) []string {
-	switch holds := facts.RetroHolds[issue.Key]; {
-	case len(holds.Beneath) > 0:
-		return holds.Beneath
-	case len(holds.Resting) > 0:
-		return holds.Resting
-	case len(holds.Open) > 0:
-		return holds.Open
-	}
-	return nil
-}
-
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	switch {
@@ -174,8 +125,6 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 		return HeldChildrenFirst, openChildren(children)
 	}
 	switch {
-	case HeldForChildren(issue):
-		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
 	case HeldFor(issue, HoldTaskStopped) && !facts.Facts.KeepsSlot(issue):
 		return HeldTaskStopped, nil
 	}

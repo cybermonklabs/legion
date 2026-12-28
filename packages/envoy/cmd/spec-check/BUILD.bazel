@@ -236,8 +236,8 @@ harness_test(
     data = [
         ":spec-check",
         "//:dispatch_spec",
+        "//tests/models:manifest.json",
     ],
-    tags = ["x86_64"],
 )
 
 # gazelle:exclude cifiles_test.go
@@ -245,6 +245,7 @@ harness_test(
 go_test(
     name = "spec-check_scanner_test",
     srcs = ["cifiles_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
     embed = [":spec-check_lib"],
     package_test_files = False,
 )

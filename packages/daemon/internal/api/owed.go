@@ -86,8 +86,8 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
 			return nil, supervise.Claim{}, false
 		}
 		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(session))
-		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(session)
-		if (failed || retired) && provesTerminalClaim(c, secret) {
+		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(session)
+		if (failed || ended) && provesTerminalClaim(c, secret) {
 			s.writeAnswer(w, r, answer, http.StatusOK, nothing)
 			return nil, supervise.Claim{}, false
 		}
@@ -193,7 +193,6 @@ func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (
 	serving, entry, _ := position.claimServes(c, role, entered)
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),
 		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing, owedNone
 	}

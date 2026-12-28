@@ -3,8 +3,8 @@ import { screen, within } from "@testing-library/react";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import type { GoingBlockData } from "../../../api/types";
+import { clockWords } from "../../../lib/clock-words";
 import { AnswerBlock, blockCaption } from "./AnswerBlock";
-import { clockWords } from "./block-cells";
 
 function draw(block: GoingBlockData): HTMLElement | null {
   renderWithQueries(<AnswerBlock block={block} />);

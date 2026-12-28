@@ -33,6 +33,7 @@ func admit(t *testing.T, g *RefreshGate) *RefreshCredit {
 }
 
 func TestTheRefreshGateGrantsTheRateAndNoMoreUntilACreditComesBack(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	credits := make([]*RefreshCredit, gateRate)
 	for i := range gateRate {
@@ -57,6 +58,7 @@ func TestTheRefreshGateGrantsTheRateAndNoMoreUntilACreditComesBack(t *testing.T)
 }
 
 func TestWithNoPacingTheRefreshGateGrantsEveryRefresh(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{0, -1} {
 		g := NewRefreshGate(rate)
 		for i := range gateRate * 4 {
@@ -81,6 +83,7 @@ func TestWithNoPacingTheRefreshGateGrantsEveryRefresh(t *testing.T) {
 }
 
 func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		admit   int
@@ -121,6 +124,7 @@ func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
 }
 
 func TestTheRefreshGateGivesItsWholeShareBackAtTheNextSweep(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	for sweep := 1; sweep <= 3; sweep++ {
 		g.Correct(0)
@@ -135,6 +139,7 @@ func TestTheRefreshGateGivesItsWholeShareBackAtTheNextSweep(t *testing.T) {
 }
 
 func TestTwoCorrectionsInOneWindowKeepTheCreditsOutAsTheFloor(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	credits := make([]*RefreshCredit, gateRate)
 	for i := range gateRate {
@@ -153,6 +158,7 @@ func TestTwoCorrectionsInOneWindowKeepTheCreditsOutAsTheFloor(t *testing.T) {
 }
 
 func TestACreditWhoseTurnIsRunningStaysCountedThroughACorrection(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	running := admit(t, g)
 	g.Correct(0)
@@ -163,6 +169,7 @@ func TestACreditWhoseTurnIsRunningStaysCountedThroughACorrection(t *testing.T) {
 }
 
 func TestACreditReleasedTwiceComesBackOnce(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	kept := admit(t, g)
 	c := admit(t, g)
@@ -182,6 +189,7 @@ func TestACreditReleasedTwiceComesBackOnce(t *testing.T) {
 }
 
 func TestACreditStillInItsPostIsKeptByEveryCorrection(t *testing.T) {
+	t.Parallel()
 	g := NewRefreshGate(gateRate)
 	posted := admit(t, g)
 	for sweep := 1; sweep <= 3; sweep++ {

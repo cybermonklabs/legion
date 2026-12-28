@@ -161,9 +161,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
-	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
-		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
-	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	endedHere := current && !lateReview && entry.Ended
 	var lateFailed []string
@@ -201,10 +198,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
-	}
-	deferred := current && len(lateFailed) == 0 && technicalReadOwed(s, t, row)
-	if deferred {
-		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
 	}
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
@@ -285,9 +278,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
-	}
-	if deferred {
-		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 	st.settleAttestations()
 	return st.s, st.effects
@@ -402,11 +392,8 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 		}
 	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
-		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
-	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t = st.s.Tasks[ti]
 	step := t.Line[t.At-1]
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
@@ -520,7 +507,7 @@ func (st *stepping) tellEnded(ended Notice) {
 
 func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
 	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
 }
@@ -532,7 +519,7 @@ func (st *stepping) closeOwed(match func(Owed) bool, outcome core.Outcome) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), Outcome: outcome}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -547,7 +534,7 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), By: by}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -555,7 +542,7 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 	}
 }
 
-func subjectOf(issue, task string, place int64, role string, entry int64) string {
+func SubjectOf(issue, task string, place int64, role string, entry int64) string {
 	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }
 
@@ -597,7 +584,7 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskHeldForChildren, TaskHeld:
+	case TaskStopped:
 		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
@@ -605,13 +592,6 @@ func standing(t Task) Phase {
 		return Verifying
 	}
 	return Done
-}
-
-func stoodAt(t Task) Phase {
-	if step, ok := stepAt(t, t.At); ok && t.State == TaskHeldForChildren {
-		return step.Phase
-	}
-	return standing(t)
 }
 
 func runsStep(s State, t Task, place int64, step LineStep) bool {
@@ -631,7 +611,7 @@ func runsAt(s State, p Phase, role string) bool {
 func workingRoles(tasks []Task, p Phase) []string {
 	var roles []string
 	for _, u := range tasks {
-		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
+		if step, ok := stepAt(u, u.At); ok && u.State == TaskRunning && step.Phase == p {
 			roles = append(roles, step.Role)
 		}
 	}
@@ -738,7 +718,7 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
-	at := stoodAt(t)
+	at := standing(t)
 	if r.Role == Merger && at == Verifying && s.MergerOwed {
 		return ranUnreported(row, entry, r.Claim)
 	}
@@ -937,11 +917,6 @@ func scopeTask(s State, r Report) string {
 	}
 	if latest != nil {
 		return latest.Task
-	}
-	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
-			return t.ID
-		}
 	}
 	if r.OwnClaim {
 		for _, t := range s.Tasks {

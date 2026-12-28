@@ -78,6 +78,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./pending-rows": {
+      "types": "./src/pending-rows.ts",
+      "bun": "./src/pending-rows.ts",
+      "default": "./src/pending-rows.ts"
+    },
     "./indexed-db": {
       "types": "./src/indexed-db.ts",
       "bun": "./src/indexed-db.ts",
@@ -87,6 +92,16 @@
       "types": "./src/transport.ts",
       "bun": "./src/transport.ts",
       "default": "./src/transport.ts"
+    },
+    "./editing-session": {
+      "types": "./src/editing-session.ts",
+      "bun": "./src/editing-session.ts",
+      "default": "./src/editing-session.ts"
+    },
+    "./unload-fallback": {
+      "types": "./src/unload-fallback.ts",
+      "bun": "./src/unload-fallback.ts",
+      "default": "./src/unload-fallback.ts"
     },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",

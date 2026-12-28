@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func writtenOver(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.Issue {
@@ -82,8 +83,8 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	checker, implementer := stepPlace(2), stepPlace(1)
 	type taskOf func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error
 	hold := func(reason record.HoldReason) taskOf {
-		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-			return records.HoldTask(ctx, tx, task, reason)
+		return func(ctx context.Context, tx pgx.Tx, _ record.Store, task record.TaskID) error {
+			return recordtest.SeedHeldTask(ctx, tx, task, reason)
 		}
 	}
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
@@ -118,7 +119,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
 			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
-		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
 		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
 		{name: "a, the owner of the children wait, at its checker's step running alone", a: checker, waits: phase.Step, at: phase.AwaitingChildren},

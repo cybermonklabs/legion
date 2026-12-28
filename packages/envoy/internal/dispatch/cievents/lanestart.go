@@ -26,6 +26,10 @@ const (
 
 const laneControlLock = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 
+func lockLaneControls(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, laneControlLock)
+}
+
 const latestControl = `select generation, op, digest from ci_lane_controls order by generation desc limit 1`
 
 // LaneControlHandler is the handler of the operator's lane control messages
@@ -57,7 +61,7 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	if err != nil {
 		return Applied{}, fmt.Errorf("%w: %w", ErrPoison, err)
 	}
-	if _, err := tx.Exec(ctx, laneControlLock); err != nil {
+	if err := lockLaneControls(ctx, tx); err != nil {
 		return Applied{}, err
 	}
 	var generation int64

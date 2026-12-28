@@ -1,12 +1,34 @@
 package placeholder_test
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
+// mintFrom has Mint draw from draws alone, and requires it to take all of them.
+func mintFrom(t *testing.T, draws []byte, prefix string) string {
+	t.Helper()
+	source := bytes.NewReader(draws)
+	saved := rand.Reader
+	rand.Reader = source
+	defer func() { rand.Reader = saved }()
+	drawn, err := placeholder.Mint(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.Len() != 0 {
+		t.Fatalf("Mint(%q) took %d of the %d bytes it was given; want one 8-byte draw for each of the 32 characters", prefix, len(draws)-source.Len(), len(draws))
+	}
+	return drawn
+}
+
+//nolint:paralleltest // its mint-draws subtest replaces crypto/rand.Reader
 func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T) {
 	prefix := placeholder.MintedPrefix("result")
 	body := placeholder.Alphabet[:placeholder.Length]
@@ -18,15 +40,47 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 	}
 
 	t.Run("accepts/mint-draws", func(t *testing.T) {
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+		edges := []struct {
+			draw    uint64
+			residue int
+		}{{0, 0}, {61, 61}, {62, 0}, {math.MaxUint64 - 16, 61}, {math.MaxUint64 - 15, 0}, {math.MaxUint64, 15}}
+		type plan struct {
+			draws    [32]uint64
+			residues [32]int
+		}
+		var plans []plan
+		for k := range 62 {
+			var p plan
+			for i := range 32 {
+				p.residues[i] = (k + i) % 62
+				p.draws[i] = uint64(p.residues[i]) + 62*(uint64(k)<<50|uint64(i))
+			}
+			plans = append(plans, p)
+		}
+		for j := range edges {
+			var p plan
+			for i := range 32 {
+				p.draws[i], p.residues[i] = edges[(i+j)%len(edges)].draw, edges[(i+j)%len(edges)].residue
+			}
+			plans = append(plans, p)
+		}
+		plans = append(plans, plan{})
 		longest := "abcdefghijklmnopqrstuvwxyz"[:placeholder.MaxMintedWord]
-		for _, under := range []string{placeholder.Prefix, prefix, placeholder.MintedPrefix("a"), placeholder.MintedPrefix(longest)} {
-			for range 4 {
-				drawn, err := placeholder.Mint(under)
-				if err != nil {
-					t.Fatal(err)
+		for _, under := range []string{placeholder.Prefix, prefix, placeholder.MintedPrefix("a"), placeholder.MintedPrefix("approve"), placeholder.MintedPrefix(longest)} {
+			for _, p := range plans {
+				draws := make([]byte, 8*32)
+				want := []byte(under)
+				for i := range 32 {
+					binary.BigEndian.PutUint64(draws[8*i:], p.draws[i])
+					want = append(want, alphabet[p.residues[i]])
+				}
+				drawn := mintFrom(t, draws, under)
+				if drawn != string(want) {
+					t.Fatalf("Mint(%q) from the draws %d = %q; want %q", under, p.draws, drawn, want)
 				}
 				if !placeholder.Whole(drawn, under) {
-					t.Fatalf("Whole(%q, %q) = false for a draw of Mint(%q)", drawn, under, under)
+					t.Fatalf("Whole(%q, %q) = false for what Mint made", drawn, under)
 				}
 			}
 		}

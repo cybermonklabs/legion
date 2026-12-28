@@ -106,6 +106,11 @@ func (d parentDocument) writeVersion(t *testing.T, number int, markdown string, 
 
 func (d parentDocument) indexVersion(t *testing.T, number int, doc blockDoc, record versionRecord) (bool, []graphstore.Tuple) {
 	t.Helper()
+	return d.indexVersionWith(t, number, doc, record, nil)
+}
+
+func (d parentDocument) indexVersionWith(t *testing.T, number int, doc blockDoc, record versionRecord, around func(pgx.Tx, func())) (bool, []graphstore.Tuple) {
+	t.Helper()
 	ctx := context.Background()
 	before := d.highestTuple(t)
 	tx, err := d.database.Pool.Begin(ctx)
@@ -113,12 +118,22 @@ func (d parentDocument) indexVersion(t *testing.T, number int, doc blockDoc, rec
 		t.Fatalf("begin the index of version %d: %v", number, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, d.artifact, number, record.at, doc.markdown, doc.blocks, nil, nil, text.Origins{}, TypedFacts{})
-	if err != nil {
-		t.Fatalf("index version %d: %v", number, err)
+	var won bool
+	index := func() {
+		t.Helper()
+		_, stood, write, err := IndexBlocks(ctx, tx, versions.HeadForm, d.artifact, number, record.at, doc.markdown, doc.blocks, nil, nil, text.Origins{}, TypedFacts{})
+		if err != nil {
+			t.Fatalf("index version %d: %v", number, err)
+		}
+		if err := graphstore.Caused(ctx, tx, write, record.event); err != nil {
+			t.Fatalf("append what version %d stated: %v", number, err)
+		}
+		won = stood
 	}
-	if err := graphstore.Caused(ctx, tx, write, record.event); err != nil {
-		t.Fatalf("append what version %d stated: %v", number, err)
+	if around == nil {
+		index()
+	} else {
+		around(tx, index)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the index of version %d: %v", number, err)
@@ -341,10 +356,44 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	writer := model.Actor{Kind: "user", ID: "alice"}
 	nested := newParentDocument(t, database, "NEST", "nested-md")
 
-	first := nested.writeVersion(t, 1, nestedDocument("tail one\n").markdown, writer)
-	won, stated := nested.indexVersion(t, 1, nestedDocument("tail one\n"), first)
+	doc := nestedDocument("tail one\n")
+	first := nested.writeVersion(t, 1, doc.markdown, writer)
+	won, stated := nested.indexVersionWith(t, 1, doc, first, func(tx pgx.Tx, index func()) {
+		tally := func() (inserted, updated int64) {
+			t.Helper()
+			if err := tx.QueryRow(ctx, `
+				select coalesce(sum(n_tup_ins), 0)::bigint, coalesce(sum(n_tup_upd), 0)::bigint
+				from pg_stat_xact_user_tables
+				where schemaname = 'public' and relname = 'document_blocks'
+			`).Scan(&inserted, &updated); err != nil {
+				t.Fatalf("read the writes to document_blocks: %v", err)
+			}
+			return inserted, updated
+		}
+		beforeInserts, beforeUpdates := tally()
+		index()
+		afterInserts, afterUpdates := tally()
+		if got := afterInserts - beforeInserts; got != 4 {
+			t.Errorf("the first index inserted %d document_blocks rows, want 4", got)
+		}
+		if got := afterUpdates - beforeUpdates; got != 0 {
+			t.Errorf("the first index updated %d document_blocks rows, want 0", got)
+		}
+	})
 	if !won {
 		t.Fatalf("the document's first index did not become the version its blocks stand at")
+	}
+	var orderedPlacements []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array(
+			select block_id || ':' || coalesce(parent_block_id, '<null>') || ':' || coalesce(position::text, '<null>')
+			from document_blocks where artifact_id = $1 order by position, block_id
+		)
+	`, nested.artifact).Scan(&orderedPlacements); err != nil {
+		t.Fatalf("read the ordered block placements: %v", err)
+	}
+	if want := []string{"top1:<null>:0", "mid:top1:1", "leaf:mid:2", "top2:<null>:3"}; !slices.Equal(orderedPlacements, want) {
+		t.Errorf("document_blocks holds ordered block:parent:position values %v, want %v", orderedPlacements, want)
 	}
 	wantParents := map[string]string{"top1": "", "mid": "top1", "leaf": "mid", "top2": ""}
 	for block, parent := range wantParents {

@@ -7,6 +7,11 @@ import type { HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text } from "./replay-values";
 import { Answer, actorOf, refusal, refuseClosed } from "./write-route";
 
+/** Older Dispatch captures omit the review kind because they only record person reviews. */
+function isPersonReview(approval: Json | undefined): approval is Json {
+  return approval !== undefined && (approval.kind === "person" || approval.kind === undefined);
+}
+
 function approvalQuestion(documents: readonly Json[], summary: string): string {
   const named = documents.map(
     (document) => `${String(document.name)} (version ${String(document.version)})`
@@ -69,7 +74,9 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   const before = doc.approval;
   const settled = named.every(
     ({ doc: each, version }) =>
-      each.approval?.state === "approved" && each.approval.version === version
+      isPersonReview(each.approval) &&
+      each.approval.state === "approved" &&
+      each.approval.version === version
   );
   let open: Json | undefined;
   let openDocuments: readonly Json[] = [];
@@ -121,13 +128,15 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     open ??
     openedApprovalAsk({ actor, created: memory.now(), id: randomUUID(), key: doc.issueKey });
   if (!stood) {
+    // The capture holds only the latest review, so it cannot recover an earlier person review that it hides.
     const [lead] = renewed;
     const approved =
       open !== undefined
         ? isJson(ask.approval)
           ? ask.approval.approved
           : undefined
-        : (before?.state === "approved" || before?.state === "stale") &&
+        : isPersonReview(before) &&
+            (before.state === "approved" || before.state === "stale") &&
             typeof before.version === "number" &&
             typeof before.at === "string" &&
             isJson(before.by)
@@ -171,7 +180,7 @@ function awaitApproval(
   ask: Json,
   documents: readonly Json[]
 ): void {
-  if (doc.approval?.state === "approved") return;
+  if (doc.approval?.state === "approved" && doc.approval.kind !== "parent_owner") return;
   const { documents: _documents, ...rest } = doc.approval ?? {};
   doc.approval = {
     ...rest,
