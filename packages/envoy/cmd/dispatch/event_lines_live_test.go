@@ -29,11 +29,12 @@ import (
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
 // and makes it answer a message on each of its three service durables and hand two back until the
 // head-write cap, where it keeps one for reconcile and gives the other up; its outbox works out the
-// six of the eleven role routes it settles with no back-off or read again, each staged by a subtest; and its held durables' first lookups, its CI notification lane's first read on the
-// fresh server and its github_rate pass's first read of ClickHouse's durable get 10014, and each
-// read of its CI copy and receipt lanes gets 10059, the server holding neither stream. Then it
-// checks the lines (check), runs the docs' query files over them, and shows that each control of
-// the check fails the lines or the queries (finish).
+// six of the eleven role routes it settles with no back-off or read again, each staged by a
+// subtest; and its held durables' first lookups, its CI notification lane's first read on the fresh
+// server and its github_rate pass's first read of ClickHouse's durable get 10014, and each read of
+// its CI copy and receipt lanes gets 10059, the server holding neither stream. Then it checks the
+// lines (check), runs the docs' query files over them, and shows that each control of the check
+// fails the lines or the queries (finish).
 // The tests after it stage the other five routes, those the outbox backs off or reads again, each
 // test on a Dispatch of its own that does not wait for the ClickHouse read, so that each test's
 // waits end well inside a short test's deadline.
