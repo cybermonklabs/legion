@@ -143,10 +143,10 @@ The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server;
-  `go-store-locale`, `go test -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
-  `go-api-github`, `go test -count=1 -v -run GitHub ./internal/dispatch/api/`;
-  `go-api-read-class`, `go test -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;
+  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server;
+  `go-store-locale`, `go test -tags testhooks -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
+  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/`;
+  `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;
   `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
   `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
   `places-list` and `places`, `e2e/github-snippet-places.e2e.ts` under the ordinary profile
@@ -154,9 +154,9 @@ The steps, by check:
 - `c-github-account`
 
   `go-store` and `go-store-locale`, as above;
-  `go-githuboauth`, `go test -count=1 -v ./internal/dispatch/githuboauth/`;
-  `go-routes`, `go test -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
-  `go-cmd-dispatch`, `go test -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/`;
+  `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
+  `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
+  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/`;
   `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
 
 - `c-snippet-events`
@@ -165,7 +165,7 @@ The steps, by check:
 
 - `c-snippet-lifetimes`
 
-  `go-github-lifetimes`, `go test -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/githubauthority/`, both packages whole with their exact-boundary deadline tests;
+  `go-github-lifetimes`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/githubauthority/`, both packages whole with their exact-boundary deadline tests;
   `cache-list` and `cache`, whose lifetime rows run under both API versions
 
 - `c-sublist-editor`
