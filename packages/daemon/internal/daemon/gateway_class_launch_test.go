@@ -251,9 +251,8 @@ func (r *launchMarkRig) awaitSettled(target runtime.GatewayClassTarget) int {
 	r.t.Helper()
 	testwait.Eventually(r.t, "no gateway_class row left", func() bool { return len(gatewayRows(r.t, r.st.Pool())) == 0 })
 	asked := len(r.writesTo(target))
-	testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.writesTo(target)) != asked })
-	if again := len(r.writesTo(target)); again != asked {
-		r.t.Fatalf("%d writes of %+v after the rows ended, want none", again-asked, target)
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.writesTo(target)) != asked }) {
+		r.t.Fatalf("%d writes of %+v after the rows ended, want none", len(r.writesTo(target))-asked, target)
 	}
 	return asked
 }
