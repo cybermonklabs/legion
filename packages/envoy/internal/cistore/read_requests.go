@@ -190,7 +190,7 @@ func orderedPlan(dues []readDue) []readDue {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(rank(b.why), rank(a.why)),
 			strings.Compare(a.once.SuiteID, b.once.SuiteID), cmp.Compare(a.once.Attempt, b.once.Attempt))
 	})
-	return slices.Compact(dues)
+	return slices.CompactFunc(dues, func(a, b readDue) bool { return a.at == b.at })
 }
 
 // suiteEndPlan answers the read plan of a record whose check runs all finished but that a suite
