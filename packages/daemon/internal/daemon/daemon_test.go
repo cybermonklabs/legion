@@ -2045,6 +2045,16 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	var readsMu sync.Mutex
 	var reads []string
 	const viewTitle = "The title Dispatch shows now"
+	// Dispatch's view of the moved issue: the move left it at todo at revision 2. The grant fence's admission check
+	// (dispatch.HTTPClient.CheckIssueAdmission) moves it to in_progress at the next revision, as envoy's issue PATCH
+	// with check_admission does (api/issue_patch.go answerIssueWrite).
+	var viewMu sync.Mutex
+	viewStatus, viewSeq := "todo", int64(2)
+	view := func() (string, int64) {
+		viewMu.Lock()
+		defer viewMu.Unlock()
+		return viewStatus, viewSeq
+	}
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
 		moved = strings.ReplaceAll(strings.ReplaceAll(string(captured), "CAPTURE", project), `"dispatch-15"`, `"dispatch-9015"`)
 		moved = strings.Replace(moved, `"source_event_id": "15"`, `"source_event_id": "9015"`, 1)
@@ -2076,11 +2086,36 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				return
 			}
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
+				status, seq := view()
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": viewTitle,
-					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
+					"status": status, "rank": "UUU", "labels": []string{"legion"}, "last_seq": seq, "resolved_repo": "acme/widgets"}); err != nil {
 					t.Errorf("write Dispatch issue: %v", err)
 				}
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				status, seq := view()
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(map[string]any{"issue": key, "project": project, "revision": seq,
+					"repository": "acme/widgets", "open": true, "status": status, "labeled": true,
+					"admission": map[string]any{"eligible": true, "blocked_by": []string{}}}); err != nil {
+					t.Errorf("write the Dispatch workflow of %s: %v", key, err)
+				}
+				return
+			}
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key && admissionCheck(t, w, r, func(expected int64, to string) (map[string]any, bool) {
+				viewMu.Lock()
+				defer viewMu.Unlock()
+				if expected != viewSeq {
+					return nil, false
+				}
+				if to != "" && to != viewStatus {
+					viewStatus, viewSeq = to, viewSeq+1
+				}
+				return map[string]any{"key": key, "project": project, "title": viewTitle, "status": viewStatus, "rank": "UUU",
+					"labels": []string{"legion"}, "last_seq": viewSeq, "resolved_repo": "acme/widgets"}, true
+			}) {
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {

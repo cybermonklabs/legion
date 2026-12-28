@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -146,8 +147,14 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	})
 	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status})
 	var answer map[string]any
-	if retain {
+	if retain || write.CheckAdmission {
+		// Dispatch answers a checked admission with the written issue and admission_checked
+		// (envoy/internal/dispatch/api/issue_patch.go:104-105), also when the write moves the
+		// issue to in_progress (dispatch.HTTPClient.CheckIssueAdmission with moveToActive).
 		answer = b.issueBody(key)
+		if write.CheckAdmission {
+			answer["admission_checked"] = true
+		}
 	}
 	holdKey := key + "/" + write.Status
 	hold := b.replyHolds[holdKey]
@@ -164,13 +171,52 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
-	if !retain {
+	if answer == nil {
 		_, _ = io.WriteString(w, `{}`)
 		return
 	}
 	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch status answer of %s: %v", key, err)
 	}
+}
+
+// admissionCheck answers, for a stand-in of Dispatch that keeps one issue's view itself, a PATCH
+// /api/v1/issues/{key} that carries check_admission as envoy's issue PATCH does (api/issue_patch.go): ISSUE_CHANGED
+// where expected_sequence is not the issue's revision, else the issue after the write with admission_checked, and
+// the request's Idempotency-Key named back. take applies the write (an empty status only checks) to the stand-in's
+// view and gives the issue it then shows, or false where the revision moved. A write without check_admission is the
+// caller's: admissionCheck answers nothing, leaves the body readable, and returns false.
+func admissionCheck(t *testing.T, w http.ResponseWriter, r *http.Request, take func(expected int64, status string) (map[string]any, bool)) bool {
+	t.Helper()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the Dispatch write %s %s: %v", r.Method, r.URL.Path, err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var write struct {
+		Status           string `json:"status"`
+		ExpectedSequence int64  `json:"expected_sequence"`
+		CheckAdmission   bool   `json:"check_admission"`
+	}
+	if err := json.Unmarshal(raw, &write); err != nil || !write.CheckAdmission {
+		return false
+	}
+	if key := r.Header.Get(dispatch.IdempotencyKeyHeader); key != "" {
+		w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+	}
+	answer, standing := take(write.ExpectedSequence, write.Status)
+	if !standing {
+		answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed since the sequence you read")
+		return true
+	}
+	answer["admission_checked"] = true
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(r, err) {
+		t.Errorf("write the Dispatch admission answer of %s: %v", r.URL.Path, err)
+	}
+	return true
 }
 
 func liveDispatchLabels(handed bool) []string {

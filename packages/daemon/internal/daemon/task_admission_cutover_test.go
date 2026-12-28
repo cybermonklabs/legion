@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -126,6 +127,14 @@ func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
 		r.seedRoot(ended)
 	}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		for _, planned := range []string{issue, retained} {
+			// This board answers the workflow read itself, so the shared board does not
+			// serve the task plan that the admitted issue's start publishes.
+			if id, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"+planned+"/plans/"); ok && req.Method == http.MethodPut {
+				r.board.takeTaskPlan(planned, id, req, w)
+				return true
+			}
+		}
 		key := issue
 		switch {
 		case cutoverSnapshot(req, issue):
