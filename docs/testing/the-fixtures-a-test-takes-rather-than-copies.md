@@ -126,8 +126,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
-  A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
-  Both still run go through `testgo.Output`.
+  A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, but it still runs go through `testgo.Output`.
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
   `goOutput` returns a promise and runs under Node as well as Bun, because Playwright loads the Dispatch e2e harness under Node; `goOutputSync` needs Bun and takes stdin and an environment for a caller that cannot wait on a promise.
