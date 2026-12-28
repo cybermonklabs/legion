@@ -53,7 +53,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The session sends `done` after writing the message or deliberately skipping it.
   A filter built from a stored row (a relay restart, an unsubscribe, a takeover of the session's role) holds only the topics the row's rule keeps and the filter itself takes (`sessionDelivery.storedRowFilter`: `store.LaneHolders.Keeps`, then `sessionFilter` with the row's merges): it drops another session's private stream subject (its inbox, a failed-delivery lane, or a wildcard reaching one), a Legion controller notice lane whose role the session does not hold now, as that role's claim record on the role bucket stream's leader says (`store.Registry.ReadLaneHolders`, `store.LaneHolders.Keeps`), a role lane, a topic the server refuses as a filter subject, a topic that does not begin with `notifications.`, and a wildcard that feeds a merge reaching another session's subjects; it drops no topic for what the deployed stream captures now. Of those drops only the last two are logged. A publish's `recipients` counts a session only through a topic that filter would hold, asked the same way: the row's rule and whether the filter takes the topic (`recipientJudgment.filtered`, `filterTakes`), then the row's merges (`carriedFor`). A claim that takes a Legion controller role from another session filters that session's consumer on its stored row again before the claim is answered, inside the claim route's budget (`sendRequestBudget` in `cmd/listener/api.go`), so a notice published on the role's lane after the answer reaches the new holder alone; a narrowing that did not land is logged at WARN. That consumer is the only way a message reaches a session: no plain NATS subscription of the session's own and no fallback path carries one.
   When the oldest unanswered frame reaches the receipt deadline, the relay stops its pull and retains only that frame's metadata and server acker.
-  At the existing doubled and capped pause times, and at once at a registration with the same epoch (or at the edge a role claim) heard after that frame went out, it reads the exact stored sequence again and checks its stream identity, store time, consumer incarnation, ownership, stored filter, which takes the message's subject unless that subject is one of the session's own (`bus.SessionOwnSubjects`), and current edge permissions before resending that one frame, or, for a message too large to relay, its notice.
+  At the existing doubled and capped pause times, and at once at a registration with the same epoch (or at the edge a role claim) heard after that frame went out, it reads the exact stored sequence again and checks its stream identity, store time, consumer incarnation, ownership, stored filter, whose consumer filters (`bus.SessionConsumerFilters`, the session's own subjects among them) take the message's subject, and current edge permissions before resending that one frame, or, for a message too large to relay, its notice.
   A probe whose stored filter is no longer the one the relay last restarted on takes the full rewind instead, and so does one whose reads answer that the consumer, the stream or the stored message is gone or replaced; a read that fails without such an answer sends nothing and waits for the next pause time.
   Silence sends no consumer reset, ACK or NAK, and replies to a retained probe never invoke the old acker directly from the receipt callback.
   Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
@@ -143,6 +143,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
+  What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
@@ -1596,12 +1597,15 @@ holder that lost the role. The route first judges that by the listener's clock w
 acknowledges the forward, and then by the stream's own: it reads the forward back and treats it
 as late only when the time the stream stored it is late for the resolution too, and at least the
 fence and the budget, less one minute for the two clocks, after the forward's own `issued_at`
-(`frameStoredLate`). A forward the stream stored in time is answered `200`: a takeover record's
-passes copy it should its holder lose the role. For a late one the route reads the role's claim
+(`frameStoredLate`). A forward the stream stored in time is answered `200`. Should its holder lose
+the role before it reads the forward, a pass copies it only where a takeover or handover record is
+written, and only within that record's reach, as the passages on the two records below say. A
+claim through an edge listener writes none, nor does a release or a reap followed by a claim that
+names no previous session. For a late forward the route reads the role's claim
 from the role bucket stream's leader before it answers (`withdrawLateForward`), for the role the
 forward's topic names. When the claim still names the forward's holder, the holder reads the
-forward from its own subject, a takeover copies it should the holder lose the role later, and the
-send is answered `200`. When the claim names another session or none, the route withdraws the
+forward from its own subject, a pass can copy it in the same way should the holder lose the role
+later, and the send is answered `200`. When the claim names another session or none, the route withdraws the
 forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-Msg-Id` that a
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
@@ -1630,10 +1634,18 @@ holder, and a copy that reached a session is not handed out again. A mark means 
 withdrawn, so the route forwards the frame again, under its own event id and the id
 `<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
 meet the frame store one forward past it on that holder's subject, and answers `200` for that
-forward. That is one publish and at most one read of the lane. If the withdrawal cannot
-be written, the copy or its read fails, or an edge listener cannot use the kept lane, the
-send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener records
-`forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
+forward. That is one publish and at most one read of the lane. The forward past it has an
+`issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
+time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
+time is answered at once. The session is shown that time as the message's, `roles.ForwardFenceAge`
+(55 minutes) or more after the message was first sent, so the message can stand beside a newer one
+of the same sender and look as recent. This route judges its forward past a withdrawn frame as any
+other that it stored: when that one was stored late and its holder has lost the role, it is
+withdrawn too. A send that has withdrawn one forward of its own forwards again; after a second one
+it answers `503` with `code: "maybe_stored"`. The kept lane withdraws none. If
+the withdrawal cannot be written, the copy or its read fails, or an edge listener cannot use the
+kept lane, the send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener
+records `forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
 the publish route returns `409` and records `forward_key_conflict`. The sender must use a new key
 for a different message. A frame for another role that was not withdrawn still gets the duplicate
 answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
@@ -1651,12 +1663,9 @@ and its drop line and count name it stale. A copy of a publish that named no sen
 with the drop line (`listener dropped a kept role message older than the keep window`) and no
 notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end
 with an expiry notice to Dispatch in place of a dead letter. A
-holder can be handed one message more than once under one event id, which its host shows once: a
-holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
-forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
-judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
-holder's subject and the mark on
-the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
+holder whose own consumer still holds a frame whose takeover copy stands can be handed one message
+more than once under one event id, which its host shows once. Nothing is deleted: the forward
+stays on the holder's subject and the mark on the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
 last attempt ended while the stream still refused its forward as in process is answered instead
 `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of
 this message is still being stored: <reason>`, recorded `earlier_attempt_in_process`: the stream

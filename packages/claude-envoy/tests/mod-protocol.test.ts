@@ -203,3 +203,17 @@ test("a card cannot write the label a person's own message is quoted under", () 
   expect(forged).not.toContain(fence)
   expect(fenceOf(unreadRowPrompt([{ kind: "card", text: forged }]))).not.toBe(fence)
 })
+
+// If this test fails because it is brittle, delete it.
+test("a person's own message is quoted under its Dispatch message and the attempt that brought it", () => {
+  const prompt = unreadRowPrompt([
+    { kind: "person", messageId: MESSAGE, attempt: 1, text: "ship it" },
+    { kind: "person", messageId: MESSAGE, attempt: 2, text: "ship it" },
+  ])
+
+  const fence = fenceOf(prompt)
+  expect(prompt.split("\n").filter((line) => line.startsWith(`[${fence}]`))).toEqual([
+    `[${fence}] Dispatch message ${MESSAGE}, attempt 1, the person's own words:`,
+    `[${fence}] Dispatch message ${MESSAGE}, attempt 2, the person's own words:`,
+  ])
+})
