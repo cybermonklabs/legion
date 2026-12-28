@@ -1800,8 +1800,8 @@ test("Define is offered over a selection from an open ask's question into its fi
     const question = await view.findByText(openQuestion.question);
     const threadElement = view.getByTestId("thread-ask-1");
     const option = view.getByText("Ship");
-    expect(precedes(question, threadElement)).toBe(true);
-    expect(precedes(threadElement, option)).toBe(true);
+    expect(precedes(question, option)).toBe(true);
+    expect(precedes(option, threadElement)).toBe(true);
     await expectDefineOffered(view, question, option, option.childNodes.length);
   } finally {
     view.unmount();
@@ -2006,6 +2006,38 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
     await user.click(send);
     await act(async () => out.resolve(answeredAsk()));
     await waitFor(() => expect(send).not.toBeInTheDocument());
+    expect(view.getByTestId("document-ask-block")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("keyboard Send from a decision option outside Inbox hands focus back to its block", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const send = answerAskAnswers().mockReturnValue(out.promise);
+  const { view } = renderCard(
+    <KeymapProvider>
+      <div data-testid="document-ask-block" tabIndex={-1}>
+        <AskCard
+          ask={open}
+          frame="block"
+          getAskThread={async () => thread(open)}
+          initialThread={thread(open)}
+          onAnswered={() => {}}
+        />
+      </div>
+    </KeymapProvider>
+  );
+  try {
+    const choice = await view.findByRole("radio", { name: "Ship" });
+    await user.click(choice);
+    expect(choice).toHaveFocus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await act(async () => out.resolve(answeredAsk()));
+    await waitFor(() => expect(choice).not.toBeInTheDocument());
     expect(view.getByTestId("document-ask-block")).toHaveFocus();
   } finally {
     view.unmount();
