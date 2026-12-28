@@ -1094,6 +1094,116 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 	}
 }
 
+func TestABacklogMoveParkOrLingerCloseEndsTheLaunchesOfAnArchitectWaitingOutItsFailedLaunches(t *testing.T) {
+	t.Parallel()
+	type stopRig struct {
+		pool    *store.Pool
+		records record.Store
+		engine  *workflow.Engine
+		root    record.Issue
+	}
+	for _, tc := range []struct {
+		name   string
+		status string
+		stop   func(*testing.T, stopRig)
+	}{
+		{name: "a person's backlog move of its root", status: "backlog", stop: func(t *testing.T, r stopRig) {
+			moved := intake.DispatchIssue{Key: r.root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: r.root.Title, Rank: "U"}
+			if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", "ev-backlog", moved, r.engine); err != nil {
+				t.Fatalf("backlog: %v", err)
+			}
+		}},
+		{name: "the controller's park of its root in verification", status: "backlog", stop: func(t *testing.T, r stopRig) {
+			r.root.Phase, r.root.Status = phase.Verifying, "testing"
+			putOutboxIssue(t, r.pool, r.records, r.root)
+			parked := intake.DispatchIssue{Key: r.root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: r.root.Title, Rank: "U",
+				DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 6, StatusChanged: true}
+			if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", "ev-park", parked, r.engine); err != nil {
+				t.Fatalf("park: %v", err)
+			}
+		}},
+		{name: "the close of its tree at the end of its linger", status: "done", stop: func(t *testing.T, r stopRig) {
+			until := time.Now().Add(-time.Minute)
+			r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
+			putOutboxIssue(t, r.pool, r.records, r.root)
+			expired := intake.LingerExpired{Issue: r.root.Key, Generation: r.root.Generation}
+			if _, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "linger:LEGION-208:3", expired, r.engine); err != nil {
+				t.Fatalf("apply linger expiry: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			putOutboxIssue(t, pool, records, root)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			trees := outboxTreeStore(t, pool, root.Key)
+			onTheClaimsStore(sup, trees, false)
+			limit := sup.deps.Limits.LaunchFailures
+			failed := make([]fake.SpawnResult, limit)
+			for i := range failed {
+				failed[i] = fake.SpawnResult{Err: errors.New("the pod was never scheduled")}
+			}
+			rt.ScriptSpawn(failed...)
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			reads := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+				dispatch: reads, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(),
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+
+			if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())); err != nil {
+				t.Fatalf("start the architect: %v", err)
+			}
+			token, err := claim.NewToken("legion", root.Key, claim.RoleArchitect)
+			if err != nil {
+				t.Fatalf("claim token: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("the start left no machine for %s", token)
+			}
+			if err := decisionsEnded(t, machine); err != nil {
+				t.Fatal(err)
+			}
+			held := machine.View()
+			if c, spawns := held.Claim, len(rt.CallsOf("Spawn")); c.State != supervise.StateLaunching || c.FailureCause != "" || c.Budgets.LaunchFailures != limit ||
+				spawns != limit || held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunchHeld {
+				t.Fatalf("premise: the architect is %s (%q) with %d failed launches after %d spawns, waiting on %+v; want it launching, waiting out the hour after %d failed spawns: "+
+					"R49, architects do not exhaust while the issue runs", c.State, c.FailureCause, c.Budgets.LaunchFailures, spawns, held.WakeWaiting, limit)
+			}
+
+			reads.issue.Status = tc.status
+			tc.stop(t, stopRig{pool: pool, records: records, engine: engine, root: root})
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the stop's rows: %v", err)
+			}
+			if err := decisionsEnded(t, machine); err != nil {
+				t.Fatal(err)
+			}
+			if got := machine.Claim(); got.State != supervise.StateQueued {
+				t.Fatalf("after %s the architect is %s, want queued: R62, stops end retries", tc.name, got.State)
+			}
+			sup.deps.Clock.(*hourClock).passTheHold(held.WakeWaiting.At)
+			if err := decisionsEnded(t, machine); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox past the hour: %v", err)
+			}
+			if got, spawns, resumes := machine.Claim(), len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); got.State != supervise.StateQueued || spawns != limit || resumes != 0 {
+				t.Fatalf("past the hour after %s the architect is %s after %d spawns and %d resumes; want it queued with no launch after its %d failed spawns: R62, stops end retries",
+					tc.name, got.State, spawns, resumes, limit)
+			}
+		})
+	}
+}
+
 func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept supervise.Delivery) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
