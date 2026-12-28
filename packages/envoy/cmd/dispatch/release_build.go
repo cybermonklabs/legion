@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -71,7 +72,7 @@ func goBuildIDNote(file *elf.File) (string, bool) {
 	if err != nil || len(note) < 12+len(elfGoNoteName) {
 		return "", false
 	}
-	order := file.ByteOrder
+	order := binary.ByteOrder(binary.LittleEndian)
 	nameSize, descSize, tag := order.Uint32(note[0:4]), order.Uint32(note[4:8]), order.Uint32(note[8:12])
 	if nameSize != uint32(len(elfGoNoteName)) || tag != elfGoBuildIDTag || !bytes.Equal(note[12:16], elfGoNoteName) {
 		return "", false
