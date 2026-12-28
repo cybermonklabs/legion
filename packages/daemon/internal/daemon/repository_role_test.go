@@ -399,6 +399,30 @@ func TestTheControllersRoleFileIsItsProjectsDefaultRepositorys(t *testing.T) {
 	}
 }
 
+func TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile(t *testing.T) {
+	t.Parallel()
+	const controller = "Answer requests in the thread.\n"
+	github := newRoleFileGitHub(t, map[string]string{"/repos/acme/widgets/contents/.legion/roles/controller.md": controller})
+	var refusal error
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, func(context.Context, string) (string, error) {
+		return "acme/widgets", refusal
+	}, &logs)
+	ctx := t.Context()
+
+	if role, err := files.controller(ctx); err != nil || role.Text != controller {
+		t.Fatalf("initial controller role = %q, %v; want the default repository's file", role.Text, err)
+	}
+	github.answerFiles(http.StatusNotFound)
+	if role, err := files.controller(ctx); err != nil || role.Text != "" {
+		t.Fatalf("controller role after an ambiguous GitHub 404 = %q, %v; want no file", role.Text, err)
+	}
+	refusal = errors.New("the project list answered 503")
+	if role, err := files.controller(ctx); err != nil || role.Text != controller {
+		t.Fatalf("controller role after Dispatch fails = %q, %v; want the last good file", role.Text, err)
+	}
+}
+
 func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
