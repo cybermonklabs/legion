@@ -197,7 +197,8 @@ func newDispositionFixture(t *testing.T) *dispositionFixture {
 		t.Fatal(err)
 	}
 	for name, process := range map[string]string{"kubectl": "TestRecallDispositionKubectlProcess", "dispatch": "TestRecallDispositionDispatchProcess"} {
-		script := "#!/bin/sh\nexec \"$RECALL_DISPOSITION_TEST_BINARY\" -test.run='^" + process + "$' -- \"$@\"\n"
+		// In a shard the copy would leave out the one test it is started for.
+		script := "#!/bin/sh\nunset TEST_TOTAL_SHARDS TEST_SHARD_INDEX\nexec \"$RECALL_DISPOSITION_TEST_BINARY\" -test.run='^" + process + "$' -- \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}

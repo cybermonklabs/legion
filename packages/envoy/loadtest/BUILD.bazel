@@ -1209,6 +1209,7 @@ go_test(
     ],
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
+    shard_count = 4,
     services = ["postgres"],
     shared_inner = True,
     deps = [
