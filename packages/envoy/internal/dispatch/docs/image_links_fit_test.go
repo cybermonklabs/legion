@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
@@ -33,15 +34,39 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 		}
 		return markdown, token
 	}
+	underTheOwnersLock := func(t *testing.T, service *Service, artifactID string, write func(ctx context.Context) error) {
+		t.Helper()
+		ended := make(chan error, 1)
+		go func() {
+			ended <- joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+					return err
+				}
+				return write(ctx)
+			})
+		}()
+		err, answered := testwait.Within(ended, time.Minute)
+		if !answered {
+			t.Fatal("the write holds its owner's lock and has not ended within a minute")
+		}
+		if err != nil {
+			t.Fatalf("the write = %v, want it taken", err)
+		}
+	}
+	const asked, answers = ":::ask{#flip urgency=\"med\" multiple=\"false\" state=\"open\"}\n", "\n- Ship: Release it\n- Hold: Wait for review\n:::\n"
+	filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(linked)-len(asked)-len(answers)-100) + "\n\n"
+	question := strings.TrimSpace(strings.Repeat("Ship? ", 40))
 	for _, write := range []struct {
 		name, before, want string
 		write              func(t *testing.T, service *Service, artifactID string) (token string)
 	}{
 		{"an edit", linked + "Before.\n", unlinked + "Before.\n\n" + prose + "\n", func(t *testing.T, service *Service, artifactID string) string {
-			outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: prose}}, alice, nil)
-			if err != nil {
-				t.Fatalf("the edit = %v, want it taken", err)
-			}
+			var outcome EditOutcome
+			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) (err error) {
+				outcome, err = service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: prose}}, alice, nil)
+				return err
+			})
 			if strings.Contains(outcome.Written, address) || !strings.Contains(outcome.Written, "word word") {
 				t.Errorf("the edit's answer reads back %.200q, want the stored text, which holds no link", outcome.Written)
 			}
@@ -51,18 +76,30 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Before.", nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := joinedAcceptSuggestion(service, artifactID, "s1", prose, alice); err != nil {
-				t.Fatalf("the accepted suggestion = %v, want it taken", err)
-			}
+			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) error {
+				return service.AcceptSuggestion(ctx, artifactID, "s1", prose, alice)
+			})
 			return ""
 		}},
-		{"a replacement", "Before.\n", unlinked + prose + "\n", func(t *testing.T, service *Service, artifactID string) string {
-			answered, err := joinedReplaceText(service, artifactID, linked+prose+"\n", alice)
+		{"an ask's text", linked + filler + asked + "Ship it?\n" + answers, unlinked + filler + asked + question + "\n" + answers, func(t *testing.T, service *Service, artifactID string) string {
+			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) error {
+				_, err := service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, alice, nil)
+				return err
+			})
+			return ""
+		}},
+		{"an upload over the document", "Before.\n", unlinked + prose + "\n", func(t *testing.T, service *Service, artifactID string) string {
+			precondition, err := replacementPrecondition(context.Background(), service, artifactID)
 			if err != nil {
-				t.Fatalf("the replacement = %v, want it taken", err)
+				t.Fatal(err)
 			}
-			if answered != unlinked+prose+"\n" {
-				t.Errorf("the replacement answers %d bytes opening %.60q, want the stored text", len(answered), answered)
+			var answered Stored
+			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) (err error) {
+				answered, err = service.ReplaceText(ctx, artifactID, linked+prose+"\n", alice, precondition)
+				return err
+			})
+			if answered.Markdown != unlinked+prose+"\n" {
+				t.Errorf("the upload answers %d bytes opening %.60q, want the stored text", len(answered.Markdown), answered.Markdown)
 			}
 			return ""
 		}},
