@@ -69,7 +69,12 @@ func (w *driveWorld) fill(t *testing.T, target string) string {
 
 func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
-	world := newDriveRig(t)
+	return newDriveWorldOn(t, storetest.Open(t))
+}
+
+func newDriveWorldOn(t *testing.T, raw *store.Store) *driveWorld {
+	t.Helper()
+	world := newDriveRigOn(t, raw)
 	world.seed(t)
 	world.seedReportReads(t)
 	awaitSettledDocuments(t, world.raw)
@@ -83,7 +88,11 @@ func newDriveWorld(t *testing.T) *driveWorld {
 
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
-	raw := storetest.Open(t)
+	return newDriveRigOn(t, storetest.Open(t))
+}
+
+func newDriveRigOn(t *testing.T, raw *store.Store) *driveWorld {
+	t.Helper()
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	pemText := fixtureAppPEM(t)
 	githubBase := world.github.serve(t)

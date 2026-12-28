@@ -178,7 +178,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(statementTracer))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
