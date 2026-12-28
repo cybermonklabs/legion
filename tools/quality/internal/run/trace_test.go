@@ -128,9 +128,9 @@ func TestStageTraceNamesTheReportsDeadline(t *testing.T) {
 // A stage within abandons names each command it started that is still running, by its work, and
 // none that ended.
 func TestAbandonedStageNamesEachCommandStillRunning(t *testing.T) {
-	saved := abandonAfter
-	abandonAfter = 20 * time.Millisecond
-	t.Cleanup(func() { abandonAfter = saved })
+	saved := sideAbandonAfter
+	sideAbandonAfter = 20 * time.Millisecond
+	t.Cleanup(func() { sideAbandonAfter = saved })
 	records := traceLog(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
