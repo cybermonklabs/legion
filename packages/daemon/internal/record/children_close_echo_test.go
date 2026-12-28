@@ -153,3 +153,95 @@ func TestAnUnrecordedChildStillHoldsItsParentBeforeRelease(t *testing.T) {
 		})
 	}
 }
+
+func childrenWaitOn(t *testing.T, parent, child string, row DispatchIssueRow, recorded *Issue) (ChildWait, bool) {
+	t.Helper()
+	records := map[string]Issue{}
+	if recorded != nil {
+		records[child] = *recorded
+	}
+	pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
+	open := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, records, nil)
+	if wait := open[parent]; len(wait.Open) != 1 || wait.Open[0].Key != child {
+		t.Fatalf("the open children of %s = %+v, want %s open: the parent's close waits for every open child", parent, wait.Open, child)
+	}
+	wait, held := waitsOf(open, []string{parent})[parent]
+	if held && (len(wait.Open) != 1 || wait.Open[0].Key != child) {
+		t.Fatalf("the automatic children wait of %s = %+v, want it on %s alone", parent, wait.Open, child)
+	}
+	return wait, held
+}
+
+func TestOnlyAFinishedMembersLaterCopyRowLeavesTheAutomaticChildrenWait(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-780", "LEGION-781"
+	for _, tc := range []struct {
+		name     string
+		recorded *Issue
+		row      DispatchIssueRow
+		next     bool
+	}{
+		{name: "a bare done member with a later todo",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+		{name: "a bare done member with a later in_progress",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "in_progress", Seq: 42}},
+		{name: "a member running the next change StartNextChange opened on its merge",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "todo",
+				Generation: 2, NextChange: 2, NextChanges: 1, LastDispatchSeq: 41},
+			row: DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}, next: true},
+		{name: "a never-finished member whose copy row advances",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "in_progress", Seq: 42}},
+		{name: "a member whose record says done but stands in no finished phase",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Implementing, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40},
+			row:      DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+		{name: "an unrecorded child", row: DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: 42}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if wait, held := childrenWaitOn(t, parent, child, tc.row, tc.recorded); held == tc.next {
+				t.Fatalf("the automatic children wait of %s holds %s %t (%+v), want %t: only a member that runs the next change StartNextChange "+
+					"opened on its merged work is a next change, which interrupts no current task (R22; the owner's ruling of 2026-12-28 09:15:11Z); "+
+					"neither a bare done nor a set of passing attestations proves delivery (the owner's ruling of 2026-12-27 19:58:01Z), so such a "+
+					"child holds as a plain open child", parent, child, held, wait, !tc.next)
+			}
+		})
+	}
+}
+
+func TestAMemberWhoseMergeANextChangeActedOnReopensWithoutHoldingItsParent(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-780", "LEGION-781"
+	delivered := func(dispatched string) *Issue {
+		return &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: dispatched,
+			Generation: 2, NextChanges: 1, LastDispatchSeq: 40}
+	}
+	for _, tc := range []struct {
+		name     string
+		recorded *Issue
+		status   string
+		next     bool
+	}{
+		{name: "its next change ended and closed, the close echoed, with a later todo", recorded: delivered(DoneStatus), status: "todo", next: true},
+		{name: "its next change ended and closed, the close not echoed yet, with a later todo", recorded: delivered("testing"), status: "todo", next: true},
+		{name: "its next change ended and closed, the close echoed, with a later in_progress", recorded: delivered(DoneStatus), status: "in_progress", next: true},
+		{name: "control: a bare done member with a later todo", status: "todo",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 40}},
+		{name: "control: a re-entered member closed again, whose fresh record counts no next change", status: "todo",
+			recorded: &Issue{Key: child, Tree: parent, Parent: ParentOf(parent), Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus,
+				Generation: 2, LastDispatchSeq: 40}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			row := DispatchIssueRow{Key: child, Parent: parent, Status: tc.status, Seq: 42}
+			if wait, held := childrenWaitOn(t, parent, child, row, tc.recorded); held == tc.next {
+				t.Fatalf("the automatic children wait of %s holds %s %t (%+v), want %t: a member whose merge StartNextChange acted on "+
+					"(NextChanges %d) reopens as its next change, which retires no parent worker (R22; the owner's ruling of 2026-12-27 "+
+					"19:24:56Z), while a bare done or re-entered child stays a plain open child (the owner's ruling of 2026-12-27 19:58:01Z)",
+					parent, child, held, wait, !tc.next, tc.recorded.NextChanges)
+			}
+		})
+	}
+}
