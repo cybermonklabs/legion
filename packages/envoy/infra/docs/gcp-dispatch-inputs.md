@@ -173,6 +173,18 @@ component renders or to `oidcIssuer` (below). The cluster's own issuer, the `ser
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
 with it: do not give it as `natsAudience` either.
 
+`ownReplyInbox`, `false` by default, sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of
+Dispatch's grant, on `envoy-dispatch`, and on the migrate Job with `migrateStep`. A Dispatch image
+that reads the variable then takes the replies to its outbox's sends under Dispatch's own reply
+prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
+let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
+hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
+Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
+outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
+Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
+runs no Dispatch.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network ([A cluster and a database instance the component does
@@ -487,6 +499,9 @@ every query. A deployment that left `databaseTier` unset moves to the new defaul
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
 update does not resize it.
 
+The component creates the instance in the `ENTERPRISE` edition. The provider's default for PostgreSQL 16
+and later is `ENTERPRISE_PLUS`, which refuses a custom machine type such as `db-custom-4-15360`.
+
 `databaseAvailabilityType` is the Cloud SQL instance's availability type: `ZONAL`, the default and
 the instance's value before the input existed, keeps it in one zone, and `REGIONAL` keeps a
 standby in a second zone that Cloud SQL fails over to. Any other value is refused by name before
@@ -504,12 +519,13 @@ before the front door comes back, for instance — runs before the instance rest
 never reads the value and the value reaches no resource: only the resources it came from are
 used, which is what the instance's `dependsOn` takes off it. It is refused once it resolves when
 it holds an nkey seed, naming the input and never echoing the value, and `clusterOnly` refuses it
-by name with every other input that configures Dispatch. It is the way to order the instance
-after a consumer's own resource, and the only one: a consumer's `pulumi.DependsOn` on the
-component does not reach the component's children, measured rather than read off the SDK
-(`gcp/dispatch_construct_test.go`, `TestConstructComponentDependsOnDoesNotReachTheChildren`: the
-instance's recorded dependencies never hold the URN the consumer's option named). Unset, the
-instance waits for nothing of the consumer's.
+by name with every other input that configures Dispatch. Use `databaseWaitsFor` to order the
+instance after a resource in the consumer's stack. A consumer's `pulumi.DependsOn` option on
+the component applies to the component itself.
+[`TestConstructOrdersTheDatabaseInstanceAfterDatabaseWaitsFor`](../gcp/dispatch_construct_test.go)
+checks that setting `databaseWaitsFor` adds the resource to the instance's dependencies and
+keeps it out of the instance's property dependencies. With the input unset, the test checks
+that the instance has no dependency on that resource.
 
 `databaseName` and `databaseUser`, `dispatch` by default, are the database and the login that
 `DATABASE_URL` names on an instance that `existingDatabaseInstance` names. Each is a plain string
@@ -911,11 +927,6 @@ An image predating the setting ignores it, so deploying the input alone does not
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
 The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
 
-`nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
-The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
-An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
-`clusterOnly` refuses it, since that mode runs no Dispatch.
-
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -1286,6 +1297,9 @@ and with `clusterOnly` a `gcp` provider alone. It creates its Kubernetes provide
 cluster's stable exec-plugin kubeconfig, so the machine running Pulumi needs
 `gke-gcloud-auth-plugin`; with `clusterOnly` it creates no Kubernetes provider and needs no
 plugin for one.
+The kubeconfig carries no access token, because one from the `gcp` provider expires in about an
+hour: each preview would then show the Kubernetes provider changing, and the token would be stored
+in the stack's state.
 The kubeconfig is the component's own cluster's, or the one it renders from the lookup of the
 cluster `existingCluster` names. With `existingCluster` the provider also carries
 `clusterIdentifier`, the cluster's issuer. The refusals of `existingCluster`,
@@ -1307,7 +1321,7 @@ identity holds that permission, building the member from the principal's known f
 from the `principal` output, which resolves only once every child has registered, the app
 Deployment's readiness wait included, and that wait needs the grant already in place. Whether IAM
 accepts that member before the project's first Workload Identity cluster creates its pool is
-unproven (`docs/plans/2026-10-14-dispatch-gcp-plan.md`, the hardening ledger); if it refuses it,
+unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key

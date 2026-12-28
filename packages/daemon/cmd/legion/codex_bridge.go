@@ -33,14 +33,14 @@ func newCodexBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return clicmd.Refuse(cmd, "%v", err)
 		}
-		cfg, err := codexBridgeConfig(argv, os.Environ())
+		cfg, err := codexBridgeConfig(argv, os.Environ(), stderr)
 		if err != nil {
 			redact.PrintRefusal(stderr, "legion codex-bridge", err)
 			return 2
 		}
 		cfg.Warn = func(message string) { _, _ = fmt.Fprintln(stderr, "legion codex-bridge:", message) }
 		if err := codexbridge.Run(ctx, cfg, cmd.InOrStdin(), stdout); err != nil {
-			if !errors.Is(err, context.Canceled) {
+			if ctx.Err() == nil {
 				redact.PrintRefusal(stderr, "legion codex-bridge", err)
 				return 1
 			}
@@ -51,7 +51,7 @@ func newCodexBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
+func codexBridgeConfig(argv, env []string, stderr io.Writer) (codexbridge.Config, error) {
 	if len(argv) < 2 || !filepath.IsAbs(argv[0]) || argv[1] != "app-server" {
 		return codexbridge.Config{}, errors.New("after -- supply an absolute Codex executable followed by app-server")
 	}
@@ -94,7 +94,7 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 			return cmd.Run()
 		}
 		cfg.Lifecycle = func(ctx context.Context, nativeEnv []string) (io.WriteCloser, error) {
-			return startCodexLifecycle(ctx, nativeEnv, dir, bun, entry, argv[0])
+			return startCodexLifecycle(ctx, nativeEnv, dir, bun, entry, argv[0], stderr)
 		}
 	}
 	return cfg, nil
