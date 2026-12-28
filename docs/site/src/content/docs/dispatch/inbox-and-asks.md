@@ -173,9 +173,9 @@ The filters are in the address as well, so you can link to the narrowed list.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
-A **Secret request** links to its page on the Secrets Broker, where you approve or deny it, signed
-in to the broker ([approve a request](/legion/broker/guides/approve-a-request/)); Dispatch itself
-decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
+A **Secret request** opens its page on the Secrets Broker in a new tab, where you approve or deny
+it, signed in to the broker ([approve a request](/legion/broker/guides/approve-a-request/));
+Dispatch itself decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
 type the code the machine shows and approve or deny it
 ([log a machine in](/legion/broker/guides/log-a-machine-in/)). They count toward the sidebar's
 **Inbox** number and **Blocked on you** like an ask that waits on you. A request whose deadline

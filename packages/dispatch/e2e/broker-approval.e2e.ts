@@ -60,17 +60,28 @@ function inboxRow(page: Page, approveUrl: string) {
     .locator(`a[href="${approveUrl}"]`);
 }
 
+async function openFromInbox(page: Page, approveUrl: string): Promise<Page> {
+  const inbox = page.url();
+  const [broker] = await Promise.all([
+    page.context().waitForEvent("page"),
+    inboxRow(page, approveUrl).click(),
+  ]);
+  await expect(broker).toHaveURL(approveUrl);
+  expect(page.url()).toBe(inbox);
+  return broker;
+}
+
 function recordOn(page: Page, request: SeededRequest) {
   const record = page.locator(`#record-${request.record_id}`);
   return { approve: record.getByRole("button", { exact: true, name: "Approve" }), record };
 }
 
-function recordTraffic(page: Page): { requests: string[]; documents: string[] } {
+function recordTraffic(context: BrowserContext): { requests: string[]; documents: string[] } {
   const requests: string[] = [];
   const documents: string[] = [];
-  page.on("request", (request) => {
+  context.on("request", (request) => {
     requests.push(request.url());
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (request.isNavigationRequest()) {
       documents.push(request.url());
     }
   });
@@ -120,19 +131,17 @@ test("from the Inbox, a live broker session lands on the record's page with no s
     });
 
     await page.goto("/");
-    const row = inboxRow(page, request.approve_url);
-    await expect(row).toContainText(aliceSecret);
-    const traffic = recordTraffic(page);
-    await row.click();
-    const { approve, record } = recordOn(page, request);
-    await expect(page).toHaveURL(request.approve_url);
+    await expect(inboxRow(page, request.approve_url)).toContainText(aliceSecret);
+    const traffic = recordTraffic(alice);
+    const broker = await openFromInbox(page, request.approve_url);
+    const { approve, record } = recordOn(broker, request);
     await expect(approve).toBeVisible();
     await expect(record).toContainText("a pod enrollment");
     expect(traffic.documents).toEqual([request.approve_url]);
     expect(traffic.requests.filter((url) => url.startsWith(devIssuerOrigin()))).toEqual([]);
 
     await approve.click();
-    await expect(page.locator(".outcomes")).toContainText(
+    await expect(broker.locator(".outcomes")).toContainText(
       `${aliceSecret}: granted (approved by ${aliceBrokerLogin} at`
     );
     expect(await states(state)).toEqual(["granted with a grant"]);
@@ -161,12 +170,11 @@ test("from the Inbox, a lapsed broker session signs in once and returns to the s
 
     await page.goto("/");
     await queueSignIn(aliceBrokerLogin);
-    const traffic = recordTraffic(page);
-    await inboxRow(page, request.approve_url).click();
-    const { approve } = recordOn(page, request);
-    await expect(page).toHaveURL(request.approve_url);
+    const traffic = recordTraffic(alice);
+    const broker = await openFromInbox(page, request.approve_url);
+    const { approve } = recordOn(broker, request);
     await expect(approve).toBeVisible();
-    await expect(signedInAs(page, aliceBrokerLogin)).toBeVisible();
+    await expect(signedInAs(broker, aliceBrokerLogin)).toBeVisible();
     const signIns = traffic.documents.filter((url) =>
       url.startsWith(`${devIssuerOrigin()}/authorize?`)
     );
@@ -202,14 +210,13 @@ test("three pending requests are approved by one click on Approve all 3 shown", 
     const page = await alice.newPage();
     await page.goto("/");
     await queueSignIn(aliceBrokerLogin);
-    await inboxRow(page, first.approve_url).click();
-    await expect(page).toHaveURL(first.approve_url);
+    const broker = await openFromInbox(page, first.approve_url);
     for (const request of requests) {
-      await expect(recordOn(page, request).approve).toBeVisible();
+      await expect(recordOn(broker, request).approve).toBeVisible();
     }
 
-    await page.getByRole("button", { exact: true, name: "Approve all 3 shown" }).click();
-    const outcomes = page.locator(".outcomes li");
+    await broker.getByRole("button", { exact: true, name: "Approve all 3 shown" }).click();
+    const outcomes = broker.locator(".outcomes li");
     await expect(outcomes).toHaveCount(3);
     for (const outcome of await outcomes.all()) {
       await expect(outcome).toContainText(
@@ -352,18 +359,17 @@ test("signed in as another person, the record's page offers only the switch, whi
     const page = await alice.newPage();
     await queueSignIn(bobBrokerLogin);
     await page.goto("/");
-    await inboxRow(page, request.approve_url).click();
-    await expect(page).toHaveURL(request.approve_url);
-    await expect(signedInAs(page, bobBrokerLogin)).toBeVisible();
-    const { approve, record } = recordOn(page, request);
+    const broker = await openFromInbox(page, request.approve_url);
+    await expect(signedInAs(broker, bobBrokerLogin)).toBeVisible();
+    const { approve, record } = recordOn(broker, request);
     await expect(record).toContainText(`Only ${aliceBrokerLogin} may decide this request`);
-    await expect(page.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Deny" })).toHaveCount(0);
+    await expect(broker.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
+    await expect(broker.getByRole("button", { name: "Deny" })).toHaveCount(0);
 
-    const traffic = recordTraffic(page);
+    const traffic = recordTraffic(alice);
     await record.getByRole("link", { exact: true, name: "Sign in as someone else" }).click();
-    await expect(page).toHaveURL(request.approve_url);
-    await expect(signedInAs(page, aliceBrokerLogin)).toBeVisible();
+    await expect(broker).toHaveURL(request.approve_url);
+    await expect(signedInAs(broker, aliceBrokerLogin)).toBeVisible();
     await expect(approve).toBeVisible();
     const signIn = traffic.documents.find((url) =>
       url.startsWith(`${devIssuerOrigin()}/authorize?`)
