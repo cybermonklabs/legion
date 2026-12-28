@@ -295,7 +295,8 @@ Until 30 minutes after the claim, Dispatch, restarted, does not read that object
 The first repair pass after that reads the object once more, Dispatch applies the answer and settles the receipt, and the window reads whole.
 The object gets exactly two GitHub reads in both counts: a third read, or a second read sooner than 30 minutes after the claim, fails.
 A release whose claim never lapses leaves the object unread and its window incomplete, and fails this run.
-In the fourth, Dispatch is killed after the broker stored a repair's answer and before Dispatch applied it: after the restart, Dispatch applies the stored answer and settles the receipt with no second GitHub read.
+In the fourth, Dispatch is killed after the broker stored a repair's answer and before the repair cleared its claim, and the run holds that stored answer unapplied through the first repair pass that starts more than 30 minutes after the claim, then lets it apply.
+After the restart, Dispatch applies the stored answer and settles the receipt, and the object gets one GitHub read in all: a second read fails, as does a run that applies the answer before that pass.
 
 Proof 2 also passes only when a drain test shows that the repair applies the missed objects of the outage this gate covers before their receipts expire.
 That outage lasts 24 hours, from Dispatch's last read of the copies to the start of its first repair pass after it, Dispatch's restart included, and starts with the oldest copy Dispatch has not read stored 1 hour before it.
@@ -308,7 +309,10 @@ It passes when each object's repair is applied before its own receipt expires.
 The run records, at each repair request, the installation's `used` in that request's window, as the newest GitHub answer's `X-RateLimit-Used` header names it, and the repair's own requests that no answer has counted yet.
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
 Both bars are this proof's own: they hold whatever send guard the release's code sets.
-Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests: the commit-status reader sends a GraphQL query, and the metrics count its cost in points.
+Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests.
+The repair reads a commit status with a GraphQL query, so the workload includes commit statuses, and a drain with no GraphQL repair read is unknown, not a pass.
+Take each GraphQL repair query's cost from that query's own answer (`rateLimit` `cost`), not from `envoy_dispatch_github_graphql_points_total`, which counts changes in the installation's observed total and can charge one caller's points to another.
+A control run whose repair sends a GraphQL query while the GraphQL window's `used` plus the repair's outstanding points is 60% or more of its limit must fail the 60% bar.
 The same test with a limit of 100 reads a pass for all installations together must fail, and name an object still owed at its receipt's deadline.
 Record that test's outage, lag, object count for each installation, limits, pass interval, drain time (from the start of the first repair pass to the last repair applied), the least time any receipt had left when its repair was applied, the most `used` plus the repair's uncounted requests at any repair request, and each window's total at its reset, for the REST core window in requests and for the GraphQL window in points.
 
