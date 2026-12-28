@@ -46,15 +46,21 @@ func receiverProcessOf(t *testing.T, binary, url string, platformPort bool, envi
 	var process *cmdtest.Process
 	var public, observations string
 	err := testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(2)
+		everywhere, err := net.Listen("tcp", ":0")
 		if err != nil {
 			return err
 		}
-		addr, metrics := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
-		listen := "ENVOY_INTAKE_LISTEN=" + addr
-		if platformPort {
-			listen = "PORT=" + strconv.Itoa(ports[0])
+		host, ports, err := testport.LoopbackPorts(2)
+		err = errors.Join(err, everywhere.Close())
+		if err != nil {
+			return err
 		}
+		port, listen := ports[0], "ENVOY_INTAKE_LISTEN="+net.JoinHostPort(host, strconv.Itoa(ports[0]))
+		if platformPort {
+			port = everywhere.Addr().(*net.TCPAddr).Port
+			listen = "PORT=" + strconv.Itoa(port)
+		}
+		addr, metrics := net.JoinHostPort(host, strconv.Itoa(port)), net.JoinHostPort(host, strconv.Itoa(ports[1]))
 		command := exec.Command(binary)
 		command.Env = append([]string{
 			"ENVOY_GITHUB_WEBHOOK_SECRET=" + intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret,
