@@ -838,6 +838,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	if firstPublished.Before(lapsedAt) {
 		t.Fatalf("first publication at %s preceded the dead holder's lapse at %s", firstPublished, lapsedAt)
 	}
+	waitFor(t, "the next holder's count of the events it marked", func() bool { return publishedTotal(t, standbyRegistry) >= count })
 	if dying, next := publishedTotal(t, dyingRegistry), publishedTotal(t, standbyRegistry); dying != 0 || next != count {
 		t.Fatalf("the dying holder counted %v events published and the next holder %v, want 0 and %d", dying, next, count)
 	}

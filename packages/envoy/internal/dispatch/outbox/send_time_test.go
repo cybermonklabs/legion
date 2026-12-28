@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -317,7 +318,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
 				}
-				done := runChains(rig.deps, nil, []*chain{oneSend(event, destination{
+				done := runChains(rig.deps, newHeldSender(), []*chain{oneSend(event, destination{
 					subject: intentSubject(intent.ID), intent: &intent,
 				})})
 				testwait.Receive(t, "the destination acknowledgement", sent)
@@ -368,7 +369,7 @@ func TestIntentSettlementWithoutASendObservesNoDestination(t *testing.T) {
 			) (model.IntentOutcome, error) {
 				return row.outcome, row.err
 			}
-			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, nil, []*chain{
+			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, newHeldSender(), []*chain{
 				oneSend(event, destination{subject: intentSubject(intent.ID), intent: &intent}),
 			}))
 			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
@@ -478,7 +479,7 @@ func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
 				subject: contracts.LegacyAgentSubject(session), postIntentComment: comment,
 				postIntentTargets: []string{target},
 			})
-			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, nil, []*chain{c}))
+			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, newHeldSender(), []*chain{c}))
 			if send := c.sends[0]; send.state != row.want || send.sent() {
 				t.Fatalf("the copy was settled %v and counted sent %v, want %v and no send", send.state, send.sent(), row.want)
 			}
@@ -670,17 +671,24 @@ func TestABatchRecordedUnderALaterTakeCountsNoEventUntilItIsMarked(t *testing.T)
 	if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = 'session:s1' where key = 'T-1'`); err != nil {
 		t.Fatalf("route the issue to a session: %v", err)
 	}
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 2*count)
-	defer held.Drop()
+	// The session's message is stored before the batch's last or after it, so the batch ends at one
+	// of two places in the stream.
+	ends := [2]*testnats.Withheld{scene.proxy.WithholdPublishAck(bus.Stream, 2*count), scene.proxy.WithholdPublishAck(bus.Stream, 2*count+1)}
+	defer ends[0].Drop()
+	defer ends[1].Drop()
 	first := takeHold(t, scene.outbox)
 	written := scene.append(t, count, 0, 0, 1)
 	ended := make(chan scanEnd, 1)
 	go func() { ended <- scene.outbox.scan(t.Context(), first) }()
-	testwait.Receive(t, "the first take's batch stored with its commit's answer withheld", held.Held())
+	testwait.Until(t, "the first take's batch stored with its commit's answer withheld", func() (int, bool) {
+		withheld := ends[0].Count() + ends[1].Count()
+		return withheld, withheld > 0
+	})
 	pings := scene.proxy.Withhold("", "")
 	defer pings.Release()
 	again := takeHold(t, scene.outbox)
-	held.Release()
+	ends[0].Release()
+	ends[1].Release()
 	pings.Release()
 	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
 		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
