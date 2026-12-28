@@ -138,7 +138,7 @@ check "says that the lint is whole" \
 check "names the targets with the build's settings for loading" \
   "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-7)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 --repository_cache=/cache let unlinted')"
 check "names each rule beside a manual Go target that it holds" \
-  "$(contains "$(sed -n 3p "$root/calls")" " + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))")"
+  "$(is "$(sed -n 3p "$root/calls" | grep -cF " + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))")" 1)"
 check "runs the validations of every package" \
   "$(contains "$(sed -n 4p "$root/calls")" "build --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 --target_pattern_file=$root/lint-targets.txt"' --build_tag_filters=-manual --config=test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab --config=ci-test-env --run_validations --output_groups=_validation')"
 check "runs the tests of findings" \
@@ -238,30 +238,43 @@ check "fails with Bazel's exit" "$(is "$status" 4)"
 check "says so" "$(contains "$out" "$partial left something out: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 0 and 4)")"
 
 echo "case: the kinds that the lint of every package leaves out"
-# linted <kinds> [directory]: those of the kinds, split by |, that could carry a lint of their own: a kind
-# that is none of Bazel's below and that no file of the repository's here defines, or whose file returns a
-# validation or changes a configuration.
+# linted <kinds> [directory]: those of the kinds, split by |, that could carry a lint of their own: a kind that
+# is none of Bazel's below and that not exactly one of the files here defines, or whose file returns a
+# validation or changes a configuration. The aspect that go_srcs puts on its deps counts with it.
 linted() {
-  local kind file
+  local kind files
   for kind in ${1//|/ }; do
     case $kind in filegroup | sh_test | sh_binary | genrule | alias | int_flag) continue ;; esac
-    file=$(cd "${2:-$script_dir/../..}" && grep -lE "^$kind = rule\(" "${rule_files[@]}" | xargs -r realpath) || true
-    if [[ -z $file ]] || grep -qE '\b_validation *=|\bcfg = [^"]|\btransition\(' "$file"; then printf '%s ' "$kind"; fi
+    mapfile -t files < <(cd "${2:-$script_dir/../..}" && grep -lE "^$kind = rule\(" "${rule_files[@]}")
+    if ((${#files[@]} != 1)); then printf '%s ' "$kind"; continue; fi
+    [[ $kind != go_srcs ]] || files+=("$aspect_file")
+    if (cd "${2:-$script_dir/../..}" && grep -qE '\b_validation *=|\bcfg = [^"]|\btransition\(' "${files[@]}"); then printf '%s ' "$kind"; fi
+  done
+}
+# fresh_rules: a copy of the files to plant in, as they are.
+fresh_rules() {
+  local file
+  for file in "${rule_files[@]}" "$aspect_file"; do
+    mkdir -p "$(dirname "$work/rules/$file")"
+    cp -f "$script_dir/../../$file" "$work/rules/$file"
+    chmod u+w "$work/rules/$file"
   done
 }
 rule_files=(bazel/bun/defs.bzl bazel/go/srcs.bzl packages/envoy-client/test-inputs.bzl
   packages/envoy/internal/lint/testsleep/defs.bzl)
+aspect_file=bazel/go/inner_archive.bzl
 kinds=$(RUNNER_TEMP=$work bash -c 'source "$1"; printf "%s" "$ci_lint_targets"' _ "$script_dir/ci-build-and-test.sh" |
   sed -n "1s/^let unlinted = kind('^(\([a-z_|]*\)) rule\$', .*/\1/p")
 check "are read" "$(contains "$kinds" 'filegroup|sh_test|')"
 check "carry no lint" "$(is "$(linted "$kinds")" "")"
 check "a Go rule would" "$(is "$(linted "$kinds|go_library")" "go_library ")"
-for file in "${rule_files[@]}"; do
-  mkdir -p "$(dirname "$work/rules/$file")"
-  cp "$script_dir/../../$file" "$work/rules/$file"
-done
+fresh_rules
 sed -i 's/OutputGroupInfo(go_validation =/OutputGroupInfo(_validation =/' "$work/rules/bazel/go/srcs.bzl"
 sed -i 's/cfg = "target"/cfg = _tagged/' "$work/rules/packages/envoy/internal/lint/testsleep/defs.bzl"
 check "a rule with a validation or a configuration would" "$(is "$(linted "$kinds" "$work/rules")" "go_srcs _go_sleep_test ")"
+fresh_rules
+sed -i 's/return \[InnerArchiveInfo(/return [OutputGroupInfo(_validation = depset()), InnerArchiveInfo(/' "$work/rules/$aspect_file"
+echo 'bun_build = rule(' >> "$work/rules/packages/envoy-client/test-inputs.bzl"
+check "an aspect with a validation and a name defined twice would" "$(is "$(linted "$kinds" "$work/rules")" "go_srcs bun_build ")"
 
 summary "ci-build-and-test.sh"

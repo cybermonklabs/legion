@@ -227,6 +227,7 @@ harness_test(
         ".github/scripts/ci-lint-count.py",
         ".github/scripts/ci-oom-kills.sh",
         "//bazel/bun:defs.bzl",
+        "//bazel/go:inner_archive.bzl",
         "//bazel/go:srcs.bzl",
         "//bazel/sh:test-lib.sh",
         "//packages/envoy-client:test-inputs.bzl",
