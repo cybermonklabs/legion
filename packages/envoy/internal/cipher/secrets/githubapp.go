@@ -715,7 +715,7 @@ func (m GitHubApp) base() string {
 }
 
 func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
-	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
+	request, err := githubRequest(withMintCallLine(ctx, m.logger(), "", 0), http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
 		return false, err
 	}
@@ -724,7 +724,8 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
 	defer answer.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
+	body, _ := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit))
+	writeMintCallLine(request, answer, answer.StatusCode != http.StatusOK && rateLimited("GitHub", answer, body))
 	switch answer.StatusCode {
 	case http.StatusOK:
 		return true, nil

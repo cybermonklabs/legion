@@ -32,7 +32,10 @@ func withMintCallLine(ctx context.Context, log *slog.Logger, app string, install
 	return context.WithValue(ctx, mintCallKey{}, line)
 }
 
-func writeMintCallLine(request *http.Request, response *http.Response) {
+// writeMintCallLine writes mintCallMessage for response. limited is the broker's own rate rule
+// (rateLimited) for an answer the call did not want; the line names it as rate_limited, which
+// agent-infra's refusal metric counts.
+func writeMintCallLine(request *http.Request, response *http.Response, limited bool) {
 	line, _ := request.Context().Value(mintCallKey{}).(mintCallLine)
 	attrs := []slog.Attr{slog.String("path", request.URL.Path), slog.Int("status", response.StatusCode)}
 	if line.app != "" {
@@ -51,6 +54,9 @@ func writeMintCallLine(request *http.Request, response *http.Response) {
 	}
 	if after := response.Header.Get("Retry-After"); after != "" {
 		attrs = append(attrs, slog.String("retry_after", after))
+	}
+	if limited {
+		attrs = append(attrs, slog.Bool("rate_limited", true))
 	}
 	cmp.Or(line.log, slog.Default()).LogAttrs(request.Context(), slog.LevelInfo, mintCallMessage, attrs...)
 }

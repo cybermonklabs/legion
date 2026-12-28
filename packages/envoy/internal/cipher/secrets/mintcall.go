@@ -178,10 +178,10 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 		return nil, nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
 	}
 	defer response.Body.Close()
-	if who == "GitHub" {
-		writeMintCallLine(request, response)
-	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if who == "GitHub" {
+		writeMintCallLine(request, response, response.StatusCode != want && rateLimited(who, response, body))
+	}
 	if err != nil {
 		return body, response.Header, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
 	}
