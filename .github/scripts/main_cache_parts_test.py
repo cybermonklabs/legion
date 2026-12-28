@@ -164,8 +164,10 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def machine(self, name, **given):
         temp = self.work / name
         temp.mkdir()
+        (temp / ".bazelrc").write_text("test --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab\n")
         return dict(
             self.environment,
+            HOME=str(temp),
             PATH=f"{self.bin}:{os.environ['PATH']}",
             RUNNER_TEMP=str(temp),
             GITHUB_ENV=str(temp / "env"),

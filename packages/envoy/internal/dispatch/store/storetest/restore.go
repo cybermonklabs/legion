@@ -83,7 +83,7 @@ func Restore(t testing.TB, source *store.Store) *store.Store {
 			restoreErr, strings.TrimSpace(restoreStderr.String()))
 	}
 
-	restored, err := store.Open(ctx, destURL)
+	restored, err := store.Open(ctx, destURL, store.WithDecorator(defaultDecorators...))
 	if err != nil {
 		t.Fatalf("open restored database: %v", err)
 	}
