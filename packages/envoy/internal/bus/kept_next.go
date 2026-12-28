@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const leaderAskBound = time.Second
+const leaderAskBound = 100 * time.Millisecond
+
+type controlAsk struct{}
 
 // KeptPosition is one kept message: its stream sequence and its stored time, which tells it from
 // the message stored at that sequence after the stream lost its newest messages.
@@ -69,7 +71,7 @@ func (i leaderStreamInfo) leader() StreamLeader {
 // of what Dispatch's outbox gives one search, so that a leader slow to say so costs a reader little of
 // its own time.
 func (c *Client) StreamLeader(ctx context.Context) (StreamLeader, error) {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.WithValue(ctx, controlAsk{}, true), leaderAskBound)
 	defer cancel()
 	info, err := c.leaderStreamInfo(ctx, "info", struct{}{})
 	if err != nil {
@@ -149,7 +151,7 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 	}
 	var leader StreamLeader
 	var messages uint64
-	asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
+	asked, cancel := clock.WithShownTimeout(c.ownClock(), context.WithValue(ctx, controlAsk{}, true), leaderAskBound)
 	info, err := c.filteredStreamInfo(asked, subject, 0)
 	cancel()
 	if err == nil {

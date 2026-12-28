@@ -625,6 +625,10 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 				(*begins)()
 			}
 		}
+		if ctx.Value(controlAsk{}) != nil {
+			println("CONTROL an answer late", msg.Subject)
+			time.Sleep(120 * time.Millisecond)
+		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
