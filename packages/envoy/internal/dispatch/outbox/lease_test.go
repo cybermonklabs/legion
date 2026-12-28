@@ -1464,3 +1464,41 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 			deadline, stopped, stoppedBy, firstTick)
 	}
 }
+
+type changesAtTheRead struct {
+	Publisher
+	next    chan struct{}
+	between func()
+}
+
+func (p *changesAtTheRead) ConnectionChanged() <-chan struct{} {
+	p.between()
+	return p.next
+}
+
+// TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder has the reply path confirmed
+// between the watcher's take of a change and its next wait, once a scan spent the wake it had. The
+// holder must still get a wake for it: the events that the scan's batches released have no retry of
+// their own.
+func TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder(t *testing.T) {
+	t.Parallel()
+	wake, taken := make(chan struct{}, 1), make(chan struct{})
+	publisher := &changesAtTheRead{next: make(chan struct{}), between: func() {
+		select {
+		case <-wake:
+		default:
+		}
+		close(taken)
+	}}
+	watcher := &Outbox{deps: Deps{Publisher: publisher}, wake: wake}
+	changed := make(chan struct{})
+	close(changed)
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	var watching sync.WaitGroup
+	watching.Go(func() { watcher.wakeOnConnectionChange(ctx, changed) })
+	defer watching.Wait()
+	defer stop()
+
+	testwait.Receive(t, "the watcher to take its next channel", taken)
+	testwait.Receive(t, "a wake for the change that came while the watcher took its next channel", wake)
+}
