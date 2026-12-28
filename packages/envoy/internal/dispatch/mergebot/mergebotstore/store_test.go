@@ -401,6 +401,36 @@ func TestRecordGroupPrunesOnlyHistoryThatCannotAnswerTheShadowLookup(t *testing.
 	}
 }
 
+func TestRecordGroupKeepsWholeUTCDaysTheAPIStillServes(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	firstServedDay := now.Add(-30 * 24 * time.Hour).Truncate(24 * time.Hour)
+	expiredDay := firstServedDay.AddDate(0, 0, -1)
+	var proposals []mergebot.Group
+	for k, at := range []time.Time{
+		expiredDay.Add(time.Hour), expiredDay.Add(2 * time.Hour),
+		firstServedDay.Add(time.Hour), firstServedDay.Add(2 * time.Hour),
+	} {
+		proposal := group(t, pool, repo, at)
+		proposal.Size += k
+		record(t, s, proposal)
+		proposals = append(proposals, proposal)
+	}
+	record(t, s, group(t, pool, repo, now))
+
+	served, err := s.DayGroups(ctx, repo, firstServedDay)
+	if err != nil || len(served) != 2 || served[0].ID != proposals[2].ID || served[1].ID != proposals[3].ID {
+		t.Fatalf("first served UTC day returned %d proposals, err %v; want both original proposals", len(served), err)
+	}
+	expired, err := s.DayGroups(ctx, repo, expiredDay)
+	if err != nil || len(expired) != 1 || expired[0].ID != proposals[1].ID {
+		t.Fatalf("expired UTC day returned %d proposals, err %v; want only the one that can answer later reads", len(expired), err)
+	}
+}
+
 func TestRecordGroupKeepsAnUntoldDepartureUntilItsReceipt(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -469,6 +499,7 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const repo = "acme/widgets"
+	const storedRepo = "Acme/Widgets"
 	unread := group(t, pool, repo, now.Add(-33*24*time.Hour))
 	unread.Members = nil
 	unread.LeftOut = []mergebot.LeftOut{{Number: 7, Reason: mergebot.LeftOutFactNotRead, Fact: "checks"}}
@@ -481,7 +512,7 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 	record(t, s, floor)
 	if _, err := pool.Exec(ctx, `
 		insert into pull_request_heads (repo,number,head_sha,state,closed_at)
-		values ($1,7,'head-7','closed',$2)`, repo, now.Add(-24*time.Hour)); err != nil {
+		values ($1,7,'head-7','closed',$2)`, storedRepo, now.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	current := group(t, pool, repo, now)
@@ -504,24 +535,39 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 		t.Fatalf("retained first readiness = %s %s %q, unknown %s %s %q, err %v", readyAt, readyID, boardRank, unknownAt, unknownID, reason, err)
 	}
 	if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at=$2 where repo=$1 and number=7`,
-		repo, now.Add(-31*24*time.Hour)); err != nil {
+		storedRepo, now.Add(-31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo,number,head_sha,state) values ($1,7,'head-7','open')`, repo); err != nil {
 		t.Fatal(err)
 	}
 	record(t, s, group(t, pool, repo, now.Add(time.Second)))
+	_, held, err := s.FirstReadiness(ctx, repo, []int{7})
+	if err != nil || len(held) != 1 || held[0].ReadyAt == nil || held[0].HistoryIncomplete {
+		t.Fatalf("readiness with an open case-variant head = %+v, err %v; want complete readiness", held, err)
+	}
+	if _, err := pool.Exec(ctx, `delete from pull_request_heads where repo=$1 and number=7`, repo); err != nil {
+		t.Fatal(err)
+	}
+	record(t, s, group(t, pool, repo, now.Add(2*time.Second)))
 	var expired bool
 	if err := pool.QueryRow(ctx, `select not exists(select from merge_bot_first_readiness where repo=$1 and number=7)`, repo).Scan(&expired); err != nil || !expired {
 		t.Errorf("first readiness for a pull request closed over 30 days ago expired=%t, err %v", expired, err)
 	}
 	if _, err := pool.Exec(ctx, `update pull_request_heads set state='open',opened_at=$2 where repo=$1 and number=7`,
-		repo, now.Add(2*time.Second)); err != nil {
+		storedRepo, now.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	record(t, s, group(t, pool, repo, now.Add(2*time.Second)))
+	record(t, s, group(t, pool, repo, now.Add(3*time.Second)))
 	var incomplete, newReady bool
 	if err := pool.QueryRow(ctx, `
 		select p.merge_bot_readiness_history_incomplete,r.first_ready_at is not null
-		from pull_request_heads p left join merge_bot_first_readiness r using (repo,number)
-		where p.repo=$1 and p.number=7`, repo).Scan(&incomplete, &newReady); err != nil || !incomplete || newReady {
+		from pull_request_heads p left join merge_bot_first_readiness r on r.repo=$2 and r.number=p.number
+		where p.repo=$1 and p.number=7`, storedRepo, repo).Scan(&incomplete, &newReady); err != nil || !incomplete || newReady {
 		t.Errorf("reopened first readiness: incomplete=%t newly ready=%t err=%v, want incomplete without a fresh timestamp", incomplete, newReady, err)
+	}
+	_, readiness, err := s.FirstReadiness(ctx, repo, []int{7})
+	if err != nil || len(readiness) != 1 || !readiness[0].HistoryIncomplete || readiness[0].ReadyAt != nil {
+		t.Errorf("reopened readiness under normalised spelling = %+v, err %v; want incomplete without a fresh timestamp", readiness, err)
 	}
 }

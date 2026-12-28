@@ -34,11 +34,15 @@ func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) 
 		return firstGroupAt, []FirstReadiness{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `select q.number,r.first_ready_at,r.first_ready_group,r.rank,r.first_unknown_at,r.first_unknown_group,
-		coalesce(r.first_unknown_reason,''),r.first_rank_at,r.first_rank,coalesce(p.merge_bot_readiness_history_incomplete,false)
+		coalesce(r.first_unknown_reason,''),r.first_rank_at,r.first_rank,coalesce(p.incomplete,false)
 		from (select distinct number from unnest($2::int[]) as requested(number)) q
 		left join merge_bot_first_readiness r on r.repo=$1 and r.number=q.number
-		left join pull_request_heads p on p.repo=$1 and p.number=q.number
-		where r.number is not null or p.merge_bot_readiness_history_incomplete order by q.number`, repo, numbers)
+		left join lateral (
+			select true as incomplete from pull_request_heads p
+			where lower(p.repo)=lower($1) and p.number=q.number and p.merge_bot_readiness_history_incomplete
+			limit 1
+		) p on true
+		where r.number is not null or p.incomplete order by q.number`, repo, numbers)
 	if err != nil {
 		return nil, nil, err
 	}

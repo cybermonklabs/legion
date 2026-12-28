@@ -44,7 +44,7 @@ returns void language sql as $$
         case when rank is not null then seen_at end, rank
     from (select distinct on (number) * from merge_bot_readiness_sightings(members,left_out)
         where ready or unknown_reason is not null or rank is not null order by number,ready desc nulls last) noticed
-    where not exists (select from pull_request_heads p where p.repo=source_repo and p.number=noticed.number
+    where not exists (select from pull_request_heads p where lower(p.repo)=lower(source_repo) and p.number=noticed.number
         and p.merge_bot_readiness_history_incomplete)
     on conflict (repo, number) do update set
         first_ready_at=coalesce(stored.first_ready_at,excluded.first_ready_at),

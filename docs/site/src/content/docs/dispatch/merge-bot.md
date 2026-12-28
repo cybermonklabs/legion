@@ -780,9 +780,9 @@ Its `base_runs` records the base run and attempt numbers used in the comparison.
 `merge_bot_queue_reads` stores exact queue membership.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read.
-Writing a new proposal prunes that repository's proposals older than the same cutoff when another
-proposal can answer every retained shadow lookup that could use them. Proposals also stay while a
-staging or its pending reports still need them. Dispatch keeps the first readiness time, source
+Writing a new proposal prunes older proposals only from UTC days wholly before the same cutoff.
+An old proposal stays if it can still answer a retained shadow lookup or if a staging or its
+pending reports need it. Dispatch keeps the first readiness time, source
 proposal, delivery rank and earlier unread evidence for each pull request until it has been closed or
 merged for more than 30 days. A pull request reopened after that evidence expires has incomplete
 first-readiness history. `pull_request_window_facts` stores mergeability pairs and read times.

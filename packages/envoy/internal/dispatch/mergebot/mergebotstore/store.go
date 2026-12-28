@@ -247,7 +247,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	if tag.RowsAffected() == 1 {
+	if pruned > 0 {
 		slog.InfoContext(ctx, "dispatch: merge bot: pruned group history", "repo", g.Repo, "kept_before_cutoff", kept, "pruned", pruned)
 	}
 	for _, event := range recorded {
@@ -260,15 +260,21 @@ const expireFirstReadinessSQL = `
 	with expired as (
 		update pull_request_heads p set merge_bot_readiness_history_incomplete=true
 		from merge_bot_first_readiness r
-		where p.repo=$1 and r.repo=p.repo and r.number=p.number and p.state in ('closed','merged')
+		where r.repo=$1 and lower(p.repo)=lower(r.repo) and r.number=p.number and p.state in ('closed','merged')
 			and coalesce(p.closed_at,p.merged_at) < $2::timestamptz - $3::interval
-		returning p.repo,p.number
+			and not exists (
+				select from pull_request_heads other
+				where lower(other.repo)=lower(p.repo) and other.number=p.number
+					and (other.state in ('closed','merged')
+						and coalesce(other.closed_at,other.merged_at) < $2::timestamptz - $3::interval) is not true
+			)
+		returning r.repo,p.number
 	)
 	delete from merge_bot_first_readiness r using expired e where e.repo=r.repo and e.number=r.number`
 
 const pruneGroupHistorySQL = `
 	with retention as (
-		select $2::timestamptz - $3::interval as cutoff,
+		select date_trunc('day', $2::timestamptz - $3::interval, 'UTC') as cutoff,
 			(select min(read_at) from merge_bot_queue_reads where repo=$1) as first_queue_read
 	), old_proposals as materialized (
 		select g.id,g.judgement,g.pass_at,array(
