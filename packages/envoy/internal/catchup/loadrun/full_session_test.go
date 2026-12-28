@@ -19,22 +19,29 @@ import (
 
 // fullSession is one session with its library. It takes a live text only behind the copy that it has: each
 // names the one before it, and where that is another one it reads what is missing first. Its handling of a
-// copy ends with the answer on the receipt.
+// copy ends with the answer on the receipt, for which its reading does not wait.
 type fullSession struct {
-	run    *fullRun
-	index  int
-	name   string
-	nc     *natsgo.Conn
-	live   chan fullText
-	pages  chan fullPage
-	wake   chan string
-	stop   context.CancelFunc
-	done   chan struct{}
-	caught chan time.Time
+	run   *fullRun
+	index int
+	name  string
+	nc    *natsgo.Conn
+	live  chan fullText
+	pages chan fullPage
+	wake  chan string
+	stop  context.CancelFunc
+	done  chan struct{}
+	// had has the first moment at which the session had every copy that was there, and caught the one at which the
+	// receipts of all of these were answered as well.
+	had, caught chan time.Time
+
+	// handed is what the session has got and not confirmed yet, and owes says that there is something in it.
+	handedMu sync.Mutex
+	handed   []fullHanded
+	owes     chan struct{}
 
 	// have is the copy up to which the session has all, known says that it knows its place, and waits that
 	// the reader is on its way to old copies for it. reach is the newest copy of which it had a live text:
-	// it names it when it reads, since fan-out's number can lie behind by a batch.
+	// it names it when it reads, since fan-out's number is stored about a second after the copy.
 	have, reach uint64
 	// confirmed is the stored place that the session came with, and then the last copy whose receipt was answered.
 	// It can lie behind have: a session is let go before an answer came, or was told of copies that it has lost.
@@ -44,6 +51,14 @@ type fullSession struct {
 	rights    string
 }
 
+// fullHanded is texts that came together, without their bodies, or with none of them the end of a read that found no
+// more.
+type fullHanded struct {
+	texts []fullText
+	how   string
+	got   time.Time
+}
+
 // fullOdd is what no sound run has.
 type fullOdd struct {
 	repeated, unchained, unknown, overrun atomic.Uint64
@@ -51,7 +66,7 @@ type fullOdd struct {
 
 func (r *fullRun) connect(index int) (*fullSession, error) {
 	name := r.c.name(index)
-	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), pages: make(chan fullPage, 1), wake: make(chan string, 1), done: make(chan struct{}), caught: make(chan time.Time, 1)}
+	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), pages: make(chan fullPage, 1), wake: make(chan string, 1), done: make(chan struct{}), had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
 	var err error
 	for {
 		s.nc, err = natsgo.Connect(r.cluster.urls(), append(plainOptions(name), natsgo.ReconnectHandler(func(*natsgo.Conn) { s.signal("reconnect") }))...)
@@ -109,7 +124,7 @@ func (s *fullSession) arrived(msg *natsgo.Msg) {
 	number, err := strconv.ParseUint(msg.Header.Get(jetstream.SequenceHeader), 10, 64)
 	var before, message uint64
 	if err == nil {
-		before, _, err = fullParseBefore(msg.Header.Get(fullBeforeHeader), number)
+		before, err = strconv.ParseUint(msg.Header.Get(fullBeforeHeader), 10, 64)
 	}
 	if err == nil {
 		_, message, err = fullParseFrom(msg.Header.Get(fullFromHeader))
@@ -144,6 +159,7 @@ func (s *fullSession) arrived(msg *natsgo.Msg) {
 
 func (s *fullSession) serve(ctx context.Context) {
 	defer close(s.done)
+	defer s.confirming(ctx)()
 	timer := time.NewTimer(time.Duration(rand.Int64N(int64(s.run.c.Heartbeat))))
 	defer timer.Stop()
 	s.signal("connect")
@@ -156,13 +172,13 @@ func (s *fullSession) serve(ctx context.Context) {
 			switch {
 			case text.Number <= s.have:
 			case s.known && !s.waits && text.Before == s.have:
-				s.take(ctx, []fullText{text}, "live")
+				s.take([]fullText{text}, "live")
 			case !s.waits:
 				s.read(ctx, "gap")
 			}
 		case page := <-s.pages:
 			s.lost(page.Gone)
-			s.take(ctx, page.Texts, "old")
+			s.take(page.Texts, "old")
 			if page.Last {
 				s.waits = false
 				s.read(ctx, "rest")
@@ -208,24 +224,29 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			s.waits = true
 			return
 		}
+		if answer.RetryAfter != 0 {
+			fullSleep(ctx, time.Duration(answer.RetryAfter)*time.Millisecond)
+			continue
+		}
 		s.lost(answer.Gone)
-		s.take(ctx, answer.Texts, "read")
+		s.take(answer.Texts, "read")
 		if !answer.More {
 			select {
-			case s.caught <- time.Now():
+			case s.had <- time.Now():
 			default:
 			}
+			s.hand(fullHanded{})
 			return
 		}
 		why = "more"
 	}
 }
 
-// take handles texts in their order, and has the receipt of each answered before the next, or where a page
-// is confirmed as a whole that of the last.
-func (s *fullSession) take(ctx context.Context, texts []fullText, how string) {
-	got := time.Now()
-	for i, text := range texts {
+// take has texts count as got, and hands them on to be confirmed. It waits for no receipt:
+// the session reads on from what it has.
+func (s *fullSession) take(texts []fullText, how string) {
+	handed := fullHanded{how: how, got: time.Now()}
+	for _, text := range texts {
 		if text.Number <= s.have {
 			// A page that was sent again.
 			s.run.odd.repeated.Add(1)
@@ -237,12 +258,61 @@ func (s *fullSession) take(ctx context.Context, texts []fullText, how string) {
 			}
 		}
 		s.have = text.Number
-		if s.run.c.Receipts == "page" && i != len(texts)-1 {
-			s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, got, how, "")
-			continue
+		text.Body = nil
+		handed.texts = append(handed.texts, text)
+	}
+	if len(handed.texts) != 0 {
+		s.hand(handed)
+	}
+}
+
+func (s *fullSession) hand(handed fullHanded) {
+	s.handedMu.Lock()
+	s.handed = append(s.handed, handed)
+	s.handedMu.Unlock()
+	select {
+	case s.owes <- struct{}{}:
+	default:
+	}
+}
+
+// confirming confirms what is handed on, in its order: each receipt is answered before the next one goes out, and
+// where a page is confirmed as a whole only its last copy has one. finish waits until nothing is left; what is left
+// when the time of ctx is over stays unconfirmed.
+func (s *fullSession) confirming(ctx context.Context) (finish func()) {
+	s.owes = make(chan struct{}, 1)
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		for range s.owes {
+			s.handedMu.Lock()
+			all := s.handed
+			s.handed = nil
+			s.handedMu.Unlock()
+			for _, handed := range all {
+				s.confirmEach(ctx, handed)
+			}
 		}
-		confirmed := s.confirm(ctx, text.Number)
-		s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, got, how, confirmed)
+	}()
+	return func() {
+		close(s.owes)
+		<-over
+	}
+}
+
+func (s *fullSession) confirmEach(ctx context.Context, handed fullHanded) {
+	for i, text := range handed.texts {
+		var confirmed time.Time
+		if s.run.c.Receipts != "page" || i == len(handed.texts)-1 {
+			confirmed = s.confirm(ctx, text.Number)
+		}
+		s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, handed.got, handed.how, confirmed)
+	}
+	if len(handed.texts) == 0 && ctx.Err() == nil {
+		select {
+		case s.caught <- time.Now():
+		default:
+		}
 	}
 }
 

@@ -96,6 +96,9 @@ func newFullRecipients(c fullConfig, held, ahead int) (*fullRecipients, error) {
 		fullAfterMinutes: int(math.Ceil(minutes*far[0])) + 2,
 		fullAfterHours:   int(math.Ceil(hours * (far[2] + 0.03*back(2)))),
 	}
+	if c.Often != 0 {
+		members[fullOften] = c.Often
+	}
 	members[fullAfterAnHour] = c.Present - members[fullOften] - members[fullAfterMinutes] - members[fullAfterHours]
 	if least := hour * far[1]; hours <= 0 || hour <= 0 || minutes <= 0 || float64(members[fullAfterAnHour]) < least {
 		return nil, fmt.Errorf("%d sessions cannot carry these shares: %d wait an hour, and it takes at least %.0f", c.Present, members[fullAfterAnHour], least)

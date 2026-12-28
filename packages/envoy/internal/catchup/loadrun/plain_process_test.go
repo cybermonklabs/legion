@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testport"
@@ -39,6 +41,21 @@ type plainProcess struct {
 }
 
 func startPlainProcess(t *testing.T, name, helper, logs string, env ...string) *plainProcess {
+	t.Helper()
+	p, ready := launchPlainProcess(t, name, helper, logs, env...)
+	see := filepath.Join(logs, name+".log")
+	select {
+	case <-ready:
+	case <-p.ended:
+		t.Fatalf("%s ended before it was ready; see %s", name, see)
+	case <-time.After(10 * time.Minute):
+		t.Fatalf("%s was not ready within 10 minutes; see %s", name, see)
+	}
+	return p
+}
+
+// launchPlainProcess starts the process and does not wait for it. started is closed once it says that it is ready.
+func launchPlainProcess(t *testing.T, name, helper, logs string, env ...string) (p *plainProcess, started <-chan struct{}) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^"+helper+"$", "-test.count=1", "-test.timeout=0")
 	cmd.Env = append(os.Environ(), env...)
@@ -58,7 +75,7 @@ func startPlainProcess(t *testing.T, name, helper, logs string, env ...string) *
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}
-	p := &plainProcess{name: name, cmd: cmd, input: input, ended: make(chan struct{})}
+	p = &plainProcess{name: name, cmd: cmd, input: input, ended: make(chan struct{})}
 	ready := make(chan struct{})
 	go func() {
 		lines, told := bufio.NewScanner(output), false
@@ -79,14 +96,7 @@ func startPlainProcess(t *testing.T, name, helper, logs string, env ...string) *
 		_ = cmd.Process.Kill()
 		<-p.ended
 	})
-	select {
-	case <-ready:
-	case <-p.ended:
-		t.Fatalf("%s ended before it was ready; see %s", name, log.Name())
-	case <-time.After(10 * time.Minute):
-		t.Fatalf("%s was not ready within 10 minutes; see %s", name, log.Name())
-	}
-	return p
+	return p, ready
 }
 
 // stop asks p to end and waits for its end.
@@ -134,6 +144,8 @@ type plainCluster struct {
 	roots                    []string
 	logs, sync               string
 	client, monitor, profile []int
+	// further is what a server gets into its environment beside what all have.
+	further map[int][]string
 
 	mu      sync.Mutex
 	members []*plainProcess
@@ -205,8 +217,14 @@ func (c *plainCluster) start(t *testing.T) {
 
 func (c *plainCluster) startMember(t *testing.T, i int) {
 	t.Helper()
-	member := startPlainProcess(t, plainMember(i), "TestPlainServerProcess", c.logs,
-		"PLAIN_SERVER="+c.config(i, c.sync), "GOMEMLIMIT="+plainServerGoLimit, "GOMAXPROCS="+strconv.Itoa(plainServerProcs))
+	c.takeIn(i, startPlainProcess(t, plainMember(i), "TestPlainServerProcess", c.logs, c.environment(i)...))
+}
+
+func (c *plainCluster) environment(i int) []string {
+	return append([]string{"PLAIN_SERVER=" + c.config(i, c.sync), "GOMEMLIMIT=" + plainServerGoLimit, "GOMAXPROCS=" + strconv.Itoa(plainServerProcs)}, c.further[i]...)
+}
+
+func (c *plainCluster) takeIn(i int, member *plainProcess) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.members[i] = member
@@ -315,13 +333,21 @@ func TestPlainServerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts.NoSigs, opts.LogFile = true, strings.TrimSuffix(path, ".conf")+".log"
+	if binary := os.Getenv("PLAIN_SERVER_BINARY"); binary != "" {
+		runPlainServer(t, binary, path, opts)
+		return
+	}
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.ConfigureLogger()
 	go srv.Start()
-	if !srv.ReadyForConnections(9 * time.Minute) {
+	within := 9 * time.Minute
+	if given := os.Getenv("PLAIN_SERVER_WITHIN"); given != "" {
+		within = must(time.ParseDuration(given))
+	}
+	if !srv.ReadyForConnections(within) {
 		t.Fatal("the server takes no connection")
 	}
 	fmt.Println(plainReady)
@@ -338,6 +364,37 @@ type plainDisk struct {
 	Device     string  `json:"device"`
 	MedianMs   float64 `json:"synced_write_median_ms"`
 	P99Ms      float64 `json:"synced_write_p99_ms"`
+}
+
+// runPlainServer runs binary, another build of nats-server, with the configuration at path until the standard input ends.
+func runPlainServer(t *testing.T, binary, path string, opts *natsserver.Options) {
+	t.Helper()
+	// The kernel ends the server with the thread that started it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cmd := exec.Command(binary, "-c", path, "-l", opts.LogFile)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for ready := false; !ready; {
+		select {
+		case err := <-ended:
+			t.Fatalf("%s ended before it took a connection: %v", binary, err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if nc, err := natsgo.Connect(fmt.Sprintf("nats://127.0.0.1:%d", opts.Port)); err == nil {
+			nc.Close()
+			ready = true
+		}
+	}
+	fmt.Println(plainReady)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	_ = cmd.Process.Signal(syscall.SIGINT)
+	<-ended
 }
 
 func measureDisk(t *testing.T, root string) plainDisk {

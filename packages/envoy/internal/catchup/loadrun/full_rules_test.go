@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +17,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -24,7 +27,7 @@ import (
 )
 
 func TestFullFlags(t *testing.T) {
-	for _, name := range []string{"full.scale", "full.disk", "full.parts", "full.sync", "full.control", "full.guard"} {
+	for _, name := range []string{"full.scale", "full.disk", "full.parts", "full.sync", "full.control"} {
 		if flag.Lookup(name) == nil {
 			t.Errorf("the full-mailbox program has no -%s flag", name)
 		}
@@ -32,6 +35,58 @@ func TestFullFlags(t *testing.T) {
 	for _, c := range []fullConfig{fullConfigOf(0, 1, 1), fullConfigOf(1.5, 1, 1), fullConfigOf(1, 0, 1), fullConfigOf(1, 1, -1)} {
 		if c.validate() == nil {
 			t.Errorf("scale %g, time %g and rate %g are taken", c.Scale, c.Time, c.Rate)
+		}
+	}
+	for what, change := range map[string]func(c *fullConfig){
+		"no time to return":                            func(c *fullConfig) { c.Return = 0 },
+		"halted for less than 0 s":                     func(c *fullConfig) { c.Halted = -time.Second },
+		"a slow server without its program":            func(c *fullConfig) { c.Slowed, c.Floor = []int{1}, time.Millisecond },
+		"slow loads without a slow server":             func(c *fullConfig) { c.ReadFloor = time.Millisecond },
+		"quick cached loads without slow ones":         func(c *fullConfig) { c.DiskOnly = true },
+		"a gate that opens later than it has to":       func(c *fullConfig) { c.GateLeast, c.GateMost = 2*time.Second, time.Second },
+		"a later gate that opens later than it has to": func(c *fullConfig) { c.GateLater, c.GateMost = 2*time.Second, time.Second },
+		"a gate that queues hold back longer":          func(c *fullConfig) { c.GateQueued, c.GateMost = 2*time.Second, time.Second },
+		"two gates that are always open":               func(c *fullConfig) { c.Gates = 2 },
+		"a third gate":                                 func(c *fullConfig) { c.Gates, c.GateMost = 3, time.Second },
+		"a server without a processor":                 func(c *fullConfig) { c.ServerProcs = 0 },
+		"a writer without a processor":                 func(c *fullConfig) { c.WriterProcs = 0 },
+		"fewer than no sessions that share the copies": func(c *fullConfig) { c.Often = -1 },
+	} {
+		c := fullConfigOf(1, 1, 1)
+		if change(&c); c.validate() == nil {
+			t.Errorf("%s is taken", what)
+		}
+	}
+	slowed := func(c *fullConfig) {
+		c.Slowed, c.Floor, c.ReadFloor, c.ServerProcs = []int{0, 1, 2}, fullSyncFloor, fullReadFloor, 2
+	}
+	for what, change := range map[string]func(c *fullConfig){
+		"at full size":                 func(*fullConfig) {},
+		"with slow servers":            slowed,
+		"with writes in groups":        func(c *fullConfig) { slowed(c); c.GateMost, c.StateEvery, c.WriterProcs = time.Second, time.Second, 1 },
+		"whose cached loads are quick": func(c *fullConfig) { slowed(c); c.DiskOnly = true },
+	} {
+		c := fullConfigOf(1, 1, 1)
+		if change(&c); !c.whole() {
+			t.Errorf("a run %s is not whole", what)
+		}
+	}
+	for what, change := range map[string]func(c *fullConfig){
+		"with less time to return":     func(c *fullConfig) { c.Return = time.Minute },
+		"with n1 halted":               func(c *fullConfig) { c.Halted = time.Minute },
+		"with parts broken off":        func(c *fullConfig) { c.BreakOff = true },
+		"with one slow server":         func(c *fullConfig) { slowed(c); c.Slowed = []int{1} },
+		"with too fast a synced write": func(c *fullConfig) { slowed(c); c.Floor-- },
+		"with too fast a load":         func(c *fullConfig) { slowed(c); c.ReadFloor-- },
+		"with slow servers that have all of production's processors": func(c *fullConfig) { slowed(c); c.ServerProcs = plainServerProcs },
+		"with fewer processors for the servers":                      func(c *fullConfig) { c.ServerProcs = 2 },
+		"with more processors for the writers":                       func(c *fullConfig) { c.WriterProcs = fullWriterProcs + 1 },
+		"with a burst before the takeover":                           func(c *fullConfig) { c.BurstFirst = true },
+		"with its own number of busy sessions":                       func(c *fullConfig) { *c = c.sharedBy(200) },
+	} {
+		c := fullConfigOf(1, 1, 1)
+		if change(&c); c.whole() {
+			t.Errorf("a run %s is whole", what)
 		}
 	}
 	given := *fullSync
@@ -66,8 +121,9 @@ func TestFullRecipients(t *testing.T) {
 		scale, rate float64
 		held        int
 		opens       bool
-	}{{1, 1, 38_700_000, true}, {0.25, 0.3, 9_675_000, false}, {0.0365, 1, 1_412_000, false}, {0.004, 0.1, 155_000, false}} {
-		c := fullConfigOf(row.scale, 1, row.rate)
+		often       int
+	}{{1, 1, 38_700_000, true, 0}, {0.25, 0.3, 9_675_000, false, 0}, {0.0365, 1, 1_412_000, false, 0}, {0.0365, 1, 1_412_000, false, 186}, {0.004, 0.1, 155_000, false, 0}} {
+		c := fullConfigOf(row.scale, 1, row.rate).sharedBy(row.often)
 		ahead := row.held / 100
 		who, err := newFullRecipients(c, row.held, ahead)
 		if err != nil {
@@ -75,6 +131,7 @@ func TestFullRecipients(t *testing.T) {
 		}
 		last := make([]int, c.sessions())
 		unread := make([]int, c.sessions())
+		copies := make([]int, c.sessions())
 		filled, loaded := fullDistances{c: c}, fullDistances{c: c}
 		n := 0
 		get := func(count *fullDistances) (before int) {
@@ -87,6 +144,7 @@ func TestFullRecipients(t *testing.T) {
 			}
 			count.add(uint64(back))
 			last[session] = n
+			copies[session]++
 			if n > ahead {
 				unread[session]++
 			}
@@ -129,7 +187,13 @@ func TestFullRecipients(t *testing.T) {
 			who.wide = row.scale == 1
 			// The first minutes read every block for the first time, and would flatter the count.
 			run(&loaded, c.Copies, 3)
+			clear(copies)
 			steady := run(&loaded, c.Copies, 27)
+			most := float64(slices.Max(copies)) / (27 * 60)
+			t.Logf("scale %g with %d busy sessions set: the busiest gets %.2f copies a second in the steady load", row.scale, row.often, most)
+			if (row.scale == 1 || row.often != 0) && (most < 1.15 || most > 1.4) {
+				t.Errorf("scale %g with %d busy sessions set: the busiest gets %.2f copies a second, want about 1.2", row.scale, row.often, most)
+			}
 			peak := run(&loaded, c.BusyCopies, 2)
 			run(&loaded, c.Copies, 3)
 			t.Logf("scale %g setting %d: %.2f cold blocks a second in the steady load, %.2f at the peak, %d waits for a session far enough back", row.scale, setting, steady, peak, who.missed)
@@ -264,31 +328,33 @@ func TestFullGaps(t *testing.T) {
 	}
 }
 
+// fullMessageBytes is a message as a server keeps it in a block.
+func fullMessageBytes(number uint64, subject, header, body string) []byte {
+	size := 22 + len(subject) + len(body) + 8
+	length := uint32(size)
+	if header != "" {
+		size += 4 + len(header)
+		length = uint32(size) | 1<<31
+	}
+	data := binary.LittleEndian.AppendUint32(nil, length)
+	data = binary.LittleEndian.AppendUint64(data, number)
+	data = binary.LittleEndian.AppendUint64(data, 77)
+	data = binary.LittleEndian.AppendUint16(data, uint16(len(subject)))
+	data = append(data, subject...)
+	if header != "" {
+		data = binary.LittleEndian.AppendUint32(data, uint32(len(header)))
+		data = append(data, header...)
+	}
+	return append(append(data, body...), "checksum"...)
+}
+
 // TestFullScanBlock reads a block written by hand, whose last message is cut, as that of a server that is
 // still writing is.
 func TestFullScanBlock(t *testing.T) {
-	message := func(number uint64, subject, header, body string) []byte {
-		size := 22 + len(subject) + len(body) + 8
-		length := uint32(size)
-		if header != "" {
-			size += 4 + len(header)
-			length = uint32(size) | 1<<31
-		}
-		data := binary.LittleEndian.AppendUint32(nil, length)
-		data = binary.LittleEndian.AppendUint64(data, number)
-		data = binary.LittleEndian.AppendUint64(data, 77)
-		data = binary.LittleEndian.AppendUint16(data, uint16(len(subject)))
-		data = append(data, subject...)
-		if header != "" {
-			data = binary.LittleEndian.AppendUint32(data, uint32(len(header)))
-			data = append(data, header...)
-		}
-		return append(append(data, body...), "checksum"...)
-	}
 	header := "NATS/1.0\r\nFull-From: log/9\r\nFull-Before: 3\r\n\r\n"
-	block := append(message(4, "mail.present000001.aa", header, "hello"), message(5|1<<63, "", "", "removed")...)
-	block = append(block, message(6, "mail.present000002.bb", "NATS/1.0\r\nFull-From: log/10\r\nFull-Before: =\r\n\r\n", "")...)
-	block = append(block, message(7, "mail.present000001.aa", header, "cut")[:40]...)
+	block := append(fullMessageBytes(4, "mail.present000001.aa", header, "hello"), fullMessageBytes(5|1<<63, "", "", "removed")...)
+	block = append(block, fullMessageBytes(6, "mail.present000002.bb", "NATS/1.0\r\nFull-From: log/10\r\nFull-Before: 5\r\n\r\n", "")...)
+	block = append(block, fullMessageBytes(7, "mail.present000001.aa", header, "cut")[:40]...)
 	c := fullConfigOf(0.004, 1, 1)
 	var got []fullStored
 	if err := fullScanBlock(block, func(record fullRecord) error {
@@ -300,7 +366,7 @@ func TestFullScanBlock(t *testing.T) {
 	}
 	want := []fullStored{
 		{number: 4, at: 77, session: 1, log: "log", message: 9, before: 3, rights: "aa"},
-		{number: 6, at: 77, session: 2, log: "log", message: 10, before: 5, direct: true, rights: "bb"},
+		{number: 6, at: 77, session: 2, log: "log", message: 10, before: 5, rights: "bb"},
 	}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("the block holds %+v, want %+v", got, want)
@@ -346,7 +412,7 @@ func TestFullRows(t *testing.T) {
 // TestFullWorth has a run at full size fail for each bound and each control that it leaves out, and a small
 // one count the bounds.
 func TestFullWorth(t *testing.T) {
-	const most = "search,pace,condition,number,hold,message"
+	const most = "search,pace,condition,number,hold"
 	for _, row := range []struct {
 		name              string
 		scale, time, rate float64
@@ -355,7 +421,7 @@ func TestFullWorth(t *testing.T) {
 		unshown, unseen   []string
 		broken, twice     int
 		lacks             bool
-		text              string
+		text, brokeOff    string
 		sound             bool
 		missing, unjudged int
 	}{
@@ -371,13 +437,16 @@ func TestFullWorth(t *testing.T) {
 		{name: "all controls alone", settings: fullAllSettings, controls: fullAllControls, unshown: []string{"pace"}, text: "none about the form", sound: true},
 		{name: "controls alone without one", settings: fullAllSettings, controls: most, text: "ran only"},
 		{name: "a control that nothing saw", settings: fullAllSettings, controls: fullAllControls, unseen: []string{"hold"}, text: "not seen are the controls hold"},
+		{name: "a control that nothing saw beside the parts", parts: fullAllParts, settings: fullAllSettings, controls: fullAllControls, unseen: []string{"condition", "message"}, unshown: []string{"condition", "message"}, broken: 1, text: "none for part 5, since this call did not show the controls condition, message: of the bounds of the other parts 1 of 9"},
+		{name: "whole, the parts ended early", parts: fullAllParts, settings: fullAllSettings, controls: fullAllControls, brokeOff: "always server is killed", lacks: true, missing: 1, text: `the parts ended early, in "always server is killed", and until then 0 of 9 bounds did not hold`},
+		{name: "small, the parts ended early", scale: 0.5, parts: fullAllParts, settings: fullAllSettings, brokeOff: "always server is killed", text: "the parts ended early"},
 		{name: "small", scale: 0.5, parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "did not judge 1 bounds", sound: true, unjudged: 1},
 		{name: "short", time: 0.5, parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "did not judge 1 bounds", sound: true, unjudged: 1},
 		{name: "slow", rate: 0.5, parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "did not judge 1 bounds", sound: true, unjudged: 1},
 	} {
 		r := fullRulesRun(t)
 		r.c = fullConfigOf(cmp.Or(row.scale, 1), cmp.Or(row.time, 1), cmp.Or(row.rate, 1))
-		r.unseen = row.unseen
+		r.unseen, r.brokeOff = row.unseen, row.brokeOff
 		if row.lacks {
 			r.lacks(false, "too small")
 		}
@@ -407,24 +476,33 @@ func TestFullShown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, err := fullUnshown(""); err != nil || len(got) != 8 {
-		t.Errorf("without a file %v are not shown, %v, want all 8", got, err)
+	if got, err := fullUnshown(""); err != nil || len(got) != 6 {
+		t.Errorf("without a file %v are not shown, %v, want all 6", got, err)
 	}
 	if _, err := fullUnshown(filepath.Join(dir, "none.tsv")); err == nil {
 		t.Error("a file that is not there is taken")
 	}
-	for _, control := range []string{"search", "condition", "number", "message", fullBatchControl} {
+	for _, control := range []string{"search", "condition", "number"} {
 		show(control, fullShownSeen, true)
 	}
 	show("hold", fullShownSeen, false)
 	show("pace", fullShownUnjudged, true)
-	want("one too small, one not judged and one that did not run", "pace", "hold", "first")
+	want("one too small, one not judged and one that did not run", "pace", "hold", "message")
 	show("hold", fullShownSeen, true)
 	show("pace", fullShownSeen, true)
-	show("first", fullShownReported, true)
+	show("message", fullShownSeen, true)
 	want("all")
 	show("message", fullShownUnseen, true)
 	want("one that a later call did not see", "message")
+	own := t.TempDir()
+	for _, shown := range []fullShown{{"message", fullShownSeen, true}, {"hold", fullShownUnseen, true}} {
+		if err := fullShow(own, shown); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := fullUnshown(filepath.Join(dir, fullShownFile), filepath.Join(own, fullShownFile)); err != nil || strings.Join(got, ",") != "hold" {
+		t.Errorf("with what this call has shown not shown are %v, %v, want hold", got, err)
+	}
 }
 
 // TestFullPace has made-up sessions come back on both sides of the quarter: with less than that through at
@@ -462,7 +540,7 @@ func TestFullPace(t *testing.T) {
 				back[sessions[i]].caught <- time.Now()
 			}
 		})
-		longest, late := r.awaited("control pace", sessions, back, let, limit, row.look)
+		longest, late := r.awaited("control pace", sessions, back, fullCaught, let, limit, row.look)
 		took := time.Since(let)
 		later.Stop()
 		if took < row.least || took > row.most || late != row.late {
@@ -536,15 +614,57 @@ func TestFullKept(t *testing.T) {
 		{"not yet at a leader that is behind", fullAsks + 3, 1, 49, false, false, fullAsks + 4},
 	} {
 		asked := 0
-		got, damaged, err := fullKept(t.Context(), 50, time.Microsecond, func() (fullCopy, error) {
+		got, damaged, err := fullKept(t.Context(), 50, time.Microsecond, func(context.Context) (fullCopy, error) {
 			if asked++; asked <= row.refused {
 				return fullCopy{}, errPlainNoCopy
 			}
 			return copied, nil
-		}, func() (uint64, uint64, error) { return row.first, row.last, nil })
+		}, func(context.Context) (uint64, uint64, error) { return row.first, row.last, nil })
 		if gone := errors.Is(err, errPlainNoCopy); gone != row.gone || damaged != row.damaged || asked != row.asked || !gone && got.number != 50 {
 			t.Errorf("%s: %+v, damaged %t, %v after %d tries", row.name, got.fullStored, damaged, err, asked)
 		}
+	}
+}
+
+// TestFullKeptBeyond has the time end while a copy is asked for. Only a mailbox that ended before the number when it
+// last said so is said to end there, wherever the time ran out.
+func TestFullKeptBeyond(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// lasts is the mailbox's last number each time that it is asked for. copyOwed and boundsOwed are the first
+		// question for the copy and for the last number that has no answer, and 0 where each has one.
+		lasts                []uint64
+		copyOwed, boundsOwed int
+		beyond               bool
+	}{
+		{"in the pause", []uint64{40}, 0, 0, true},
+		{"while the copy is owed", []uint64{40}, 3, 0, true},
+		{"while the bounds are owed", []uint64{40}, 0, 3, true},
+		{"before the mailbox said anything", []uint64{40}, 1, 0, false},
+		{"while the copy is owed by a mailbox that goes on behind it", []uint64{60}, 3, 0, false},
+		{"while the copy is owed by a mailbox that has come to it", []uint64{40, 50}, 3, 0, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+			defer stop()
+			copies, bounds := 0, 0
+			_, damaged, err := fullKept(ctx, 50, 50*time.Millisecond, func(ctx context.Context) (fullCopy, error) {
+				if copies++; row.copyOwed != 0 && copies >= row.copyOwed {
+					<-ctx.Done()
+					return fullCopy{}, ctx.Err()
+				}
+				return fullCopy{}, errPlainNoCopy
+			}, func(ctx context.Context) (uint64, uint64, error) {
+				if bounds++; row.boundsOwed != 0 && bounds >= row.boundsOwed {
+					<-ctx.Done()
+					return 0, 0, ctx.Err()
+				}
+				return 1, row.lasts[min(bounds, len(row.lasts))-1], nil
+			})
+			if damaged || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errFullBeyond) != row.beyond || strings.Contains(err.Error(), "\n") {
+				t.Errorf("%s: %q, damaged %t", row.name, err, damaged)
+			}
+		})
 	}
 }
 
@@ -701,8 +821,8 @@ func TestFullBusyLost(t *testing.T) {
 func fullStoredRun(t *testing.T, from time.Time, late float64) (*fullRun, *fullSeen, *fullLedger) {
 	r := fullRulesRun(t)
 	seen := &fullSeen{kinds: map[uint64]string{}, appends: []fullAppended{
-		{7, 1, 11, 10, from, from, fullSeconds(from, 0.01), 1},
-		{7, 2, 12, 11, fullSeconds(from, 1), fullSeconds(from, 1), fullSeconds(from, 8.5), 1},
+		{7, 1, 11, 10, from, from, fullSeconds(from, 0.01)},
+		{7, 2, 12, 11, fullSeconds(from, 1), fullSeconds(from, 1), fullSeconds(from, 8.5)},
 	}, found: []fullAppended{{session: 7, message: 3, queued: fullSeconds(from, 2), answered: fullSeconds(from, 8+late)}}}
 	ledger := newFullLedger(r.c, "log", r.newest)
 	for i := range uint64(3) {
@@ -921,7 +1041,7 @@ func TestFullTaken(t *testing.T) {
 	} {
 		r := fullRulesRun(t)
 		rows := newFullRows(r.rowsDir, row.process)
-		rows.row("refusals", row.at, "present000001", row.reason, 5, 7, 1)
+		rows.row("refusals", row.at, "present000001", row.reason, 5, 7)
 		rows.close()
 		if r.judgeTaken("2m takeover", "writer01", row.other, woken); len(r.missing) != row.missing {
 			t.Errorf("%s: the run lacks %v, want %d", row.name, r.missing, row.missing)
@@ -933,20 +1053,90 @@ func TestFullTaken(t *testing.T) {
 	}
 }
 
-// TestFullBehind has a session come with a stored place, get a copy or not, and go again. Its stored place may not
-// lie before the one that it came with, nor before a copy whose receipt was answered.
-func TestFullBehind(t *testing.T) {
-	server, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoLog: true, NoSigs: true})
+// fullRulesServer is a server on which a test answers what the program asks, or with stores one that keeps streams.
+func fullRulesServer(t *testing.T, stores bool) *natsserver.Server {
+	t.Helper()
+	options := &natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoLog: true, NoSigs: true}
+	if stores {
+		options.JetStream, options.StoreDir = true, t.TempDir()
+	}
+	server, err := natsserver.NewServer(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	go server.Start()
-	defer server.Shutdown()
+	t.Cleanup(func() {
+		server.Shutdown()
+		server.WaitForShutdown()
+	})
 	if !server.ReadyForConnections(10 * time.Second) {
 		t.Fatal("the server takes no connection")
 	}
+	return server
+}
+
+func fullRulesConn(t *testing.T, server *natsserver.Server) *natsgo.Conn {
+	t.Helper()
 	nc := must(natsgo.Connect(server.ClientURL()))
-	defer nc.Close()
+	t.Cleanup(nc.Close)
+	return nc
+}
+
+// TestFullReadsOn answers no receipt before a session has asked for its last page. The session asks for it all the
+// same, and it is through only once every receipt is answered. Its receipts are never under way side by side.
+func TestFullReadsOn(t *testing.T) {
+	nc := fullRulesConn(t, fullRulesServer(t, false))
+	r := fullRulesRun(t)
+	// Far longer than an answer takes, or a slow machine has the session send a receipt again.
+	r.askWait, r.c.Lose = 5*time.Second, math.MaxInt
+	const pages = 3
+	var read, confirmed, underWay atomic.Int64
+	last := make(chan struct{})
+	must(nc.Subscribe(fullReadSubject, func(msg *natsgo.Msg) {
+		n := uint64(read.Add(1))
+		if n == pages {
+			close(last)
+		}
+		_ = msg.Respond(encodePlain(fullReadAnswer{Place: 0, Texts: []fullText{{Number: 2*n - 1, Before: 2*n - 2}, {Number: 2 * n, Before: 2*n - 1}}, More: n < pages}))
+	}))
+	ctx, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	must(nc.Subscribe(fullReceiptSubject, func(msg *natsgo.Msg) {
+		var request fullReceiptRequest
+		if err := json.Unmarshal(msg.Data, &request); err != nil || int64(request.Number) != confirmed.Add(1) {
+			t.Errorf("receipt %d names copy %d, %v", confirmed.Load(), request.Number, err)
+		}
+		if n := underWay.Add(1); n != 1 {
+			t.Errorf("the receipt for copy %d is one of %d under way", request.Number, n)
+		}
+		// The subscription hands on one message after the other, so it may not wait here itself.
+		go func() {
+			select {
+			case <-last:
+			case <-ctx.Done():
+			}
+			time.Sleep(20 * time.Millisecond)
+			underWay.Add(-1)
+			_ = msg.Respond(encodePlain(plainReceiptAnswer{After: plainMark{Seq: request.Number}}))
+		}()
+	}))
+	s := &fullSession{run: r, name: r.c.name(7), nc: nc, had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
+	finish := s.confirming(ctx)
+	s.read(ctx, "connect")
+	finish()
+	if len(s.had) != 1 || len(s.caught) != 1 {
+		t.Fatalf("after %d of %d pages and %d receipts the session has all: %t, and is through: %t", read.Load(), pages, confirmed.Load(), len(s.had) == 1, len(s.caught) == 1)
+	}
+	// The first receipt can have been answered as soon as the last page was asked for.
+	if had, caught := <-s.had, <-s.caught; caught.Sub(had) < (2*pages-1)*20*time.Millisecond || s.confirmed != 2*pages {
+		t.Errorf("the session is through %s after it had all, with copy %d confirmed", caught.Sub(had), s.confirmed)
+	}
+}
+
+// TestFullBehind has a session come with a stored place, get a copy or not, and go again. Its stored place may not
+// lie before the one that it came with, nor before a copy whose receipt was answered.
+func TestFullBehind(t *testing.T) {
+	nc := fullRulesConn(t, fullRulesServer(t, false))
 	const came, copied = 90, 100
 	for _, row := range []struct {
 		name          string
@@ -975,11 +1165,13 @@ func TestFullBehind(t *testing.T) {
 			}
 			_ = msg.Respond(encodePlain(plainReceiptAnswer{After: plainMark{Seq: copied}}))
 		}))
-		s := &fullSession{run: r, name: r.c.name(7), nc: nc, caught: make(chan time.Time, 1)}
+		s := &fullSession{run: r, name: r.c.name(7), nc: nc, had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
+		finish := s.confirming(ctx)
 		s.read(ctx, "connect")
 		if row.got {
-			s.take(ctx, []fullText{{Number: copied, Before: s.have}}, "live")
+			s.take([]fullText{{Number: copied, Before: s.have}}, "live")
 		}
+		finish()
 		letGo()
 		if got := fullBehind(map[int]uint64{7: row.place}, map[int]*fullSession{7: s}); got != row.behind {
 			t.Errorf("%s: %d places lie behind, want %d; it has %d and confirmed %d", row.name, got, row.behind, s.have, s.confirmed)

@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -19,10 +21,10 @@ var fullMonitor = &http.Client{Timeout: 10 * time.Second}
 
 // TestFullMailbox asks whether three servers carry session mail in a mailbox that is full: one copy for each
 // session, a stored place, the number of its newest copy beside it, and no delete. It fills the stores, runs
-// the parts of -full.parts with each setting of -full.sync, and then what -full.control breaks on purpose.
-// It fails where a bound does not hold, and at its full size also where a condition does not hold without
-// which the run proves nothing, where a bound was not judged, and where the file of -full.seen does not
-// show each control. Its last lines say what it is worth.
+// the parts of -full.parts with each setting of -full.sync, and then what -full.control breaks on purpose, also
+// where the parts ended early. It fails where a bound does not hold, and at its full size also where a condition
+// does not hold without which the run proves nothing, where a bound was not judged, and where neither the file of
+// -full.seen nor this call shows each control. Its last lines say what it is worth.
 func TestFullMailbox(t *testing.T) {
 	c, err := fullConfigOfFlags()
 	if err != nil {
@@ -32,10 +34,12 @@ func TestFullMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controls := slices.DeleteFunc(strings.Split(*fullControls, ","), func(control string) bool { return control == "" })
 	r := startFullRun(t, c, artifactDir(t))
 	defer r.writeReport()
+	unshown = slices.DeleteFunc(unshown, func(control string) bool { return slices.Contains(controls, control) })
 	if c.whole() && *fullParts != "" && len(unshown) != 0 {
-		r.event("THIS RUN CANNOT END AS PASSED: -full.seen does not show the controls %s at full size", strings.Join(unshown, ", "))
+		r.event("THIS RUN CANNOT END AS PASSED: -full.seen does not show the controls %s at full size, and this call does not run them", strings.Join(unshown, ", "))
 	}
 	r.prepareStores()
 	r.openRows("start")
@@ -47,19 +51,51 @@ func TestFullMailbox(t *testing.T) {
 	r.catchStops()
 	r.catchWriter()
 	settings := strings.Split(*fullSync, ",")
-	parts := strings.Split(*fullParts, ",")
-	runs := func(part string) bool { return slices.Contains(parts, part) }
 	away := make([]int, c.Away+c.Long)
 	for i := range away {
 		away[i] = c.Present + i
 	}
-	for i, setting := range settings {
-		if *fullParts == "" {
-			break
+	if *fullParts != "" && !r.apart(func() { r.runParts(settings, away) }) {
+		r.brokeOff = *r.phase.Load()
+		r.event("THE PARTS END EARLY, in %q; what is broken on purpose still runs", r.brokeOff)
+		r.apart(func() { r.pickUp(r.brokeOff+" and what followed", true) })
+	}
+	if !r.apart(func() {
+		r.end()
+		r.comeTogether()
+		r.judgeEveryStore()
+		r.judgeAllAlerts()
+	}) {
+		r.noResult("nobody compared the stores and counted the alerts at the end")
+	}
+	r.writeReport()
+	for _, control := range controls {
+		if !r.apart(func() { r.runControl(control, settings[0], away) }) {
+			r.event("the control %s ended early, so nothing says that it is seen", control)
+			r.showControl(control, fullShownUnseen, "where it ended early")
+			r.apart(func() { r.pickUp("control "+control, false) })
 		}
-		empties := make([]int, c.Empty/2)
+		r.writeReport()
+	}
+	files := []string{*fullSeenFile}
+	if len(controls) != 0 {
+		files = append(files, r.artifact(fullShownFile))
+	}
+	if unshown, err = fullUnshown(files...); err != nil {
+		t.Fatal(err)
+	}
+	r.finish(unshown)
+}
+
+// runParts runs the parts of -full.parts, on the stores as the preparation left them.
+func (r *fullRun) runParts(settings []string, away []int) {
+	r.t.Helper()
+	parts := strings.Split(*fullParts, ",")
+	runs := func(part string) bool { return slices.Contains(parts, part) }
+	for i, setting := range settings {
+		empties := make([]int, r.c.Empty/2)
 		for k := range empties {
-			empties[k] = c.Present + c.Away + c.Long + i*len(empties) + k
+			empties[k] = r.c.Present + r.c.Away + r.c.Long + i*len(empties) + k
 		}
 		returning := away
 		if i != 0 && runs("away") {
@@ -70,9 +106,14 @@ func TestFullMailbox(t *testing.T) {
 			}
 			r.setBack(returning)
 		}
+		r.changeServers()
 		r.begin(setting, setting, "", empties)
 		if runs("load") {
 			r.partLoad(empties)
+			r.rebase()
+		}
+		if runs(fullSlow) {
+			r.partSlow()
 			r.rebase()
 		}
 		if runs("takeover") {
@@ -84,11 +125,10 @@ func TestFullMailbox(t *testing.T) {
 			r.rebase()
 		}
 		if runs("stop") {
-			r.partStop(false)
-			r.rebase()
+			r.partStops()
 		}
 		if runs("kill") {
-			r.partStop(true)
+			r.partStop(r.label+" server is killed", true)
 			r.rebase()
 		}
 		if runs("away") {
@@ -105,16 +145,43 @@ func TestFullMailbox(t *testing.T) {
 			r.partBack()
 		}
 	}
-	r.end()
-	r.judgeEveryStore()
-	r.judgeAllAlerts()
-	r.writeReport()
-	for _, control := range strings.Split(*fullControls, ",") {
-		if control != "" {
-			r.runControl(control, settings[0], away)
-		}
+}
+
+// apart runs one piece of the run so that an error in it ends that piece alone, and says whether it came to its end.
+func (r *fullRun) apart(piece func()) (whole bool) {
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		defer func() {
+			if err := recover(); err != nil {
+				r.t.Errorf("%v\n%s", err, debug.Stack())
+			}
+		}()
+		piece()
+		whole = true
+	}()
+	<-over
+	return whole
+}
+
+// pickUp has the run go on after a piece that ended early, in the middle of what it did: a writer that stands still
+// goes on, n1 comes back, the writer stores what it still owes, and the ledger begins anew behind that. What is
+// wrong until there counts where judged says so.
+func (r *fullRun) pickUp(label string, judged bool) {
+	r.t.Helper()
+	if len(r.writers) == 0 {
+		return
 	}
-	r.finish(unshown)
+	for _, writer := range r.writers {
+		_ = writer.cmd.Process.Signal(syscall.SIGCONT)
+	}
+	comparing := r.comparing
+	r.comparing = comparing || !judged
+	defer func() { r.comparing = comparing }()
+	r.comeTogether()
+	r.judgeFaults("store", label, r.settled("store", label, false))
+	r.end()
+	r.rebase()
 }
 
 // TestFullStores prepares the stores alone, and judges whether they are those that the run asks for.
@@ -131,6 +198,7 @@ func TestFullStores(t *testing.T) {
 
 func (r *fullRun) prepareStores() {
 	r.t.Helper()
+	r.refuseBatches()
 	r.fill()
 	r.ageStores()
 }
@@ -155,7 +223,6 @@ var fullSeenBy = map[string]struct {
 	"pace":      {"4", []string{"time until each of"}},
 	"condition": {"5", []string{"copies that stand twice", "copies out of order"}},
 	"message":   {"5", []string{"copies that stand twice"}},
-	"first":     {"5", []string{"copies that stand twice", "copies that do not name the one before them"}},
 }
 
 // runControl breaks one thing on purpose and runs the part that has to see it. Its bounds are written down
@@ -178,13 +245,14 @@ func (r *fullRun) runControl(name, setting string, away []int) {
 	case "hold":
 		r.begin("control "+name, setting, "", nil)
 		r.c.Steady = max(r.c.Steady, 2*time.Minute)
-		time.AfterFunc(r.c.Passes+r.c.Steady/4, func() {
+		hold := time.AfterFunc(r.c.Passes+r.c.Steady/4, func() {
 			for _, writer := range r.writers {
 				if _, err := r.tell(writer, fullOrder{Do: "hold", For: time.Minute}); err != nil {
-					r.event("%s does not take the order to hold back its batches: %v", writer.name, err)
+					r.event("%s does not take the order to hold back its copies: %v", writer.name, err)
 				}
 			}
 		})
+		defer hold.Stop()
 		r.partLoad(nil)
 	case "number":
 		// So many texts are lost that some of the one in ten are the last ones of a quiet session.
@@ -201,41 +269,40 @@ func (r *fullRun) runControl(name, setting string, away []int) {
 	case "condition", "message":
 		r.begin("control "+name, setting, name, nil)
 		r.partTakeover()
-	case "first":
-		r.c.Guard = fullGuardFirst
-		r.begin("control "+name, setting, "", nil)
-		r.partTakeover()
 	}
 	r.end()
 	r.rebase()
 	failed, beside := r.sees(name, setting, first)
 	r.event("control %s ran for %s; part %s sees it by %d bounds %s: %s", name, time.Since(began).Round(time.Second), seenBy.part, len(failed), beside, strings.Join(failed, "; "))
-	verdict := r.verdictOf(name, len(failed) != 0)
+	r.showControl(name, r.verdictOf(name, len(failed) != 0), beside)
+}
+
+// showControl keeps what the control name has shown, for this run and for one that gets the file with -full.seen.
+func (r *fullRun) showControl(name, verdict, beside string) {
+	r.t.Helper()
+	part := fullSeenBy[name].part
 	if verdict == fullShownUnseen {
 		r.unseen = append(r.unseen, name)
-		r.t.Errorf("the control %s is not seen by part %s", name, seenBy.part)
+		r.t.Errorf("the control %s is not seen by part %s", name, part)
 	}
-	if err := fullShow(r.artifacts, fullShown{name, verdict, config.whole()}); err != nil {
+	if err := fullShow(r.artifacts, fullShown{name, verdict, r.c.whole()}); err != nil {
 		r.t.Error(err)
 	}
-	fmt.Printf("FULL_CONTROL %s %s by part %s, %s\n", name, strings.ToUpper(verdict), seenBy.part, beside)
+	fmt.Printf("FULL_CONTROL %s %s by part %s, %s\n", name, strings.ToUpper(verdict), part, beside)
 }
 
 // The verdicts on a control. Only the full size has enough blocks for the reads without a pace to miss the 40
-// minutes, and the condition on the first copy of a batch alone is reported and need not be seen.
+// minutes.
 const (
 	fullShownSeen     = "seen"
 	fullShownUnseen   = "not seen"
 	fullShownUnjudged = "not judged at this size"
-	fullShownReported = "not seen, which it need not be,"
 )
 
 func (r *fullRun) verdictOf(name string, seen bool) string {
 	switch {
 	case seen:
 		return fullShownSeen
-	case name == "first":
-		return fullShownReported
 	case name == "pace" && !r.c.whole():
 		r.missingMu.Lock()
 		r.unjudged++
@@ -268,19 +335,20 @@ func fullShow(dir string, shown fullShown) error {
 	return errors.Join(err, file.Close())
 }
 
-// fullUnshown is the controls that the file name does not show at full size. The last row of a control
-// counts.
-func fullUnshown(name string) (unshown []string, err error) {
+// fullUnshown is the controls that the files names do not show at full size. The last row of a control counts.
+func fullUnshown(names ...string) (unshown []string, err error) {
 	shown := map[string]bool{}
-	if name != "" {
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
 		if err := fullEachRowOf(name, func(row fullCells) {
-			control, verdict := row.text("control"), row.text("verdict")
-			shown[control] = row.text("full_size") == "true" && (verdict == fullShownSeen || control == "first" && verdict == fullShownReported)
+			shown[row.text("control")] = row.text("full_size") == "true" && row.text("verdict") == fullShownSeen
 		}); err != nil {
 			return nil, err
 		}
 	}
-	for _, control := range append(strings.Split(fullAllControls, ","), fullBatchControl) {
+	for _, control := range strings.Split(fullAllControls, ",") {
 		if !shown[control] {
 			unshown = append(unshown, control)
 		}
@@ -342,21 +410,7 @@ func (r *fullRun) writeReport() {
 // nothing, and says what the run is worth. unshown is the controls that no call has shown at full size.
 func (r *fullRun) finish(unshown []string) {
 	r.t.Helper()
-	judged, broken, twice := 0, 0, 0
-	for _, check := range r.checks {
-		if !check.Judged {
-			continue
-		}
-		judged++
-		if !check.Pass {
-			broken++
-		}
-		measured := check.Unit == "s" || check.Unit == "CPUs" || check.Unit == "GiB"
-		if measured && check.Got > 0.8*check.Limit && check.Got < 1.2*check.Limit {
-			twice++
-			fmt.Printf("FULL_TWICE %s: %s: %.3f %s lies within a fifth of its bound of %g, so this has to run twice\n", check.Question, check.What, check.Got, check.Unit, check.Limit)
-		}
-	}
+	judged, broken, twice := r.count()
 	r.requireBounds()
 	for _, reason := range r.missing {
 		r.t.Errorf("no result: %s", reason)
@@ -369,10 +423,44 @@ func (r *fullRun) finish(unshown []string) {
 	}
 }
 
+// count is how many bounds are judged, how many of them did not hold, and how many lie near their limit. It leaves
+// out those of a part without a result.
+func (r *fullRun) count() (judged, broken, twice int) {
+	void := r.void()
+	for _, check := range r.checks {
+		if !check.Judged || slices.Contains(void, check.Question) {
+			continue
+		}
+		judged++
+		if !check.Pass {
+			broken++
+		}
+		measured := check.Unit == "s" || check.Unit == "CPUs" || check.Unit == "GiB"
+		if measured && !check.Once && check.Got > 0.8*check.Limit && check.Got < 1.2*check.Limit {
+			twice++
+			fmt.Printf("FULL_TWICE %s: %s: %.3f %s lies within a fifth of its bound of %g, so this has to run twice\n", check.Question, check.What, check.Got, check.Unit, check.Limit)
+		}
+	}
+	return judged, broken, twice
+}
+
+// void is the parts without a result: those that have to see a planted fault which this call did not show.
+func (r *fullRun) void() (parts []string) {
+	for _, control := range r.unseen {
+		if part := fullSeenBy[control].part; !slices.Contains(parts, part) {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
 // worth says what the run proves. One at full size is sound only with every part, every setting, every bound
 // and every control shown, or where it runs all controls and nothing else.
 func (r *fullRun) worth(parts, settings, controls string, unshown []string, judged, broken, twice int) (text string, sound bool) {
 	switch {
+	case r.brokeOff != "":
+		return fmt.Sprintf("none for the whole: the parts ended early, in %q, and until then %d of %d bounds did not hold; %s", r.brokeOff, broken, judged,
+			strings.Join(append([]string{fmt.Sprintf("not seen are the controls %q", r.unseen)}, r.missing...), "; ")), false
 	case len(r.missing) != 0:
 		return "none: " + strings.Join(r.missing, "; "), false
 	case !r.c.whole():
@@ -383,6 +471,8 @@ func (r *fullRun) worth(parts, settings, controls string, unshown []string, judg
 		return fmt.Sprintf("none: of the controls %s this call ran only %q", fullAllControls, controls), false
 	case parts == "":
 		return "none about the form: this call ran the controls alone, and each did what it has to; give its " + fullShownFile + " to the run with -full.seen", true
+	case len(r.unseen) != 0:
+		return fmt.Sprintf("none for part %s, since this call did not show the controls %s: of the bounds of the other parts %d of %d did not hold", strings.Join(r.void(), " and "), strings.Join(r.unseen, ", "), broken, judged), false
 	case !fullHasAll(parts, fullAllParts) || !fullHasAll(settings, fullAllSettings):
 		return fmt.Sprintf("none for the whole: this run has the parts %s with the settings %s, and %d of %d bounds did not hold", parts, settings, broken, judged), false
 	case broken != 0:

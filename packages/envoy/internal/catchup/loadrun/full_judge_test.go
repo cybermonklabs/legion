@@ -35,7 +35,6 @@ type fullAppended struct {
 	session                 int
 	message, number, before uint64
 	queued, sent, answered  time.Time
-	copies                  int
 }
 
 type fullPlaced struct {
@@ -129,7 +128,7 @@ func (r *fullRun) see(from time.Time) *fullSeen {
 	})
 	each("appends", func(row fullCells) {
 		if queued := row.time("queued"); !queued.Before(from) {
-			seen.appends = append(seen.appends, fullAppended{index(row), row.number("message"), row.number("number"), row.number("before"), queued, row.time("sent"), row.time("answered"), int(row.number("copies_in_batch"))})
+			seen.appends = append(seen.appends, fullAppended{index(row), row.number("message"), row.number("number"), row.number("before"), queued, row.time("sent"), row.time("answered")})
 		}
 	})
 	each("found", func(row fullCells) {
@@ -245,12 +244,34 @@ func (r *fullRun) judgeAppends(part, phase string, seen *fullSeen, from, until t
 		}
 	}
 	r.eachMinute(part, phase, "a copy's write, from the message in the writer's hand", times, from, until, 1, "s")
+	r.judgeStored(part, phase, seen, from, until)
+}
+
+// judgeStored compares the time from the log's answer to a message's sender until its last copy was stored with
+// fullSlowWait. A writer that reads the log late shows only here: its copies wait in its hand for no longer than others.
+func (r *fullRun) judgeStored(part, phase string, seen *fullSeen, from, until time.Time) {
+	last := map[uint64]time.Time{}
+	for _, copied := range slices.Concat(seen.appends, seen.found) {
+		if copied.session != fullBusySession && copied.answered.After(last[copied.message]) {
+			last[copied.message] = copied.answered
+		}
+	}
+	var times []plainTime
+	for _, each := range seen.publishes {
+		if stored, ok := last[each.message]; ok {
+			times = append(times, plainTime{each.sent, max(0, between(each.answered, stored))})
+		}
+	}
+	r.eachMinute(part, phase, "a message's last copy, from the log's answer to the sender until it is stored", times, from, until, fullSlowWait, "s")
 }
 
 // judgeServers compares each server's processors and memory in each minute with what production gives it.
 func (r *fullRun) judgeEveryServer(part, phase string, from, until time.Time, processorsMost, share float64) {
 	question := r.question(part)
 	r.reportDisks(question, phase, from, until)
+	if len(r.c.Slowed) != 0 {
+		r.judgeServers(part, phase, from, until)
+	}
 	samples := r.samplesOf(from, until)
 	for server := range 3 {
 		var used, resident []plainTime
@@ -371,7 +392,10 @@ func (r *fullRun) judgeLostSince(phase string, seen *fullSeen, since map[fullCop
 		longest = long
 		r.event("%s: no live text was lost in minute %d, so part 2 has no sample there", phase, i)
 	}
-	r.atMost(question, phase+": longest wait of a session for a copy whose live text was lost", longest, within.Seconds(), "s")
+	// A quiet session finds such a copy at its next heartbeat, so the longest of many waits lies just below the time between
+	// two of them.
+	r.record(plainCheck{Question: question, What: phase + ": longest wait of a session for a copy whose live text was lost", Got: longest, Limit: within.Seconds(), Unit: "s",
+		Judged: !r.comparing, Pass: longest <= within.Seconds(), Once: true})
 	if r.control == "control number: " {
 		r.atMost(question, phase+": longest wait for one whose number was held back on purpose", planted, within.Seconds(), "s")
 	}
@@ -403,12 +427,18 @@ func (r *fullRun) judgeSearches(phase string, from time.Time) {
 // a second. A copy in the mailbox that its session never got has no end. Where so few sessions share the
 // copies, copies a second, that those lost on purpose alone reach the p99, the bound says nothing.
 func (r *fullRun) judgeWays(phase string, seen *fullSeen, ledger *fullLedger, connected map[int]*fullSession, copies float64, from, until time.Time) {
-	got := map[uint64]bool{}
+	got, held := map[uint64]bool{}, r.heldUp(seen)
 	var times []plainTime
+	var free []float64
 	for _, each := range seen.received {
 		got[each.number] = true
-		if each.session != fullBusySession {
-			times = append(times, plainTime{each.logged, between(each.logged, each.confirmed)})
+		if each.session == fullBusySession {
+			continue
+		}
+		took := between(each.logged, each.confirmed)
+		times = append(times, plainTime{each.logged, took})
+		if !held[each.number] && !each.logged.Before(from) && each.logged.Before(until) {
+			free = append(free, took)
 		}
 	}
 	never := 0
@@ -434,7 +464,41 @@ func (r *fullRun) judgeWays(phase string, seen *fullSeen, ledger *fullLedger, co
 	}
 	r.eachMinute("1", phase, "the way from the store of a message to the answer on its receipt", times, from, until, 1, "s")
 	r.comparing = comparing
+	if len(free) != 0 {
+		r.report(r.question("1"), fmt.Sprintf("%s: the same way without the copies held up by what is lost on purpose: p99 of %d", phase, len(free)), measure(free, 0, nil).P99Seconds, "s")
+	}
 	r.atMost(r.question("1"), phase+": copies that a session that was present never got", float64(never), 0, "copies")
+}
+
+// heldUp is the copies whose way is longer because the test loses something on purpose: those whose live text or whose
+// receipt's answer was lost, and those that came to a session while it had such an answer missing, or while its receipts
+// from that time were still going out. A session sends one receipt after another.
+func (r *fullRun) heldUp(seen *fullSeen) map[uint64]bool {
+	held := map[uint64]bool{}
+	for _, each := range seen.lost {
+		held[each.number] = true
+	}
+	of := map[int][]fullReceived{}
+	for _, each := range seen.received {
+		if !each.confirmed.IsZero() {
+			of[each.session] = append(of[each.session], each)
+		}
+	}
+	for session, all := range of {
+		slices.SortFunc(all, func(a, b fullReceived) int { return a.confirmed.Compare(b.confirmed) })
+		var until time.Time
+		for _, each := range all {
+			lost, _ := fullLot("receipt", r.c.name(session), each.number, r.c.Lose)
+			behind := each.got.Before(until)
+			if lost || behind && each.confirmed.Sub(until) <= time.Second {
+				until = each.confirmed
+			}
+			if lost || behind {
+				held[each.number] = true
+			}
+		}
+	}
+	return held
 }
 
 // judgeOdd reports what a session saw that no sound store or service shows.
@@ -460,6 +524,46 @@ func (r *fullRun) judgeAlerts(part, phase string, from time.Time) {
 		r.t.Fatal(err)
 	}
 	r.atMost(r.question(part), phase+": alerts", float64(count), 0, "alerts")
+	r.judgeLower(part, phase, from)
+}
+
+// judgeLower tells apart why the store named an older copy than the session's newest one. A lag is over once the store
+// is asked again, and the bounds of the times judge it. A wrong search and shifted numbers are a miss each, and nobody
+// planted them.
+func (r *fullRun) judgeLower(part, phase string, from time.Time) {
+	r.t.Helper()
+	count, longest, told := map[string]int{}, 0.0, 0
+	each := func(table string, visit func(process string, row fullCells)) {
+		if err := fullEachRow(r.rowsDir, table, func(process string, row fullCells) {
+			if !row.time("at").Before(from) {
+				visit(process, row)
+			}
+		}); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	each("lower", func(process string, row fullCells) {
+		finding := row.text("finding")
+		if finding == fullEnded {
+			return
+		}
+		count[finding]++
+		lasted := between(row.time("at"), row.time("ended"))
+		if finding == fullLag {
+			longest = max(longest, lasted)
+		}
+		if told++; told <= 10 {
+			r.event("%s: %s: %s, copy %d of %s: the store named %d as the last one %d times, for %.3f s", phase, process, finding, row.number("number"), row.text("session"), row.number("named"), row.number("times"), lasted)
+		}
+	})
+	each("searched", func(process string, row fullCells) {
+		r.event("%s: %s asked for copy %d of %s, %s: %s at %s says %s, after %.3f s", phase, process, row.number("number"), row.text("session"), row.text("question"), row.text("how"), row.text("server"), row.text("answer"), float64(row.number("took_ns"))/1e9)
+	})
+	question := r.question(part)
+	r.report(question, phase+": newest copies that the store did not name and that a read by the number found", float64(count[fullLag]), "copies")
+	r.report(question, phase+": longest time until it took the next copy behind such a one", longest, "s")
+	r.atMost(question, fmt.Sprintf("%s: newest copies that the store did not name %d times in a row although it had none behind them, so its search is wrong", phase, fullLowerTries), float64(count[fullSearchWrong]), 0, "copies")
+	r.atMost(question, phase+": newest copies that did not stand at their number any more, so the numbers have shifted", float64(count[fullShifted]), 0, "copies")
 }
 
 // judgeAllAlerts counts the alerts of every setting, so that one between two parts counts as well.
@@ -511,7 +615,7 @@ func (r *fullRun) judgeNATSLast(phase string, from time.Time) {
 // and compares how many blocks it opened for them with the least that a run needs to be one.
 func (r *fullRun) judgeCold(phase string, seen *fullSeen, ledger *fullLedger, from, until time.Time, least float64, judged bool) {
 	question := r.question("1")
-	loads, all := r.files[0].loadsBetween(from, until)
+	loads, all := r.files[r.lead].loadsBetween(from, until)
 	if !all {
 		r.lacks(true, "%s: the machine dropped some of the openings of the mailbox's blocks, so the cold ones cannot be counted", phase)
 	}
@@ -552,7 +656,7 @@ func (r *fullRun) judgeCold(phase string, seen *fullSeen, ledger *fullLedger, fr
 				break
 			}
 		}
-		r.currentRows().row("block-loads", "n1", load.block, load.first, load.opened, load.closed, first != nil)
+		r.currentRows().row("block-loads", plainMember(r.lead), load.block, load.first, load.opened, load.closed, first != nil)
 		if first != nil {
 			cold++
 			times = append(times, between(first.queued, first.answered))

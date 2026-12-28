@@ -3,6 +3,7 @@
 package loadrun
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -282,13 +283,13 @@ func (r *fullRun) outOfMemory(part string, judged bool) {
 	r.report("store", part+": share of the mailbox's files in the machine's memory at its start", 100*share, "%")
 }
 
-// keepOutOfMemory asks the files to leave every so often until stop is closed.
-func (r *fullRun) keepOutOfMemory(stop <-chan struct{}) {
+// keepOutOfMemory asks the files to leave every so often until ctx ends.
+func (r *fullRun) keepOutOfMemory(ctx context.Context) {
 	ticker := time.NewTicker(r.c.Drop)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			for _, files := range r.files {

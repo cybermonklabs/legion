@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -172,7 +173,10 @@ func (r *fullRun) offered(ctx context.Context, phase string, duration time.Durat
 		poisson(ctx, from, until, r.c.State, func(due time.Time) {
 			msg := natsgo.NewMsg(fmt.Sprintf("$KV.plain_state.k%d", rand.IntN(21_700)))
 			msg.Data = plainLetters[:plainStateBytes]
-			answers.Go(func() { r.write("state", due, msg, 0) })
+			answers.Go(func() {
+				r.states.wait(r.c.StateEvery)
+				r.write("state", due, msg, 0)
+			})
 		})
 	})
 	offers.Wait()
@@ -198,7 +202,7 @@ func (r *fullRun) startWriters(fault string) {
 	for range 2 {
 		r.started++
 		name := fmt.Sprintf("writer%02d", r.started)
-		writer := startPlainProcess(r.t, name, "TestFullWriterProcess", r.artifacts, append(r.environment(fault), "FULL_WRITER="+name)...)
+		writer := startPlainProcess(r.t, name, "TestFullWriterProcess", r.artifacts, append(r.environment(fault), "FULL_WRITER="+name, "GOMAXPROCS="+strconv.Itoa(r.c.WriterProcs))...)
 		r.missingMu.Lock()
 		r.writers = append(r.writers, writer)
 		r.missingMu.Unlock()
@@ -330,7 +334,7 @@ func (r *fullRun) wake(p *plainProcess) { p.signal(r.t, syscall.SIGCONT) }
 // mailbox, once the writer is through.
 func (r *fullRun) judgeNumbers(question, label string) {
 	r.t.Helper()
-	ledger, err := r.readLedger(0)
+	ledger, err := r.readLedger(r.lead)
 	if err != nil {
 		r.t.Fatal(err)
 	}

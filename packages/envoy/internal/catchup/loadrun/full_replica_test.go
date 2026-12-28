@@ -67,6 +67,8 @@ type fullReadAnswer struct {
 	Gone uint64 `json:"gone,omitempty"`
 	// Unknown says that fan-out keeps no number for the session, which is never "nothing new".
 	Unknown bool `json:"unknown,omitempty"`
+	// RetryAfter says that the way back has not reached Place yet, and in how many milliseconds to ask again.
+	RetryAfter int64 `json:"retry_after_ms,omitempty"`
 }
 
 type fullReceiptRequest struct {
@@ -92,10 +94,7 @@ type fullReplica struct {
 	c     fullConfig
 	fault string
 	rows  *fullRows
-
-	lastMu sync.Mutex
-	lastAt time.Time
-	last   uint64
+	ways  *fullWays
 }
 
 // TestFullReplicaProcess is one replica of the read service, and does nothing in an ordinary run.
@@ -108,25 +107,26 @@ func TestFullReplicaProcess(t *testing.T) {
 	defer r.rows.close()
 	r.nc = must(natsgo.Connect(os.Getenv("PLAIN_URLS"), plainOptions(name)...))
 	defer r.nc.Close()
+	near := r.c.Near
+	if r.fault == "pace" {
+		near = 0
+	}
+	r.ways = newFullWays(r.c, near, &r.plainReplica, r.rows)
+	r.ways.copyAt = func(ctx context.Context, sid string, number uint64) (fullCopy, error) {
+		return fullCopyAt(ctx, r.nc, r.c, r.rows, sid, number)
+	}
+	r.ways.bounds = func(ctx context.Context) (uint64, uint64, error) { return fullFirst(ctx, r.nc) }
+	r.ways.newest = r.newest
+	r.ways.mailbox = func(ctx context.Context, session int) (string, error) {
+		var mark fullMark
+		_, err := fullRecordOf(ctx, r.nc, fullFanout, fullSliceSubject(r.c.slice(session)), &mark)
+		return mark.Mailbox, err
+	}
 	must(r.nc.QueueSubscribe(fullReadSubject, "full", r.admit(r.read)))
 	must(r.nc.QueueSubscribe(fullReceiptSubject, "full", r.admit(r.receipt)))
 	must(0, r.nc.Flush())
 	fmt.Println(plainReady)
 	_, _ = io.Copy(io.Discard, os.Stdin)
-}
-
-// end is the last number of the mailbox, at most a second old.
-func (r *fullReplica) end(ctx context.Context) (uint64, error) {
-	r.lastMu.Lock()
-	defer r.lastMu.Unlock()
-	if time.Since(r.lastAt) > time.Second {
-		_, last, err := fullFirst(ctx, r.nc)
-		if err != nil {
-			return 0, err
-		}
-		r.last, r.lastAt = last, time.Now()
-	}
-	return r.last, nil
 }
 
 // newest is the number of the session's newest copy as fan-out keeps it. The planted fault has a heartbeat
@@ -144,13 +144,13 @@ func (r *fullReplica) newest(ctx context.Context, request fullReadRequest) (uint
 	return kept.Number, err
 }
 
-// read compares the session's place with the number of its newest copy, and where that lies behind it goes
-// back from this copy along the names. It hands the oldest ones out first.
+// read compares the session's place with the number of its newest copy, and where that lies behind it hands
+// out the oldest copies between, as far as the way back has come.
 func (r *fullReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 	asked := time.Now()
 	answer := fullReadAnswer{Replica: r.name}
 	var request fullReadRequest
-	steps := 0
+	var page fullWayPage
 	newest, err := func() (newest uint64, err error) {
 		if err := json.Unmarshal(msg.Data, &request); err != nil {
 			return 0, err
@@ -170,37 +170,15 @@ func (r *fullReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 			answer.Unknown = r.fault != "search"
 			return 0, nil
 		}
-		newest = max(newest, request.Reach)
-		if newest <= answer.Place {
-			return newest, nil
-		}
-		last, err := r.end(ctx)
-		if err != nil {
+		if page, err = r.ways.page(ctx, request, answer.Place, newest); err != nil {
 			return newest, err
 		}
-		for next := newest; next > answer.Place; {
-			if r.fault != "pace" && next+r.c.Near < last {
-				return newest, r.askReader(ctx, fullOldRequest{SID: request.SID, From: next, Have: answer.Place}, &answer)
-			}
-			steps++
-			found, err := fullCopyAt(ctx, r.nc, r.c, r.rows, request.SID, next)
-			if errors.Is(err, errPlainNoCopy) {
-				answer.Gone = next
-				break
-			}
-			if err != nil {
-				return newest, err
-			}
-			text, err := fullTextOf(found)
-			if err != nil {
-				return newest, err
-			}
-			answer.Texts = append(answer.Texts, text)
-			next = found.before
+		if page.old != 0 {
+			return newest, r.askReader(ctx, fullOldRequest{SID: request.SID, From: page.old, Have: answer.Place}, &answer)
 		}
-		slices.Reverse(answer.Texts)
-		if len(answer.Texts) > plainPageMax {
-			answer.Texts, answer.More = answer.Texts[:plainPageMax], true
+		answer.Texts, answer.Gone, answer.More = page.texts, page.gone, page.more
+		if page.notYet {
+			answer.RetryAfter = fullRetryAfter.Milliseconds()
 		}
 		return newest, nil
 	}()
@@ -208,7 +186,7 @@ func (r *fullReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 		answer = fullReadAnswer{Replica: r.name, Error: err.Error()}
 	}
 	if request.Why != "heartbeat" || len(answer.Texts) != 0 || time.Since(asked) > 100*time.Millisecond {
-		r.rows.row("reads", request.SID, request.Why, asked, time.Now(), newest, answer.Place, len(answer.Texts), steps, answer.Old)
+		r.rows.row("reads", request.SID, request.Why, asked, time.Now(), max(newest, request.Reach), answer.Place, len(answer.Texts), page.steps, answer.Old, page.notYet, page.reads)
 	}
 	return answer
 }
@@ -221,7 +199,7 @@ func (r *fullReplica) askReader(ctx context.Context, request fullOldRequest, ans
 	if len(reply.Data) != 0 {
 		return fmt.Errorf("the reader of old copies answers %q", reply.Data)
 	}
-	answer.Texts, answer.Old = nil, true
+	answer.Old = true
 	return nil
 }
 
@@ -235,6 +213,7 @@ func (r *fullReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 	if answer.Took != 0 {
 		r.rows.row("places", request.SID, request.Number, time.Now(), int64(answer.Took), answer.Before.Seq, answer.After.Seq, answer.Revision)
 	}
+	r.ways.confirmed(request.SID, request.Number, answer)
 	return answer
 }
 

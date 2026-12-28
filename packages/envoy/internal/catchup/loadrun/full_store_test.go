@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,13 @@ type fullRun struct {
 	// restarted is when the servers last began anew.
 	restarted time.Time
 	blocks    []fullBlock
+	// late says that part 7 stopped n1 and that its files do not hold the mailbox yet, and lateFrom from which copy on
+	// they are compared once they do. heldAt is what the leader said of the mailbox when they came to its end. lead is the server that leads the mailbox and whose files the program reads: n1,
+	// or n2 where n1 did not come back in time or lacks a copy.
+	late     bool
+	lateFrom uint64
+	heldAt   jetstream.StreamState
+	lead     int
 
 	// label is the setting that runs, and control what stands before the name of a part while a control
 	// runs.
@@ -81,13 +89,17 @@ type fullRun struct {
 	held   []int
 
 	odd fullOdd
+	// states is when the key-value writes that wait go next.
+	states fullWave
 	// askWait is how long a session waits for an answer before it asks again.
 	askWait time.Duration
 
 	missingMu sync.Mutex
 	missing   []string
-	// unseen is the controls that nothing saw, and stopAfter the time after which a return may end early.
+	// unseen is the controls that nothing saw, brokeOff the phase in which the parts ended early, and stopAfter the
+	// time after which a return may end early.
 	unseen    []string
+	brokeOff  string
 	stopAfter time.Duration
 	// unjudged is how many bounds and conditions the run is too small to judge.
 	unjudged int
@@ -173,6 +185,24 @@ func fullBodyStored(body []byte) (time.Time, error) {
 	}
 	at, err := strconv.ParseInt(string(body[21:41]), 10, 64)
 	return time.Unix(0, at), err
+}
+
+// refuseBatches sends one batch to each store of fan-out, which has to refuse it: a server that comes back from a stop
+// can lose the first copies of a batch without a word.
+func (r *fullRun) refuseBatches() {
+	r.t.Helper()
+	for stream, subject := range map[string]string{plainMail: fullSubject(r.c.name(0), "batch"), fullFanout: fullSliceSubject(0)} {
+		msg := natsgo.NewMsg(subject)
+		msg.Header.Set("Nats-Batch-Id", "leftover")
+		msg.Header.Set("Nats-Batch-Sequence", "1")
+		msg.Header.Set("Nats-Batch-Commit", "1")
+		ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+		_, err := plainWriteMark(ctx, r.conns[0], msg)
+		cancel()
+		if fullRefusal(err) != fullNoBatches {
+			r.t.Fatalf("%s does not refuse a batch: %v", stream, err)
+		}
+	}
 }
 
 func fullCopySize(subject string, header, body int) int {
@@ -472,10 +502,8 @@ type fullStored struct {
 	session int32
 	log     string
 	message uint64
-	// before is the number of the copy before it, and direct says that it names it as the one directly
-	// before.
+	// before is the number of the copy before it.
 	before uint64
-	direct bool
 	rights string
 }
 
@@ -493,16 +521,8 @@ func (c fullConfig) stored(record fullRecord) (fullStored, error) {
 	if copied.log, copied.message, err = fullParseFrom(fullHeaderValue(record.header, fullFromHeader)); err != nil {
 		return copied, err
 	}
-	copied.before, copied.direct, err = fullParseBefore(fullHeaderValue(record.header, fullBeforeHeader), record.number)
+	copied.before, err = strconv.ParseUint(fullHeaderValue(record.header, fullBeforeHeader), 10, 64)
 	return copied, err
-}
-
-func fullParseBefore(value string, number uint64) (before uint64, direct bool, err error) {
-	if value == fullDirectly {
-		return number - 1, true, nil
-	}
-	before, err = strconv.ParseUint(value, 10, 64)
-	return before, false, err
 }
 
 // judgeFilling reads the filled mailbox from the files of the first server, and compares each copy with
@@ -605,7 +625,7 @@ type fullNumber struct {
 	Message uint64 `json:"message"`
 }
 
-// fullMark is what fan-out keeps for a slice: the mailbox and the number in it up to which the numbers of
+// fullMark is what fan-out keeps for a slice, its place: the mailbox and the number in it up to which the numbers of
 // the slice's sessions are right, and the message up to which every one has its copies.
 type fullMark struct {
 	Mailbox string `json:"mailbox"`
@@ -644,12 +664,8 @@ func (r *fullRun) ageStores() {
 	number := func(session int) *natsgo.Msg {
 		name := r.c.name(session)
 		msg := natsgo.NewMsg(fullNumberSubject(name))
-		// The headers of a write in the run, which is one of a batch on the owner's condition, so that the
-		// aged records have its size.
-		msg.Header.Set("Full-Aged-Id", strings.Repeat("x", 22))
-		msg.Header.Set("Full-Aged-Sequence", "123")
+		// The header of a write in the run, so that the aged records have its size.
 		msg.Header.Set("Full-Aged-Last-Subject-Sequence", "12345678")
-		msg.Header.Set("Full-Aged-Last-Subject-Sequence-Subject", fullOwnerSubject(r.c.slice(session)))
 		msg.Data = encodePlain(fullNumber{Number: r.newest[session], Log: r.logID, Message: r.newest[session]})
 		return msg
 	}
@@ -682,9 +698,13 @@ func (r *fullRun) ageStores() {
 // the sessions that are away, and these with an even spread from the first write to the last.
 func (r *fullRun) requireEven(stream, what string, subject func(int) string, agedAt []uint64, end uint64) {
 	r.t.Helper()
-	held, err := r.lastOfEach(stream)
+	held, err := fullListed(r.ctx, end, func() (map[string]uint64, error) { return r.lastOfEach(stream) })
 	if err != nil {
 		r.t.Fatalf("list the %s: %v", what, err)
+	}
+	if held == nil {
+		r.noResult("no listing of the %s had the last write, number %d, within %s", what, end, fullListWithin)
+		return
 	}
 	astray := 0
 	for session := range r.c.sessions() {
@@ -702,6 +722,22 @@ func (r *fullRun) requireEven(stream, what string, subject func(int) string, age
 	if astray != 0 || widest > limit {
 		r.noResult("the %s of the sessions that are away do not lie evenly over the ageing", what)
 	}
+}
+
+// fullListWithin is how long a server may take to come to the last write.
+const fullListWithin = 2 * time.Minute
+
+// fullListed lists until the listing has the number end, with which the last write was answered, and answers nothing where
+// none has it in time. Any of the three servers may list, and one that is still behind leaves out what it does not have yet
+// without a word.
+func fullListed(ctx context.Context, end uint64, list func() (map[string]uint64, error)) (map[string]uint64, error) {
+	for began := time.Now(); time.Since(began) < fullListWithin; fullSleep(ctx, 250*time.Millisecond) {
+		held, err := list()
+		if err != nil || slices.Max(append(slices.Collect(maps.Values(held)), 0)) >= end {
+			return held, err
+		}
+	}
+	return nil, nil
 }
 
 // lastOfEach is the sequence of the last message on each subject of stream.

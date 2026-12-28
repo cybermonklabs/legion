@@ -50,6 +50,8 @@ type plainCheck struct {
 	Unit     string  `json:"unit"`
 	Judged   bool    `json:"judged"`
 	Pass     bool    `json:"pass"`
+	// Once is set where the number lies near its limit by design, so that a second run would show the same.
+	Once bool `json:"once,omitempty"`
 }
 
 func (r *plainRun) atMost(question, what string, got, limit float64, unit string) {
@@ -598,43 +600,60 @@ func (r *plainRun) judgeEachServer(question, label string) {
 
 func (r *plainRun) judgeEachServerOf(question, label, name, called string) {
 	r.t.Helper()
-	type holding struct{ Messages, First, Last uint64 }
-	read := func(i int) (holding, error) {
+	var held [3]plainHolding
+	var beside [3]plainBeside
+	var err error
+	differ := 0
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		if held, beside, differ, err = r.heldByEach(name); differ == 0 || time.Now().After(deadline) {
+			break
+		}
+	}
+	r.event("%s: n1, n2 and n3 say that they hold %+v (%v)", label, held, err)
+	if differ != 0 {
+		r.event("%s: beside that, of the %s: %+v", label, called, beside)
+	}
+	r.atMost(question, label+": servers whose own count of the "+called+" is not that of n1 a minute after the load", float64(differ), 0, "servers")
+}
+
+type plainHolding struct{ Messages, First, Last uint64 }
+
+// plainBeside is what tells a difference in the holding apart, and is not compared.
+type plainBeside struct {
+	Bytes   uint64
+	Deleted int
+}
+
+// heldByEach is what each server says that it holds of a stream, and how many of them do not say what n1 does.
+func (r *plainRun) heldByEach(name string) (held [3]plainHolding, beside [3]plainBeside, differ int, err error) {
+	read := func(i int) (plainHolding, error) {
 		response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/jsz?accounts=true&streams=true", r.cluster.monitor[i]))
 		if err != nil {
-			return holding{}, err
+			return plainHolding{}, err
 		}
 		defer func() { _ = response.Body.Close() }()
 		var info natsserver.JSInfo
 		if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
-			return holding{}, err
+			return plainHolding{}, err
 		}
 		for _, account := range info.AccountDetails {
 			for _, stream := range account.Streams {
 				if stream.Name == name {
-					return holding{stream.State.Msgs, stream.State.FirstSeq, stream.State.LastSeq}, nil
+					beside[i] = plainBeside{stream.State.Bytes, stream.State.NumDeleted}
+					return plainHolding{stream.State.Msgs, stream.State.FirstSeq, stream.State.LastSeq}, nil
 				}
 			}
 		}
-		return holding{}, fmt.Errorf("%s names no stream %s", plainMember(i), name)
+		return plainHolding{}, fmt.Errorf("%s names no stream %s", plainMember(i), name)
 	}
-	var held [3]holding
 	var errs [3]error
-	differ := 0
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
-		differ = 0
-		for i := range held {
-			held[i], errs[i] = read(i)
-			if errs[i] != nil || held[i] != held[0] {
-				differ++
-			}
-		}
-		if differ == 0 || time.Now().After(deadline) {
-			break
+	for i := range held {
+		held[i], errs[i] = read(i)
+		if errs[i] != nil || held[i] != held[0] {
+			differ++
 		}
 	}
-	r.event("%s: n1, n2 and n3 say that they hold %+v (%v)", label, held, errors.Join(errs[:]...))
-	r.atMost(question, label+": servers whose own count of the "+called+" is not that of n1 a minute after the load", float64(differ), 0, "servers")
+	return held, beside, differ, errors.Join(errs[:]...)
 }
 
 func (r *plainRun) writeMachine() {

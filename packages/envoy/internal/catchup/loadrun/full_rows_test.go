@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,18 +25,42 @@ import (
 var fullTables = map[string]string{
 	// One row for each copy that a writer stored: when it had the message from the log, when it first sent
 	// the copy and when the store confirmed it.
-	"appends": "session\tmessage\tnumber\tbefore\tqueued\tsent\tanswered\tcopies_in_batch\ttries",
+	"appends": "session\tmessage\tnumber\tbefore\tqueued\tsent\tanswered\ttries",
 	// One row for each copy whose answer never came, and which the writer then found stored.
-	"found":     "session\tmessage\tqueued\tfound",
-	"refusals":  "at\tsession\treason\tcondition\tnamed\tcopies",
-	"numbers":   "slice\tsent\tanswered\tkeys\tmailbox_up_to\tlog_up_to\ttries",
+	"found":    "session\tmessage\tqueued\tfound",
+	"refusals": "at\tsession\treason\tcondition\tnamed",
+	// One row for each newest copy of a session for which the store named an older one: from the first such refusal
+	// until the store took the next copy. A lag that is over by nothing has no end, and a fault of the server has none.
+	"lower": "at\tended\tsession\tnumber\tnamed\ttimes\tfinding",
+	// One row for each answer to a question for a copy that the leader's search has missed: from the leader, which is
+	// asked as every program asks, and from each server by a direct get. These searches are not among those below.
+	"searched": "at\tsession\tnumber\tfinding\tserver\thow\tquestion\tanswer\ttook_ns",
+	// One row for each pass of the owner over a slice, from its first write to the slice's place, and one for each write
+	// of such a pass: a session's row or the slice's place.
+	"numbers": "slice\tsent\tanswered\trows\tmailbox_up_to\tlog_up_to",
+	"kept":    "what\tkey\tsent\tanswered\ttries",
+	// One row for each group of writes that the writer let go to a stream, and through which of its gates: how long its first
+	// one had waited, and whether the longest time between two groups opened the gate while an answer was missing.
+	"gates": "at\tstream\tgate\twrites\tshut_ns\tlatest",
+	// One row for each server at each look at a stream's log: the leader's last entry, and how many entries the server
+	// has not confirmed to it.
+	"raft": "at\tstream\tserver\tentry\tbehind",
+	// One row for each session's last copy at each look: the number that the leader names for the subject, and the highest
+	// one in the files of each server.
+	"names":     "at\tsubject\tplanted\tlook\tleader\tnamed\tn1\tn2\tn3\tfinding",
 	"takeovers": "at\tstep\tseconds\tcopies\traised",
 	"alerts":    "at\tsession\twhat",
 	// One row for each request that has a server look for a subject in the mailbox.
 	"searches": "at\tanswered\tsubject\twhy",
 	// One row for each write of a place: when it was answered, and how long it took from its first try.
 	"places": "session\tnumber\tanswered\ttook_ns\tbefore\tafter\trevision",
-	"reads":  "session\twhy\tasked\tanswered\tnewest\tplace\tcopies\tsteps\told",
+	// One row for each read of a session that found something or took long. steps is how far the way back came
+	// while the read waited for it, page_reads the copies that were read for the page, and not_yet says that the
+	// time was over first, so that the session asks again and finds the way where it is then.
+	"reads": "session\twhy\tasked\tanswered\tnewest\tplace\tcopies\tsteps\told\tnot_yet\tpage_reads",
+	// One row for each going back along a way, with the time at which it asked for a place and got one, and the
+	// copies that it read. It ends without an error where it reached the session's place or old copies.
+	"ways": "session\tqueued\tbegan\tended\tsteps\terror",
 	// One row for each copy that the server said it does not have although the mailbox did not begin behind
 	// it, with how often it was asked and whether the copy came.
 	"asked-again": "at\tended\tsession\tnumber\ttries\tcame",
@@ -44,12 +69,15 @@ var fullTables = map[string]string{
 	// One row for each write of the driver: the moment at which it was due, and when it was sent and
 	// answered. What lies between the first two is the driver's own delay, and in no time that is judged.
 	"publishes": "kind\tdue\tsent\tanswered\tmessage\trecipients\ttries",
+	// One row for each message of the log alone, which goes once, with what the log said where it refused it.
+	"sends": "due\tanswered\trefusal",
 	// One row for each copy that a session got: when the log had stored its message and the mailbox the
 	// copy, when the session had it, whether it came live or by a read, and when its receipt was answered.
 	"received": "session\tnumber\tbefore\tmessage\tlogged\tstored\tgot\thow\tconfirmed",
-	// What the ledger read from the files of the servers: one row for each copy in the mailbox, once from n1
-	// and after a server stopped also from the others, and one for each session that a message names. The
-	// newest copy and the place of each session as the preparation left them are where both begin.
+	// What the ledger read from the files of the servers: one row for each copy in the mailbox, once from the server
+	// that leads it, which is n1, or n2 after n1 did not come back in time; after a server stopped also from the
+	// others that hold the mailbox. And one for each session that a message names. The newest copy and the place of
+	// each session as the preparation left them are where both begin.
 	"mailbox": "server\tnumber\tsession\tbefore\tmessage\tstored",
 	"owed":    "session\tmessage",
 	"begin":   "session\tnewest\tplace",
@@ -58,11 +86,17 @@ var fullTables = map[string]string{
 	"gaps": "session\tat\tplace\tgone",
 	// One row for each live text whose number of the copy before it, by NATS, is not the one in the copy.
 	"nats-last": "session\tnumber\tbefore\tnats_last\trights_changed",
-	// One row for each session that came back: when it was let in and when it had all.
+	// One row for each session that came back: when it was let in, and when it had every copy and each receipt was
+	// answered.
 	"returns": "phase\tsession\tconnected\tcaught_up",
+	// The same with the moment at which it had every copy, whether or not it had confirmed them.
+	"complete": "phase\tsession\tconnected\thad_all",
+	// One row for each sign that a server which part 7 stopped is back: when its process started, and when the sign
+	// first showed. That is empty where it did not come while the program waited for it.
+	"signs": "phase\tserver\tsign\tstarted\tat",
 	// The moment at which a writer that was told to stand still did so, with how many copies stored whose
-	// numbers were not, and how many decided and not sent.
-	"stands":      "at\tstored\tdecided",
+	// numbers were not, how many decided and not sent, and when it had sent its last mark as the owner.
+	"stands":      "at\tstored\tdecided\tmarked",
 	"memory":      "at\tphase\tshare",
 	"driver-late": "at\tlate_ns",
 	// One row a second for the disk under each server's store, and one for each write of 4 KiB that the
@@ -84,19 +118,27 @@ var fullTables = map[string]string{
 	// One row for each copy whose session's last one lay in a block that the leader had to read for it.
 	"cold-appends": "session\tnumber\tbefore\tqueued\tsent\tanswered\tblock\tread_ns",
 	"minutes":      "question\tphase\twhat\tminute\tfrom\tcount\tp99_seconds\tlongest_seconds\tlimit\theld",
+	// One row a second for each process: how long its disk took for the rows of that second.
+	"rows-written": "at\ttook_ns",
 }
 
+// fullRows keeps the rows of a process and puts them on disk once a second. A disk can stand still for half a second, and
+// a writer whose rows waited for it would stand still as well, which no writer in production does.
 type fullRows struct {
 	dir, process string
-	mu           sync.Mutex
-	files        map[string]*fullTable
-	stop         chan struct{}
-	stopped      sync.WaitGroup
+	// writing is held for as long as the disk takes, and mu only to note a row.
+	writing sync.Mutex
+	mu      sync.Mutex
+	files   map[string]*fullTable
+	stop    chan struct{}
+	stopped sync.WaitGroup
 }
 
 type fullTable struct {
+	// file is made by the first write of the table, since a disk that stands still keeps a new file waiting too.
 	file *os.File
-	out  *bufio.Writer
+	// noted are the rows since the last write, and going those that it wrote, whose memory the next ones take.
+	noted, going []byte
 }
 
 func newFullRows(dir, process string) *fullRows {
@@ -109,18 +151,30 @@ func newFullRows(dir, process string) *fullRows {
 			case <-r.stop:
 				return
 			case <-ticker.C:
+				began := time.Now()
 				r.flush()
+				r.row("rows-written", began, int(time.Since(began)))
 			}
 		}
 	})
 	return r
 }
 
+// flush returns once every row that was noted before the call is in its file, also where a write was under way.
 func (r *fullRows) flush() {
+	r.writing.Lock()
+	defer r.writing.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	for name, table := range r.files {
-		if err := table.out.Flush(); err != nil {
+	for _, table := range r.files {
+		table.noted, table.going = table.going[:0], table.noted
+	}
+	files := maps.Clone(r.files)
+	r.mu.Unlock()
+	for name, table := range files {
+		if table.file == nil {
+			table.file = r.open(name)
+		}
+		if _, err := table.file.Write(table.going); err != nil {
 			panic(fmt.Sprintf("write the rows of %s: %v", name, err))
 		}
 	}
@@ -161,21 +215,22 @@ func (r *fullRows) row(table string, values ...any) {
 	defer r.mu.Unlock()
 	open := r.files[table]
 	if open == nil {
-		header, ok := fullTables[table]
-		if !ok {
+		if _, ok := fullTables[table]; !ok {
 			panic("no table of rows is called " + table)
 		}
-		file, err := os.OpenFile(filepath.Join(r.dir, table+"-"+r.process+".tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-		if err != nil {
-			panic(err)
-		}
-		open = &fullTable{file: file, out: bufio.NewWriterSize(file, 1<<18)}
-		if stat, err := file.Stat(); err == nil && stat.Size() == 0 {
-			_, _ = open.out.WriteString(header + "\n")
-		}
+		open = &fullTable{}
 		r.files[table] = open
 	}
-	_, _ = open.out.Write(line)
+	open.noted = append(open.noted, line...)
+}
+
+// open makes the file of the table called name, with its head where the file is new.
+func (r *fullRows) open(name string) *os.File {
+	file := must(os.OpenFile(filepath.Join(r.dir, name+"-"+r.process+".tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644))
+	if must(file.Stat()).Size() == 0 {
+		must(file.WriteString(fullTables[name] + "\n"))
+	}
+	return file
 }
 
 // fullCells is one row as it is read back, by the names of its columns.
@@ -254,33 +309,67 @@ type fullCopy struct {
 	Data []byte
 }
 
-// fullGetAt reads the copy with a number at the leader of the mailbox.
+// fullGetAt reads the copy with a number at the leader of the mailbox. With AnswerLate its answer comes as much
+// later as it would from a slower server.
 func fullGetAt(ctx context.Context, nc *natsgo.Conn, c fullConfig, number uint64) (fullCopy, error) {
-	return fullGet(ctx, nc, c, map[string]any{"seq": number})
+	found, err := fullGet(ctx, nc, c, map[string]any{"seq": number})
+	if c.AnswerLate != 0 {
+		fullSleep(ctx, c.AnswerLate)
+		if ctx.Err() != nil {
+			return fullCopy{}, ctx.Err()
+		}
+	}
+	return found, err
 }
 
-// fullAsks is how often a copy that has to be there is asked for before it counts as damaged.
-const fullAsks = 20
+const (
+	// fullAsks is how often a copy that has to be there is asked for before it counts as damaged.
+	fullAsks = 20
+	// fullAnswerWithin is how long one question to a server waits for its answer.
+	fullAnswerWithin = 2 * time.Second
+)
+
+// fullAnswered asks again where no answer came within fullAnswerWithin, until the time of ctx is over: a server that
+// goes away never sends the answers that it still owes.
+func fullAnswered[T any](ctx context.Context, ask func(ctx context.Context) (T, error)) (answer T, err error) {
+	for {
+		one, stop := context.WithTimeout(ctx, fullAnswerWithin)
+		answer, err = ask(one)
+		stop()
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return answer, err
+		}
+	}
+}
 
 // fullKept answers the copy with number, and errPlainNoCopy where the session has lost it. That the leader
 // has no such message is no loss alone: a number can come from a server that is ahead of a leader which stood
 // still, and the server gives the same answer for a copy that it cannot load at the moment. The copy is gone
 // where the mailbox begins behind it, and damaged where it does not come while it lies between the first and
-// the last one.
-func fullKept(ctx context.Context, number uint64, wait time.Duration, get func() (fullCopy, error), bounds func() (first, last uint64, err error)) (found fullCopy, damaged bool, err error) {
+// the last one. Where the time is over and the mailbox last ended before number, the error is errFullBeyond too.
+func fullKept(ctx context.Context, number uint64, wait time.Duration, get func(ctx context.Context) (fullCopy, error), bounds func(ctx context.Context) (first, last uint64, err error)) (found fullCopy, damaged bool, err error) {
+	beyond := false
+	defer func() {
+		if beyond && errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("%w: %w", errFullBeyond, err)
+		}
+	}()
 	for inside := 0; ; {
-		found, err = get()
+		found, err = fullAnswered(ctx, get)
 		if !errors.Is(err, errPlainNoCopy) {
 			return found, false, err
 		}
-		first, last, boundsErr := bounds()
+		edges, boundsErr := fullAnswered(ctx, func(ctx context.Context) (edges fullEdges, err error) {
+			edges.first, edges.last, err = bounds(ctx)
+			return edges, err
+		})
 		if boundsErr != nil {
 			return fullCopy{}, false, boundsErr
 		}
-		if number < first {
+		if number < edges.first {
 			return fullCopy{}, false, err
 		}
-		if number <= last {
+		if beyond = number > edges.last; !beyond {
 			if inside++; inside == fullAsks {
 				return fullCopy{}, true, err
 			}
@@ -292,18 +381,27 @@ func fullKept(ctx context.Context, number uint64, wait time.Duration, get func()
 	}
 }
 
+// errFullAbsent says that the leader has nothing under a number although it lies inside the mailbox. The real
+// service asks the other servers then, and after them the paced reader by number. This program has neither.
+var errFullAbsent = errors.New("a hole inside the mailbox")
+
+// errFullBeyond says that the leader did not come to a number in all the time that there was: it lags, or the
+// mailbox was restored to a state from before that number.
+var errFullBeyond = errors.New("the mailbox ends before this number")
+
 // fullCopyAt is fullKept at the leader of the mailbox. It notes each copy that had to be asked for again.
 func fullCopyAt(ctx context.Context, nc *natsgo.Conn, c fullConfig, rows *fullRows, sid string, number uint64) (fullCopy, error) {
 	began, asked := time.Now(), 0
-	found, damaged, err := fullKept(ctx, number, 50*time.Millisecond, func() (fullCopy, error) {
+	found, damaged, err := fullKept(ctx, number, 50*time.Millisecond, func(ctx context.Context) (fullCopy, error) {
 		asked++
 		return fullGetAt(ctx, nc, c, number)
-	}, func() (uint64, uint64, error) { return fullFirst(ctx, nc) })
+	}, func(ctx context.Context) (uint64, uint64, error) { return fullFirst(ctx, nc) })
 	if asked > 1 {
 		rows.row("asked-again", began, time.Now(), sid, number, asked, err == nil)
 	}
 	if damaged {
 		rows.row("alerts", time.Now(), sid, fmt.Sprintf("copy %d is not there, and the mailbox does not begin behind it", number))
+		err = fmt.Errorf("%w: %w", errFullAbsent, err)
 	}
 	return found, err
 }

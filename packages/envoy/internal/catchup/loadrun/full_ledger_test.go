@@ -184,7 +184,7 @@ func (r *fullRun) readLedger(server int) (*fullLedger, error) {
 	if err != nil {
 		return nil, err
 	}
-	if server == 0 {
+	if server == r.lead {
 		r.blocks = blocks
 	}
 	return ledger, nil

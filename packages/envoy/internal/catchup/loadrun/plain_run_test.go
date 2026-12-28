@@ -89,10 +89,12 @@ type plainConfig struct {
 	agedPositions int
 	oldReads      float64
 	// disk is the directories for the stores where -plain.disk does not name them, streams the streams
-	// of another program with the server that leads each. Without them the present ones are made.
+	// of another program with the server that leads each, and behind how many servers need not be current when these
+	// are placed. Without them the present ones are made.
 	disk    string
 	streams []jetstream.StreamConfig
 	leaders map[string]string
+	behind  int
 }
 
 // plainWrite is one write beside the copies: a stored message or a key-value write.
@@ -337,7 +339,7 @@ func (r *plainRun) place() {
 		deadline := time.Now().Add(5 * time.Minute)
 		for {
 			info, err := r.info(stream)
-			if err == nil && info.Cluster != nil && info.Cluster.Leader == want && currentCopies(info) == 2 {
+			if err == nil && info.Cluster != nil && info.Cluster.Leader == want && currentCopies(info)+r.config.behind >= 2 {
 				break
 			}
 			if time.Now().After(deadline) {
