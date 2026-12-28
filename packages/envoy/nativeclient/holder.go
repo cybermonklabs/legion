@@ -413,7 +413,9 @@ func (h *holder) superseded(now time.Time) {
 		h.releasing = 0
 		return
 	}
-	h.askLoss, h.lossBy = true, now.Add(h.s.times.LossWithin)
+	// The answer to a claim or a read of the holder that is open already says who has the role.
+	h.askLoss = h.asking == nil || h.asking.verb == native.RoleCallVerbRelease
+	h.lossBy = now.Add(h.s.times.LossWithin)
 }
 
 func (h *holder) claimAgain(now time.Time) {
