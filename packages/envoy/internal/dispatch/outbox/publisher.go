@@ -2197,7 +2197,7 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
-var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
+var unpublishedFields = append(contracts.ListenerFields()[:0], "thread_logins")
 
 func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
 	for _, name := range unpublishedFields {

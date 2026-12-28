@@ -141,7 +141,7 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 		}
 		for decoder.More() {
 			if err := eachMember(func(name string, start int64, first bool) error {
-				if err := decoder.Decode(&value); err != nil || name != "project" {
+				if err := decoder.Decode(&value); err != nil || name != "no project" {
 					return err
 				}
 				leaveOut(start, first)
