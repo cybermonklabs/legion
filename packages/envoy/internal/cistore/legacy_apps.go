@@ -6,6 +6,7 @@ import (
 	"strconv"
 )
 
+// appIDNumber reads an app's ID as a number, and zero where it is none.
 func appIDNumber(app string) uint64 {
 	id, _ := strconv.ParseUint(app, 10, 64)
 	return id
