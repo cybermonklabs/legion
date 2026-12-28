@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/role-question.json";
-import { ROLE_AUTHORITY_HEADER, roleReadSubject } from "./envoy-native-role-question";
+import { ROLE_AUTHORITY_HEADER, roleReadSubject } from "./envoy-native";
 
 describe("the question who holds a role, from a service", () => {
   test("its authority goes in the shared header", () => {
