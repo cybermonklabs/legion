@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { attemptKey, commandKey, decideDelivery, namesOf } from "./identity";
+import { commandKey, decideDelivery, namesOf } from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -167,8 +167,12 @@ export function decideCommand(
   if (command?.state === "answered") return { kind: "answered", command };
   if (command !== undefined && command.state !== "queued")
     return { kind: "result-not-known", command };
-  const taken = commandAt(view.commandsByName.get(attemptKey(identity) ?? "")?.key);
-  if (taken !== undefined && taken.state !== "queued") return { kind: "result-not-known" };
+  const isTaken = namesOf(identity).some(({ rule, text }) => {
+    if (rule !== "attempt" && rule !== "later-attempt") return false;
+    const taken = commandAt(view.commandsByName.get(text)?.key);
+    return taken !== undefined && taken.state !== "queued";
+  });
+  if (isTaken) return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||

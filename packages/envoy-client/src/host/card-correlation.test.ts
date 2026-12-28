@@ -7,7 +7,7 @@ import {
   readCardMarks,
   withoutCardMark,
 } from "./card-correlation";
-import { type HandledIdentity, type PersonIdentity, repeats } from "./identity";
+import { type HandledIdentity, heldAs, type PersonIdentity, repeats } from "./identity";
 
 const identity: HandledIdentity = {
   sessionId: "recipient",
@@ -69,6 +69,29 @@ test("marks are read with the secret that made them", () => {
   const marks = marksOf(identity, "secret-a");
   expect(repeats(heldByMarks(marks, "secret-a", 0), identity, NEXT_DAY)).toBe(true);
   expect(repeats(heldByMarks(marks, "secret-b", 0), identity, NEXT_DAY)).toBe(false);
+});
+
+test("a record knows older words of the same attempt as a repeat, and the marks on a line do not", () => {
+  const older = {
+    sessionId: "recipient",
+    source: "dispatch",
+    eventId: "older-words",
+    dedupeKey: "agent.recipient.post-1:steer",
+    person: {
+      resource: "message" as const,
+      id: "019c0000-0000-7000-8000-000000000002",
+      target: "session:recipient",
+      mode: "steer" as const,
+      attempt: 1,
+    },
+  };
+  const newer = {
+    ...older,
+    eventId: "newer-words",
+    person: { ...older.person, edited_at: "2026-12-27T12:01:00Z" },
+  };
+  expect(repeats(heldAs(newer, 0), older, 1)).toBe(true);
+  expect(repeats(heldByMarks(marksOf(newer, "secret-a"), "secret-a", 0), older, 1)).toBe(false);
 });
 
 test("the input of a person's words has one UUID for each text of each attempt, whatever its mode", () => {
