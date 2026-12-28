@@ -1296,7 +1296,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if limited == nil {
 		return body, status, header, times, nil
 	}
-	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && !json.Valid(body) {
+	if false {
 		limited.Incomplete = true
 		body = nil
 	}
