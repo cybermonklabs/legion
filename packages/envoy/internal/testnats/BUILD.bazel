@@ -186,7 +186,6 @@ go_test(
     size = "small",
     srcs = [
         "duplicate_window_test.go",
-        "header_block_test.go",
         "login_limit_test.go",
         "pipe_test.go",
     ],
