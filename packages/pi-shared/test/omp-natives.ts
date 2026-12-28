@@ -477,7 +477,7 @@ async function readBinary(
 
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
 
-async function resolveBinary(binary: string): Promise<string> {
+export async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);
   if (path.basename(resolved) !== "omp") return resolved;
   const wrapper = await stat(resolved);
