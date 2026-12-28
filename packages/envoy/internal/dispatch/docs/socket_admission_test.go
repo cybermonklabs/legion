@@ -413,7 +413,6 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 		database := storetest.Open(t)
 		service := New(Deps{
 			Store:             database,
-			Dedicated:         storetest.Dedicated(t, database.Pool),
 			Events:            events.NewBroker(),
 			Identity:          headerIdentity(database),
 			Origins:           testOrigins,

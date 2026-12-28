@@ -2,28 +2,21 @@ kind: Changed
 body: |-
   A Dispatch read at a past time, by `as_of` or by a read-only token's cut, is now bound to the
   cut by a decorator of package `asof` that the server composes over its database pool
-  (`asof.WithCutDecorator`), in place of code inside `store.Pool`. Each statement still runs in
-  a read-only transaction of its own, and a refusal now names `asof:` where it named `store:`
-  (`asof.RefusedAtCutError`). `asof.Bind` reads SQL through `pgmigrate`'s transcription of
-  PostgreSQL's lexer, `scan.l`, so it refuses a text that PostgreSQL's lexer refuses, such as a
-  literal or a comment that is not closed, rather than send it. That reader asks only the lexer
-  rules that can match at each byte, and reads the same tokens as one that asks every rule. Each
-  purpose pool (the document rooms', their appends', the compaction's, the event horizon's, the
-  events outbox's, the delivery relay's, the display tree fill's, the two GitHub GraphQL lanes',
-  the health probe's, the lease pool and the listener pool) is now declared by the package that
-  uses it, outside `store`, and closed by its owner; the health probe's reads and its retirement
-  of a failed connection leave `store.Pool` for `store.HealthProbe`, over the health pool
-  `cmd/dispatch` declares, and a relay's statements reach the delivery relay's pool through a
-  route over the shared pool (`store.Route`, `outbox.NewRelayRoute`) rather than inside
-  `store.Pool`. A server process opens at most 137 connections to Postgres,
-  summed in `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
-  `testlimits.ConnectionsPerProcess`.
+  (`asof.Decorate`), in place of code inside `store.Pool`. A statement of the pool still runs in a
+  read-only transaction of its own, and the statements of a batch or of a transaction share one. A
+  refusal now names `asof:` where it named `store:` (`asof.RefusedAtCutError`). A pool that hands
+  out database connections beside the shared one, such as the document rooms' or the event
+  horizon's, now gives none under a cut, where it answered with the present.
+  `asof.Bind` reads SQL through `pgmigrate`'s transcription of PostgreSQL's lexer, `scan.l`, so it
+  refuses a text that PostgreSQL's lexer refuses, such as a literal or a comment that is not
+  closed, rather than send it. That reader asks only the lexer rules that can match at each byte,
+  and reads the same tokens as one that asks every rule.
   A historical results read keeps the recorded results but leaves out `not_counted` where
   qualification depends on the current deploy or workflow, without reading current workflow
   state. An absent-job result with an empty or acceptance role keeps its role-only reason,
-  including after an edit turns the same check block into a live-deploy check.
-  Pool metrics preserve lazy opening and read all
-  document-pool statistics together.
+  including after an edit turns the same check block into a live-deploy check. With
+  `results=standing` it leaves out only results that are known not to count, and never the
+  newest.
 time: 2026-12-04T07:40:26Z
 custom:
   Issue: INFRA-7377

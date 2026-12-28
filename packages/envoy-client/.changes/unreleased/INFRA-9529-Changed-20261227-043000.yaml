@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `envoy_publish`'s description says that the listener refuses a role topic that holds a `*` or a `>`,
+  since such a topic names no one role.
+time: 2026-12-27T04:30:00Z
+custom:
+    Issue: INFRA-9529

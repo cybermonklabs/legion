@@ -30,7 +30,7 @@ func keyOf(text string, mode pmdoc.DisplayMode) texttrees.Key {
 
 func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.For(storetest.Open(t))
+	table := texttrees.New(storetest.Open(t).Pool)
 	const frame = `{"type":"doc","text":""}`
 	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a", 1000-len(frame)) + `"}`)
 	key := keyOf("A text whose tree this test stores itself.", pmdoc.DisplayLatest)
@@ -56,7 +56,7 @@ func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 
 func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.For(storetest.Open(t))
+	table := texttrees.New(storetest.Open(t).Pool)
 	const body = "Check **this** before the deploy, in [staging](https://example.test)."
 	const question = "Ship the ~~draft~~ release today?"
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body, question); err != nil {
@@ -87,7 +87,7 @@ func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.For(database)
+	table := texttrees.New(database.Pool)
 	const body = "The *staging* run is green."
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body); err != nil {
 		t.Fatalf("store the text: %v", err)
@@ -121,7 +121,7 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.For(database)
+	table := texttrees.New(database.Pool)
 	const text = ":::ask{state=\"answered\"}\nIs it ready?\n:::\n"
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store the latest reading: %v", err)
@@ -152,7 +152,7 @@ func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 
 func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.For(storetest.Open(t))
+	table := texttrees.New(storetest.Open(t).Pool)
 	const text = "A tree the version before this one stored."
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at this version: %v", err)
@@ -187,7 +187,7 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 
 func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.For(storetest.Open(t))
+	table := texttrees.New(storetest.Open(t).Pool)
 	const text = `Mail \[w](dispatch://ACME-1)me@example.com now.`
 	key := keyOf(text, pmdoc.DisplayLatest)
 	old := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` +
@@ -223,7 +223,7 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 func TestAnEmptyTextStoresNothing(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.For(database)
+	table := texttrees.New(database.Pool)
 	if err := table.Store(ctx, pmdoc.DisplayLatest, ""); err != nil {
 		t.Fatalf("store an empty text: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestAnEmptyTextStoresNothing(t *testing.T) {
 
 func TestATableWithNoPoolAnswersAnError(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.For(nil)
+	table := texttrees.New(nil)
 	if err := table.Store(ctx, pmdoc.DisplayLatest, "A text."); err == nil {
 		t.Error("the store on a table with no pool answered no error")
 	}
@@ -253,7 +253,7 @@ func TestATableWithNoPoolAnswersAnError(t *testing.T) {
 func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.For(database)
+	table := texttrees.New(database.Pool)
 	const docText = "Keep <!-- comment --> here."
 	const bodyText = "Drop <!-- comment --> here."
 	const shared = "Both <!-- comment --> modes."
@@ -297,7 +297,7 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 }
 
 func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
-	table := texttrees.For(storetest.Open(t))
+	table := texttrees.New(storetest.Open(t).Pool)
 	const rounds, size = 100, 64
 	for round := range rounds {
 		trees := make([]texttrees.ModeTree, size)
@@ -358,7 +358,7 @@ func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 		store *store.Store
 		pool  *store.Pool
 	}{{first, first.Pool}, {second, tracedSecond}} {
-		if err := texttrees.New(database.pool, database.store.TextTreeVersions()).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		if err := texttrees.New(database.pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 			t.Fatalf("store in database %d: %v", index+1, err)
 		}
 		table, held := partitionOf(t, database.store, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow())
@@ -378,7 +378,7 @@ func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	restore := pmdoc.SetDisplayTreeVersionForTest(version)
 	defer restore()
 	const text = "A text read at a version nothing has stored yet."
-	if err := texttrees.For(database).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+	if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at version %d: %v", version, err)
 	}
 	if table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || table != fmt.Sprintf("text_trees_v%d", version) {
@@ -408,7 +408,7 @@ func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	refused := &noPartitionInserts{}
-	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil), database.TextTreeVersions())
+	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil))
 	version := pmdoc.DisplayTreeVersionNow()
 	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, which makes the partition."); err != nil {
 		t.Fatalf("store the first text: %v", err)

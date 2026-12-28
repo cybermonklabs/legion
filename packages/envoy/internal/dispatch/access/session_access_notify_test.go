@@ -20,7 +20,7 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	conn, err := storetest.Listener(t, database.Pool)(ctx)
+	conn, err := database.Pool.Listener(ctx)
 	if err != nil {
 		t.Fatalf("open the LISTEN connection: %v", err)
 	}

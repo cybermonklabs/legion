@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,7 +26,7 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 	type note struct{ channel, payload string }
 	connected, notes, stop := make(chan struct{}, 16), make(chan note, 64), make(chan struct{})
 	listener := &pglisten.Listener{
-		Dial:     storetest.Listener(t, database.Pool),
+		Dial:     database.Pool.Listener,
 		Channels: []string{"delivery_changes", "delivery_freshness", "dispatch_events"},
 		OnConnected: func() {
 			select {

@@ -54,19 +54,17 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 	trace := &cutTrace{}
 	traced := storetest.Traced(t, database.Pool, trace, nil)
 
-	t.Run("the store binds nothing: the decorator does, on every pool reopened from a decorated one", func(t *testing.T) {
-		plain := storetest.OpenWith(t)
-		seedTheCut(t, plain)
-		if decorators := len(plain.Pool.Decorators()); decorators != 0 {
-			t.Fatalf("a store opened with no option carries %d decorators, want none", decorators)
+	t.Run("the store binds nothing: the decorator does", func(t *testing.T) {
+		opened, err := pgxpool.NewWithConfig(ctx, database.Pool.Config())
+		if err != nil {
+			t.Fatalf("open a second pool: %v", err)
 		}
-		if n := countOf(t, "a read at the cut on a pool with no decorator", plain.Pool.QueryRow(atCut, countEvents)); n != 2 {
+		plain := store.NewPool(opened)
+		defer plain.Close()
+		if n := countOf(t, "a read at the cut on a pool with no decorator", plain.QueryRow(atCut, countEvents)); n != 2 {
 			t.Errorf("a read at the cut on a pool with no decorator counts %d events, want the present's 2: the store binds nothing", n)
 		}
 		for what, pool := range map[string]*store.Pool{"the test's store": database.Pool, "a pool reopened from it": traced} {
-			if decorators := len(pool.Decorators()); decorators != 1 {
-				t.Errorf("%s carries %d decorators, want the cut decorator once", what, decorators)
-			}
 			if n := countOf(t, "a read at the cut on "+what, pool.QueryRow(atCut, countEvents)); n != 1 {
 				t.Errorf("a read at the cut on %s counts %d events, want the cut's 1", what, n)
 			}
@@ -146,12 +144,12 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		for _, connection := range idle {
 			connection.Release()
 		}
-		listener, err := storetest.Listener(t, traced)(ctx)
+		listener, err := traced.Listener(ctx)
 		if err != nil {
 			t.Fatalf("dial a listener: %v", err)
 		}
 		_ = listener.Close(ctx)
-		dedicated, err := storetest.Dedicated(t, traced)(ctx, "asof-decorator-test")
+		dedicated, err := traced.Dedicated(ctx, "asof-decorator-test")
 		if err != nil {
 			t.Fatalf("dial a dedicated connection: %v", err)
 		}
@@ -469,15 +467,14 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		}
 		held, release := poolguard.HoldsConnection(cancelled)
 		defer release()
-		listen, dedicate := storetest.Listener(t, traced), storetest.Dedicated(t, traced)
 		for _, asked := range []context.Context{cancelled, held} {
-			if connection, err := listen(asked); !refusedAtCut(err, "Listener") {
+			if connection, err := traced.Listener(asked); !refusedAtCut(err, "Listener") {
 				if connection != nil {
 					_ = connection.Close(context.Background())
 				}
 				t.Errorf("a listening connection at the cut: %v, want it refused", err)
 			}
-			if connection, err := dedicate(asked, "asof-decorator-test"); !refusedAtCut(err, "Dedicated") {
+			if connection, err := traced.Dedicated(asked, "asof-decorator-test"); !refusedAtCut(err, "Dedicated") {
 				if connection != nil {
 					_ = connection.Close(context.Background())
 				}
@@ -664,6 +661,16 @@ func requireBoundTx(t *testing.T, what string, tx pgx.Tx) {
 	ctx := context.Background()
 	if n := countOf(t, what+"'s read", tx.QueryRow(ctx, countEvents)); n != 1 {
 		t.Errorf("%s's read under a context with no cut counts %d events, want the cut's 1", what, n)
+	}
+	rows, err := tx.Query(ctx, countEvents)
+	if err != nil {
+		t.Fatalf("open %s's cursor: %v", what, err)
+	}
+	if n, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[int]); err != nil || n != 1 {
+		t.Errorf("%s's cursor counts %d events, %v; want the cut's 1", what, n, err)
+	}
+	if tag, err := tx.Exec(ctx, "select from events"); err != nil || tag.RowsAffected() != 1 {
+		t.Errorf("%s's statement reads %d events, %v; want the cut's 1", what, tag.RowsAffected(), err)
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(countEvents)

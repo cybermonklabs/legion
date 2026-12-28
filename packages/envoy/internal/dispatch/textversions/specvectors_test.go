@@ -717,7 +717,7 @@ type passBatch struct {
 // owner ends, such as t's parent, for a connection the later leaves use too.
 func besideThePass(t *testing.T, owner testing.TB, database *store.Store, name string) *pgx.Conn {
 	t.Helper()
-	conn, err := storetest.Dedicated(owner, database.Pool)(t.Context(), name)
+	conn, err := database.Pool.Dedicated(t.Context(), name)
 	if err != nil {
 		t.Fatalf("open the connection %s: %v", name, err)
 	}

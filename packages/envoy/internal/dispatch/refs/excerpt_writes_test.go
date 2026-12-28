@@ -264,7 +264,7 @@ func writeExcerptState(t *testing.T, tx pgx.Tx, document string, state excerptSt
 func owedWakes(t *testing.T, database *store.Store) func() bool {
 	t.Helper()
 	ctx := context.Background()
-	listener, err := storetest.Listener(t, database.Pool)(ctx)
+	listener, err := database.Pool.Listener(ctx)
 	if err != nil {
 		t.Fatalf("open a listener: %v", err)
 	}

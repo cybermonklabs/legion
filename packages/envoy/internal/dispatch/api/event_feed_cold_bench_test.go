@@ -106,7 +106,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		seen[textKey] = struct{}{}
 		keys = append(keys, textKey)
 	}
-	table := texttrees.For(database)
+	table := texttrees.New(database.Pool)
 	stored, err := table.ReadKeys(ctx, keys)
 	if err != nil {
 		b.Fatalf("read the stored trees of %s: %v", key, err)

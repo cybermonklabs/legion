@@ -75,6 +75,17 @@ import (
 
 const apiTestParallelism = 8
 
+type refusalPanics struct{ store.Conn }
+
+func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+	if err := c.Conn.CheckContext(ctx, method); err != nil {
+		panic(err)
+	}
+	return nil
+}
+
+func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
@@ -92,7 +103,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
@@ -166,11 +177,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 		input.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
-	deps := docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins}
-	if input.Store != nil {
-		deps.Dedicated = storetest.Dedicated(t, input.Store.Pool)
-	}
-	documents := docs.New(deps)
+	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -428,9 +435,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	if len(database.Pool.Decorators()) == 0 {
-		t.Fatal("newRegisteredTestServer: the store's pool carries no decorator, so a read at a cut would answer the present: open it with storetest.Open, or reopen it from one with store.WithSameDecorators")
-	}
 	if options.ciRecord != nil {
 		options.ciRecord.attach(database.Pool)
 	}
@@ -438,7 +442,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
-	listen, horizon := processPurposePools(t, database.Pool, atEnd)
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
 		documentPersistence = options.persistence(database)
@@ -459,10 +462,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-			return store.Dedicated(ctx, database.Pool, listen, applicationName)
-		},
-		Horizon:           horizon,
 		NoCompactionQueue: options.noCompactionQueue,
 		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
@@ -524,8 +523,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DefineBound:              options.defineBound,
 		HorizonStallAfter:        horizontest.StallWarning,
 		HorizonWarnEvery:         horizontest.StallWarning,
-		Listen:                   listen,
-		Horizon:                  horizon,
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
@@ -583,7 +580,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
 	if relaying {
-		notices = newNoticeHub(t, database)
+		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
 	if options.pageWaits != nil {
@@ -749,22 +746,6 @@ func directServer(deps Deps) *server {
 	return served
 }
 
-func processPurposePools(t testing.TB, pool *store.Pool, atEnd func(func())) (listen, horizon *store.PurposePool) {
-	t.Helper()
-	listen = storetest.ListenerPool(t, pool)
-	horizon = store.NewPurposePool(pool, events.HorizonPurpose)
-	atEnd(listen.Close)
-	atEnd(horizon.Close)
-	return listen, horizon
-}
-
-func testVersioned(t testing.TB, database *store.Store) *docs.PgVersioned {
-	t.Helper()
-	versioned := docs.NewPgVersioned(database)
-	testcleanup.Add(t, versioned.Close)
-	return versioned
-}
-
 func awaitArmedAt(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
@@ -892,7 +873,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -1172,14 +1153,12 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store:       database,
-		Dedicated:   storetest.Dedicated(t, database.Pool),
-		Persistence: failingLoadStore{VersionedStore: testVersioned(t, database)},
+		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
-		Listen:   storetest.ListenerPool(t, database.Pool),
 		Identity: headerIdentity(database),
 		Docs:     documentService,
 		Events:   broker,
@@ -2490,11 +2469,11 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
-		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {

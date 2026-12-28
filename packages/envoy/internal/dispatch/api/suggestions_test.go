@@ -247,7 +247,7 @@ func suggestionsBehindLock(
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
-	callStore := &store.Store{Pool: store.NewPool(opened, store.WithSameDecorators(deps.Store.Pool))}
+	callStore := &store.Store{Pool: store.NewPool(opened)}
 	testcleanup.Add(t, callStore.Pool.Close)
 	conn, err := callStore.Pool.Acquire(context.Background())
 	if err != nil {

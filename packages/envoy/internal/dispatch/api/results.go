@@ -748,7 +748,9 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	for index := range checks {
 		check := &checks[index]
 		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
-		if view.standing {
+		if view.standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.standing {
 			keepStandingResults(check)
 		}
 		if atCut {

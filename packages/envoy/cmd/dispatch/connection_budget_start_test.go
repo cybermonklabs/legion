@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -25,8 +27,9 @@ import (
 // is not a positive integer refuses, naming its setting.
 func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	t.Parallel()
-	perProcess := strconv.Itoa(connectionsPerProcess())
-	full := 2 * connectionsPerProcess()
+	demand := store.ConnectionsFor(roles.All, store.PoolSizes{})
+	perProcess := strconv.Itoa(demand)
+	full := 2 * demand
 	type row struct {
 		name    string
 		values  map[string]string
@@ -37,12 +40,12 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 		{
 			name:   "two processes fill the budget exactly",
 			values: map[string]string{"DISPATCH_CONNECTION_BUDGET": strconv.Itoa(full), "DISPATCH_CONNECTION_PROCESSES": "2"},
-			want:   connectionBudget{Budget: full, Processes: 2},
+			want:   connectionBudget{Budget: full, Processes: 2, ConnectionsPerProcess: demand},
 		},
 		{
 			name:   "whitespace around each value is ignored",
 			values: map[string]string{"DISPATCH_CONNECTION_BUDGET": " " + strconv.Itoa(full) + "\n", "DISPATCH_CONNECTION_PROCESSES": " 2 "},
-			want:   connectionBudget{Budget: full, Processes: 2},
+			want:   connectionBudget{Budget: full, Processes: 2, ConnectionsPerProcess: demand},
 		},
 		{
 			name:   "a budget one connection short of two processes",
@@ -94,7 +97,7 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	}
 	for _, row := range rows {
 		var problems settingProblems
-		got := collectConnectionBudget(envGetter(row.values), &problems)
+		got := collectConnectionBudget(envGetter(row.values), demand, &problems)
 		err := problems.first()
 		if row.refusal == nil {
 			if err != nil || got != row.want {
@@ -114,6 +117,44 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestWorkerConnectionBudgetUsesItsConfiguredPoolSizes(t *testing.T) {
+	const shared, processes = 16, 2
+	demand := store.ConnectionsFor(roles.Set(roles.Worker), store.PoolSizes{Shared: new(shared)})
+	product := processes * demand
+	values := map[string]string{
+		"DISPATCH_ROLES":                "worker",
+		"DISPATCH_POOL_SIZE_SHARED":     strconv.Itoa(shared),
+		"DISPATCH_CONNECTION_PROCESSES": strconv.Itoa(processes),
+		"DISPATCH_CONNECTION_BUDGET":    strconv.Itoa(product),
+	}
+	var logged cmdtest.LockedBuffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	boot := resolveWith(t, values)
+	logConnectionBudget(boot.ConnectionBudget)
+	want := fmt.Sprintf(`msg="dispatch: connection budget" budget=%d processes=%d connections_per_process=%d connections=%d`+"\n",
+		product, processes, demand, product)
+	if line := logged.Lines(`msg="dispatch: connection budget"`); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 {
+		t.Errorf("the worker's start line is %q, want one ending %q", line, want)
+	}
+
+	values["DISPATCH_CONNECTION_BUDGET"] = strconv.Itoa(product - 1)
+	_, err := resolveBootConfig(bootEnvironment(values))
+	if err == nil {
+		t.Fatal("the worker's boot resolved with a budget one connection short")
+	}
+	for _, part := range []string{
+		fmt.Sprintf("DISPATCH_CONNECTION_BUDGET=%d:", product-1),
+		fmt.Sprintf("DISPATCH_CONNECTION_PROCESSES=%d processes", processes),
+		fmt.Sprintf("up to %d connections each", demand),
+		fmt.Sprintf("hold %d connections together", product),
+	} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("the worker's boot refusal %q does not name %q", err, part)
+		}
+	}
+}
+
 // Processes whose connections fill the budget exactly start: the process logs one start line
 // naming the budget, the processes, the connections of one process and their product, and serves
 // /healthz. It reaches its database through a counting relay, whose accepts are the control of
@@ -122,12 +163,12 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 func TestDispatchStartsAtAConnectionBudgetItsProcessesFillExactly(t *testing.T) {
 	t.Parallel()
 	const processes = 2
-	budget := processes * connectionsPerProcess()
+	budget := processes * store.ConnectionsPerProcess
 	process, relay := startDispatchUnderConnectionBudget(t, budget, processes)
 	process.waitHealthy(t)
 	output := process.Output.String()
 	want := fmt.Sprintf(`msg="dispatch: connection budget" budget=%d processes=%d connections_per_process=%d connections=%d`,
-		budget, processes, connectionsPerProcess(), budget)
+		budget, processes, store.ConnectionsPerProcess, budget)
 	if lines := process.Output.Lines(`msg="dispatch: connection budget"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, want+"\n") {
 		t.Errorf("Dispatch logged the start lines %q, want one ending %q:\n%s", lines, want, output)
 	}
@@ -147,7 +188,7 @@ func TestDispatchStartsAtAConnectionBudgetItsProcessesFillExactly(t *testing.T) 
 func TestDispatchRefusesAConnectionBudgetItsProcessesPassAndOpensNoConnection(t *testing.T) {
 	t.Parallel()
 	const processes = 2
-	product := processes * connectionsPerProcess()
+	product := processes * store.ConnectionsPerProcess
 	budget := product - 1
 	process, relay := startDispatchUnderConnectionBudget(t, budget, processes)
 	if err := process.healthy(t); err == nil {
@@ -163,7 +204,7 @@ func TestDispatchRefusesAConnectionBudgetItsProcessesPassAndOpensNoConnection(t 
 	for _, part := range []string{
 		"DISPATCH_CONNECTION_BUDGET=" + strconv.Itoa(budget) + ":",
 		"DISPATCH_CONNECTION_PROCESSES=" + strconv.Itoa(processes) + " processes",
-		"up to " + strconv.Itoa(connectionsPerProcess()) + " connections each",
+		"up to " + strconv.Itoa(store.ConnectionsPerProcess) + " connections each",
 		"hold " + strconv.Itoa(product) + " connections together",
 	} {
 		if !strings.Contains(refusal, part) {
@@ -279,7 +320,8 @@ func connectionBudgetReachesTheBoot(t *testing.T, name string) {
 		"DISPATCH_CONNECTION_PROCESSES": "DISPATCH_CONNECTION_BUDGET",
 	}[name]
 	const processes = 3
-	budget := processes*connectionsPerProcess() + 1
+	demand := store.ConnectionsFor(roles.All, store.PoolSizes{})
+	budget := processes*demand + 1
 	values := map[string]string{
 		"DISPATCH_CONNECTION_BUDGET":    " " + strconv.Itoa(budget) + " ",
 		"DISPATCH_CONNECTION_PROCESSES": " " + strconv.Itoa(processes) + " ",
@@ -287,12 +329,12 @@ func connectionBudgetReachesTheBoot(t *testing.T, name string) {
 	var logged cmdtest.LockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	boot := resolveWith(t, values)
-	if want := (connectionBudget{Budget: budget, Processes: processes}); boot.ConnectionBudget != want {
+	if want := (connectionBudget{Budget: budget, Processes: processes, ConnectionsPerProcess: demand}); boot.ConnectionBudget != want {
 		t.Errorf("%v: ConnectionBudget = %+v, want %+v", values, boot.ConnectionBudget, want)
 	}
 	logConnectionBudget(boot.ConnectionBudget)
 	want := fmt.Sprintf(`msg="dispatch: connection budget" budget=%d processes=%d connections_per_process=%d connections=%d`+"\n",
-		budget, processes, connectionsPerProcess(), processes*connectionsPerProcess())
+		budget, processes, demand, processes*demand)
 	if line := logged.Lines(`msg="dispatch: connection budget"`); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 {
 		t.Errorf("%v: the start line is %q, want one ending %q", values, line, want)
 	}

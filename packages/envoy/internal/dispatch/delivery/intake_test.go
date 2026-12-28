@@ -103,7 +103,10 @@ func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 
 func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 	t.Helper()
-	callers := storetest.LeaseCallers(t, pool)
+	callers, err := pool.Leases()
+	if err != nil {
+		t.Fatalf("open the leases pool: %v", err)
+	}
 	leases, err := ReserveIntakeLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
@@ -272,6 +275,11 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 }
 
 type lockedBuffer = logtest.Buffer
+
+func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+	handling, abandon := context.WithCancel(context.Background())
+	return d.subscribeWith(handling, abandon, deliverSubject)
+}
 
 func pathBaseForTest(workflowPath string) string {
 	if i := strings.LastIndex(workflowPath, "/"); i >= 0 {

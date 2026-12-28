@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-var listenPurpose = store.Purpose{Name: "eval seed listener", Size: 1}
-
 func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -63,12 +61,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 			return false, fmt.Errorf("eval: write the seed's %s: %w", step.name, err)
 		}
 	}
-	listen := store.NewPurposePool(database.Pool, listenPurpose)
-	defer listen.Close()
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(),
-		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-			return store.Dedicated(ctx, database.Pool, listen, applicationName)
-		}})
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	defer func() { _ = service.Shutdown(context.WithoutCancel(ctx)) }()
 	documentCtx, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()

@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const docsTestParallelism = 6
@@ -378,7 +376,7 @@ func newMappedTestPersistence(t *testing.T, database *store.Store) *mappedTestPe
 	t.Helper()
 	return &mappedTestPersistence{
 		t:     t,
-		store: testVersioned(t, database),
+		store: NewPgVersioned(database),
 		db:    database,
 		rooms: make(map[string]string),
 	}
@@ -437,74 +435,21 @@ func (p *mappedTestPersistence) artifactIDForRoom(room string) string {
 
 func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	unused := NewPgVersioned(database)
-	unused.Close()
-	if _, err := unused.Load(context.Background(), artifactID); !errors.Is(err, store.ErrPoolClosed) {
-		t.Fatalf("load after closing an unused store: %v, want store.ErrPoolClosed", err)
+	unusedDatabase := storetest.Open(t)
+	unusedArtifact := createDocument(t, unusedDatabase, "before")
+	unusedDatabase.Pool.Close()
+	if _, err := NewPgVersioned(unusedDatabase).Load(context.Background(), unusedArtifact); err == nil {
+		t.Fatal("load after closing an unused pool: no error, want one")
 	}
 
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
 	versioned := NewPgVersioned(database)
 	if _, err := versioned.Load(context.Background(), artifactID); err != nil {
-		versioned.Close()
 		t.Fatalf("load before close: %v", err)
 	}
-	versioned.Close()
-	if _, err := versioned.Load(context.Background(), artifactID); !errors.Is(err, store.ErrPoolClosed) {
-		t.Fatalf("load after closing a used store: %v, want store.ErrPoolClosed", err)
+	database.Pool.Close()
+	if _, err := versioned.Load(context.Background(), artifactID); err == nil {
+		t.Fatal("load after closing a used pool: no error, want one")
 	}
-}
-
-// A store's close refuses a load and an append from the moment it begins, also while the close of
-// its compaction pool waits for a compaction's held connection: the rooms pool and the
-// room-appends pool, the one an append asks first (appendRoomTx), take no new work that the close
-// would then wait for.
-func TestAStoresCloseRefusesALoadAndAnAppendWhileACompactionHoldsIt(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	versioned := testVersioned(t, database)
-	compaction, err := versioned.pools.compaction.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, err := compaction.Acquire(testwait.Context(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(held.Release)
-	testcleanup.Add(t, release)
-	closed := make(chan struct{})
-	go func() {
-		versioned.Close()
-		close(closed)
-	}()
-	var last error
-	testcleanup.Add(t, func() {
-		if t.Failed() {
-			t.Logf("the last load asked for answered %v", last)
-		}
-	})
-	testwait.Eventually(t, "a load refused with store.ErrPoolClosed while the compaction pool's close waits", func() bool {
-		_, last = versioned.Load(context.Background(), artifactID)
-		return errors.Is(last, store.ErrPoolClosed)
-	})
-	if _, err := versioned.pools.roomAppends.Open(); !errors.Is(err, store.ErrPoolClosed) {
-		t.Errorf("an append's pool asked for while the compaction pool's close waits: %v, want store.ErrPoolClosed", err)
-	}
-	select {
-	case <-closed:
-		t.Fatal("the store's close returned while a compaction still held its connection")
-	default:
-	}
-	release()
-	testwait.Receive(t, "the store's close once the compaction's connection is released", closed)
-}
-
-func testVersioned(t testing.TB, database *store.Store) *PgVersioned {
-	t.Helper()
-	versioned := NewPgVersioned(database)
-	testcleanup.Add(t, versioned.Close)
-	return versioned
 }

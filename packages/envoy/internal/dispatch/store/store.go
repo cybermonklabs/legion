@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -36,16 +37,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
-	textTreeVersions               atomic.Pointer[TextTreeVersions]
 	ranking                        atomic.Pointer[SearchRanking]
-}
-
-func (s *Store) TextTreeVersions() *TextTreeVersions {
-	if versions := s.textTreeVersions.Load(); versions != nil {
-		return versions
-	}
-	s.textTreeVersions.CompareAndSwap(nil, NewTextTreeVersions())
-	return s.textTreeVersions.Load()
 }
 
 func (s *Store) clk() clock.Clock {
@@ -70,47 +62,78 @@ const poolSizeParam = "pool_max_conns"
 
 const DSNSetting = "DATABASE_URL"
 
-type OpenOption interface {
-	applyOpen(*openOptions)
-}
+type OpenOption func(*openOptions)
 
 type openOptions struct {
-	pool               []PoolOption
-	budget             Budget
+	roles              roles.Set
+	sizes              PoolSizes
+	leaseCallers       *LeaseCallers
+	budget             int
+	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	decorators         []Decorator
 }
 
-func (option PoolOption) applyOpen(options *openOptions) {
-	options.pool = append(options.pool, option)
+func WithRoles(set roles.Set) OpenOption {
+	return func(o *openOptions) { o.roles = set }
 }
 
-type sharedPoolOption func(*openOptions)
+func WithPoolSizes(sizes PoolSizes) OpenOption {
+	return func(o *openOptions) { o.sizes = sizes }
+}
 
-func (option sharedPoolOption) applyOpen(options *openOptions) { option(options) }
+func WithLeaseCallers(callers *LeaseCallers) OpenOption {
+	return func(o *openOptions) { o.leaseCallers = callers }
+}
 
-func WithBudget(budget Budget) OpenOption {
-	return sharedPoolOption(func(options *openOptions) {
+func WithPoolBudget(budget int) OpenOption {
+	return func(options *openOptions) {
 		options.budget = budget
-	})
+		options.hasBudget = true
+	}
 }
 
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
-	return sharedPoolOption(func(options *openOptions) {
+	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
-	})
+	}
+}
+
+// WithDecorator opens the pool under decorators, as NewPool does.
+func WithDecorator(decorators ...Decorator) OpenOption {
+	return func(o *openOptions) { o.decorators = decorators }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	var options openOptions
-	for _, option := range opts {
-		option.applyOpen(&options)
+	options := openOptions{roles: roles.All}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	if err := options.sizes.Check(options.roles); err != nil {
+		return nil, err
+	}
+	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+		return nil, err
+	}
+	sizes := options.sizes.effective(options.roles)
+	if options.hasBudget {
+		scaled, err := ScaledPoolSizes(options.budget)
+		if err != nil {
+			return nil, err
+		}
+		sizes = sizes.within(scaled)
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	shared := options.budget.Of(SharedPurpose).Size
+	return open(ctx, databaseURL, options, sizes)
+}
+
+func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -120,15 +143,15 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, shared)
+			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
+			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = shared
-	if options.hasMaxConnIdleTime {
+	config.MaxConns = int32(sizes[sharedPool])
+	if options.maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
@@ -141,9 +164,19 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	database := &Store{Pool: NewPool(pool, options.pool...)}
-	database.textTreeVersions.Store(NewTextTreeVersions())
-	return database, nil
+	wrapped := (&Pool{
+		pool:        pool,
+		roles:       options.roles,
+		poolSizes:   sizes,
+		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+	}).under(options.decorators)
+	if options.leaseCallers != nil {
+		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
+			wrapped.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: wrapped}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}

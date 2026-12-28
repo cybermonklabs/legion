@@ -995,8 +995,8 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 // under its bound and the same connection check as a search of the present. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
-// (searchBoundsAtACut). At a cut the store refuses the list of statements beginSearchScan sends
-// the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
+// (searchBoundsAtACut). At a cut the decorator refuses the list of statements beginSearchScan
+// sends the settings in at the present (asof.Bind), so it sends each of them in an Exec of its own
 // there: a scan whose settings went in one Exec would fail to begin here. Each scan is begun on a
 // context that carries a cut, and the bound and the check are read with `show` inside it, and
 // the server's own defaults on the pool after
@@ -1205,7 +1205,7 @@ const keywordStatementAtACutHeld = 3 * time.Second
 // read (searchPageAndTailReading), so the fallback's statement waits too. Once Postgres shows the
 // backend that runs that statement waiting on a lock, the row holds message_blocks
 // keywordStatementAtACutHeld longer, or until the search answers, and then lets it go. The
-// statement is told by its text, bound to the cut as the store sends it, and its backend by the
+// statement is told by its text, bound to the cut as the decorator sends it, and its backend by the
 // tracer (statementTrace); a keywords-only search at the cut shows the text is the one the
 // fallback runs.
 // If this test fails because it is brittle, delete it.

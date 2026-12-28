@@ -30,11 +30,10 @@ import (
 // (TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion).
 func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testing.T) {
 	t.Parallel()
-	var documentService *docs.Service
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+		return documents
 	})
 	first := createInteractionIssue(t, handler, "APPR", "Approve the first", "A spec")
 	documents := []string{first.PrimaryArtifactID}
@@ -93,8 +92,7 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 		}
 	}
 	testwait.Returns(t, "the display-tree stores that the answers detached to end", served.detached.Wait)
-	rooms, roomAppends := documentService.RoomPools()
-	if use := store.ConnectionUseOf(database.Pool, rooms, roomAppends); use.InUse != 0 {
+	if use := database.Pool.Use(); use.InUse != 0 {
 		t.Fatalf("connections still in use after every request answered: %d", use.InUse)
 	}
 }
@@ -215,7 +213,7 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 		settle:   time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
-	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, traced.TextTreeVersions(), pmdoc.DisplayTreeVersionNow()); err != nil {
+	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
 	}
 	counter.take()

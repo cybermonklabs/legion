@@ -29,8 +29,8 @@ const (
 )
 
 const (
-	ListenerApplicationPrefix       = "dispatch-listener "
-	roomSyncSenderApplicationPrefix = "dispatch-sender "
+	ListenerApplicationPrefix       = store.ListenerApplicationPrefix
+	roomSyncSenderApplicationPrefix = store.RoomSyncSenderApplicationPrefix
 )
 
 const roomSyncMembership = `from pg_stat_activity
@@ -235,7 +235,7 @@ func newRoomSyncSender(service *Service) *roomSyncSender {
 	name := roomSyncSenderApplicationPrefix + service.processID
 	return &roomSyncSender{
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return service.dedicated(ctx, name)
+			return service.store.Pool.Dedicated(ctx, name)
 		},
 		turn: make(chan struct{}, 1),
 	}

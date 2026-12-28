@@ -31,6 +31,7 @@ var (
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
+	ctx = store.OnRelayPool(ctx)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence)
 	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
 		return outcome, err

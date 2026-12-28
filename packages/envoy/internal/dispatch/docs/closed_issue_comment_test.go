@@ -368,13 +368,13 @@ func TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors(t *testing.T) {
 func closedIssueRoomService(t *testing.T, database *store.Store, artifactID string) (*Service, *heldStore) {
 	t.Helper()
 	held := &heldStore{
-		VersionedStore: testVersioned(t, database),
+		VersionedStore: NewPgVersioned(database),
 		room:           artifactID,
 		entered:        make(chan struct{}),
 		release:        make(chan struct{}),
 	}
 	service := New(Deps{
-		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: held, Events: events.NewBroker(),
+		Store: database, Persistence: held, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 	})

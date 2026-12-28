@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -232,7 +231,7 @@ func (f *answersFixture) publishOutboxItself(t *testing.T) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: f.database, Publisher: acceptingPublisher{}, Broker: f.deps.Events,
-			Listen:     storetest.Listener(t, f.database.Pool),
+			Listen:     f.database.Pool.Listener,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
 			Intents: f.served.background().RelayIntent,
 		}).Run(ctx)

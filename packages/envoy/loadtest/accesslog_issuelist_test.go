@@ -594,13 +594,17 @@ func postgresSamples(cores func(i int) float64) []sample {
 
 // TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds the report's lines of the
 // streams' cost: the most streams held at one time beside the shared pool's 51 connections, which
-// are the server's own (store.SharedPoolSize), and the stack's Postgres cores from a
+// are the server's own (store's production Shared pool), and the stack's Postgres cores from a
 // step's samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike
 // moves the highest minute less than a sustained minute does, though its 5-second peak, the one
 // summary.json keeps, is far above the sustained minute's.
 func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
-	if store.SharedPoolSize != dispatchSharedPool {
-		t.Fatalf("the server's shared pool holds %d connections and the report's budget %d", store.SharedPoolSize, dispatchSharedPool)
+	production, err := store.ScaledPoolSizes(store.ConnectionsPerTestProcess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if production.Shared != dispatchSharedPool {
+		t.Fatalf("the server's shared pool holds %d connections and the report's budget %d", production.Shared, dispatchSharedPool)
 	}
 	dir := t.TempDir()
 	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")
