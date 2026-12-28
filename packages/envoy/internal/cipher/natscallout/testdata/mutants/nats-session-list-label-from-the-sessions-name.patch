@@ -1,0 +1,13 @@
+# nats-session-list-label-from-the-sessions-name: the label of a connection's list is made from the session's name, so it leads to no stored list.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd
+--- a/packages/envoy/internal/cipher/natscallout/labels.go
++++ b/packages/envoy/internal/cipher/natscallout/labels.go
+@@ -58,6 +58,6 @@
+ 		record{"binding", answer.Records.Binding},
+ 		record{holder, name},
+ 		record{"path", link},
+-		record{"list", list},
++		record{"list", answer.Session},
+ 	)
+ }

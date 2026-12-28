@@ -55,8 +55,11 @@ func parseReserve(value string) time.Duration {
 
 func (s Store) table() string { return pgx.Identifier{s.Schema, "session_lists"}.Sanitize() }
 
+// projects is never nil: a nil slice is stored as null, which the column refuses.
 func (l List) projects() []string {
-	return slices.Compact(slices.Sorted(slices.Values(l.Projects)))
+	keys := append([]string{}, l.Projects...)
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 const same = `(held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)`

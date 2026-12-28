@@ -1,0 +1,14 @@
+# nats-session-list-newest-login-sets-the-end: a short login ends the list of a longer one that still lives.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/such-a-login-after-a-longer-one
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -88,7 +88,7 @@
+ 		on conflict (session) do update set
+ 			id = case when `+same+` then held.id else excluded.id end,
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+-			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
++			ends_at = excluded.ends_at
+ 		where `+same+` or held.ends_at <= clock_timestamp()
+ 		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+ 	if errors.Is(err, pgx.ErrNoRows) {
