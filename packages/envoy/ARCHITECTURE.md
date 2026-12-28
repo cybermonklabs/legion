@@ -428,6 +428,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+  Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
+  It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
+  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  A session's answers bind an exact list: the session's old form, and its agent subject and Dispatch's own form, each under `_` and under each project Dispatch holds, because an index on the recorded names matches no wildcard.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.

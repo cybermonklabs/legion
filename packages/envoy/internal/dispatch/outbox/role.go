@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (
@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -697,8 +697,8 @@ func roleFallbackKey(keys, settled map[string]string, unpinned *unpinnedRoleMent
 // mentions by session are the caller's to put on the forward, which has read them to decide the
 // row (decideFallbackCopy), as the batch puts them on the forward of its own role route.
 func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope, destination string) *roleForward {
-	role, ok := strings.CutPrefix(destination, contracts.RoleTopicPrefix)
-	if !ok || role == "" {
+	role, ok := subjectnames.RoleClaim(destination)
+	if !ok {
 		return nil
 	}
 	resolution, err := resolveRole(ctx, deps, role)
