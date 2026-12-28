@@ -62,6 +62,8 @@ type sessionDeliveryOutcome struct {
 	consumerStart uint64
 	ackFloor      uint64
 	heard         uint64
+	streamFirst   uint64
+	streamLast    uint64
 	floor         relayConsumerFloor
 	// toldResume is the registration's resume point whose gap this answer tells: its next sequence
 	// is below the stream's first, and the session's entry records no telling of it
@@ -676,7 +678,7 @@ func versionPart(version string, i int) (int, bool) {
 // naming another identity, starts at the resume record's floor plus one when the record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
-// the stream holds on the session's own agent subject, or at the stream's end if it holds none
+// the stream holds on one of the session's own subjects, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
@@ -747,7 +749,10 @@ func versionPart(version string, i int) (int, bool) {
 // again by the next registration, at the start that one was answered (keptCreate). d is the
 // listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
-func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+//
+// Whether a start or a resume point below the stream's first sequence is a gap is for
+// sessionRelays.frontGap to say, as it is for every other place that compares the two.
+func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
 	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
@@ -791,6 +796,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
+	gapFirst := firstSeq
+	defer func() {
+		result.streamFirst = gapFirst
+		result.streamLast = lastSeq
+	}()
+	relays := m.expiryRelays()
 	var startSeq uint64
 	var toldResume *session.ToldResumePoint
 	epoch := delivery.Epoch
@@ -801,16 +812,23 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if startSeq < firstSeq && (told == nil || *told != point) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, told) {
 			toldResume = &point
 		}
+	}
+	startGap := func(start bus.SessionConsumerStart) bus.SessionConsumerStart {
+		start.Gap = start.Gap && relays.frontGap(body.SessionID, streamID, start.AckFloor, start.FirstSeq, confirmedGap(body))
+		if start.Gap {
+			gapFirst = max(gapFirst, start.FirstSeq)
+		}
+		return start
 	}
 	unlock, err := m.locks.lockWithin(ctx, body.SessionID)
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
 	if creating := m.inFlight(body.SessionID); creating != nil {
-		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
 		if err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
 		}
@@ -834,7 +852,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
-		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
 			refusal.filtered = mayHaveWritten
@@ -849,7 +867,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	} else {
 		answered = create.Start
 	}
-	gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, answered)
+	gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(answered))
 	if err != nil {
 		refusal := m.refused(body.SessionID, err)
 		refusal.filtered = create == nil || mayHaveWritten
@@ -1510,9 +1528,9 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 	}
 }
 
-// sessionConsumerFilter is the subjects sessionID's consumer filters on: its agent subject in the
-// old form (contracts.LegacyAgentSubject), and every one of topics, the topics of the session's
-// interest row, whatever the deployed stream captures. It reads no subjects of the deployed
+// sessionConsumerFilter is the topics of sessionID's interest row that its consumer filters on,
+// every one of topics whatever the deployed stream captures, beside the session's own subjects
+// (bus.SessionOwnSubjects), which SessionConsumers adds itself. It reads no subjects of the deployed
 // stream, so every build of the filter - a registration's (consumerFor), each rebuild from the
 // stored row (storedRowFilter: storedFilterStep, sessionRelays.storedFilter, registeredTarget)
 // and both passes of a fenced write - builds the same filter from the same row, and a narrowing of
@@ -1535,8 +1553,8 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // a notice stored on the lane while it was away is not delivered to it (the loss of 2026-11-23).
 // A current daemon publishes controller notices to the controller's role topic instead, which
 // reaches the role's live holder as a forward on its agent subject. SessionConsumers filters on
-// every form of each subject the list names, reduced to filters that do not overlap
-// (bus.SessionConsumerFilters).
+// every form of each subject the list names, reduced to filters that do not overlap, and on the
+// session's own per-session forms beside them (bus.SessionConsumerFilters).
 //
 // These kinds of topic are left out, though the row may store them:
 //
@@ -1595,8 +1613,7 @@ func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
 }
 
 func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
-	filter := make([]string, 0, len(topics)+1)
-	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
+	filter := make([]string, 0, len(topics))
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
@@ -1625,13 +1642,14 @@ func hasWildcardToken(topic string) bool {
 }
 
 func leaveOutLeakingMerges(sessionID string, filter []string) ([]string, []filterLeftOut) {
+	own := bus.SessionOwnSubjects(sessionID)
 	var leftOut []filterLeftOut
 	for {
 		var found []filterLeftOut
 		isFound := func(topic string) bool {
 			return slices.ContainsFunc(found, func(left filterLeftOut) bool { return left.topic == topic })
 		}
-		for _, reduced := range bus.SessionConsumerReduction(filter) {
+		for _, reduced := range bus.SessionConsumerReduction(own, filter) {
 			if !hasWildcardToken(reduced.Subject) || !bus.ReachesPrivateStreamSubject(sessionID, reduced.Subject, nil) {
 				continue
 			}
