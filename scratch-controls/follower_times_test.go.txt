@@ -1,0 +1,42 @@
+package api
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+)
+
+// medians reads the path as the owner of every project and as the outsider, by turns, and gives the median time of each.
+func (rig *followReasonsRig) medians(t *testing.T, path string) (owner, outsider time.Duration) {
+	t.Helper()
+	const turns = 41
+	took := map[string][]time.Duration{}
+	for turn := range turns + 5 {
+		for _, login := range []string{brokerTestPerson, reasonsOutsider} {
+			began := time.Now()
+			requireTaken(t, path+" as "+login, dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login), http.StatusOK)
+			if turn >= 5 {
+				took[login] = append(took[login], time.Since(began))
+			}
+		}
+	}
+	for _, times := range took {
+		slices.Sort(times)
+	}
+	return took[brokerTestPerson][turns/2], took[reasonsOutsider][turns/2]
+}
+
+func TestFollowerTimes(t *testing.T) {
+	rig := newFollowReasonsRig(t)
+	question, many, waited := rig.seedManyFollows(t)
+	for name, path := range map[string]string{
+		"a thread with many followers":              "/api/v2/comments/" + many.id + "/followers",
+		"a thread before a minute of other events":  "/api/v2/comments/" + waited.id + "/followers",
+		"a question with many followers":            "/api/v1/asks/" + question.id + "/followers",
+		"a question with many followers, as thread": "/api/v2/asks/" + question.id + "?include=thread",
+	} {
+		owner, outsider := rig.medians(t, path)
+		t.Logf("TIME %s: %s for the owner, %s for the outsider, %s more", name, owner, outsider, outsider-owner)
+	}
+}
