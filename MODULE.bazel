@@ -302,6 +302,9 @@ bun_install(
         "node_modules/@biomejs/cli-linux-x64/biome",
     ],
     package_json = "//:package.json",
+    resolve_from = {
+        "node_modules/@biomejs/cli-linux-x64/biome": "@biomejs/biome",
+    },
 )
 
 bun_install(

@@ -158,9 +158,50 @@ def _bun_install_impl(rctx):
     exported = ["package.json", "workspaces.txt"]
     for file in rctx.attr.export_files:
         if not rctx.path(file).exists:
-            fail("pinned Bun install is missing " + file)
+            parent = rctx.attr.resolve_from.get(file, "")
+            if not parent:
+                fail("pinned Bun install is missing " + file)
+
+            # Bun's workspace layout stores transitive and optional dependencies
+            # inside node_modules/.bun/, not at the top level.  Resolve through
+            # the declared parent package so the export and downstream genrules
+            # work unchanged.
+            parts = file.split("/")
+            if len(parts) < 3 or parts[0] != "node_modules":
+                fail("resolve_from entry must be a node_modules path: " + file)
+            mod = "/".join(parts[1:])
+            resolve = rctx.execute(
+                [
+                    rctx.path(rctx.attr.bun),
+                    "-e",
+                    "const p=require('path');" +
+                    "const ctx=p.dirname(require.resolve('" + parent + "/package.json'));" +
+                    "console.log(require.resolve('" + mod + "',{paths:[ctx]}))",
+                ],
+                timeout = 30,
+                quiet = False,
+                environment = environment,
+            )
+            resolved = resolve.stdout.strip()
+            if resolve.return_code != 0 or not resolved:
+                fail(
+                    "pinned Bun install is missing " + file +
+                    " (resolved from " + parent + "):\n" +
+                    resolve.stdout + resolve.stderr,
+                )
+            dest = rctx.path(file)
+            rctx.execute(["mkdir", "-p", str(dest.dirname)])
+            cp = rctx.execute(["cp", "-L", resolved, str(dest)])
+            if cp.return_code != 0:
+                fail(
+                    "failed to stage " + file + " from " + resolved + ":\n" +
+                    cp.stdout + cp.stderr,
+                )
         exported.append(file)
-    rctx.file("BUILD.bazel", 'exports_files(%s, visibility = ["//visibility:public"])\n' % repr(exported))
+    rctx.file(
+        "BUILD.bazel",
+        'exports_files(%s, visibility = ["//visibility:public"])\n' % repr(exported),
+    )
 
 def _normalize(path):
     parts = []
@@ -177,6 +218,11 @@ bun_install = repository_rule(
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
         "export_files": attr.string_list(doc = "Specific installed files that a separate Bazel action reads."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
+        "resolve_from": attr.string_dict(
+            doc = "Map from an export_files entry to the npm package that owns it.  " +
+                  "When the file is not at the top level (Bun workspace layout), " +
+                  "the rule resolves it through the named package and copies it in.",
+        ),
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
     environ = ["BUN_INSTALL_CACHE_DIR"],

@@ -91,6 +91,14 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+RUN set -eu; \
+    biome_pkg="$(bun -e "console.log(require('path').dirname(require.resolve('@biomejs/biome/package.json')))")"; \
+    biome_bin="$(bun -e "const p=require('path');console.log(require.resolve('@biomejs/cli-linux-x64/biome',{paths:[p.dirname(require.resolve('@biomejs/biome/package.json'))]}))")"; \
+    mkdir -p /out; \
+    cp -L "$biome_bin" /out/biome && chmod +x /out/biome; \
+    cp -L "$biome_pkg/LICENSE-MIT" /out/biome-LICENSE-MIT; \
+    version="$(/out/biome --version)"; echo "biome: $version"; \
+    test "$version" = "Version: 2.5.15"
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -838,7 +846,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-ser
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
-COPY --from=plugin-deps --chmod=0644 /repo/node_modules/@biomejs/biome/LICENSE-MIT /in/biome-LICENSE-MIT
+COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -1141,8 +1149,7 @@ COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
-COPY --from=plugin-deps --chmod=0755 /repo/node_modules/@biomejs/cli-linux-x64/biome /opt/legion/bin/biome
-
+COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
