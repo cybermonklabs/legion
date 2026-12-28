@@ -306,7 +306,7 @@ func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersio
 }
 
 func indexAfterAnOlderRead(t *testing.T, olderText string) {
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	c := newOlderRead(t, "older-read-index", olderText, false)
 	before := indexHeldOf(t, c.database, c.document)
 	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil)
@@ -339,7 +339,7 @@ func indexAfterAnOlderRead(t *testing.T, olderText string) {
 }
 
 func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	c := newOlderRead(t, "older-read-pending", olderText, false)
 	document := owedDocument{id: c.document, version: 2}
 	if err := c.database.Pool.QueryRow(ctx,
@@ -362,7 +362,7 @@ func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
 }
 
 func indexFromTheListedVersionsRead(t *testing.T, olderText string) {
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	c := newOlderRead(t, "older-read-index", olderText, true)
 	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil)
 	if err != nil {
@@ -378,7 +378,7 @@ func indexFromTheListedVersionsRead(t *testing.T, olderText string) {
 }
 
 func windowAfterARead(t *testing.T, olderText string, control bool) {
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	c := newOlderRead(t, "older-read-windows", olderText, control)
 	if indexed, _, err := c.writer.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil); err != nil || !indexed {
 		t.Fatalf("the writer's index of version 2: indexed=%v (%v), want indexed", indexed, err)
@@ -419,7 +419,7 @@ func derefOrNil[T any](v *T) any {
 // If this test fails because it is brittle, delete it.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	const typed = "Typed as the document is retired."
 	const first = "First paragraph cites " + olderReadMention + ".\n"
 	database, service := blockIndexService(t)
@@ -634,7 +634,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 func windowEachRetiredState(t *testing.T, database *store.Store, service *Service, first string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	windowAsItStands := func(document, name string) {
 		t.Helper()
 		if windowed, err := service.windowDocument(ctx, document); err != nil || !windowed {

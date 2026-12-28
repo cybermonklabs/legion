@@ -383,9 +383,13 @@ func longestIncreasingChildren(d *SparseDocument, liveBlocks int) []bool {
 
 // ParseSparseFragment parses markdown written into a sparse live document, as
 // ParseFragmentHolding does for a whole tree, or as ParseFragmentInto does where parent names a
-// typed block. The layout supplies the staged elements of untouched stand-ins without reading
-// their blocks. Changed, removed and filled blocks take their elements from live itself.
+// typed block. The layout supplies the schema and the staged elements of untouched stand-ins
+// without reading their blocks. Changed, removed and filled blocks take their elements from live
+// itself. A nil layout supplies neither, so it is refused with ErrStandIn.
 func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent string, budget *WriteBudget, live *SparseDocument) (*Node, error) {
+	if l == nil {
+		return nil, fmt.Errorf("%w: a sparse fragment needs its document's layout", ErrStandIn)
+	}
 	return l.schemaContext().manifest.parseForWriteHolding(markdown, nil, live.node(), opensDocument && parent == "", parent, keepLeadingMark, budget, l)
 }
 

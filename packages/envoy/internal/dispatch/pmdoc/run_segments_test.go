@@ -54,6 +54,25 @@ func TestARunNoOneSpellingReadsBackIsWrittenInOneForEachSegment(t *testing.T) {
 	}
 }
 
+func TestAResetUnsetsEverySegmentAWritingFused(t *testing.T) {
+	t.Parallel()
+	segments := active.Load().newRunSegments([]*Node{textOf("a b c d")}, "")
+	if segments == nil || len(segments.fused) != 4 {
+		t.Fatal("the run needs four segments")
+	}
+	for _, fused := range [][]int{{0, 2, 0}, {3}, {}, {1, 3, 2, 0}} {
+		for _, segment := range fused {
+			segments.fuse(segment)
+		}
+		segments.reset(0)
+		for segment, set := range segments.fused {
+			if set {
+				t.Fatalf("segment %d is still fused after a reset that followed the fuses %v", segment, fused)
+			}
+		}
+	}
+}
+
 func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.T) {
 	t.Parallel()
 	const before, after = "Words before it.\n\n", "\nWords after it.\n"

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -533,7 +534,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
+		_, _, err = service.indexRenderedVersion(withSchemaContext(ctx, pmdoc.CurrentSchemaContext()), tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

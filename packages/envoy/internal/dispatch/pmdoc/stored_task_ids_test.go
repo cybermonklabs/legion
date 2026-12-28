@@ -562,12 +562,25 @@ func TestStoredTaskIDsRoomSplicePreservesOnlySameBytes(t *testing.T) {
 				if other.Identity() == layout.tasks.schema || other.Version() != layout.SchemaContext().Version() {
 					t.Fatal("fixture needs different effective parser identities with the same schema version")
 				}
-				stale, tasks := *layout, *layout.tasks
-				tasks.manifest = other.manifest
-				stale.tasks = &tasks
+				otherMarkdown, otherOffsets, rendered, err := other.RenderWithLayout(doc)
+				if err != nil || otherMarkdown != markdown {
+					t.Fatalf("render under the other parser identity: %v; markdown %q, want %q", err, otherMarkdown, markdown)
+				}
+				if totals {
+					rendered, err = rendered.WithMeasuredTotals(otherMarkdown, blocksOf(doc))
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					measureLayout(t, otherMarkdown, rendered, doc)
+				}
+				stale := rendered.WithSameBytesStoredTaskIDs(layout)
+				if !stale.SchemaContext().EqualEffective(other) || stale.StoredTaskIDs().Context() != layout.tasks.schema || !stale.tasks.exact {
+					t.Fatal("fixture needs a layout of the other parser identity holding the exact outcome its bytes have under the first")
+				}
 				for _, touched := range [][]int{{2}, nil} {
 					clone := replaceBlocks(doc, map[int]*Node{2: cloneNode(doc.Children[2])})
-					final, _, spliced, ok := stale.Splice(markdown, offsets, changedRuns(len(doc.Children), touched), blocksOf(clone))
+					final, _, spliced, ok := stale.Splice(otherMarkdown, otherOffsets, changedRuns(len(doc.Children), touched), blocksOf(clone))
 					if !ok || final != markdown {
 						t.Fatalf("context-mismatched identical splice: ok=%t markdown=%q, want %q", ok, final, markdown)
 					}

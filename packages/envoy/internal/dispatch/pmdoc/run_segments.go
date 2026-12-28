@@ -64,6 +64,7 @@ type runSegments struct {
 	from                         int
 	at                           []int
 	fused                        []bool
+	fusedAt                      []int
 	broken                       bool
 	groups                       []int
 	groupLabels, groupSignatures [][]string
@@ -190,7 +191,12 @@ func (s *runSegments) reset(from int) {
 	}
 	s.from = from
 	s.at = s.at[:0]
-	clear(s.fused)
+	// Unsetting the segments fused costs a writing what it fused; clearing every flag would
+	// cost each writing the run's length.
+	for _, segment := range s.fusedAt {
+		s.fused[segment] = false
+	}
+	s.fusedAt = s.fusedAt[:0]
 }
 
 func (s *runSegments) cutsIn(node, index int) []runCut {
@@ -212,8 +218,9 @@ func (s *runSegments) spellingOf(segment int, spelling runSpelling) runSpelling 
 }
 
 func (s *runSegments) fuse(segment int) {
-	if s != nil {
+	if s != nil && !s.fused[segment] {
 		s.fused[segment] = true
+		s.fusedAt = append(s.fusedAt, segment)
 	}
 }
 
