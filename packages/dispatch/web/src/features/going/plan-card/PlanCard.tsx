@@ -382,7 +382,7 @@ function ReviewActions({
   const busy = model.busy !== undefined;
   return (
     <div
-      className={`sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-b-md border-t px-3 py-2 ${borderDefault} ${surfaceBg}`}
+      className={`sticky -bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-b-md border-t px-3 py-2 ${borderDefault} ${surfaceBg}`}
     >
       <Button
         onClick={model.approve}
@@ -420,7 +420,7 @@ function ResultSummary({
 }): ReactNode {
   return (
     <div
-      className={`sticky bottom-0 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${borderDefault} ${model.undo === undefined ? surfaceBg : calloutSuccessBg}`}
+      className={`sticky -bottom-3 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${borderDefault} ${model.undo === undefined ? surfaceBg : calloutSuccessBg}`}
     >
       <span className={textPrimaryOnSurface}>
         {model.undo === undefined ? resultWords(plan) : "Undone"}
@@ -448,7 +448,7 @@ export function RunView({
       data-testid="plan-run"
       ref={viewRef}
     >
-      <p className={`truncate text-sm ${textMutedOnSurface}`} title={model.words}>
+      <p className={`shrink-0 truncate text-sm ${textMutedOnSurface}`} title={model.words}>
         {model.words}
       </p>
       {model.steps.length === 0 ? null : (
