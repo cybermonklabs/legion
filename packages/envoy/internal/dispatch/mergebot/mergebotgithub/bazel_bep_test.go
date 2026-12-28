@@ -477,6 +477,28 @@ func TestPullRequestPreparationFailure(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct{ phase, reason string }{
+		{"test", "does not identify the tested merge"},
+		{"test-build", "unverified command phase"},
+	} {
+		t.Run("test failure marked "+tc.phase, func(t *testing.T) {
+			withFailure := strings.TrimSuffix(earlier, "]") + `,{"label":"//pkg:x_test","kind":"test_failure","status":"FAILED","phase":"` + tc.phase + `"}]`
+			record := common + `"command":"test","exit_code":3,"test_summaries":[{"label":"//pkg:x_test","status":"FAILED"}],` + withFailure + `}`
+			archive := stagingZip(t, "bep.json", []byte(stampedBEP(oneJobTestBEP, other)),
+				stagingZipMember{"event.json", []byte(mergeEvent)},
+				stagingZipMember{"test-build.json", []byte(stampedBEP(failedBuildBEP, other))},
+				stagingZipMember{"build.json", []byte(stampedBEP(passedBuild, other))},
+				stagingZipMember{"ci-failed-targets-test-build.json", []byte(preparation)},
+				stagingZipMember{"ci-failed-targets.json", []byte(record)},
+				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			cause := oneJobBEPFailuresForEvent(t, archive, "pull_request").StagingCause(nil, nil)
+			if !strings.Contains(cause.Unknown, tc.reason) || len(cause.Targets) != 2 ||
+				cause.Targets[0].Label != "//:required" || cause.Targets[0].Log != "compile failed" ||
+				cause.Targets[1].Label != "//pkg:x_test" || cause.Targets[1].Status != "FAILED" {
+				t.Fatalf("want both failures and %q: %+v", tc.reason, cause)
+			}
+		})
+	}
 }
 
 func TestBazelCommandEvidence(t *testing.T) {
@@ -591,6 +613,46 @@ func TestBazelSplitSummaries(t *testing.T) {
 						t.Fatalf("duplicate summary permitted attribution or lost the test: %+v", cause)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestBazelSummaryCoversBothFailedTests(t *testing.T) {
+	const common = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","termination":"exited","event_file":"complete","command":"test","exit_code":3`
+	const second = `{"id":{"testSummary":{"label":"//pkg:y_test","configuration":{"id":"arm64"}}},"testSummary":{"overallStatus":"TIMEOUT"}}`
+	const firstSummary = `{"label":"//pkg:x_test","status":"FAILED"}`
+	const secondSummary = `{"label":"//pkg:y_test","configuration":"arm64","status":"TIMEOUT"}`
+	const firstFailure = `{"label":"//pkg:x_test","kind":"test_failure","status":"FAILED","phase":"test"}`
+	const secondFailure = `{"label":"//pkg:y_test","configuration":"arm64","kind":"test_failure","status":"TIMEOUT","phase":"test"}`
+	const summaries = `,"test_summaries":[` + firstSummary + `,` + secondSummary + `]`
+	const failures = `,"failed_targets":[` + firstFailure + `,` + secondFailure + `]`
+	stream := stagedBEP(strings.Replace(oneJobTestBEP, "\n", "\n"+second+"\n", 1))
+	for _, tc := range []struct {
+		name, outcomes string
+		unknown        bool
+	}{
+		{"matching", summaries + failures, false},
+		{"older record without test summaries", failures, false},
+		{"older record without failed targets", summaries, false},
+		{"empty test summaries", `,"test_summaries":[]` + failures, true},
+		{"partial test summaries", `,"test_summaries":[` + firstSummary + `]` + failures, true},
+		{"duplicate test summary hides a failure", `,"test_summaries":[` + firstSummary + `,` + firstSummary + `]` + failures, true},
+		{"null test summaries", `,"test_summaries":null` + failures, true},
+		{"empty failed targets", summaries + `,"failed_targets":[]`, true},
+		{"partial failed targets", summaries + `,"failed_targets":[` + firstFailure + `]`, true},
+		{"duplicate failed target hides a failure", summaries + `,"failed_targets":[` + firstFailure + `,` + firstFailure + `]`, true},
+		{"null failed targets", summaries + `,"failed_targets":null`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zipped := stagingZip(t, "bep.json", []byte(stream),
+				stagingZipMember{"ci-failed-targets.json", []byte(common + tc.outcomes + "}")},
+				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			cause := oneJobBEPFailures(t, zipped).StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+			if (cause.Unknown != "") != tc.unknown || cause.Complete || len(cause.Targets) != 2 ||
+				cause.Targets[0].Label != "//pkg:x_test" || cause.Targets[0].Status != "FAILED" ||
+				cause.Targets[1].Label != "//pkg:y_test" || cause.Targets[1].Status != "TIMEOUT" {
+				t.Fatalf("want both event diagnostics and unknown=%v: %+v", tc.unknown, cause)
 			}
 		})
 	}
@@ -964,8 +1026,9 @@ func TestCompletedBazelSummaryPreservesFetchFailure(t *testing.T) {
 			stagingZipMember{"ci-failed-targets.json", []byte(summary)},
 			stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
 		cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
-		if cause.Unknown != "" || len(cause.Targets) != 1 || cause.Targets[0].Label != "//:required" || cause.Targets[0].Log != "compile failed" {
-			t.Fatalf("saved error replaced the event diagnostic: %+v", cause)
+		if !strings.Contains(cause.Unknown, "summary contradicts the target outcomes") || strings.Contains(cause.Unknown, output) ||
+			len(cause.Targets) != 1 || cause.Targets[0].Label != "//:required" || cause.Targets[0].Log != "compile failed" {
+			t.Fatalf("want a contradiction and the original event diagnostic: %+v", cause)
 		}
 	})
 }

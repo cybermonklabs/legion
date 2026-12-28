@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -27,6 +28,23 @@ type bazelPhase struct {
 	Status        string
 }
 
+type bazelOutcomeList []bazelPhase
+
+func (list *bazelOutcomeList) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("null Bazel outcome list")
+	}
+	return json.Unmarshal(data, (*[]bazelPhase)(list))
+}
+
+func (p bazelPhase) outcome() mergebot.BazelFailureOutcome {
+	label := p.Label
+	if strings.HasPrefix(label, "@@//") {
+		label = label[2:]
+	}
+	return mergebot.BazelFailureOutcome{Label: label, Configuration: p.Configuration, Status: p.Status}
+}
+
 type bazelSummary struct {
 	Version     int
 	Producer    string
@@ -38,10 +56,10 @@ type bazelSummary struct {
 	ExitCode    *int   `json:"exit_code"`
 	EventFile   string `json:"event_file"`
 
-	EventsRead    *bool        `json:"events_read"`
-	FirstError    *bazelPhase  `json:"first_error"`
-	FailedTargets []bazelPhase `json:"failed_targets"`
-	TestSummaries []bazelPhase `json:"test_summaries"`
+	EventsRead    *bool            `json:"events_read"`
+	FirstError    *bazelPhase      `json:"first_error"`
+	FailedTargets bazelOutcomeList `json:"failed_targets"`
+	TestSummaries bazelOutcomeList `json:"test_summaries"`
 
 	present bool
 	valid   bool
@@ -57,7 +75,7 @@ func (s bazelSummary) phasesMatch(phase string, prepared bool) bool {
 		return false
 	}
 	for _, target := range s.FailedTargets {
-		if !matches(target) {
+		if !matches(target) || target.Kind == "test_failure" && (phase != "test" || target.Phase == "test-build") {
 			return false
 		}
 	}
@@ -81,11 +99,19 @@ func (s bazelSummary) matchesDiagnosticExit(stream *mergebot.BazelFailureStream)
 }
 
 func (s bazelSummary) matchesOutcomes(stream, preparation *mergebot.BazelFailureStream) bool {
+	if s.TestSummaries == nil && s.FailedTargets == nil {
+		return true
+	}
+	testSummaries := make(map[mergebot.BazelFailureOutcome]bool)
 	for _, test := range s.TestSummaries {
 		if !stream.MatchesTestSummary(test.Label, test.Configuration, test.Status) {
 			return false
 		}
+		if test.Status != "PASSED" {
+			testSummaries[test.outcome()] = true
+		}
 	}
+	failedTargets := make(map[mergebot.BazelFailureOutcome]bool)
 	for _, target := range s.FailedTargets {
 		switch target.Kind {
 		case "test_failure":
@@ -93,6 +119,7 @@ func (s bazelSummary) matchesOutcomes(stream, preparation *mergebot.BazelFailure
 				!stream.MatchesTestSummary(target.Label, target.Configuration, target.Status) {
 				return false
 			}
+			failedTargets[target.outcome()] = true
 		case "build_failure":
 			build := stream
 			if target.Phase == "test-build" {
@@ -101,7 +128,19 @@ func (s bazelSummary) matchesOutcomes(stream, preparation *mergebot.BazelFailure
 			if target.Status != "FAILED_TO_BUILD" || !build.MatchesBuildFailure(target.Label, target.Configuration) {
 				return false
 			}
+			if build == stream {
+				failedTargets[target.outcome()] = true
+			}
 		default:
+			return false
+		}
+	}
+	for outcome := range stream.FailureOutcomes {
+		if outcome.Status != "FAILED_TO_BUILD" && s.TestSummaries != nil && !testSummaries[outcome] {
+			return false
+		}
+		// The recorder lists flaky tests in test_summaries only.
+		if outcome.Status != "FLAKY" && s.FailedTargets != nil && !failedTargets[outcome] {
 			return false
 		}
 	}

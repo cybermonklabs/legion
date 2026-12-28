@@ -102,6 +102,31 @@ func (s BazelFailureStream) MatchesBuildFailure(label, configuration string) boo
 	return found
 }
 
+type BazelFailureOutcome struct {
+	Label, Configuration, Status string
+}
+
+// FailureOutcomes yields configured build failures and failed or flaky test summaries.
+// Individual test attempts can carry signals without a recorder outcome.
+func (s BazelFailureStream) FailureOutcomes(yield func(BazelFailureOutcome) bool) {
+	for id := range s.buildFailures {
+		if !yield(BazelFailureOutcome{id.Label, id.Configuration.ID, "FAILED_TO_BUILD"}) {
+			return
+		}
+	}
+	if s.Command != "test" {
+		return
+	}
+	for id, test := range s.tests {
+		switch test.summary {
+		case "FAILED", "TIMEOUT", "FLAKY":
+			if !yield(BazelFailureOutcome{id.Label, id.Configuration.ID, test.summary}) {
+				return
+			}
+		}
+	}
+}
+
 func (s *BazelFailureStream) recordBuildFailure(id configuredBazelTarget) {
 	if s.Command == "" || id.Label == "" || id.Aspect != "" {
 		return
