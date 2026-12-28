@@ -1197,6 +1197,7 @@ describe("the connection", () => {
   });
   test("P13", async () => {
     const late = newBench();
+    late.random = 0.999;
     late.service.heartbeatsWait = 1_000;
     for (let n = 0; n < 100; n += 1) late.service.plan("heartbeat", { answer: { lateBy: 29_000 } });
     late.start();
