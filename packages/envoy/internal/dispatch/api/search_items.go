@@ -96,6 +96,14 @@ const BM25CountsFillLease = "search-items-fill"
 // So a fill that another process holds does not hold up the walk, and a process takes over at its next
 // look a fill that a killed one left.
 //
+// The walk (store.FillSearchWordCounts) runs under SearchWordCountsFillLease at each look that finds a
+// project on the counts' list: the migration lists every project once, and a recount by hand or a
+// statement that finds a count wrong lists one while the server runs. A failed walk is logged, and the
+// next look goes on from the cursors its committed batches left. The first look that finds the list
+// empty, at the start and after each walk, writes searchWordCountsListEmptyLine with how many times in
+// all a statement listed a project again, so that line says whether the triggers ever kept a count
+// wrong.
+//
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
 // Config.Serving). So it writes nothing in a process the registry refuses or still waits to admit.
@@ -146,19 +154,6 @@ const searchWordCountsFillInterval = time.Minute
 
 const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
 
-// runSearchWordCountsFillOn walks search_items for the search word counts
-// (store.FillSearchWordCounts) whenever a project is on their list, under
-// SearchWordCountsFillLease, so one process of a roll walks, and looks again every
-// interval (searchWordCountsFillInterval when interval is zero), jittered, until ctx ends: the
-// migration lists every project once, and a recount by hand or a statement that finds a count wrong
-// lists one while the server runs. Each look calls beforeLook first, and takes no lease.
-// It writes searchWordCountsListEmptyLine on the first look that finds the list
-// empty, at its start and after each walk, with how many times in all a statement listed a project
-// again, both from one statement (store.SearchWordCountsOwed), so the one line says that the
-// triggers keep every project's counts and whether a statement has ever found one of them wrong.
-//
-// A failed walk is logged and the next look tries again from the cursors its committed batches
-// left; ctx ending is no failure.
 func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration, beforeLook func(context.Context)) {
 	interval = cmp.Or(interval, searchWordCountsFillInterval)
 	sayEmpty := true

@@ -19,8 +19,6 @@ type fillLoop struct {
 	failedLine, doneFailedLine, goneLine string
 }
 
-// runLeasedFill tries the fill under its lease every retry until a pass finishes it, its record reads
-// done or its record is gone.
 func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, retry time.Duration, fill fillLoop) {
 	for {
 		finished, gone := tryLeasedFill(ctx, leases, lease, fill)
@@ -36,7 +34,6 @@ func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease
 	}
 }
 
-// tryLeasedFill makes one pass of the fill if no other process holds its lease.
 func tryLeasedFill(ctx context.Context, leases duty.Leases, lease string, fill fillLoop) (finished, gone bool) {
 	duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
 		rows, err := fill.fill(ctx)
@@ -57,8 +54,6 @@ func tryLeasedFill(ctx context.Context, leases duty.Leases, lease string, fill f
 	return finished, gone
 }
 
-// owed answers whether the fill's record still reads open, as it does for one that cannot be read, and
-// whether the record is gone.
 func (fill fillLoop) owed(ctx context.Context) (owed, gone bool) {
 	done, err := fill.done(ctx)
 	switch {

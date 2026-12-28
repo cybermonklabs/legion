@@ -4654,8 +4654,6 @@ func awaitBM25BatchBehind(t *testing.T, database *store.Store, blocker int32, ta
 	})
 }
 
-// awaitNewLines returns a wait until p logs each line once more than it had at this call: a boot's own
-// connections can pause and continue a fill before the test loads the database.
 func awaitNewLines(p *dispatchProcess, lines ...string) func(*testing.T) {
 	had := make([]int, len(lines))
 	for i, line := range lines {

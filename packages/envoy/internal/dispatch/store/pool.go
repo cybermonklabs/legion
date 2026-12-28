@@ -605,10 +605,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each other name has one caller; each intake takes its own durable's name from its own goroutine, so each
 // of them can be inside Exclusive at once.
-// The meaning vector and BM25 counts fills are not loops of a cadence: each runs until its
-// progress row reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; the meaning fill can pause while an operator takes a backup. Each connection goes
-// back once its pass is done, so each fill is counted like any other caller.
+// The meaning vector fill is no loop of a cadence: it runs until its progress row reads done. It
+// holds a connection for its pass and retries after a failed or skipped pass, and it can pause while
+// an operator takes a backup. The connection goes back once the pass is done, so the fill is counted
+// like any other caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
 // lease, since the transaction lock each of its batches and each of the counts fill's batches takes
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the

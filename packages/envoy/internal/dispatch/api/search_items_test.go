@@ -283,8 +283,6 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	testwait.Receive(t, "the search counts job to stop with its context", returned)
 }
 
-// A process that found the BM25 count fill done and went on to the walk finishes the fill that a later
-// boot reopened and left when it died. While that boot holds the fill, the walk goes on.
 func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -365,8 +363,6 @@ func holdSearchFillLease(t *testing.T, database *store.Store, lease, caller stri
 	return held, releaseHolder
 }
 
-// The walk goes on without the count fill's record, and the process says once that it is gone.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which runSearchCountsOn writes its error lines to.
 func TestTheWalkSaysOnceThatTheBM25CountFillsRecordIsGone(t *testing.T) {
 	for _, tc := range []struct {
@@ -517,8 +513,6 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	}
 }
 
-// The row before the cursor stands for the batch that the holder committed, and its count of alpha
-// is one that no walk from the start would give.
 func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -42,13 +42,13 @@ func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error 
 	return writeGoingRunInteraction(ctx, tx, id, login, project, conversation, at)
 }
 
-// sweptRunsAtOnce is the most runs of a conversation that one transaction of Sweep deletes. A pass
-// that its cutoff ends keeps what its earlier transactions deleted, so a long conversation goes over
-// several passes.
 const sweptRunsAtOnce = 100
 
 // Sweep removes conversations whose newest run is outside the retention window. The graph nodes of
-// the runs a transaction deletes become gone in it; graph history is not deleted.
+// the runs a transaction deletes become gone in it; graph history is not deleted. Each transaction
+// deletes at most sweptRunsAtOnce runs of one conversation, the newest first, since deleting a run
+// deletes the runs that continue it. So a pass that its cutoff ends keeps what its earlier
+// transactions deleted.
 func Sweep(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
 		select coalesce(conversation_id, id)::text, min(author_login)
@@ -85,9 +85,6 @@ const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
 // Take the person lock, then existing graph nodes, then run rows. Skip the whole conversation
 // rather than wait for a writer that needs one of the locks the sweep already holds.
-//
-// Each call deletes the newest runs, since deleting a run deletes the runs that continue it. more
-// says that older runs can be left.
 func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation, login string) (more bool, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
