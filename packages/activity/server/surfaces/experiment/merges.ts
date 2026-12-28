@@ -15,13 +15,26 @@ export const mergeFactsSurface = "experiment-merges";
 export const coverageNotVerified = "Merge coverage for this repository and period is not verified.";
 
 const deliveredRule =
-  "A delivered proof is a merged pull request linked to the experiment's launch that lowers the count of placeholders (`sorry` or `admit`, outside comments and strings) in a function's proof file (`Proof.lean`), or adds a proof file with none. It counts once, however many files it changes, and once however many of the read's sources or the scope's experiments name it. A merge that changes a proof file and lowers no count changes a proof and is not a delivered proof. A commit pushed outside a pull request is not a merge and is not counted. The merges, their times and their files come from the scoped merge facts read of the experiment alone, and they are known only for a period that read covers in full. The counts are evidence of a proof, not proof of a net rise in verified functions; the CI grades, where they can be read, are the verification beside them. A merge whose evidence is not complete, or does not agree with itself, is unknown, never counted as no proof.";
+  "A delivered proof is a merged pull request linked to the experiment's launch that lowers the placeholder count of a Lean or Rocq proof declaration paired by full name across changed files or adds a proof declaration with no placeholders outside a move group. " +
+  "After pairing by full name, deleted and added names that share the same last part form a move group, which adds a proof if its total placeholder count falls or it has more added names with no placeholders than deleted names. " +
+  "The counts cover `sorry` and `admit` in Lean and `admit` and `Admitted` in Rocq, outside comments and strings. " +
+  "It counts once, however many files it changes, and once however many of the read's sources or the scope's experiments name it. " +
+  "A merge changes a proof when some changed file holds a proof declaration on either side and the merge adds no proof. " +
+  "A commit pushed outside a pull request is not a merge and is not counted. The merges, their times and their files come from the scoped merge facts read of the experiment alone, and they are known only for a period that read covers in full. The counts are evidence of a proof, not proof of a net rise in verified functions; the CI grades, where they can be read, are the verification beside them. A merge with incomplete, unrecognized or inconsistent declaration evidence is unknown.";
 
 const experimentIdRule = "^[a-z][a-z0-9-]{1,29}$";
 const experimentIdForm = new RegExp(experimentIdRule);
-const proofFile = /(^|\/)Proof\.lean$/;
-const proofPath = (path: string | null) =>
-  path !== null && proofFile.test(path) && !path.startsWith("LinuxProof/");
+const proofKinds: Record<string, true> = {
+  theorem: true,
+  lemma: true,
+  Theorem: true,
+  Lemma: true,
+  Fact: true,
+  Remark: true,
+  Corollary: true,
+  Proposition: true,
+  Property: true,
+};
 const dayMs = 86_400_000;
 const clock = new Intl.DateTimeFormat("en-GB", {
   month: "short",
@@ -109,18 +122,33 @@ interface FactRow {
   evidence: string;
 }
 
-interface FileRow {
+/** Declaration evidence from the first parent or the commit being classified. */
+export interface MergeDeclaration {
+  side: "before" | "after";
+  kind: string;
+  name: string | null;
+  count: number;
+}
+
+/** The collector's evidence for one changed Lean or Rocq file. */
+export interface MergeFile {
+  old_path: string | null;
+  new_path: string | null;
+  status: string;
+  before_count: number | null;
+  after_count: number | null;
+  complete: number;
+  declarations?: readonly MergeDeclaration[];
+  reason?: string | null;
+}
+
+interface FileRow extends Omit<MergeFile, "declarations"> {
   experimentId: string;
   since: number;
   segment: string;
   sha: string;
   kind: string;
-  oldPath: string | null;
-  newPath: string | null;
-  status: string;
-  before: number | null;
-  after: number | null;
-  complete: number;
+  declarations: string | null;
 }
 
 const factKey = (row: {
@@ -136,16 +164,35 @@ const mergeCount = (n: number) => plural(n, "merge", "merges");
 const gapWords = {
   attribution: (n: number) =>
     `the facts give ${mergeCount(n)} no single pull request and merge time, or one pull request two merge commits`,
-  count: (n: number) => `a proof file of ${mergeCount(n)} has no count`,
+  comparison_unavailable: (n: number) =>
+    `the collector could not compare the files of ${mergeCount(n)} (comparison_unavailable)`,
+  count: (n: number) => `a Lean or Rocq file in ${mergeCount(n)} has no certain count`,
+  declarations: (n: number) => `the facts give ${mergeCount(n)} no declaration evidence`,
+  evidence: (n: number) => `the facts give ${mergeCount(n)} unrecognized proof evidence`,
+  name: (n: number) => `a proof declaration in ${mergeCount(n)} has no readable name`,
   files: (n: number) => `the facts do not say the file list of ${mergeCount(n)} is complete`,
   fit: (n: number) =>
-    `the status, paths and evidence of the files of ${mergeCount(n)} do not fit together`,
+    `the file status, paths, or declaration counts of ${mergeCount(n)} do not agree`,
   unresolved: (n: number) =>
-    `${plural(n, "commit", "commits")} whose pull request is not resolved touch${n === 1 ? "es" : ""} a proof file, or may`,
+    `${plural(n, "commit may touch a proof declaration and has", "commits may touch a proof declaration and have")} no resolved pull request`,
 };
 type Gap = keyof typeof gapWords;
 
-function fits({ status, oldPath, newPath, before, after }: FileRow) {
+/** The evidence values written by the declaration-based merge facts collector. */
+export function mergeEvidence(value: string | null | undefined) {
+  switch (value) {
+    case "declarations_complete":
+    case "declarations_incomplete":
+    case "no_lean_or_rocq_file":
+      return value;
+    default:
+      return null;
+  }
+}
+
+function fits({ status, old_path, new_path, before_count: before, after_count: after }: MergeFile) {
+  const oldPath = old_path || null;
+  const newPath = new_path || null;
   switch (status) {
     case "added":
       return oldPath === null && before === null && newPath !== null;
@@ -169,38 +216,114 @@ function fits({ status, oldPath, newPath, before, after }: FileRow) {
   }
 }
 
-const touchesProof = (file: FileRow) =>
-  (file.status !== "copied" && proofPath(file.oldPath)) || proofPath(file.newPath);
+// A rename across file types has a count only for its Lean or Rocq side.
+const sourceExtensions = [".lean", ".v"];
 
-function kindOf(evidence: string, files: readonly FileRow[]): { kind: MergeKind; gap: Gap | null } {
-  if (evidence === "disagree" || !files.every(fits)) return { kind: "unknown", gap: "fit" };
-  let adds = false;
-  let touches = false;
-  let counted = true;
-  for (const file of files) {
-    const oldSide = file.status !== "copied" && proofPath(file.oldPath);
-    const newSide = proofPath(file.newPath);
-    if (!oldSide && !newSide) continue;
-    touches = true;
-    const { before, after } = file;
-    if (file.complete === 0 || (oldSide && before === null) || (newSide && after === null))
-      counted = false;
-    else if (newSide && !oldSide) adds ||= after === 0;
-    else if (oldSide && newSide && before !== null && after !== null) adds ||= after < before;
+function lastNamePart(name: string) {
+  let escaped = false;
+  let start = 0;
+  for (let i = 0; i < name.length; i++) {
+    const character = name[i];
+    if (character === "«") escaped = true;
+    else if (character === "»") escaped = false;
+    else if (character === "." && !escaped) start = i + 1;
   }
-  if (!counted) return { kind: "unknown", gap: "count" };
-  if (evidence === "no_proof_path")
-    return touches ? { kind: "unknown", gap: "fit" } : { kind: "other", gap: null };
-  if (evidence !== "complete") return { kind: "unknown", gap: "files" };
-  if (!touches) return { kind: "unknown", gap: "fit" };
-  return { kind: adds ? "proof" : "proofChange", gap: null };
+  return name.slice(start);
+}
+
+/** Classifies a merge by the proof declarations its changed Lean and Rocq files contain. */
+export function classifyMerge(
+  evidence: string,
+  files: readonly MergeFile[]
+): { kind: MergeKind; gap: Gap | null } {
+  const format = mergeEvidence(evidence);
+  if (format === null) return { kind: "unknown", gap: "evidence" };
+  for (const file of files) {
+    const readsBefore = sourceExtensions.some((extension) => file.old_path?.endsWith(extension));
+    const readsAfter = sourceExtensions.some((extension) => file.new_path?.endsWith(extension));
+    if (!fits(file) || (!readsBefore && !readsAfter)) return { kind: "unknown", gap: "fit" };
+    const remaining = {
+      before: readsBefore ? file.before_count : null,
+      after: readsAfter ? file.after_count : null,
+    };
+    for (const { side, count } of file.declarations ?? []) {
+      const available = remaining[side];
+      if (available === null || count > available) return { kind: "unknown", gap: "fit" };
+      remaining[side] = available - count;
+    }
+    if (
+      file.complete === 0 ||
+      (readsBefore && file.before_count === null) ||
+      (readsAfter && file.after_count === null)
+    )
+      return { kind: "unknown", gap: "count" };
+  }
+  if (files.some((file) => file.declarations === undefined))
+    return { kind: "unknown", gap: "declarations" };
+  if (format === "no_lean_or_rocq_file")
+    return files.length === 0 ? { kind: "other", gap: null } : { kind: "unknown", gap: "fit" };
+  if (format === "declarations_incomplete")
+    return { kind: "unknown", gap: files.length === 0 ? "comparison_unavailable" : "files" };
+  if (files.length === 0) return { kind: "unknown", gap: "fit" };
+
+  const counts = new Map<string, { before?: number; after?: number }>();
+  for (const file of files) {
+    for (const { side, kind, name, count } of file.declarations ?? []) {
+      if (!Object.hasOwn(proofKinds, kind)) continue;
+      if (!name) return { kind: "unknown", gap: "name" };
+      const totals = counts.get(name) ?? {};
+      totals[side] = (totals[side] ?? 0) + count;
+      counts.set(name, totals);
+    }
+  }
+  const unpairedByLastName = new Map<
+    string,
+    { before?: number; after?: number; deletedNames: number; addedWithoutPlaceholders: number }
+  >();
+  for (const [name, { before, after }] of counts) {
+    if (before !== undefined && after !== undefined) {
+      if (after < before) return { kind: "proof", gap: null };
+      continue;
+    }
+    const lastName = lastNamePart(name);
+    const group = unpairedByLastName.get(lastName) ?? {
+      deletedNames: 0,
+      addedWithoutPlaceholders: 0,
+    };
+    if (before !== undefined) {
+      group.before = (group.before ?? 0) + before;
+      group.deletedNames++;
+    }
+    if (after !== undefined) {
+      group.after = (group.after ?? 0) + after;
+      if (after === 0) group.addedWithoutPlaceholders++;
+    }
+    unpairedByLastName.set(lastName, group);
+  }
+  for (const {
+    before,
+    after,
+    deletedNames,
+    addedWithoutPlaceholders,
+  } of unpairedByLastName.values()) {
+    if (
+      after !== undefined &&
+      ((before !== undefined && after < before) || addedWithoutPlaceholders > deletedNames)
+    )
+      return { kind: "proof", gap: null };
+  }
+  return { kind: counts.size > 0 ? "proofChange" : "other", gap: null };
 }
 
 function agreedKind(
   facts: readonly FactRow[],
-  files: Map<string, FileRow[]>
+  files: Map<string, MergeFile[]>
 ): { kind: MergeKind; gap: Gap | null } {
-  const kinds = facts.map((fact) => kindOf(fact.evidence, files.get(factKey(fact)) ?? []));
+  const kinds = facts.map((fact) =>
+    fact.evidence === "disagree"
+      ? { kind: "unknown" as const, gap: "fit" as const }
+      : classifyMerge(fact.evidence, files.get(factKey(fact)) ?? [])
+  );
   const [first] = kinds as [{ kind: MergeKind; gap: Gap | null }];
   return kinds.every((kind) => kind.kind === first.kind) ? first : { kind: "unknown", gap: "fit" };
 }
@@ -334,24 +457,50 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
 }
 
 function filesOf(db: Database, ids: string) {
-  const files = new Map<string, FileRow[]>();
+  const files = new Map<string, MergeFile[]>();
   for (const row of db
     .query<FileRow, Bindings>(
       `SELECT experiment_id AS experimentId, requested_since AS since, segment, sha, kind,
-         old_path AS oldPath, new_path AS newPath, status, sorry_before AS before,
-         sorry_after AS after, complete
-       FROM experiment_merge_files WHERE experiment_id IN (SELECT value FROM json_each($ids))
+         old_path, new_path, status, sorry_before AS before_count, sorry_after AS after_count,
+         complete, reason, CASE WHEN has_declarations = 1 THEN (
+           SELECT json_group_array(json_object('side', d.side, 'kind', d.declaration_kind,
+             'name', d.name, 'count', d.count))
+           FROM experiment_merge_declarations AS d
+           WHERE (d.experiment_id, d.requested_since, d.segment, d.sha, d.kind, d.file_position)
+               = (f.experiment_id, f.requested_since, f.segment, f.sha, f.kind, f.position)
+         ) END AS declarations
+       FROM experiment_merge_files AS f
+       WHERE experiment_id IN (SELECT value FROM json_each($ids))
        ORDER BY coalesce(new_path, old_path)`
     )
     .all({ ids })) {
     const key = factKey(row);
-    files.set(key, [...(files.get(key) ?? []), row]);
+    const list = files.get(key) ?? [];
+    list.push({
+      ...row,
+      declarations:
+        row.declarations === null
+          ? undefined
+          : (JSON.parse(row.declarations) as MergeDeclaration[]),
+    });
+    files.set(key, list);
   }
   return files;
 }
 
-const changedPaths = (files: readonly FileRow[]) =>
-  files.length === 0 ? null : files.flatMap((file) => file.newPath ?? file.oldPath ?? []);
+function changedPaths(files: readonly MergeFile[]) {
+  const paths: { path: string; reason: string | null }[] = [];
+  for (const file of files) {
+    const path = file.new_path || file.old_path;
+    if (!path) continue;
+    const holdsProof = file.declarations?.some(({ kind }) => Object.hasOwn(proofKinds, kind));
+    if (file.complete !== 0 && !holdsProof) continue;
+    const reason =
+      file.complete === 1 ? null : file.reason || "the merge facts give no reason for this file";
+    paths.push({ path, reason });
+  }
+  return paths.length === 0 ? null : paths;
+}
 
 function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
   const revisions = new Map<string, FactRow[]>();
@@ -379,9 +528,9 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
  * with two pull requests or two times, or one pull request with two revisions, across every
  * segment, piece and experiment), or whose files are not complete or do not agree, is unknown and
  * leaves every count it would be in unknown. A commit of the window pushed outside a pull request
- * is never counted: a confirmed direct push that touches a proof file is listed in `commits`, with
- * its time where the facts give one, and a commit whose pull request is not resolved and that
- * touches a proof file, or may, leaves the proof counts of its day and of the window unknown.
+ * is never counted. A confirmed direct push that has or may have a proof declaration on either
+ * side of a changed file is listed. If its pull request is unresolved and some changed file has
+ * or may have a proof declaration, the proof counts for its day and the window are unknown.
  * `repositories` lists each source of an answer over the window and the source of each listed
  * direct push. Each kept row's repository ID and run key are taken as given: the merge facts
  * model (`mergeFactsMigrations`) keeps only rows that name a positive repository ID under an
@@ -506,20 +655,19 @@ export function readMerges(
     const [committedAt] = times.size === 1 ? [...times] : [null];
     const at = committedAt ?? null;
     if (at !== null && (at < from || at >= to)) continue;
-    const own = group.flatMap((each) => files.get(factKey(each)) ?? []);
-    const touches = own.some(touchesProof);
+    const { kind } = agreedKind(group, files);
     if (group.every((each) => each.prState === "direct")) {
-      if (touches)
+      if (kind !== "other")
         direct.push({
           repo: fact.repo,
           repositoryId: fact.repositoryId,
           runKey: fact.runKey,
           sha: fact.sha,
           committedAt: at === null ? null : iso(at),
-          kind: agreedKind(group, files).kind,
+          kind,
           changedPaths: changedPaths(files.get(factKey(fact)) ?? []),
         });
-    } else if (touches || group.some((each) => each.evidence !== "no_proof_path")) {
+    } else if (kind !== "other") {
       counted("unresolved");
       unresolvedDays.add(at === null ? null : Math.floor(at / dayMs) * dayMs);
     }

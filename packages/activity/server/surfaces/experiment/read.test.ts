@@ -244,19 +244,28 @@ function mergesRead(model: Model) {
 }
 
 function proofMerged(model: Model, number: number, mergedAt: number) {
+  const sha = `sha-${number}`;
   model.db.run(
     `INSERT INTO experiment_merge_facts
        (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
         merged_at, attribution, evidence)
-     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 4001, 'acme/linux-exp-a', ?, ?, 'matched', 'complete')`,
-    [readSince, segment, `sha-${number}`, number, mergedAt]
+     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 4001, 'acme/linux-exp-a', ?, ?, 'matched', 'declarations_complete')`,
+    [readSince, segment, sha, number, mergedAt]
   );
   model.db.run(
     `INSERT INTO experiment_merge_files
        (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete)
-     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 'F/Proof.lean', 'F/Proof.lean', 'modified', 1, 0, 1)`,
-    [readSince, segment, `sha-${number}`]
+        sorry_before, sorry_after, complete, position, has_declarations)
+     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 'F/Facts.lean', 'F/Facts.lean', 'modified', 1, 0, 1, 0, 1)`,
+    [readSince, segment, sha]
+  );
+  model.db.run(
+    `INSERT INTO experiment_merge_declarations
+       (experiment_id, requested_since, segment, sha, kind, file_position, declaration_position,
+        side, declaration_kind, name, count)
+     VALUES ('linux-exp-a', ?1, ?2, ?3, 'merge', 0, 0, 'before', 'theorem', 'DemoProofSample.checkFixture', 1),
+            ('linux-exp-a', ?1, ?2, ?3, 'merge', 0, 1, 'after', 'theorem', 'DemoProofSample.checkFixture', 0)`,
+    [readSince, segment, sha]
   );
 }
 

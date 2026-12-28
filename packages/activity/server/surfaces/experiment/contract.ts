@@ -12,21 +12,28 @@ const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds })
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
 /**
- * What a merged pull request, or a commit pushed outside one, did, by the framework's rule,
- * judging each side of a changed file by its own path (a proof side is a `Proof.lean` not under
- * `LinuxProof/`): `proof` when some proof file's count falls from its old side to its new side,
- * across a rename too, or a new proof side has none (a delivered proof, for a merge); `proofChange`
- * when it touches a proof side in any other way, such as a removal, a rename away from a proof
- * path, a new proof file with placeholders or a rising count; `other` when no side is a proof side
- * and the facts hold its file list in full; and `unknown` when its evidence is not complete or does
- * not agree with itself: for a merge, the facts give it no positive pull request number or no
- * exact merge time, name two pull requests for its merge commit or two merge commits for its pull
- * request, or give it two merge times; a proof side has no count, or its entry is not complete;
- * the facts do not say its file list is complete; or its files and evidence do not fit together
- * (an added file with an old path or an earlier count, a removed file with a new path or a later
- * count, a renamed or copied file with no old path, a modified file with no path, an unchanged
- * file whose count moves, a status the rule does not name, a list said to change no proof file
- * that holds a proof side, or a list said to be complete that holds none).
+ * The changed files with a proof declaration on either side or an uncertain count, or null when
+ * the evidence names no such file. A removed file uses its old path. `reason` is null for a file
+ * the rule read; for an unread file it is the collector's reason, or a fixed explanation when the
+ * facts give none. Set per file, whatever the merge's kind.
+ */
+const changedPaths = z
+  .array(z.strictObject({ path: z.string().min(1), reason: z.string().min(1).nullable() }))
+  .nullable();
+
+/**
+ * A merge is `proof` when a proof declaration paired by full name or a move group loses
+ * placeholders, an added name outside a move group has no placeholders, or a move group has
+ * more added names with no placeholders than deleted names. Move groups contain unmatched
+ * deleted and added proof declarations with the same last part of their full name.
+ * A merge is `proofChange` when some changed file holds a proof declaration on either side and
+ * the merge adds no proof. It is `other` when complete evidence shows no proof declaration in any
+ * changed file.
+ * Only `declarations_complete`, `declarations_incomplete`, and `no_lean_or_rocq_file` are
+ * recognized evidence values. A merge is `unknown` when the value is unrecognized, its file
+ * evidence is incomplete or inconsistent, a proof declaration has no readable name, the
+ * sources disagree on its kind, or the facts cannot identify one pull request. A merge without
+ * one exact time leaves the whole window's merge counts unknown. Direct pushes use the same kinds.
  */
 export type MergeKind = (typeof mergeKinds)[number];
 
@@ -156,8 +163,8 @@ export const experimentSchema = z.strictObject({
      */
     merges: count.nullable(),
     /**
-     * Delivered proofs: merges of kind `proof`. Also null while a commit of the window whose pull
-     * request is not resolved touches a proof file, or may.
+     * Delivered proofs: merges of kind `proof`. Also null while an unresolved commit in the
+     * window may touch a proof declaration.
      */
     proofs: count.nullable(),
     /** Merges of kind `proofChange`. Null whenever `proofs` is. */
@@ -192,18 +199,13 @@ export const experimentSchema = z.strictObject({
         sha: z.string().min(1),
         mergedAt: timestampSchema,
         kind: z.enum(mergeKinds),
-        /**
-         * The paths of the files the facts hold for the merge, which are the files with a proof
-         * side; null when they hold none.
-         */
-        changedPaths: z.array(z.string().min(1)).nullable(),
+        changedPaths,
       })
     ),
     /**
-     * Changes outside a pull request: the commits of the window that the facts confirm as direct
-     * pushes and that touch a proof file, by commit time, each with its kind by the same rule. A
-     * confirmed direct push with no single commit time is listed too, with `committedAt` null. A
-     * direct push is not a merge: it is in no count, day or per-proof figure.
+     * Direct pushes of the window that touch or may touch a proof declaration, by commit time,
+     * each with its kind by the same rule. A confirmed direct push with no single commit time is
+     * listed with `committedAt` null. A direct push is in no merge count, day or per-proof figure.
      */
     commits: z.array(
       z.strictObject({
@@ -213,8 +215,7 @@ export const experimentSchema = z.strictObject({
         sha: z.string().min(1),
         committedAt: timestampSchema.nullable(),
         kind: z.enum(mergeKinds),
-        /** The paths of the files the facts hold for the commit; null when they hold none. */
-        changedPaths: z.array(z.string().min(1)).nullable(),
+        changedPaths,
       })
     ),
   }),

@@ -109,7 +109,7 @@ export function fixture({
     },
     delivered: mergesUnknown
       ? {
-          rule: "A merge adds a proof when it raises the number of proved functions.",
+          rule: "A merge adds a proof when a proof declaration loses placeholders or a new one has none.",
           repositories: noRepository ? [] : [{ repo, repositoryId, runKey }],
           merges: null,
           proofs: null,
@@ -121,7 +121,7 @@ export function fixture({
           commits: [],
         }
       : {
-          rule: "A merge adds a proof when it raises the number of proved functions.",
+          rule: "A merge adds a proof when a proof declaration loses placeholders or a new one has none.",
           repositories: [{ repo, repositoryId, runKey }],
           merges: 53,
           proofs: kindsUnknown ? null : proofs,
@@ -145,7 +145,8 @@ export function fixture({
               sha: sha("a"),
               mergedAt: "2026-12-21T09:00:00.000Z",
               kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
-              changedPaths: kindsUnknown ? null : ["Wren/Read/Proof.lean"],
+              changedPaths:
+                kindsUnknown || noProofs ? null : [{ path: "Wren/Read/Facts.lean", reason: null }],
             },
             {
               repo,
@@ -155,7 +156,7 @@ export function fixture({
               sha: sha("b"),
               mergedAt: "2026-12-21T12:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "proofChange",
-              changedPaths: kindsUnknown ? null : ["Wren/Write/Proof.lean"],
+              changedPaths: kindsUnknown ? null : [{ path: "Wren/Write/Facts.lean", reason: null }],
             },
             {
               repo,
@@ -165,7 +166,7 @@ export function fixture({
               sha: sha("d"),
               mergedAt: "2026-12-21T15:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "other",
-              changedPaths: kindsUnknown ? null : ["flake.lock"],
+              changedPaths: null,
             },
           ],
           commits,

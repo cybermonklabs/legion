@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
-import { experimentIdOf, mergeFactsSurface } from "./merges";
+import { experimentIdOf, mergeEvidence, mergeFactsSurface } from "./merges";
 import { hourMs } from "./storage";
 
 /**
@@ -29,14 +29,15 @@ import { hourMs } from "./storage";
  * `sha` and kind: the segment's `repository_id` and `repo`, the pull request `number` and
  * `merged_at` of a merge as `attribution` settles them, a commit's `pr_state` (`direct` only when
  * every row of the commit says so) and `committed_at` (null where its rows give no single time),
- * and the evidence of the file list (`complete`, `incomplete`, `no_proof_path` for a complete diff
- * that changes no proof file, or `disagree` when the rows of one commit give different evidence or
- * files). `attribution` is `matched` when the merge has one positive pull request number and one
- * exact merge time; `unattributed` when its rows give no single positive number (none, two, or
- * one and none) or no merge time; and `times` when they give two merge times. The step writes no
- * `shas`, which the column still admits: the read finds a pull request that two merge commits
- * name. `number` is null for `unattributed`, and `merged_at` is null where the rows give no single
- * time.
+ * and the evidence of the file list. The store can report `declarations_complete`,
+ * `declarations_incomplete`, or `no_lean_or_rocq_file`. Unrecognized store values are kept as
+ * `unknown` because older tuples can read back with an empty declaration array. `disagree`
+ * means the rows of one commit give different evidence or files. `attribution` is `matched`
+ * when the merge has one positive pull request number and one exact merge time, `unattributed`
+ * when its rows give no single positive number or no merge time, and `times` when they give two
+ * merge times. The column admits `shas` for older reads. The current read finds pull requests
+ * named by two merge commits across answers. A single positive pull request number is kept
+ * even when the merge time is missing.
  *
  * Every row of `experiment_merge_coverage` and `experiment_merge_facts` names a positive
  * `repository_id`, and the `run_key` of its answer is not empty, though the columns admit null:
@@ -47,12 +48,12 @@ import { hourMs } from "./storage";
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
  * `sorry_before` and `sorry_after` (null where the file does not exist on that side or the read
  * could not count it), and `complete` (0 where the read could not read or count the file with
- * certainty). The read lists only entries with a proof side.
+ * certainty). `has_declarations` distinguishes a missing list from an empty one.
+ * `experiment_merge_declarations` holds the declaration kind, full name (null for unnamed
+ * declarations), and placeholder count for each side of a file, by its position in the list.
  *
- * `experiment.003` keeps its first text, an earlier form of `experiment_merge_files`.
- * `experiment.005` drops each of the four tables that any text of `experiment.003` made and
- * creates them as above. A refresh writes all their rows again; until it does, the merges read
- * unknown, because no answer is kept.
+ * The rebuild in `experiment.005` discards cached answers because upgraded models can have
+ * incompatible merge keys. Merges read unknown until a refresh fills the tables.
  */
 export const mergeFactsMigrations: readonly Migration[] = [
   {
@@ -107,6 +108,33 @@ export const mergeFactsMigrations: readonly Migration[] = [
       CREATE INDEX experiment_merge_files_commit
         ON experiment_merge_files (experiment_id, requested_since, segment, sha, kind);
     `,
+  },
+  {
+    id: "experiment.007",
+    sql: `
+      ALTER TABLE experiment_merge_files ADD COLUMN position INTEGER;
+      ALTER TABLE experiment_merge_files ADD COLUMN has_declarations INTEGER NOT NULL DEFAULT 0
+        CHECK (has_declarations IN (0, 1));
+      CREATE UNIQUE INDEX experiment_merge_files_position
+        ON experiment_merge_files (experiment_id, requested_since, segment, sha, kind, position);
+      CREATE TABLE experiment_merge_declarations (
+        experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+        sha TEXT NOT NULL, kind TEXT NOT NULL,
+        file_position INTEGER NOT NULL, declaration_position INTEGER NOT NULL,
+        side TEXT NOT NULL CHECK (side IN ('before', 'after')),
+        declaration_kind TEXT NOT NULL, name TEXT, count INTEGER NOT NULL CHECK (count >= 0),
+        PRIMARY KEY (experiment_id, requested_since, segment, sha, kind, file_position,
+          declaration_position),
+        FOREIGN KEY (experiment_id, requested_since, segment, sha, kind, file_position)
+          REFERENCES experiment_merge_files (
+            experiment_id, requested_since, segment, sha, kind, position
+          ) ON DELETE CASCADE
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  {
+    id: "experiment.008",
+    sql: `ALTER TABLE experiment_merge_files ADD COLUMN reason TEXT;`,
   },
 ];
 
@@ -185,6 +213,17 @@ const factRow = z.object({
         before_count: whole.pipe(z.int().nonnegative()).nullable(),
         after_count: whole.pipe(z.int().nonnegative()).nullable(),
         complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
+        declarations: z
+          .array(
+            z.object({
+              side: z.enum(["before", "after"]),
+              kind: z.string().min(1),
+              name: z.string().nullable(),
+              count: whole.pipe(z.int().nonnegative()),
+            })
+          )
+          .optional(),
+        reason: z.string().optional(),
       })
     )
     .nullable()
@@ -243,13 +282,15 @@ const byCommit = (rows: readonly FactRow[]) => {
 function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
   const sorted = (row: FactRow) =>
     JSON.stringify(
-      [...(row.files ?? [])].sort((a, b) =>
-        `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
-      )
+      (row.files ?? [])
+        .map(({ reason: _reason, ...file }) => file)
+        .sort((a, b) =>
+          `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
+        )
     );
   const [first] = group;
   return group.every((row) => row.evidence === first.evidence && sorted(row) === sorted(first))
-    ? { evidence: first.evidence ?? "", files: first.files ?? [] }
+    ? { evidence: mergeEvidence(first.evidence) ?? "unknown", files: first.files ?? [] }
     : { evidence: "disagree", files: [] };
 }
 
@@ -375,7 +416,13 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
   const file = db.query(
     `INSERT INTO experiment_merge_files
        (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete)
+        sorry_before, sorry_after, complete, position, has_declarations, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const declaration = db.query(
+    `INSERT INTO experiment_merge_declarations
+       (experiment_id, requested_since, segment, sha, kind, file_position, declaration_position,
+        side, declaration_kind, name, count)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const answer of answers) {
@@ -421,7 +468,7 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
         each.committedAt,
         each.evidence
       );
-      for (const entry of each.files)
+      for (const [position, entry] of each.files.entries()) {
         file.run(
           experimentId,
           since,
@@ -433,8 +480,26 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
           entry.status,
           entry.before_count,
           entry.after_count,
-          entry.complete
+          entry.complete,
+          position,
+          entry.declarations === undefined ? 0 : 1,
+          entry.reason ?? null
         );
+        for (const [index, { side, kind, name, count }] of (entry.declarations ?? []).entries())
+          declaration.run(
+            experimentId,
+            since,
+            each.segment,
+            sha,
+            each.kind,
+            position,
+            index,
+            side,
+            kind,
+            name,
+            count
+          );
+      }
     }
   }
 }

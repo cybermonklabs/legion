@@ -494,7 +494,7 @@ test("each merge row shows its short sha, and a merge whose facts give no single
   expect(shown.unnumberedLink).toBeNull();
 });
 
-test('a direct push is listed under "Changes outside a pull request" with its repository, short sha, time, kind and files, and changes no count shown', () => {
+test("a direct push has its own row and leaves merge counts and divisors unchanged", () => {
   const experiment = fixture({
     commits: [
       {
@@ -504,46 +504,48 @@ test('a direct push is listed under "Changes outside a pull request" with its re
         sha: sha("c"),
         committedAt: "2026-12-22T08:30:00.000Z",
         kind: "proofChange",
-        changedPaths: ["Wren/Write/Proof.lean", "Wren/Write/Spec.lean"],
+        changedPaths: [
+          { path: "Wren/Write/Proof.lean", reason: null },
+          { path: "Wren/Write/Lemmas.v", reason: null },
+        ],
       },
     ],
   });
   const view = render(createElement(ExperimentPage, { experiment }));
   const merges = view.container.querySelector("[aria-labelledby='experiment-delivered']");
-  const list = [...(merges?.querySelectorAll("h4") ?? [])].find(
-    (heading) => heading.textContent === "Changes outside a pull request"
-  )?.parentElement;
+  const list = merges?.querySelector("[aria-labelledby='experiment-direct-pushes']");
   const item = list?.querySelector("li");
+  const mergedRows = [...(merges?.querySelectorAll("details li") ?? [])];
+  const sameKind = mergedRows.find((row) => row.textContent?.includes("bbbbbbbb"));
+  const pushKind = item?.firstElementChild?.textContent;
+  const mergeKind = sameKind?.firstElementChild?.textContent;
   const shown = {
-    list: list?.textContent ?? "",
     item: item ? linesOf(item) : "",
-    label: item?.firstElementChild?.textContent?.trim().toLowerCase(),
-    merged: [...(merges?.querySelectorAll("details li") ?? [])].map((row) => row.textContent ?? ""),
+    merged: mergedRows.map((row) => row.textContent ?? ""),
   };
   view.unmount();
-  expect(shown.list).toContain("not a merge");
-  expect(shown.list).toContain("in no count");
   for (const words of [
     repo,
     "cccccccc",
     "22 Dec, 08:30",
     "Wren/Write/Proof.lean",
-    "Wren/Write/Spec.lean",
+    "Wren/Write/Lemmas.v",
   ])
     expect(shown.item).toContain(words);
-  expect(shown.label).toBe("changes a proof");
+  expect(pushKind).toBeTruthy();
+  expect(pushKind).toBe(mergeKind);
   expect(shown.merged).toHaveLength(3);
   expect(shown.merged.filter((row) => row.includes("cccccccc"))).toEqual([]);
   const { figures, dayCells } = page(experiment);
   expect({
     proofs: figures.get("Delivered proofs")?.value,
-    merges: figures.get("Delivered proofs")?.lines[1]?.match(/\d+ merges/)?.[0],
+    merges: figures.get("Delivered proofs")?.lines[1]?.match(/\d+/)?.[0],
     workDivisor: divisorOf(figures.get("Work per delivered proof")?.text),
     costDivisor: divisorOf(figures.get("Cost per delivered proof")?.text),
     days: dayCells,
   }).toEqual({
     proofs: "9",
-    merges: "53 merges",
+    merges: "53",
     workDivisor: "9",
     costDivisor: "9",
     days: ["21 Dec", "5", "2", "1"],
@@ -565,14 +567,14 @@ test("each merge row and each direct push row shows its own repository ID and ru
         sha: sha("c"),
         committedAt: "2026-12-22T08:30:00.000Z",
         kind: "proofChange",
-        changedPaths: ["Wren/Write/Proof.lean"],
+        changedPaths: [{ path: "Wren/Write/Proof.lean", reason: null }],
       },
       {
         ...pine,
         sha: sha("e"),
         committedAt: "2026-12-23T08:30:00.000Z",
         kind: "proof",
-        changedPaths: ["Pine/Look/Proof.lean"],
+        changedPaths: [{ path: "Pine/Look/Proof.lean", reason: null }],
       },
     ],
   });
@@ -620,7 +622,7 @@ test("a direct push with no single commit time is listed with its time unknown a
         sha: sha("c"),
         committedAt: null,
         kind: "proofChange",
-        changedPaths: ["Wren/Write/Proof.lean"],
+        changedPaths: [{ path: "Wren/Write/Proof.lean", reason: null }],
       },
     ],
   });
@@ -637,6 +639,81 @@ test("a direct push with no single commit time is listed with its time unknown a
     ),
     timeUnknown: /\btime unknown\b/i.test(text ?? ""),
   }).toEqual({ listed: true, date: false, timeUnknown: true });
+});
+
+test("a direct push displays only the paths and reason supplied for its own row", () => {
+  const knownPath = "Wren/Write/Facts.lean";
+  const uncountedPath = "Wren/Write/Unreadable.v";
+  const reason = "rocq_not_read";
+  const experiment = fixture({
+    commits: [
+      {
+        repo,
+        repositoryId,
+        runKey,
+        sha: sha("c"),
+        committedAt: "2026-12-22T08:30:00.000Z",
+        kind: "unknown",
+        changedPaths: null,
+      },
+      {
+        repo,
+        repositoryId,
+        runKey,
+        sha: sha("e"),
+        committedAt: "2026-12-22T08:45:00.000Z",
+        kind: "proofChange",
+        changedPaths: [{ path: knownPath, reason: null }],
+      },
+      {
+        repo,
+        repositoryId,
+        runKey,
+        sha: sha("f"),
+        committedAt: "2026-12-22T09:00:00.000Z",
+        kind: "unknown",
+        changedPaths: [{ path: uncountedPath, reason }],
+      },
+    ],
+  });
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const rows = [
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-direct-pushes'] li"),
+  ];
+  const diagnostics = ["c", "e", "f"].map((digit) => {
+    const row = rows.find((entry) => entry.textContent?.includes(digit.repeat(8)));
+    if (row === undefined) return null;
+    const text = linesOf(row);
+    return { paths: text.match(/[\w./-]+\.(?:lean|v)\b/g) ?? [], hasReason: text.includes(reason) };
+  });
+  view.unmount();
+  expect(diagnostics).toEqual([
+    { paths: [], hasReason: false },
+    { paths: [knownPath], hasReason: false },
+    { paths: [uncountedPath], hasReason: true },
+  ]);
+});
+
+test("an unknown merge displays each diagnostic path and its supplied reason on its own row", () => {
+  const experiment = fixture({ kindsUnknown: true });
+  const path = "Wren/Read/Unreadable.lean";
+  const reason = "unsupported_lean_header";
+  experiment.delivered.pulls = experiment.delivered.pulls.map((pull) =>
+    pull.number === 41 ? { ...pull, changedPaths: [{ path, reason }] } : pull
+  );
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
+  const rows = [
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] details li"),
+  ];
+  const matches = rows.filter((row) => row.textContent?.includes(path));
+  const links = matches.map((row) => row.querySelector("a")?.getAttribute("href"));
+  const explained = rows.filter((row) => row.textContent?.includes(reason));
+  const explainedLinks = explained.map((row) => row.querySelector("a")?.getAttribute("href"));
+  view.unmount();
+  expect(links).toEqual([`https://github.com/${repo}/pull/41`]);
+  expect(explainedLinks).toEqual(links);
 });
 
 test("fresh sources show no age", () => {
@@ -881,9 +958,11 @@ test("a reason that ends its own sentence is not given a second full stop", () =
   ]);
 });
 
-test("an unresolved commit, with no merge of unknown kind, leaves the delivered proofs unknown without calling the merge kinds unknown", () => {
+test("an unresolved commit leaves proof counts unknown and gives each merge its own kind", () => {
   const experiment = fixture();
-  const reason = "1 commit whose pull request is not resolved touches a proof file, or may";
+  const knownLabels = page(experiment).kindLabels;
+  const unknownLabel = page(fixture({ kindsUnknown: true })).kindLabels[0];
+  const reason = "Commit 92a7b31 has no pull request attribution";
   experiment.delivered = {
     ...experiment.delivered,
     proofs: null,
@@ -892,13 +971,16 @@ test("an unresolved commit, with no merge of unknown kind, leaves the delivered 
     reason,
     days: experiment.delivered.days.map((day) => ({ ...day, proofs: null, proofChanges: null })),
   };
-  const { figures, mergesText } = page(experiment);
-  const detail = figures.get("Delivered proofs")?.lines.join("\n") ?? "";
+  const { figures, mergesText, kindLabels } = page(experiment);
+  const figure = figures.get("Delivered proofs");
+  const value = figure?.value.trim() ?? "";
   expect({
-    detail: detail.toLowerCase().includes("delivered proofs unknown"),
+    proofsUnavailable: value.length > 0 && !Number.isFinite(Number(value.replaceAll(",", ""))),
     reason: (mergesText ?? "").includes(reason),
-    kinds: /kinds unknown/i.test(`${detail}\n${mergesText ?? ""}`),
-  }).toEqual({ detail: true, reason: true, kinds: false });
+  }).toEqual({ proofsUnavailable: true, reason: true });
+  expect(new Set(knownLabels).size).toBe(experiment.delivered.pulls.length);
+  expect(knownLabels).not.toContain(unknownLabel);
+  expect(kindLabels).toEqual(knownLabels);
 });
 
 test("each per-proof figure shows the reason its own field gives, beside that figure only", () => {

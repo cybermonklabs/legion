@@ -11,6 +11,7 @@ import {
   model,
   numbers,
   project,
+  proofFile,
   refreshed,
   repo,
   runKey,
@@ -24,6 +25,11 @@ if (!clickhouse)
   console.warn(
     "merge-facts.clickhouse.test.ts: the stand-in view tests are skipped; set ACTIVITY_TEST_CLICKHOUSE_URL to a ClickHouse HTTP URL, such as http://127.0.0.1:8123/, to run them."
   );
+
+const fileType = `Array(Tuple(old_path String, new_path String, status String,
+  before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8,
+  declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32)),
+  reason LowCardinality(String)))`;
 
 const standinTables = `
   CREATE OR REPLACE TABLE events.standin_launches (
@@ -41,13 +47,10 @@ const standinTables = `
     sha String, first_parent String, pr_state LowCardinality(String), pr Nullable(UInt64),
     merged_at Nullable(DateTime64(3, 'UTC')), committed_at Nullable(DateTime64(3, 'UTC')),
     evidence LowCardinality(String),
-    files Array(Tuple(old_path String, new_path String, status LowCardinality(String),
-      before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8)),
+    files ${fileType},
     run_at DateTime64(3, 'UTC'), version String
   ) ENGINE = MergeTree ORDER BY (run_key, sha, version)`;
 
-const fileType = `Array(Tuple(old_path String, new_path String, status String,
-  before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8))`;
 const factTime = "if(f.pr_state = 'matched', f.merged_at, f.committed_at)";
 const standinView = `
   CREATE OR REPLACE VIEW events.experiment_merge_facts_scoped AS
@@ -102,8 +105,10 @@ interface StandinMerge {
   pr: number | null;
   mergedAt: string | null;
   evidence?: string;
+  files?: "empty" | "without_declarations";
   before?: number;
   after?: number;
+  fileReason?: string;
 }
 
 interface Publication {
@@ -146,13 +151,26 @@ async function published(publications: readonly Publication[], launches: readonl
       ${sqlTime(publication.coveredUntil ?? "2026-12-27T06:00:00Z")}, NULL,
       ${sqlTime(publication.runAt)}, '${publication.state ?? "complete"}',
       '${publication.reason ?? ""}')`);
-    for (const merge of publication.merges ?? [])
+    for (const merge of publication.merges ?? []) {
+      const before = merge.before ?? 1;
+      const after = merge.fileReason ? "NULL" : (merge.after ?? 0);
+      const declarations =
+        merge.files === "without_declarations" || merge.fileReason
+          ? "[]"
+          : `[('before', 'theorem', 'Kernel.sched', ${before}),
+              ('after', 'theorem', 'Kernel.sched', ${after})]`;
+      const files =
+        merge.files === "empty"
+          ? "[]"
+          : `[('${proofFile.old_path}', '${proofFile.new_path}', 'modified', ${before}, ${after},
+              ${merge.fileReason ? 0 : 1}, ${declarations}, '${merge.fileReason ?? ""}')]`;
       await statement(`INSERT INTO events.standin_merge_proofs VALUES ('${key}', ${repositoryId},
         '${repo}', '1', '${merge.sha}', '${merge.sha}^', 'matched', ${merge.pr ?? "NULL"},
         ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)}, NULL,
-        '${merge.evidence ?? "complete"}',
-        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${merge.before ?? 1}, ${merge.after ?? 0}, 1)],
+        '${merge.evidence ?? "declarations_complete"}',
+        ${files},
         ${sqlTime(publication.runAt)}, '${publication.version}')`);
+    }
   }
 }
 
@@ -187,6 +205,117 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       { merges: 1, proofs: 1, unknown: 0 },
       ["proof"],
     ]);
+  });
+
+  test("ClickHouse distinguishes an empty v5 declaration list from v4 evidence", async () => {
+    const publication = {
+      version: "v1",
+      committed: true,
+      runAt: "2026-12-27T03:00:00Z",
+      merges: [
+        {
+          sha: "v4",
+          pr: 7,
+          mergedAt: "2026-12-25T10:00:00Z",
+          evidence: "complete",
+          files: "without_declarations",
+        },
+        {
+          sha: "v5",
+          pr: 8,
+          mergedAt: "2026-12-25T11:00:00Z",
+          evidence: "declarations_complete",
+          files: "without_declarations",
+        },
+        {
+          sha: "old-none",
+          pr: 9,
+          mergedAt: "2026-12-25T12:00:00Z",
+          evidence: "no_proof_path",
+          files: "empty",
+        },
+        { sha: "other-format", pr: 10, mergedAt: "2026-12-25T13:00:00Z", evidence: "disagree" },
+        {
+          sha: "v5-none",
+          pr: 11,
+          mergedAt: "2026-12-25T14:00:00Z",
+          evidence: "no_lean_or_rocq_file",
+          files: "empty",
+        },
+      ],
+    } satisfies Publication;
+    await published([publication]);
+    const delivered = await viaStore();
+    expect([counts(delivered), delivered.pulls.map(({ sha, kind }) => [sha, kind])]).toEqual([
+      { merges: 5, proofs: null, unknown: 3 },
+      [
+        ["v4", "unknown"],
+        ["v5", "other"],
+        ["old-none", "unknown"],
+        ["other-format", "unknown"],
+        ["v5-none", "other"],
+      ],
+    ]);
+
+    await published([
+      {
+        ...publication,
+        merges: publication.merges.map((merge) =>
+          merge.evidence === "declarations_complete" || merge.evidence === "no_lean_or_rocq_file"
+            ? merge
+            : { ...merge, evidence: "declarations_incomplete", files: "empty" }
+        ),
+      },
+    ]);
+    const incomplete = await viaStore();
+    expect(counts(incomplete)).toEqual(counts(delivered));
+    expect(delivered.reason).toMatch(/\b3\b/);
+    expect(incomplete.reason).toMatch(/\b3\b/);
+    expect(delivered.reason).not.toBe(incomplete.reason);
+  });
+
+  test("a changed file reason survives refresh and does not affect its merge verdict", async () => {
+    const firstReason = "unsupported_lean_header";
+    const secondReason = "rocq_not_read";
+    const db = model();
+    const merge: StandinMerge = {
+      sha: "unreadable",
+      pr: 7,
+      mergedAt: "2026-12-25T10:00:00Z",
+      evidence: "declarations_incomplete",
+      files: "without_declarations",
+    };
+    const publication = {
+      version: "v1",
+      committed: true,
+      runAt: "2026-12-27T03:00:00Z",
+    };
+    await published([{ ...publication, merges: [{ ...merge, fileReason: firstReason }] }]);
+    const first = await viaStore(db);
+    await published([
+      {
+        ...publication,
+        merges: [
+          { ...merge, fileReason: secondReason },
+          { ...merge, fileReason: firstReason },
+        ],
+      },
+    ]);
+    const repeated = await viaStore(db);
+    await published([{ ...publication, merges: [{ ...merge, fileReason: secondReason }] }]);
+    const updated = await viaStore(db);
+    const [original] = first.pulls;
+    const [afterRepeat] = repeated.pulls;
+    const [afterUpdate] = updated.pulls;
+    expect(original?.kind).toBe("unknown");
+    expect(afterRepeat?.kind).toBe(original?.kind);
+    expect(afterUpdate?.kind).toBe(original?.kind);
+    expect(repeated.reason).toBe(first.reason);
+    expect(afterRepeat?.changedPaths?.map(({ path }) => path)).toEqual([proofFile.new_path]);
+    expect(original?.changedPaths).toEqual([{ path: proofFile.new_path, reason: firstReason }]);
+    expect(afterUpdate?.changedPaths).toEqual([{ path: proofFile.new_path, reason: secondReason }]);
+    expect(counts(repeated)).toEqual(counts(first));
+    expect(counts(updated)).toEqual(counts(first));
   });
 
   test("a newer incomplete publication does not hide a gap", async () => {
@@ -274,7 +403,14 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         version: "v1",
         committed: true,
         runAt: "2026-12-27T01:00:00Z",
-        merges: [{ sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z", evidence: "incomplete" }],
+        merges: [
+          {
+            sha: "m1",
+            pr: 7,
+            mergedAt: "2026-12-25T10:00:00Z",
+            evidence: "declarations_incomplete",
+          },
+        ],
       },
     ]);
     expect(counts(await viaStore())).toEqual({ merges: 1, proofs: null, unknown: 1 });

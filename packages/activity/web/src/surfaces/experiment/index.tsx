@@ -118,6 +118,23 @@ const kindLabels: Record<MergeKind, string> = {
   unknown: "Unknown",
 };
 
+function ChangedPaths({
+  paths,
+  emptyText,
+}: {
+  paths: Experiment["delivered"]["pulls"][number]["changedPaths"];
+  emptyText?: string;
+}) {
+  if (paths === null && emptyText === undefined) return null;
+  return (
+    <span className={`col-start-2 text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
+      {paths
+        ?.map(({ path, reason }) => (reason === null ? path : `${path} (${reason})`))
+        .join(", ") ?? emptyText}
+    </span>
+  );
+}
+
 function Stat({
   label,
   value,
@@ -560,6 +577,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   >
                     {clock.format(new Date(pull.mergedAt))} UTC
                   </span>
+                  {pull.kind === "unknown" && <ChangedPaths paths={pull.changedPaths} />}
                 </li>
               ))}
             </ol>
@@ -590,11 +608,10 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                         : `${clock.format(new Date(commit.committedAt))} UTC`}
                     </span>
                   </span>
-                  <span className={`col-start-2 text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
-                    {commit.changedPaths === null
-                      ? "The facts hold no file of this commit"
-                      : commit.changedPaths.join(", ")}
-                  </span>
+                  <ChangedPaths
+                    paths={commit.changedPaths}
+                    emptyText="No changed path with proof evidence is available"
+                  />
                 </li>
               ))}
             </ol>

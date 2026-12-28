@@ -23,6 +23,7 @@ import {
   numbers,
   project,
   proofDrop,
+  proofFile,
   type Raw,
   refreshed,
   repo,
@@ -32,6 +33,63 @@ import {
 } from "./merge-facts.fixture";
 import { mergeFactsSurface, readMerges } from "./merges";
 import { withSettings } from "./settings.fixture";
+
+test("refresh distinguishes missing from empty declaration lists and replaces old declarations", async () => {
+  const db = model();
+  const without = { ...proofFile, old_path: "Kernel/Empty.lean", new_path: "Kernel/Empty.lean" };
+  const empty = { ...without, declarations: [] };
+  const withDeclarations = {
+    ...proofFile,
+    old_path: "Kernel/Facts.lean",
+    new_path: "Kernel/Facts.lean",
+    declarations: [
+      { side: "before", kind: "example", name: null, count: 1 },
+      { side: "after", kind: "theorem", name: "Kernel.sched", count: "0" },
+    ],
+  };
+  const answer = (files: unknown[]) =>
+    answering({
+      [experiment]: [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { files })],
+    }).store;
+  const storedDeclarations = () =>
+    db
+      .query(`SELECT file_position, side, declaration_kind, name, count
+              FROM experiment_merge_declarations ORDER BY file_position, declaration_position`)
+      .all();
+
+  const missing = await refreshed(db, answer([without]));
+  const finished = await refreshed(db, answer([empty, withDeclarations]));
+  expect(storedDeclarations()).toEqual([
+    { file_position: 1, side: "before", declaration_kind: "example", name: null, count: 1 },
+    {
+      file_position: 1,
+      side: "after",
+      declaration_kind: "theorem",
+      name: "Kernel.sched",
+      count: 0,
+    },
+  ]);
+
+  const explicitEmpty = await refreshed(db, answer([empty]));
+  expect(
+    [missing, finished, explicitEmpty].map((result) => result.pulls.map(({ kind }) => kind))
+  ).toEqual([["unknown"], ["proof"], ["other"]]);
+  expect(storedDeclarations()).toEqual([]);
+});
+
+test("refresh refuses a negative declaration count", async () => {
+  const files = [
+    {
+      ...proofFile,
+      declarations: [{ side: "after", kind: "theorem", name: "Kernel.sched", count: -1 }],
+    },
+  ];
+  const { store } = answering({
+    [experiment]: [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { files })],
+  });
+  const delivered = await refreshed(model(), store);
+  expect(counts(delivered)).toEqual(unknownCounts);
+});
 
 describe("the merge facts step, through a recording store", () => {
   test("asks the scoped read once for each piece of at most 168 whole hours of each experiment whose ID it takes, by project and experiment ID alone", async () => {
@@ -582,7 +640,9 @@ describe("the merge facts step, through a recording store", () => {
     const kept = mergeRow("m1", 7, "2026-12-25 10:00:00.000", {
       files: [{ ...proofDrop[0], before_count: 2, after_count: 2 }],
     });
-    const incomplete = mergeRow("m1", 7, "2026-12-25 10:00:00.000", { evidence: "incomplete" });
+    const incomplete = mergeRow("m1", 7, "2026-12-25 10:00:00.000", {
+      evidence: "declarations_incomplete",
+    });
     const kinds = [];
     for (const rows of [
       [proof, kept],
@@ -751,6 +811,10 @@ describe("the merge facts step, through a recording store", () => {
   });
 });
 
+const migrationsBeforeDeclarations = migrations.filter(
+  ({ id }) => id !== "experiment.007" && id !== "experiment.008"
+);
+
 describe("a read model that applied an earlier experiment.003", () => {
   const before005 = `
     CREATE TABLE experiment_merge_reads (
@@ -790,7 +854,7 @@ describe("a read model that applied an earlier experiment.003", () => {
   const withBefore005 = () =>
     openModel(
       ":memory:",
-      migrations.flatMap((migration) =>
+      migrationsBeforeDeclarations.flatMap((migration) =>
         migration.id === "experiment.005"
           ? []
           : migration.id === "experiment.003"
@@ -813,7 +877,7 @@ describe("a read model that applied an earlier experiment.003", () => {
       () => {
         const { db } = openModel(
           ":memory:",
-          migrations.filter((migration) => migration.id !== "experiment.005")
+          migrationsBeforeDeclarations.filter(({ id }) => id !== "experiment.005")
         );
         db.run(
           "INSERT INTO experiment_merge_files (repo, number, adds_proof, paths) VALUES (?, 7, 1, ?)",
@@ -862,7 +926,87 @@ describe("a read model that applied an earlier experiment.003", () => {
   test("an upgrade from the tables a model built before experiment.005 keeps each of their indexes", () => {
     const db = withBefore005();
     const before = indexes(db);
-    migrate(db, migrations);
+    migrate(db, migrationsBeforeDeclarations);
     expect([before.length, indexes(db)]).toEqual([2, before]);
+    migrate(db, migrations);
+    const after = indexes(db);
+    expect(after).toEqual(expect.arrayContaining(before));
   });
+});
+
+test.each([
+  ["a fresh model", []],
+  ["a model with experiment.005 and experiment.006 applied", migrationsBeforeDeclarations],
+])("refresh counts a declaration-based proof after migrating %s", async (_, previouslyApplied) => {
+  const { db } = openModel(":memory:", previouslyApplied);
+  migrate(db, migrations);
+  const { store } = answering({
+    [experiment]: [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000")],
+  });
+  const delivered = await refreshed(model([experiment], db), store);
+  expect(counts(delivered)).toEqual({ merges: 1, proofs: 1, unknown: 0 });
+  expect(numbers(delivered)).toEqual([7]);
+});
+
+test("cached merges without declarations stay unknown after migration and refresh", async () => {
+  const { db } = openModel(":memory:", migrationsBeforeDeclarations);
+  model([experiment], db);
+  const segment = JSON.stringify([4001, repo, "1"]);
+  db.run("INSERT INTO surface_preparations VALUES (?, 'g0', ?, NULL, NULL, NULL)", [
+    mergeFactsSurface,
+    cut.to,
+  ]);
+  db.run(
+    `INSERT INTO experiment_merge_reads
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
+     VALUES (?, ?, ?, 1, ?, 'v1', ?)`,
+    [experiment, from, to, runKey, cut.to]
+  );
+  db.run(
+    `INSERT INTO experiment_merge_coverage
+       (experiment_id, requested_since, segment, repository_id, repo, covered_from, covered_until, state)
+     VALUES (?, ?, ?, 4001, ?, ?, ?, 'complete')`,
+    [experiment, from, segment, repo, from, to]
+  );
+  const evidence = ["complete", "declarations_complete"];
+  const mergedAt = "2026-12-25T10:00:00Z";
+  for (const [index, label] of evidence.entries()) {
+    db.run(
+      `INSERT INTO experiment_merge_facts
+         (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
+          merged_at, attribution, evidence)
+       VALUES (?, ?, ?, ?, 'merge', 4001, ?, ?, ?, 'matched', ?)`,
+      [experiment, from, segment, `m${index}`, repo, index + 1, at(mergedAt), label]
+    );
+    db.run(
+      `INSERT INTO experiment_merge_files
+         (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
+          sorry_before, sorry_after, complete)
+       VALUES (?, ?, ?, ?, 'merge', ?, ?, 'modified', 1, 0, 1)`,
+      [experiment, from, segment, `m${index}`, proofFile.old_path, proofFile.new_path]
+    );
+  }
+  migrate(db, migrations);
+  const cached = readMerges(db, [experiment], from, to, "g0", project).delivered;
+  const { store } = answering({
+    [experiment]: [
+      coverage(),
+      ...evidence.map((label, index) =>
+        mergeRow(`m${index}`, index + 1, mergedAt, { evidence: label, files: [proofFile] })
+      ),
+    ],
+  });
+  const reloaded = await refreshed(db, store);
+  for (const delivered of [cached, reloaded]) {
+    expect(delivered.pulls.map(({ number, kind }) => [number, kind])).toEqual([
+      [1, "unknown"],
+      [2, "unknown"],
+    ]);
+    expect({ ...counts(delivered), proofChanges: delivered.proofChanges }).toEqual({
+      merges: 2,
+      proofs: null,
+      proofChanges: null,
+      unknown: 2,
+    });
+  }
 });

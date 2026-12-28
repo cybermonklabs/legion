@@ -25,14 +25,21 @@ export const experiment = "exp-one";
 export const runKey = "one-launch-1";
 export const repo = "acme/linux-exp-one";
 export const launched = '["experiment_path"]';
+export const proofFile = {
+  old_path: "Linux/A/Proof.lean",
+  new_path: "Linux/A/Proof.lean",
+  status: "modified",
+  before_count: 1,
+  after_count: 0,
+  complete: 1,
+};
 export const proofDrop = [
   {
-    old_path: "Linux/A/Proof.lean",
-    new_path: "Linux/A/Proof.lean",
-    status: "modified",
-    before_count: 1,
-    after_count: 0,
-    complete: 1,
+    ...proofFile,
+    declarations: [
+      { side: "before", kind: "theorem", name: "Kernel.sched", count: 1 },
+      { side: "after", kind: "theorem", name: "Kernel.sched", count: 0 },
+    ],
   },
 ];
 
@@ -79,7 +86,7 @@ export const mergeRow = (
     firstParent: `${sha}^`,
     pr,
     mergedAt,
-    evidence: "complete",
+    evidence: "declarations_complete",
     files: proofDrop,
     ...fields,
   });
