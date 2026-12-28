@@ -12,17 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// listenerBroker is a deployment whose daemon holds no Envoy bearer (Options.ListenerBroker):
-// envoy_token_file is left out beside the exchange audience, so every role in a pod built now trades
-// that pod's exchange identity for a broker token of its own, and no launch carries ENVOY_TOKEN.
 func listenerBroker(o *Options) {
 	o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	o.ListenerBroker = true
 }
 
-// noEnvoyBearerSpec is the tester's launch at generation 2 on the session its running generation
-// recorded, as resumeTester makes it, from a daemon that holds no Envoy bearer: its secrets carry no
-// ENVOY_TOKEN.
 func noEnvoyBearerSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
@@ -32,10 +26,6 @@ func noEnvoyBearerSpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer: the runtime refuses ListenerBroker beside
-// no exchange audience, where no role would have any credential for the listener, and beside an
-// ENVOY_TOKEN launch secret, which a daemon that holds no bearer never hands out. The control is
-// ListenerBroker with the exchange audience and no bearer, which configures.
 func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -69,17 +59,10 @@ func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
 	}
 }
 
-// TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound: a role relaunched into a pod built before
-// the exchange identity, by a daemon that holds no Envoy bearer, would start with neither a bearer
-// nor an identity it can trade, and so could not reach the listener at all until the pod's update
-// round replaced the pod. That launch is refused before anything of the pod is touched, with
-// runtime.ErrAwaitingPodRound naming the pod, which the supervisor waits out charging nothing, as a
-// Dispatch launch under dispatch_token_broker with no transition token is. The control is the
-// same kept pod relaunched by a daemon that still holds the bearer: it starts.
 func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 	t.Parallel()
 	t.Run("no Envoy bearer", func(t *testing.T) {
-		g := newRig(t, nil, withOptions(dispatchBearer))
+		g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 		loc := g.spawn(workerSpec(t))
 		r2 := restartedOver(t, g, loc, listenerBroker)
 		before := len(startsSent(g, workerToken, 0))
@@ -106,9 +89,9 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 	})
 
 	t.Run("control: the daemon holds the bearer", func(t *testing.T) {
-		g := newRig(t, nil, withOptions(dispatchBearer))
+		g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 		loc := g.spawn(workerSpec(t))
-		r2 := restartedOver(t, g, loc, dispatchBearer)
+		r2 := restartedOver(t, g, loc, builtBeforeTheBroker)
 		next := resumeTester(t, g, r2, loc)
 		if next.Sandbox.PodUID != loc.Sandbox.PodUID {
 			t.Fatalf("Resume replaced the pod; this case is about the pod a launch keeps")
@@ -119,10 +102,6 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 	})
 }
 
-// TestAPodWithTheExchangeIdentityStartsWithNoEnvoyBearer: under a daemon that holds no Envoy
-// bearer, a launch that builds its pod, and one that keeps a pod built with the exchange identity,
-// each start with no ENVOY_TOKEN among the start command's files and no ENVOY_TOKEN_FILE told to
-// the role, which trades the pod's identity for its own broker token instead.
 func TestAPodWithTheExchangeIdentityStartsWithNoEnvoyBearer(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(listenerBroker))

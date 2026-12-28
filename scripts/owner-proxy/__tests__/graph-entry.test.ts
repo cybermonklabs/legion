@@ -78,10 +78,10 @@ test.each([
   expect(() => parseGraphEntry({ ...entry({}), [field]: value })).toThrow(GraphEntryError);
 });
 
-test("an id and a session of 100 characters are taken, as omp's session ids and the runner's are", () => {
+test("an id and a session of 100 characters are taken, as omp's session ids are, and a named session such as the removed runner's, whose entries stay in the day documents", () => {
   const widest = entry({ id: "i".repeat(100), session: "s".repeat(100) });
   expect(parseGraphEntry(widest)).toEqual(widest);
-  for (const session of ["01930000-0000-7000-8000-0000000000ff", "graph-shadow-runner"]) {
+  for (const session of ["01930000-0000-7000-8000-0000000000ff", "judge-1"]) {
     expect(parseGraphEntry(entry({ session })).session).toBe(session);
   }
 });
@@ -130,7 +130,6 @@ test("a reason holding markdown blocks is folded onto the entry's one line, and 
   expect(lines[0]).toBe(
     "**graph_items** `questions/a.md` · in_progress (shadow) · ```` Settled. :::ask{#q1} Do it? ::: ``` code ``` ````"
   );
-  // No line but the JSON fence starts a block.
   expect(lines.filter((l) => l.startsWith(":::") || l.startsWith("```"))).toEqual([
     "```json",
     "```",
@@ -154,7 +153,6 @@ test("the rendered line names the item, the verdict and the mode", () => {
   );
 });
 
-/** The text of a markdown line outside its code spans, as CommonMark reads them. */
 function outsideCodeSpans(line: string): string {
   let outside = "";
   let at = 0;
@@ -168,7 +166,6 @@ function outsideCodeSpans(line: string): string {
     close.lastIndex = run.index + run[0].length;
     const end = close.exec(line);
     if (end === null) {
-      // A run with no closing run of its length is literal text.
       outside += run[0];
       at = run.index + run[0].length;
     } else {
@@ -192,7 +189,6 @@ test("the item, the reason and the reverse command are inert on the line: their 
     expect(line).toContain(text);
   }
   expect(parseGraphEntry(jsonOf(rendered))).toEqual(e);
-  // Control: the reader of the line sees markdown that stands outside a code span.
   expect(outsideCodeSpans("a ![x](https://h) `b` ``c` d")).toBe("a ![x](https://h)  ``c` d");
 });
 

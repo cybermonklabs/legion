@@ -13,19 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding holds open, in a transaction,
-// the index pass of a version of a check's document that no longer holds the check - the owner lock
-// of the document first, as a version write takes it, then refs.IndexBlocks, which marks the check
-// gone and retracts every prevented_by it reads at it - appends a prevented_by from a risk of
-// another issue to that check through the pointer route meanwhile, and then commits the pass. A
-// pass that marks a check gone takes its prevented_by tuples with it (spec requirement
-// r-constraint-risk), and an append takes the owner lock of the check's document before it reads
-// whether the check is gone, so the append is held until the pass commits and is then refused,
-// naming the check, and the risk holds no prevented_by to it. An append that read the check with
-// no lock would read it live before the pass committed, and the pass would read the risk's tuples
-// before the append committed, so both would commit and the tuple would stand at a gone check.
 func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -50,7 +41,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("take the owner lock of the check's document: %v", err)
 	}
 	const kept = "A paragraph the next version keeps."
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, rig.otherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, rig.otherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
 		[]model.ArtifactBlock{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version 2 of the check's document: %v", err)
@@ -65,9 +56,6 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("inside the pass the check %s reads %+v (held %t, %v), want it gone", rig.otherIssueCheckNode, node, held, err)
 	}
 
-	// The append runs on a connection of its own (oneConnectionHandler), so the wait watches its
-	// backend alone queue behind the index pass (storetest.WaitForQueuedBehind), and no other
-	// session the pass blocks is taken for it.
 	appendHandler, appendPID := oneConnectionHandler(t, rig.deps)
 	appending := rig.reasoningRig
 	appending.handler = appendHandler
@@ -86,11 +74,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("commit the index pass: %v", err)
 	}
 	if appended == nil {
-		select {
-		case appended = <-answered:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the append to %s did not answer within 30 s of the index pass's commit", rig.otherIssueCheck)
-		}
+		appended = testwait.Receive(t, "the append to "+rig.otherIssueCheck+" to answer after the index pass's commit", answered)
 	}
 
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, refs.BlockNodeKind, rig.otherIssueCheckNode); err != nil || !held || node.State != graphstore.StateGone {
@@ -100,9 +84,6 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Errorf("after the index pass marked %s gone, the risk %s is prevented by %v, a check no version holds "+
 			"(the append answered %d)", rig.otherIssueCheck, risk.Address, held, appended.Code)
 	}
-	// The route reads a check no current version holds as a far end that does not exist
-	// (pointerEnd, nodeNotFound), so the append that waited on the pass and then found its check
-	// gone is the 404 such a far end gets, naming the check by the address the append gave.
 	requireRefusedNaming(t, "the append to "+rig.otherIssueCheck+", a check the index pass marked gone", appended,
 		http.StatusNotFound, "NOT_FOUND", rig.otherIssueCheck, rig.issue)
 }

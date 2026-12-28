@@ -18,26 +18,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The boot's lines this test orders: the daemon's line of the repair of the open production
-// checks (repairOpenChecks), and the engine's line of the close of the check of a run that left
-// with no merge (workflow's closeCheckOfARunThatLeft).
 const (
 	bootRepairLine  = "gave open production check looks a look id and a new task, and open checks the generation they opened at"
 	runLeftLineText = "workflow: production check of a run that left with no merge closes as not run"
 )
 
-// listingBoard is a Dispatch whose project listing answers listing, and whose event log of each
-// listed issue is an empty page, since the listing leaves out of admission a listed issue whose
-// log it reads and Dispatch fails to serve (listedWrite). Every other call is unavailable, as a
-// Dispatch whose dependencies are down answers (checkWakeDispatch): what the boot's other calls of
-// Dispatch get is not what this test is about.
 func listingBoard(t *testing.T, listing []map[string]any) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/events")
 		var body any
@@ -46,7 +39,6 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 			body = listing
 		case r.Method == http.MethodGet && events &&
 			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
-			// An empty page supplies no new status-change authority for a listed issue.
 			body = []json.RawMessage{}
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -55,13 +47,11 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 		if err := json.NewEncoder(w).Encode(body); err != nil {
 			t.Errorf("write Dispatch %s: %v", r.URL.Path, err)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 	return server.URL
 }
 
-// listedIssue is one summary of a Dispatch listing: key at status and seq under parent ("" for
-// none) on acme/widgets, carrying the legion label where labelled says so.
 func listedIssue(key, status, parent string, seq int64, labelled bool) map[string]any {
 	labels := []string{}
 	if labelled {
@@ -75,21 +65,6 @@ func listedIssue(key, status, parent string, seq int64, labelled bool) map[strin
 	return summary
 }
 
-// TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves holds that the boot gives each
-// open production check an older binary opened, which carries no generation, the one its issue's
-// record gives it (repairOpenChecks) before the listing's reconcile applies a leave from it
-// (dispatch://INFRA-3518). Two issues moved while the daemon was down, and the boot's listing,
-// with the Dispatch consumer caught up, parks both in the backlog:
-//
-//   - a done child whose check an older binary opened on its merge. The boot gives the check the
-//     child's generation, so the park is no run that left with no merge, and the check stays open.
-//   - a root that older binary re-admitted after its check's merge, in the workflow at a later
-//     generation with that check still open. The boot gives the check the root's generation less
-//     one, so the park is the leave of a run with no merge, and the check closes as not run. Were
-//     the generation read after the reconcile, it would be the parked root's own, and the check
-//     would stay open.
-//
-// The repair's line comes before the close's.
 func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -102,7 +77,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		listedIssue(readmitted, "backlog", "", 3, true),
 	})
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -118,8 +93,6 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: tree, Parent: parent,
 			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}
 	}
-	// The open check of an older binary: no generation, no look id, its look 1 ended pending and its
-	// next look named a day out.
 	olderCheck := func(key, tree string, number int) record.ProductionCheck {
 		return record.ProductionCheck{Issue: key, Project: project, Tree: tree, Repo: "acme/widgets", Number: number, MergeSHA: "merge-" + key,
 			Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookWakeAt: &opened, WakeAt: &wake,

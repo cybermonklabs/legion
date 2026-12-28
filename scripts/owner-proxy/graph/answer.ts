@@ -11,20 +11,9 @@ import {
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { answerOf } from "./judge.ts";
 
-/** The searches and issue reads a judge may ask for, as its reference promises. */
 const MAX_SEARCHES = 3;
-export const MAX_NEEDED_ISSUES = 5;
-/**
- * The most UTF-8 bytes an entry the judge's text makes may take in the day's record document,
- * which Dispatch holds to 1 MiB: text a record's cited sources fed the judge reaches it, and a
- * backlog day holds a few hundred entries.
- */
+const MAX_NEEDED_ISSUES = 5;
 const MAX_ENTRY_BYTES = 16_384;
-/**
- * The fields of the entry that the runner, not the judge, sets, each at its widest: so the entry
- * the runner writes is never larger than the one measured, and the backtest, which knows none of
- * them, refuses the same answers.
- */
 const WIDEST: Omit<GraphEntry, "item" | "state" | "verdict" | "act" | "evidence" | "reason"> = {
   kind: "graph_items",
   id: "i".repeat(MAX_ID),
@@ -37,25 +26,18 @@ const WIDEST: Omit<GraphEntry, "item" | "state" | "verdict" | "act" | "evidence"
   sha_expected: null,
   reverse: null,
 };
-/** One Dispatch search a judge asks for in its first round. */
 export interface Search {
   query: string;
   project: string | null;
 }
 
 export type JudgeReading =
-  /** The judge asked for more evidence and gave no verdict. */
   | { kind: "needs"; searches: Search[]; issues: string[] }
-  /** The owner reversed the previous act. */
   | { kind: "reversed"; reason: string }
-  /** No act fits, so the item is judged again later. */
   | { kind: "none"; reason: string }
-  /** One act, normalised and validated as the runner's final entry takes it. */
   | { kind: "act"; verdict: GraphVerdict; act: GraphAct; evidence: string[]; reason: string }
-  /** The answer cannot be used; `reason` says why, in the runner's own words. */
   | { kind: "refused"; reason: string };
 
-/** The judge's searches: each a query, or a query with the one project it is scoped to. */
 function searchesOf(value: unknown): Search[] | null {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return null;
@@ -71,10 +53,6 @@ function searchesOf(value: unknown): Search[] | null {
   return searches;
 }
 
-/**
- * Why `reading` is too large, or null: the entry the runner writes from it passes the limit, or,
- * for needs, which make no entry but reach the packet and the next round's prompt, the answer does.
- */
 function sizeFault(
   reading: JudgeReading,
   answer: Record<string, unknown>,
@@ -109,7 +87,6 @@ function sizeFault(
     : null;
 }
 
-/** Reads one judge's reply: its JSON answer, normalised for `item` in `recordsProject`. */
 export function readJudgeAnswer(text: string, item: string, recordsProject: string): JudgeReading {
   const answer = answerOf(text);
   if (answer === null) return { kind: "refused", reason: "the judge gave no JSON answer" };
@@ -118,7 +95,6 @@ export function readJudgeAnswer(text: string, item: string, recordsProject: stri
   return fault === null ? reading : { kind: "refused", reason: fault };
 }
 
-/** The reading of a judge's JSON answer, before `sizeFault` weighs it. */
 function readAnswer(
   answer: Record<string, unknown>,
   item: string,

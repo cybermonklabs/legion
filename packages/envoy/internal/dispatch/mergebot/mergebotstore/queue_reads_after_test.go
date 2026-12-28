@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// QueueReadsAfter answers a repository's queue reads that began after the moment it is given,
-// oldest first, at most the limit, each decoded as DayQueueReads decodes it, so the merge bot walks
-// the queue from the read it walked last: the read at that moment itself, a read before it,
-// another repository's and the reads past the limit are not read. A read with no repository
-// filter, a bound that takes the moment itself, no limit, or newest first, fails.
 func TestQueueReadsAfterAnswersTheReadsAfterAMomentOldestFirstWithinTheLimit(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)

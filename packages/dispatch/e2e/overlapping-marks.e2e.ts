@@ -26,14 +26,8 @@ import { asUser } from "./users";
 
 const initialMarkdown = "The quick brown fox";
 
-// Bob comments on "quick brown"; Alice starts a comment on "brown" and cancels it, then comments on
-// "brown". Each record mark keeps its own text in both browsers and in the server's reading of the
-// document, so the anchor refresh a document version runs leaves Bob's quote "quick brown" rather
-// than cutting it to "quick ".
 // SLOW(>=2s): two browser contexts, three composer round trips and the typed paragraph whose
-// settlement writes the version that refreshes both anchors - the refresh is the property.
-// @pr: A two-context race: two readers' comments cover the same text, and the version's anchor refresh must cut neither.
-test("two readers' comments can cover the same text, and neither cuts the other's anchor @pr", async ({
+test("two readers' comments can cover the same text, and neither cuts the other's anchor", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -68,7 +62,6 @@ test("two readers' comments can cover the same text, and neither cuts the other'
     const bobMark = bobComment.anchor.mark_id;
     await expectMark(alicePage, bobMark, "quick brown");
 
-    // A comment Alice starts on "brown" and cancels takes its provisional mark away, and only it.
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Comment");
     await expect(alicePage.getByRole("form", { name: "Comment composer" })).toContainText("brown");
@@ -98,11 +91,6 @@ test("two readers' comments can cover the same text, and neither cuts the other'
     expect(aliceComment.anchor.quote).toBe("brown");
     const aliceMark = aliceComment.anchor.mark_id;
 
-    // A mark alone writes no document version. A typed paragraph does, and the transaction that
-    // writes the version also refreshes every open anchor from the document (writeVersionTx), so
-    // once the version is there each anchor's quote is what the server reads in the document now.
-    // The caret goes after "fox" directly: typeAtEnd's click lands wherever the editor's centre
-    // is, which can be a highlight, and the Enter then replaces the selection still on "brown".
     const before = ((await getArtifact(artifactId)).versions ?? []).length;
     await placeCaret(alicePage, "after", "fox");
     await alicePage.keyboard.press("Enter");
@@ -154,9 +142,6 @@ test("two readers' comments can cover the same text, and neither cuts the other'
   }
 });
 
-// Bob suggests on "quick brown" and his thread stays selected while Alice suggests on "brown"
-// from the same selection control a person uses. Selecting a thread only highlights its text;
-// both browsers keep Bob's anchor whole, show Alice's inside it, and send both quotes to the server.
 // SLOW(>=2s): two browser contexts and two suggestion sends, each read back from the server.
 test("two readers' suggestions keep both action-bar anchors", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -199,7 +184,6 @@ test("two readers' suggestions keep both action-bar anchors", async ({ browser }
     const aliceComposer = alicePage.getByRole("form", { name: "Comment composer" });
     await expect(aliceComposer).toBeVisible();
 
-    // Check before Send: the editor itself must hold both marks, with no rewrite on either side.
     const suggestionMarks = documentEditor(alicePage).locator(
       'span[data-proof="suggestion"][data-id]'
     );
@@ -273,11 +257,6 @@ test("two readers' suggestions keep both action-bar anchors", async ({ browser }
 
 type RecordKind = "Comment" | "Suggest" | "Ask";
 
-/** Writes the record of `kind` on `quote` through the API and answers it with the mark it left
- *  in the document. What the click below reads is the two marks, whoever wrote them; the rows
- *  above prove the selection bar and the composer write the same records, so these rows no
- *  longer pay two composer round trips for a fixture - and no longer lose a mark to the margin's
- *  refusal of a selection-bar action while an open composer's send is still outstanding. */
 async function seedOverlapRecord(
   issueKey: string,
   kind: RecordKind,
@@ -302,8 +281,6 @@ const overlapKinds: { kind: RecordKind; noun: string }[] = [
   { kind: "Ask", noun: "ask" },
 ];
 
-// The marks are made in both orders because the order decides which span nests inside the other,
-// and the narrower mark has to open from its text either way.
 const overlapOrders: { name: string; quotes: [string, string] }[] = [
   { name: "the wider made first", quotes: ["quick brown", "brown"] },
   { name: "the narrower made first", quotes: ["brown", "quick brown"] },
@@ -320,9 +297,6 @@ for (const { kind, noun } of overlapKinds) {
         spec: initialMarkdown,
         title: "Overlap click",
       });
-      // Written in the row's order: the second mark nests inside or around the first, which is
-      // what the two orders are here to cover. They are kept by their quote, since the click
-      // below names the narrower record whichever order wrote it.
       const marks: Record<string, { id: string; markId: string }> = {};
       for (const quote of order.quotes) {
         marks[quote] = await seedOverlapRecord(issue.key, kind, quote);
@@ -332,7 +306,6 @@ for (const { kind, noun } of overlapKinds) {
       const context = await asUser(browser, "alice");
 
       try {
-        // A fresh reader of the document clicks the text both marks cover.
         const page = await context.newPage();
         await page.goto(`/issues/${issue.key}/spec`);
         await expect(connectedDot(page)).toHaveText("connected");
@@ -342,8 +315,6 @@ for (const { kind, noun } of overlapKinds) {
         ]);
         const covered = markSpan(page, narrow.markId);
         await covered.click();
-        // An ask's card is current while it is selected or hovered, and the desktop pointer stays
-        // on the text, so there one current card also says the hover names the narrower mark.
         await expect(page.locator('[data-margin-item][aria-current="true"]')).toHaveAttribute(
           "data-margin-item",
           narrow.id

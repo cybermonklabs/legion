@@ -15,27 +15,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A kept review GitHub reports gone is given up at its pull request's recording through the
-// engine's records (workflow.Engine.GiveUpGoneReview), and the controller notice that counts the
-// give-up wakes its lane once the recording commits, as a consumer's give-up wakes it: the lane is
-// woken once, for the project's controller notices, with the give-up and its notice committed by
-// then. Without the wake, the notice waits for the lane's sweep, every outboxLease.
-//
-// Control: give the review up through the plain record (no wake in projectRecords), and the lane is
-// never woken.
 func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A registered controller, since a give-up is counted in a notice only where one is.
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +80,7 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		wakes = append(wakes, wake{issue: issue, kind: kind, giveUps: giveUps, notices: notices})
 		mu.Unlock()
 	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, ok, err := engine.GiveUpGoneReview(ctx, tx, id, "read review 901's body on acme/widgets#86: GitHub answered 404")

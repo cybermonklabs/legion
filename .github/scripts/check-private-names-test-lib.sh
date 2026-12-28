@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Sourced by the two harnesses of the private-name check: check-private-names.test.sh (the rules
-# the script spells, its modes and a pull request's text) and check-private-names-terms.test.sh
-# (the deployment's own term list, PRIVATE_NAME_TERMS): what both read and neither alone does. It
-# creates the run's temporary directory, tees the harness's own output to a log that
-# finish_self_log scans with the guard at the end, sources test-lib.sh, and holds the name pieces,
-# the placeholder terms, the fixture repository and the stand-in GitHub API the cases share.
+# Sourced by the harnesses of the private-name check: check-private-names.test.sh (the rules the
+# script spells and its modes), check-private-names-pr-{text,lists,reads}.test.sh (a pull request's
+# text through check-pr-text.sh), check-private-names-terms.test.sh (the deployment's own term
+# list, PRIVATE_NAME_TERMS) and check-private-names-audited.test.sh (the audited upstream files):
+# what they read in common. It creates the run's temporary directory, tees the harness's own output
+# to a log that finish_self_log scans with the guard at the end, sources bazel/sh/test-lib.sh, and
+# holds the name pieces, the placeholder terms, the fixture repository and the stand-in GitHub API
+# the cases share.
 #
 # Each case builds a miniature git repository under that directory and symlinks the real script
 # into it, so the script under test is the file CI runs: it resolves its root from its own path,
@@ -21,9 +23,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Every case's stdout (echoed "case:" lines and `check`'s PASS/FAIL lines) is the harness's own
-# output — the log of its target in a test leg of ci.yaml — so it is also teed to self_log, which
-# finish_self_log, the last case of each harness, scans with the guard itself: a future case that
-# prints an assembled form or a placeholder term turns red there, in the suite, before it ever
+# output — the log of its Bazel target, which the ci job prints — so it is also teed to self_log,
+# which finish_self_log, the last case of each harness, scans with the guard itself: a future case
+# that prints an assembled form or a placeholder term turns red there, in the suite, before it ever
 # reaches a real job log. `exec 3>&1 4>&2` keeps the real terminal fds reachable so the redirection
 # can be undone before reading the file: a process substitution's write end must close (and its
 # process be waited on) before its output is guaranteed to be flushed to disk.
@@ -32,8 +34,8 @@ exec 3>&1 4>&2
 exec > >(tee "$self_log") 2>&1
 tee_pid=$!
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
@@ -108,7 +110,8 @@ run_check() {
 
 # run_check_as <event> <terms> <root> [path...]: run_check under that GITHUB_EVENT_NAME and
 # PRIVATE_NAME_TERMS, where `-` leaves the variable unset (a run outside Actions, a job that maps
-# no secret).
+# no secret). With stdout_only=yes in its environment, `out` holds the script's stdout alone: the
+# verdict a caller reads there, apart from the notice or warning on stderr.
 run_check_as() {
   local event=$1 list=$2 root=$3
   shift 3
@@ -116,7 +119,8 @@ run_check_as() {
   out=$(
     if [ "$event" = - ]; then unset GITHUB_EVENT_NAME; else export GITHUB_EVENT_NAME=$event; fi
     if [ "$list" = - ]; then unset PRIVATE_NAME_TERMS; else export PRIVATE_NAME_TERMS=$list; fi
-    cd "$root" && .github/scripts/check-private-names.sh "$@" 2>&1
+    if [ "${stdout_only:-no}" = yes ]; then exec 2> /dev/null; else exec 2>&1; fi
+    cd "$root" && .github/scripts/check-private-names.sh "$@"
   )
   status=$?
   set -e
@@ -274,12 +278,10 @@ pr_push() {
 # it names no cursor, which it answers as PrText answers that page). It answers only the fields a
 # round asks for (each `@include` flag), in GraphQL's own shapes, so the real filters that feed the
 # required check run for real, rather than filters the stub fakes; it refuses a read of another
-# repository or pull request, or one not sent as --input -. A pull request other than #7, N, is
-# one it answers when a case lays it out under `$work/pr.N` as `$work` is laid out for #7, and it
-# answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
-# base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
+# repository or pull request, or one not sent as --input -. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
-# unless a case rewrites it): title, body, head.ref and base.ref. The comparison of the base branch
+# unless a case rewrites it): title, body, head.ref, base.ref and updated_at. The comparison of
+# the base branch
 # with the head the query names comes from `$work/compare` (one REST compare page a JSON object,
 # as `gh api --paginate` prints them: each a GraphQL page, the first's total_commits the
 # totalCount) when that head is the event's, and from `$work/pr-commits`, whatever head the pull
@@ -346,32 +348,17 @@ if [ "$1 $2" = "api graphql" ]; then
       exit 1
     fi
   fi
-  # A read of a pull request other than #7, N, is answered from `$dir/pr.N`, which a case lays out
-  # as it lays out `$dir` for #7 (event.json, pull, compare, pr-commits and the lists); the call is
-  # logged in `$dir/calls` above all the same. A read of any other pull request is refused.
   number=$(jq -r '.number // empty' <<< "$variables")
-  if [ -n "$number" ] && [ "$number" != 7 ] && [ -d "$dir/pr.$number" ]; then
-    dir="$dir/pr.$number"
-  fi
   if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$(jq -r '.commits' <<< "$variables")" = true ]; then
     echo '{"data": {"repository": {"pullRequest": {"baseRef": {"compare": null}}}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest", "baseRef", "compare"], "message": "Could not resolve to a commit."}]}'
     echo 'gh: Could not resolve to a commit.' >&2
     exit 1
   fi
-  if { [ "$operation" = PrText ] || [ "$operation" = QueuedPull ]; } &&
-    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] ||
-      { [ "$number" != 7 ] && [ "$dir" = "$PR_TEXT_TEST_DIR" ]; }; }; then
+  if [ "$operation" = PrText ] &&
+    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] || [ "$number" != 7 ]; }; then
     echo '{"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}]}'
     echo 'gh: Could not resolve to a PullRequest.' >&2
     exit 1
-  fi
-  # find-pr-payload.sh's read of a pull request a merge group lands: its number and the base and
-  # head sha of its event.
-  if [ "$operation" = QueuedPull ]; then
-    jq -c --argjson number "$number" \
-      '{data: {repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
-        headRefOid: .pull_request.head.sha}}}}' "$dir/event.json"
-    exit
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
   answer_dir=$(mktemp -d)
@@ -470,8 +457,8 @@ if [ "$1 $2" = "api graphql" ]; then
       else
         $pull[0] as $pull
         | {data: {repository: {pullRequest: (
-            (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
-                baseRefName: ($pull.base.ref // "main")}
+    (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
+                baseRefName: ($pull.base.ref // "main"), updatedAt: $pull.updated_at}
                 | with_entries(select(.key as $k | $q | test("(^|[^A-Za-z])" + $k + "([^A-Za-z]|$)")))
               else {} end)
             + {baseRef: (if $base_gone then null else
@@ -523,7 +510,8 @@ write_pr_event() {
   jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
     '{pull_request: {number: 7, title: $title, commits: 1,
                       head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
-                      body: (if $body == "" then null else $body end)}}' \
+                      body: (if $body == "" then null else $body end),
+                      updated_at: "2026-12-18T09:30:00Z"}}' \
     > "$work/event.json"
   jq '.pull_request' "$work/event.json" > "$work/pull"
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* \
@@ -593,6 +581,24 @@ by() {
 }
 
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
+# receipt <output>: the JSON object of a run's PR_TEXT_RECEIPT line.
+receipt() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$1"; }
+# receipt_is <output> <mode> <rules> <updated_at>: true when the run printed one receipt, and it is
+# exactly that mode's, with those rules (a JSON list), for #7 at the event's head, with that
+# updated_at; false otherwise.
+receipt_is() {
+  if [ "$(grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true)" = 1 ] &&
+    jq -e --arg mode "$2" --argjson rules "$3" --arg at "$4" \
+      '. == {mode: $mode, rules: $rules, pull_request: 7, head_sha: "event-head-sha", updated_at: $at}' \
+      <<< "$(receipt "$1")" > /dev/null 2>&1; then
+    echo true
+  else
+    echo false
+  fi
+}
+# receipts <output>: how many PR_TEXT_RECEIPT lines the run printed, so a run that must print none
+# is told from one that printed one.
+receipts() { grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true; }
 
 finish_self_log() {
   local suite_status=0

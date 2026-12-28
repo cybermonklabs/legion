@@ -6,8 +6,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/references", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/artifacts/{id}/references"),
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/references", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/artifacts/{id}/references"),
 		Description: "The mentions of a document, by kind and id. direction=in (the default) lists the items that cite " +
 			"it, one row per citing item, " +
 			"an ask citing it from an option or an answer among them; " +

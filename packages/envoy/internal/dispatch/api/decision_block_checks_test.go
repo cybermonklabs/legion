@@ -10,24 +10,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testDecisionBlockCheck is one entry of an edit's advice.decision_block_checks.
 type testDecisionBlockCheck struct {
-	BlockID     string             `json:"block_id"`
-	Question    string             `json:"question"`
-	Suggestions *model.Suggestions `json:"suggestions"`
+	BlockID     string                    `json:"block_id"`
+	Question    string                    `json:"question"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
-// decisionBlockChecksOf reads an edit response's advice.decision_block_checks, and whether the
-// advice holds the field at all.
 func decisionBlockChecksOf(t *testing.T, response *httptest.ResponseRecorder) ([]testDecisionBlockCheck, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -50,7 +47,6 @@ func decisionBlockChecksOf(t *testing.T, response *httptest.ResponseRecorder) ([
 	return checks, true
 }
 
-// decisionBlockRow is one related_checks row of an ask block source.
 type decisionBlockRow struct {
 	IssueKey   *string
 	ArtifactID *string
@@ -83,8 +79,7 @@ func readDecisionBlockRows(t *testing.T, database *store.Store) []decisionBlockR
 	return found
 }
 
-// suggestedOwnerKeys is the issue each related item of suggestions stands for.
-func suggestedOwnerKeys(suggestions *model.Suggestions) []string {
+func suggestedOwnerKeys(suggestions *displaymodel.Suggestions) []string {
 	if suggestions == nil {
 		return nil
 	}
@@ -100,9 +95,6 @@ func insertAtEnd(markdown string) map[string]any {
 	return map[string]any{"ops": []map[string]any{{"op": "insert", "markdown": markdown, "after": "end"}}}
 }
 
-// An ask block an edit adds is checked like an ask: its question finds the issue that holds
-// its rare words, the answer names the block, and the check is recorded against the document's
-// issue. An edit after it that adds no block - plain text, a reworded block - answers no check.
 func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -150,8 +142,6 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	}
 }
 
-// An edit adding six ask blocks checks the first five, in document order, and answers the
-// sixth that its check was not made, recording that too.
 func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -203,12 +193,6 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	}
 }
 
-// A conditional edit's gate is released at its commit: a second conditional edit of the same
-// document completes while the first is still waiting on its ask block's check, here held
-// behind a lock on the term statistics every check reads. The first edit runs on a connection of
-// its own, so the wait for its check watches that edit's backend behind the lock
-// (storetest.WaitForQueuedBehind), and no other session queued on the term statistics is taken
-// for it.
 func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
@@ -238,7 +222,6 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 		t.Fatalf("the first edit answered %d %s before its check queued behind the lock on the term statistics",
 			response.Code, response.Body.String())
 	}
-	// The check runs after commit. The second edit guards only the paragraph it rewrites.
 	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {
 		t.Fatalf("document while the first check is blocked = %q, want the committed question %q", got, question)
 	}
@@ -268,7 +251,6 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	}
 }
 
-// startJSONRequest builds an authenticated request as alice before serving it on another goroutine.
 func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
@@ -281,9 +263,6 @@ func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, m
 	return done
 }
 
-// An ask block on a project document, which has no issue, is checked in the document's
-// project with the document itself left out, though it holds the block's words, and is recorded
-// against that document.
 func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -323,13 +302,6 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 	}
 }
 
-// The checks of one edit's blocks run at once, and each reads its items' ask states and writes
-// its record on a connection of its own: every block whose question restates an ask is offered
-// that ask with its state on the item, and every block's check is recorded.
-// On the request's one connection mark, one check's open cursor had the pool refuse another's
-// ask-state read and record (poolguard.ErrNestedAcquire), which dropped the state and the row. Every
-// ask shares a word with every block and carries a long answer, so each check reads every ask's
-// state and its cursor stays open over several network reads, which is when the others collided.
 func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})

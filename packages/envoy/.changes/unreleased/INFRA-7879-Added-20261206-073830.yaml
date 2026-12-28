@@ -6,8 +6,8 @@ body: |-
   it calls GitHub as a second GitHub App with Actions write (`DISPATCH_CANCEL_APP_CLIENT_ID`,
   `DISPATCH_CANCEL_APP_ID`, `DISPATCH_CANCEL_APP_PEM_B64`), each token naming one repository. The
   intake records each `checks_requested` and `destroyed` event of a listed repository before it
-  acknowledges it, and a claiming worker with no lease decides it by the decision of
-  `.github/scripts/merge-group-cancels.sh` (`mergegroupcancel`), recording each force-cancel before its POST and its answer after: a
+  acknowledges it, and a claiming worker with no lease decides it through
+  `mergegroupcancel`, recording each force-cancel before its POST and its answer after: a
   202 or a 409 is never asked again, an unanswered one is read before it is asked again, and a
   failed one is tried again on a repeated delivery. Events and force-cancels are kept 72 hours
   (migration 20261206044103). Each GitHub attempt writes a `dispatch: merge group cancel request`

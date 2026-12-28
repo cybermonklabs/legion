@@ -20,29 +20,19 @@ import (
 	"google.golang.org/api/option"
 )
 
-// GCS is one bucket behind the Cloud Storage JSON API on loopback, enough of it for files.GCS:
-// an object's metadata and media read, and a one-request multipart upload, with the error bodies
-// GCS sends. As GCS does, it answers a missing object and a missing bucket alike, 404 notFound,
-// told apart only by the message. It is stricter than GCS where the store's guarantees rest on
-// what it sends: an upload is refused unless it is a single multipart request, carries
-// ifGenerationMatch=0 (the store never overwrites) and holds the body's CRC32C and MD5 in its
-// metadata, each matching the body, so a store that stopped sending any of them fails here rather
-// than in production.
 type GCS struct {
-	mu       sync.Mutex
-	url      string
-	bucket   string
-	objects  map[string]memoryObject
-	requests []string
-	// granted is the set of permissions the caller holds on the bucket; nil holds every one.
-	granted map[string]bool
-	// racer, when set, is stored under the next upload's name just before that upload is
-	// handled: another writer that stored the key between the store's read and its write.
-	racer *memoryObject
+	mu             sync.Mutex
+	url            string
+	bucket         string
+	objects        map[string]memoryObject
+	requests       []string
+	authorization  []string
+	failNext       int
+	failNextUpload int
+	granted        map[string]bool
+	racer          *memoryObject
 }
 
-// ServeGCS starts a GCS holding the empty bucket, stopped when t ends. files.NewGCS(ctx, bucket,
-// fake.ClientOptions()...) reaches it.
 func ServeGCS(t testing.TB, bucket string) *GCS {
 	t.Helper()
 	fake := &GCS{bucket: bucket, objects: map[string]memoryObject{}}
@@ -52,14 +42,14 @@ func ServeGCS(t testing.TB, bucket string) *GCS {
 	return fake
 }
 
-// ClientOptions point the JSON API client at this bucket's server, with no credential.
-func (f *GCS) ClientOptions() []option.ClientOption {
-	return []option.ClientOption{option.WithEndpoint(f.url + "/storage/v1/"), option.WithoutAuthentication()}
+func (f *GCS) Endpoint() string {
+	return f.url + "/storage/v1/"
 }
 
-// Grant limits the caller's permissions on the bucket to permissions
-// ("storage.objects.get", "storage.objects.create"): a call needing any other answers 403, as GCS
-// answers a principal its IAM policy does not grant. No call makes no permission held.
+func (f *GCS) ClientOptions() []option.ClientOption {
+	return []option.ClientOption{option.WithEndpoint(f.Endpoint()), option.WithoutAuthentication()}
+}
+
 func (f *GCS) Grant(permissions ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -69,7 +59,18 @@ func (f *GCS) Grant(permissions ...string) {
 	}
 }
 
-// Object is what the bucket holds under key.
+func (f *GCS) FailNext(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNext = status
+}
+
+func (f *GCS) FailNextUpload(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNextUpload = status
+}
+
 func (f *GCS) Object(key string) (mime string, body []byte, held bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -77,35 +78,42 @@ func (f *GCS) Object(key string) (mime string, body []byte, held bool) {
 	return object.mime, object.body, held
 }
 
-// SetObject stores body under key as it stands: an object another writer left, or a corrupted
-// one.
 func (f *GCS) SetObject(key, mime string, body []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.objects[key] = memoryObject{mime: mime, body: body}
 }
 
-// RaceNextUpload stores body under the next upload's name just before the bucket handles that
-// upload: a concurrent writer that won the key after the store found it absent.
 func (f *GCS) RaceNextUpload(mime string, body []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.racer = &memoryObject{mime: mime, body: body}
 }
 
-// Requests is every request the bucket has answered, as "<method> <decoded path>", in order.
 func (f *GCS) Requests() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.requests...)
 }
 
+func (f *GCS) Authorizations() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.authorization...)
+}
+
 func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	f.authorization = append(f.authorization, r.Header.Get("Authorization"))
 	query := r.URL.Query()
 	media := query.Get("alt") == "media"
+	if status := f.failNext; status != 0 {
+		f.failNext = 0
+		writeGCSError(w, media, status, "backendError", http.StatusText(status))
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/storage/v1/b/"):
 		bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o/")
@@ -132,6 +140,11 @@ func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeGCSObject(w, bucket, key, object)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/upload/storage/v1/b/"):
 		bucket, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/upload/storage/v1/b/"), "/o")
+		if status := f.failNextUpload; status != 0 {
+			f.failNextUpload = 0
+			writeGCSError(w, false, status, "backendError", http.StatusText(status))
+			return
+		}
 		if bucket != f.bucket {
 			writeGCSError(w, false, http.StatusNotFound, "notFound", "The specified bucket does not exist.")
 			return
@@ -176,8 +189,6 @@ func (f *GCS) allowed(permission string) bool {
 	return f.granted == nil || f.granted[permission]
 }
 
-// uploadMetadata is the part of an object resource an upload's first part carries that the
-// bucket reads.
 type uploadMetadata struct {
 	Name        string `json:"name"`
 	ContentType string `json:"contentType"`
@@ -185,8 +196,6 @@ type uploadMetadata struct {
 	Md5Hash     string `json:"md5Hash"`
 }
 
-// readMultipartUpload reads a multipart/related upload: the object resource as JSON, then the
-// media.
 func readMultipartUpload(r *http.Request) (uploadMetadata, []byte, error) {
 	var metadata uploadMetadata
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -215,8 +224,6 @@ func readMultipartUpload(r *http.Request) (uploadMetadata, []byte, error) {
 	return metadata, body, nil
 }
 
-// checkUploadHashes refuses an upload whose metadata does not carry the body's CRC32C and MD5, as
-// GCS refuses one whose hashes do not match.
 func checkUploadHashes(metadata uploadMetadata, body []byte) error {
 	crc := make([]byte, 4)
 	binary.BigEndian.PutUint32(crc, crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)))
@@ -242,8 +249,6 @@ func writeGCSObject(w http.ResponseWriter, bucket, key string, object memoryObje
 	})
 }
 
-// writeGCSError answers as GCS does: a JSON error resource, or, for a media download, the message
-// alone as plain text.
 func writeGCSError(w http.ResponseWriter, media bool, status int, reason, message string) {
 	if media {
 		w.Header().Set("Content-Type", "text/plain; charset=UTF-8")

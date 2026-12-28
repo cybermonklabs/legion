@@ -1,24 +1,16 @@
-// served-parsers.ts OUT COMMIT=SOURCE...: the builds the replay tests take of each commit production
-// Dispatch served, and of this checkout, made ahead of the test run (//packages/pi-legion:
-// served_parsers and :repository_parsers, Bazel actions that run this with the rules_go SDK's go
-// and a declared module tree, and no network): for each COMMIT, from SOURCE, a writable copy of the
-// commit's declared source that holds its packages/envoy, and under OUT where servedBuilds places
-// them, its Dispatch parser (buildDispatchBlocks), the captured-ask tests' oracle (buildAskOracle)
-// and a checkout of the Go sources of the packages the glues read. A pair `repository=SOURCE`
-// names the copy of this checkout's declared files instead, whose envoy module it builds under
-// OUT where repositoryBuilds places them, stamped REPOSITORY_BUILD. dispatch-fixtures.ts
-// servedParser, servedCheckout, servedAskOracle, repositoryParser and their kin read them where
-// SKILL_SCENARIOS_SERVED_PARSERS or SKILL_SCENARIOS_REPOSITORY_PARSERS names OUT, in place of
-// fetching and building at test time.
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
-import { buildAskOracle } from "./ask-oracle";
-import { buildDispatchBlocks } from "./dispatch-blocks";
-import { DOCUMENT_TEXT_GLUE, selectParserBuild } from "./dispatch-blocks-glue";
+import { ASK_ORACLE_ARGS, type AskOracleForm, askOracleSources } from "./ask-oracle";
+import { dispatchBlocksBuild } from "./dispatch-blocks";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
-/** The packages of a checkout's envoy module whose Go sources the glues read (selectParserBuild
- *  reads api, docs and pmdoc, declarationsOf reads model), from the module. */
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
   path.join("internal", "dispatch", name)
 );
@@ -29,20 +21,43 @@ if (out === undefined || served.length === 0) {
   process.exit(2);
 }
 
-/** This checkout's builds under `output` (repositoryBuilds) from `module`, its envoy module: the
- *  tests' parser, the same with the document-text glue's undeclared form, and the oracle in its
- *  `nodes` form. */
-function buildRepository(output: string, module: string): void {
-  const builds = repositoryBuilds(output);
-  mkdirSync(path.dirname(builds.parser), { recursive: true });
-  const selection = selectParserBuild(module, REPOSITORY_BUILD);
-  buildDispatchBlocks(module, REPOSITORY_BUILD, builds.parser, selection);
-  buildDispatchBlocks(module, REPOSITORY_BUILD, builds.undeclaredDocumentText, {
-    ...selection,
-    forms: { ...selection.forms, documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source },
-  });
-  buildAskOracle(module, builds.askOracleNodes, "nodes");
-  console.log("served-parsers.ts: built this checkout");
+interface PlannedSource {
+  readonly at: string;
+  readonly name: string;
+  readonly text: string;
+}
+
+function plan(program: string, sources: readonly PlannedSource[], args: readonly string[]): void {
+  const directory = `${program}.build`;
+  const inModule = path.join(".served-parsers", path.basename(directory));
+  const replace: Record<string, string> = {};
+  mkdirSync(path.join(directory, "files"), { recursive: true });
+  for (const { at, name, text } of sources) {
+    const file = path.join("files", name);
+    writeFileSync(path.join(directory, file), text, { flag: "wx" });
+    replace[at] = path.join(inModule, file);
+  }
+  writeFileSync(path.join(directory, "overlay.json"), JSON.stringify({ Replace: replace }));
+  writeFileSync(path.join(directory, "args"), args.map((arg) => `${arg}\n`).join(""));
+}
+
+function planParser(module: string, commit: string, program: string): void {
+  const { replace, args } = dispatchBlocksBuild(module, commit);
+  const sources = Object.entries(replace).map(([at, source]) => ({
+    at: path.relative(module, at),
+    name: path.basename(source),
+    text: readFileSync(source, "utf8"),
+  }));
+  plan(program, sources, args);
+}
+
+function planAskOracle(program: string, form: AskOracleForm): void {
+  const sources = Object.entries(askOracleSources(form)).map(([at, text]) => ({
+    at,
+    name: path.basename(at),
+    text,
+  }));
+  plan(program, sources, ASK_ORACLE_ARGS);
 }
 
 for (const pair of served) {
@@ -65,15 +80,14 @@ for (const pair of served) {
     process.exit(2);
   }
   if (repository) {
-    buildRepository(out, module);
+    const builds = repositoryBuilds(out);
+    planParser(module, REPOSITORY_BUILD, builds.parser);
+    planAskOracle(builds.askOracleNodes, "nodes");
     continue;
   }
   const builds = servedBuilds(out, commit);
-  for (const program of [builds.parser, builds.askOracle]) {
-    mkdirSync(path.dirname(program), { recursive: true });
-  }
-  buildDispatchBlocks(module, commit, builds.parser);
-  buildAskOracle(module, builds.askOracle, "attributes");
+  planParser(module, commit, builds.parser);
+  planAskOracle(builds.askOracle, "attributes");
   const kept = path.join(builds.checkout, "packages", "envoy");
   mkdirSync(kept, { recursive: true });
   copyFileSync(path.join(module, "go.mod"), path.join(kept, "go.mod"));
@@ -84,5 +98,4 @@ for (const pair of served) {
       copyFileSync(path.join(module, relative, name), path.join(kept, relative, name));
     }
   }
-  console.log(`served-parsers.ts: built ${commit}`);
 }

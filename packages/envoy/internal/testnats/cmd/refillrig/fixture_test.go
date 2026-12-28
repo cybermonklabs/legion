@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 	"os"
-	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// TestMain removes the NATS server the package's tests share (testnats.Main).
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// refillrig's commands that create or recreate a bucket a listener copies act only on a server a
-// fixture provisioned (bustest.Provision's ENVOY_TEST_FIXTURE marker): on any other they refuse
-// and change nothing. The control is the same commands on the same server once a fixture has
-// provisioned it, which act. Commands that act on any server fail this test.
 func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
@@ -37,26 +32,78 @@ func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 		t.Fatalf("read the interest bucket: %v", err)
 	}
 
-	if err := runSeed([]string{"-nats", uri, "-buckets", "sessions", "-sets", "a=1", "-create"}); err == nil || !strings.Contains(err.Error(), bustest.MarkerStream) {
-		t.Fatalf("seed -create on a server no fixture provisioned = %v, want refused naming %s", err, bustest.MarkerStream)
+	seed := []string{"-nats", uri, "-buckets", "sessions", "-sets", "a=1", "-create"}
+	if err := runSeed(seed); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("seed -create on an unmarked server = %v, want missing marker stream", err)
 	}
 	if _, err := js.KeyValue(bus.SessionBucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
 		t.Fatalf("the refused seed -create made the session bucket: %v", err)
 	}
-	if err := runRecreate([]string{"-nats", uri, "-bucket", "interests", "-sets", "a=1"}); err == nil || !strings.Contains(err.Error(), bustest.MarkerStream) {
-		t.Fatalf("recreate on a server no fixture provisioned = %v, want refused naming %s", err, bustest.MarkerStream)
+	recreate := []string{"-nats", uri, "-bucket", "interests", "-sets", "a=1"}
+	if err := runRecreate(recreate); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("recreate on an unmarked server = %v, want missing marker stream", err)
 	}
-	if after, err := js.StreamInfo("KV_" + bus.InterestBucket); err != nil || !after.Created.Equal(before.Created) {
-		t.Fatalf("the refused recreate changed the interest bucket: %v, created %v, was %v", err, after.Created, before.Created)
+	after, err := js.StreamInfo("KV_" + bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("read the interest bucket after the refused recreate: %v", err)
+	}
+	if !after.Created.Equal(before.Created) || after.State.LastSeq != before.State.LastSeq {
+		t.Fatalf("the refused recreate changed the interest bucket: created %v, last sequence %d; want %v, %d",
+			after.Created, after.State.LastSeq, before.Created, before.State.LastSeq)
 	}
 
 	if err := bustest.Provision(conn, 1); err != nil {
 		t.Fatalf("provision the server: %v", err)
 	}
-	if err := runRecreate([]string{"-nats", uri, "-bucket", "interests", "-sets", "a=1"}); err != nil {
-		t.Fatalf("control: recreate on the fixture's server: %v", err)
+	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
+		t.Fatalf("clear the fixture's session bucket so seed must create it: %v", err)
 	}
-	if after, err := js.StreamInfo("KV_" + bus.InterestBucket); err != nil || after.Created.Equal(before.Created) {
-		t.Fatalf("control: the recreate left the interest bucket as it was: %v", err)
+	if err := runSeed(seed); err != nil {
+		t.Fatalf("seed -create on the marked server: %v", err)
+	}
+	if err := runRecreate(recreate); err != nil {
+		t.Fatalf("recreate on the marked server: %v", err)
+	}
+	after, err = js.StreamInfo("KV_" + bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("read the recreated interest bucket: %v", err)
+	}
+	if after.Created.Equal(before.Created) {
+		t.Fatal("recreate kept the original interest bucket")
+	}
+	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket} {
+		kv, err := js.KeyValue(bucket)
+		if err != nil {
+			t.Fatalf("open %s: %v", bucket, err)
+		}
+		if _, err := kv.Get("ses_refill_a_0"); err != nil {
+			t.Errorf("read the seeded record in %s: %v", bucket, err)
+		}
+	}
+}
+
+func TestRefillrigSetsMaxAgeOfBothSelectedBuckets(t *testing.T) {
+	uri := testnats.URL(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	if err := bustest.Provision(conn, 1); err != nil {
+		t.Fatal(err)
+	}
+	const ttl = 82 * time.Second
+	if err := runSeed([]string{"-nats", uri, "-buckets", "sessions,interests", "-create", "-ttl", ttl.String()}); err != nil {
+		t.Fatal(err)
+	}
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket} {
+		info, err := js.StreamInfo("KV_" + bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Config.MaxAge != ttl {
+			t.Errorf("%s MaxAge = %s, want %s", bucket, info.Config.MaxAge, ttl)
+		}
 	}
 }

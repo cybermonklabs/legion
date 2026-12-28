@@ -7,18 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// Order puts free admissions first, then the others, and known ranks before unread ranks.
-// Within each of those classes it preserves every precedence from mergewindow.CompareRank.
-// Among admissions with no remaining predecessor, the window's earliest readiness and then
-// pull-request number choose the next one (mergewindow.CompareAdmissionReadiness).
-//
-// CompareRank is a strict partial order: two projects can be unordered while two members of
-// one project have an order. A pairwise sort with readiness as its fallback can invert that
-// precedence through a third member, so Order selects a linear extension of the whole set,
-// as the window's queue-cap selection does.
-//
-// prs are the snapshot's pull requests, which carry each rank; an admission of a pull request
-// the snapshot does not hold ranks lowest and goes into no group (Build).
 func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []mergewindow.Admission {
 	ranks := make(map[int]mergewindow.DeliveryRank, len(prs))
 	for _, p := range prs {
@@ -35,8 +23,6 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 		}
 		return ra.Known && mergewindow.CompareRank(ra, rb) == mergewindow.Above
 	}
-	// Count each admission's predecessors once. Removing one updates only its successors,
-	// avoiding a rescan of every pair at each selection or an allocated adjacency matrix.
 	predecessors := make([]int, len(admissions))
 	for i := range admissions {
 		for j := range admissions {
@@ -53,7 +39,6 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 				next = i
 			}
 		}
-		// A strict partial order always has a remaining admission without predecessors.
 		ordered[at] = admissions[next]
 		predecessors[next] = -1
 		for i := range admissions {
@@ -65,7 +50,6 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 	return ordered
 }
 
-// compareBool orders a true before a false.
 func compareBool(a, b bool) int {
 	switch {
 	case a == b:

@@ -16,9 +16,14 @@ import { api } from "../../api/client";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
+import type {
+  Agent,
+  AgentPodRow,
+  MessageDeliveryMode,
+  MessageRead,
+  MessageWithTrees,
+} from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
@@ -34,6 +39,8 @@ import {
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
@@ -76,7 +83,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -86,6 +93,7 @@ import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
+import { AgentPodLine } from "./AgentPodLine";
 import {
   AGENT_GROUP_LABELS,
   AGENT_GROUPS,
@@ -115,6 +123,7 @@ import { matchingSelection, selectionSummary, toggleMatching } from "./selection
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
+import { useAgentPods } from "./useAgentPods";
 
 /** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
  *  `AgentName`, which names it by its current registry title. */
@@ -193,7 +202,7 @@ function AgentExchangeReply({
               taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="agents-row-reply"
               tree={reply.body_tree}
               wholeText
@@ -207,7 +216,7 @@ function AgentExchangeReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
       }
@@ -224,7 +233,12 @@ function AgentExchangeReply({
               edited: parent.edited_at,
               excerpt: parent.body,
               excerptTree: parent.body_tree,
-              source: textSourceOf("message", parent.id, parent.issue_key),
+              source: textSourceOf(
+                "message",
+                parent.id,
+                parent.issue_key,
+                parent.question_document
+              ),
               ...(parent.issue_key === null
                 ? {}
                 : {
@@ -274,7 +288,12 @@ function AgentTargetedMessage({
                 taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read.message)}
                 markdown={read.message.body}
-                source={textSourceOf("message", read.message.id, read.message.issue_key)}
+                source={textSourceOf(
+                  "message",
+                  read.message.id,
+                  read.message.issue_key,
+                  read.message.question_document
+                )}
                 surface="agents-row-message"
                 tree={read.message.body_tree}
                 wholeText
@@ -283,9 +302,7 @@ function AgentTargetedMessage({
           </QuotableText>
         </>
       }
-      canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
-      canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
-      canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
+      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
       deleted={postDeletion(read.message)}
       deliveries={deliveryAttempts(
         read.message.deliveries ?? [],
@@ -562,6 +579,7 @@ function AgentRow({
   opened,
   onRolesOpen,
   pinned,
+  pod,
   rolesOpen,
   section,
   selected,
@@ -602,6 +620,7 @@ function AgentRow({
   /** The group the row is listed under, which `keyboard.ts` reads to find that group's
    *  heading (`data-agent-section`). */
   section: AgentGroup;
+  pod: AgentPodRow | undefined;
   selected: boolean;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
    *  reads that state once for its grouping and hands each row its own number: a query of the
@@ -614,7 +633,8 @@ function AgentRow({
   const text = useAgentText(agent.session_id);
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
-  const machineAndDir = `${agent.host} · ${agent.dir}`;
+  const machine = sessionMachine(agent);
+  const machineAndDir = `${sessionMachineAndHost(agent)} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
   // under the name and a phone has no hover to ask that `title` with, so it shows the path
@@ -702,21 +722,17 @@ function AgentRow({
             segment that names the session's work, with the machine before it and the whole
             path one hover away; it stays on the line while 160 px are left there
             (`md:basis-40`). Below `md` it takes a line of its own under the others
-            (`order-last basis-full`, the shape the page drew before INFRA-812) and shows the
-            whole path: a phone has no hover to ask with, and on one line a 390 px row squeezed
-            both this and the name button to nothing, which left the name untappable - the live
-            link beside it took the press - and the directory unpainted. */}
+            (`order-last basis-full`) and shows the whole path: a phone has no hover to ask
+            with, and on one line a 390 px row squeezed both this and the name button to
+            nothing, which left the name untappable - the live link beside it took the press -
+            and the directory unpainted. */}
         <span
           className={`order-last basis-full text-xs [overflow-wrap:anywhere] md:order-none md:min-w-0 md:flex-1 md:basis-40 md:truncate ${textMutedOnCanvas}`}
           data-agent-dir=""
           title={machineAndDir}
         >
-          <Link
-            className={machineLink}
-            data-agent-machine={agent.host}
-            to={buildMachinePath(agent.host)}
-          >
-            {agent.host}
+          <Link className={machineLink} data-agent-machine={machine} to={buildMachinePath(machine)}>
+            {machine}
           </Link>
           {` · ${shownDir}`}
         </span>
@@ -802,6 +818,7 @@ function AgentRow({
           </span>
         </div>
       </div>
+      {pod === undefined ? null : <AgentPodLine pod={pod} />}
       {opened ? (
         <AgentRowDetails
           agent={agent}
@@ -1058,7 +1075,6 @@ function AgentFilterBar({
           </>
         ),
         count: chosen.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,
@@ -1404,7 +1420,7 @@ function useGroupingHold(out: boolean): boolean {
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
  * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
- * list's state (refilling, or a refresh that failed), Filters (`AgentFilterBar`), Selection
+ * list's state (refilling, or a refresh that failed), Filter (`AgentFilterBar`), Selection
  * (`SelectionHeader`), the list (one `AgentRow` per session, in its groups, drawn in a window),
  * Foot (the sends, then the composer, `BroadcastComposer`) and the ended agents with replies.
  * Each lays out its own entries; the Foot sticks to the bottom of the screen. Which rows the
@@ -1418,6 +1434,8 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
+  const sessions = useMemo(() => agents.map((agent) => agent.session_id), [agents]);
+  const pods = useAgentPods(sessions);
   // The page reads the fetch state of the two reads that place a row in its group for its hold
   // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
   // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
@@ -1528,7 +1546,7 @@ export function AgentsPage(): ReactNode {
    *  list drew, until the render that moves it. A pin no longer moves a row out of its group
    *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
    *  which can drop focus to the document. Focus follows the row to where it lands, or to its
-   *  group's heading when the row is hidden there, as `IssueBoard`'s `focusAfterMove` lands on a
+   *  group's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
    *  collapsed rail, so the next `j`/`k` go on from the reader's place rather than from the top
    *  (`useAgentsKeymap` steps from a heading too). The place is the one the row after it moves
    *  into, which takes the focus where the moved row's own control ends out of the reader's
@@ -1692,6 +1710,7 @@ export function AgentsPage(): ReactNode {
       rolesOpen={openedRoles.stateFor(agent.session_id).open}
       section={group}
       selected={selected.has(agent.session_id)}
+      pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
     />
@@ -1767,6 +1786,12 @@ export function AgentsPage(): ReactNode {
           Could not refresh agents: {error}
         </p>
       ) : null}
+      {pods.error === undefined ? null : (
+        <p className={`mb-3 text-sm ${dangerText}`} data-testid="agent-pods-error" role="alert">
+          Could not read the pods' state, use, spend and logs: {pods.error}
+          {pods.rows.size === 0 ? "" : " The pod lines below are from an earlier read."}
+        </p>
+      )}
       {/* Only a current list says nobody is connected: one that failed or is refilling keeps
           the rows it had, and an empty one it had says nothing about now. */}
       {agents.length === 0 ? (

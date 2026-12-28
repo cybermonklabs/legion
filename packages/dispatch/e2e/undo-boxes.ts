@@ -1,8 +1,5 @@
-/** The boxes `textarea-undo.e2e.ts` opens and the state each row starts its keys from: a box whose
- *  send was refused, an ask's answer drawn twice beside the margin, an ask's answer drawn in a
- *  row's document editor, a box Quote reply writes into, a list item selected for its Tab, a
- *  trigger typed before text, and a decision block's answer beside its Other. */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createAsk,
@@ -30,7 +27,6 @@ import { type ClaimedRun, type InputTimes, inputClock } from "./undo-timing";
 import { type ListBox, listBox } from "./undo-writing";
 import { OFF_ISSUE_PERSON, SESSION, seedWritingBoxes } from "./writing-boxes";
 
-/** Opens the Agents page's broadcast with the session picked, and answers its box. */
 export async function broadcastBox(page: Page): Promise<Locator> {
   await seedWritingBoxes();
   await page.goto("/agents");
@@ -39,7 +35,6 @@ export async function broadcastBox(page: Page): Promise<Locator> {
   return region.getByRole("textbox", { name: "Broadcast message" });
 }
 
-/** Opens Request changes on an approval request, and answers its reason's box. */
 export async function approvalReasonBox(page: Page): Promise<Locator> {
   const world = await seedWritingBoxes();
   await requestApproval(world.spec, {}, asSession(SESSION));
@@ -49,14 +44,12 @@ export async function approvalReasonBox(page: Page): Promise<Locator> {
   return dialog.getByRole("textbox", { name: "Reason" });
 }
 
-/** Opens the session's live view, and answers its composer. */
 export async function liveComposerBox(page: Page): Promise<Locator> {
   await seedWritingBoxes();
   await page.goto(`/agents/${SESSION.session_id}/live`);
   return liveComposer(page);
 }
 
-/** Opens the session's live view and presses Send with nothing typed, and answers its composer. */
 export async function refusedLiveComposer(page: Page): Promise<Locator> {
   await seedWritingBoxes();
   await page.goto(`/agents/${SESSION.session_id}/live`);
@@ -66,8 +59,6 @@ export async function refusedLiveComposer(page: Page): Promise<Locator> {
   return liveComposer(page);
 }
 
-/** Opens the issue page and presses its Send with nothing typed, until its reason line shows, and
- *  answers its composer. */
 export async function refusedIssueComposer(page: Page): Promise<Locator> {
   const world = await seedWritingBoxes();
   await withIssuePage(page.context(), "alice");
@@ -77,35 +68,24 @@ export async function refusedIssueComposer(page: Page): Promise<Locator> {
   const form = composerForm(page);
   const send = form.getByRole("button", { exact: true, name: "Send" });
   await send.click({ force: true });
-  const line = form.getByText("Type a message first.", { exact: true });
+  const line = form.getByText(COMPOSER_WORDS.refusals.empty, { exact: true });
   await expect(line).toBeVisible();
   await expect(line).not.toHaveClass(/\bsr-only\b/);
-  await expect(send).toHaveAccessibleDescription("Type a message first.");
+  await expect(send).toHaveAccessibleDescription(COMPOSER_WORDS.refusals.empty);
   return field;
 }
 
-/** Why the open ask's Answer refuses an empty box. */
 const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
-/** Why Ask back and Reply refuse an empty box. */
 const EMPTY_DRAFT_REFUSAL = "Write something first.";
-/** The options of the ask a row answers or asks back over. */
 const ASK_OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
 
-/** An ask's box in the Inbox, empty, and the send under it, which refuses the box so. */
 interface AskSend {
-  /** The send: the card's split button's action, or the answered ask's Reply. */
   readonly button: Locator;
-  /** What draws the box and the line under it: the ask's card, or the answered ask's thread. */
   readonly card: Locator;
   readonly field: Locator;
-  /** Why the send refuses the empty box. */
   readonly reason: string;
 }
 
-/** Seeds one ask on an issue of its own and opens its box in the Inbox: the open ask's Answer
- *  over two options with Other picked, or over none, either of whose refusal the first key ends;
- *  its Ask back, the action of an ask over two options while none is picked, which sends the box
- *  in one press; or the Reply under an answered ask. */
 async function askSend(
   page: Page,
   send: "Answer over options" | "free-text Answer" | "Ask back" | "Reply"
@@ -140,8 +120,6 @@ async function askSend(
   };
 }
 
-/** Opens the ask's box of `send` in the Inbox and presses its send with the box empty, until the
- *  line under the box gives the refusal's reason, and answers the box. */
 export function refusedAskBox(
   send: "Answer over options" | "Ask back" | "Reply"
 ): (page: Page) => Promise<Locator> {
@@ -158,16 +136,12 @@ export function refusedAskBox(
   };
 }
 
-/** Opens a free-text ask's box in the Inbox, whose Answer gives its refusal's reason, and answers
- *  the box. */
 export async function freeTextAnswerBox(page: Page): Promise<Locator> {
   const { button, field, reason } = await askSend(page, "free-text Answer");
   await expect(button).toHaveAccessibleDescription(reason);
   return field;
 }
 
-/** The two boxes of the host's ask's answer draft, at a width that draws the margin: one on the
- *  Conversation's card and one on the margin's Needs you card, each shown and empty. */
 export async function sharedAnswerBoxes(
   page: Page
 ): Promise<{ readonly other: Locator; readonly typed: Locator }> {
@@ -191,9 +165,6 @@ export async function sharedAnswerBoxes(
   return { other, typed };
 }
 
-/** Opens the editor of a requirement's row in the outline (Enter), which draws the spec's open
- *  question with its ask's answer box, presses the box and answers it, empty. The box stands in
- *  the editor's editable, outside the row's own block. */
 export async function stagedAnswerBox(page: Page): Promise<Locator> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -219,20 +190,12 @@ export async function stagedAnswerBox(page: Page): Promise<Locator> {
   return field;
 }
 
-/** The typed runs of the shared draft's key-by-key row, each by its first and last keys: `abc`,
- *  `Ze`, and `abc` with a Backspace for each letter and `x`. */
 export const SHARED_RUNS: readonly ClaimedRun[] = [
   [0, 2],
   [4, 5],
   [8, 14],
 ];
 
-/** One play of the shared draft's key-by-key row: `abc`, End and `Ze`, then two undos; then `abc`,
- *  a Backspace for each letter and `x`, which are one typed run, then four undos, the last three
- *  with nothing left to take back. After each key one read of the page takes both boxes, whether
- *  the card's box holds the focus and when the key's inputs came, so no read between two keys of
- *  a run holds the next key back. Fails unless the margin's box held the draft after every key and
- *  the card's box held the focus after every key. Answers the card's box after each key. */
 export async function sharedDraftKeys(
   page: Page
 ): Promise<{ readonly inputs: InputTimes; readonly typed: readonly Reading[] }> {
@@ -282,30 +245,21 @@ export async function sharedDraftKeys(
   return { inputs, typed: steps.map((step) => step.typed) };
 }
 
-/** What a quote row types before it quotes: words, then the white space the quote writes over. */
 export const BEFORE_QUOTE = "Ship it.  ";
 
-/** A box Quote reply writes into, as a row reaches it. The quote is of `words`, the first text
- *  under `source` that holds them, and leaves `quoted` in a box that held BEFORE_QUOTE
- *  (`quoteEdit`): a blank line over the white space the typed words end with, then the quote and
- *  a blank line. */
 interface QuoteBox {
-  /** Draws the box on its page, after a reload too. */
   readonly open: () => Promise<Locator>;
   readonly quoted: string;
   readonly source: Locator;
-  /** The control that puts the box away with its draft kept, and opens it, where one does. */
   readonly toggle?: Locator;
   readonly words: string;
 }
 
-/** Seeds the world `box` is drawn in, and says how a row reaches the box and what it quotes. */
 export async function quoteBox(
   page: Page,
   box: "comment reply" | "ask reply" | "message reply" | "ask answer"
 ): Promise<QuoteBox> {
   const world = await seedWritingBoxes();
-  // A box that holds a draft makes the page ask before it is left, and each row reloads it.
   page.on("dialog", (dialog) => void dialog.accept());
   const conversation = `/issues/${world.host}/conversation`;
   let reached: Omit<QuoteBox, "quoted">;
@@ -359,9 +313,6 @@ export async function quoteBox(
   return { ...reached, quoted: `${BEFORE_QUOTE.trimEnd()}\n\n> ${reached.words}\n\n` };
 }
 
-/** Selects `words`, the first text under `source` that holds them, with the focus off every field
- *  as a reader's selection leaves it, until the selection bar shows: the page as it stands just
- *  before `q`. */
 export async function selectToQuote(
   page: Page,
   { source, words }: { readonly source: Locator; readonly words: string }
@@ -374,7 +325,6 @@ export async function selectToQuote(
   await expect(page.locator("[data-selection-bar]")).toBeVisible();
 }
 
-/** Quotes the selection with `q`, and reads `field` once it holds `value` and the focus. */
 export async function pressQuote(page: Page, field: Locator, value: string): Promise<Reading> {
   await page.keyboard.press("q");
   await expect(field).toHaveValue(value);
@@ -382,12 +332,8 @@ export async function pressQuote(page: Page, field: Locator, value: string): Pro
   return reading(field);
 }
 
-/** The text of the list a list Tab row indents an item of: two items, `- one` and `- two`. */
 export const TWO_ITEMS = "- one\n- two";
 
-/** The issue's comment box, holding `TWO_ITEMS` typed a key at a time with Enter between the two
- *  lines, and the second item's word `two` selected by the keyboard in `direction`: forward by
- *  Shift+ArrowRight from its start, backward by Shift+ArrowLeft from its end. */
 export async function selectedListItem(
   page: Page,
   direction: "backward" | "forward"
@@ -396,7 +342,7 @@ export async function selectedListItem(
   await field.focus();
   await field.pressSequentially("- one");
   await page.keyboard.press("Enter");
-  await field.pressSequentially("- two");
+  await field.pressSequentially("two");
   await expect(field).toHaveValue(TWO_ITEMS);
   if (direction === "backward") {
     for (let key = 0; key < 3; key += 1) await page.keyboard.press("Shift+ArrowLeft");
@@ -407,12 +353,8 @@ export async function selectedListItem(
   return field;
 }
 
-/** The trigger and name a pick row types: the person `OFF_ISSUE_PERSON`, whom every box lists. */
 export const PERSON_TRIGGER = `@${OFF_ISSUE_PERSON}`;
 
-/** Opens `box`, empty, types `after`, moves the caret to the start of the box with Home and types
- *  PERSON_TRIGGER there, before `after`, until the reference list highlights that person's row,
- *  which Enter picks. */
 export async function triggerBeforeText(page: Page, box: ListBox, after: string): Promise<Locator> {
   const field = await listBox(page, box);
   await field.pressSequentially(after);
@@ -424,10 +366,6 @@ export async function triggerBeforeText(page: Page, box: ListBox, after: string)
   return field;
 }
 
-/** Opens the issue page of an issue whose spec holds a decision block that takes several answers,
- *  Docs and Tests, at 1280 by 900, and answers the block's Other and its box for the reader's own
- *  words, empty. The box is found by its handle, since its name is the question back's while
- *  nothing is picked and the answer's once Other is checked. */
 export async function otherAnswer(
   page: Page
 ): Promise<{ readonly field: Locator; readonly other: Locator }> {

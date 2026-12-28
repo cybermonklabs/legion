@@ -46,37 +46,6 @@ A deployment with its own Apps gives the two ids, stores the implement App's cre
 A deployment whose broker serves no profile under the default's name for the implement App must set `LEGION_E2E_IMPLEMENT_APP_SECRET`:
 the broker otherwise serves nothing under the name the default gave, and the check fails naming that role and the input to set.
 
-The minted-token route is a run whose installation tokens a workflow minted beforehand, as CI does, and which holds no App key and no secrets broker identity.
-`LEGION_E2E_TOKEN_DIR` set, even empty, chooses it, and three inputs take the place of every other:
-
-- `LEGION_E2E_TOKEN_DIR`
-
-  the absolute path of the directory the tokens were minted into, one JSON file an installation, each an entry of the release `appauth` reads, `{"installation_id":…,"token":"ghs_…","expires_at":…}`:
-  `implement.json`, `review.json` and `read.json` for the rig's own owner, and `<login>.json` for each other owner
-
-- `LEGION_E2E_APP_ID`
-
-  the numeric id of the one App those tokens are of, which both roles act as; it has no default
-
-- `LEGION_E2E_TOKEN_OWNER`
-
-  the lower-case login of the rig's own owner, whose three files the directory holds; it defaults to `cybermonklabs` (`default_token_owner`)
-
-On that route `require_app_inputs` (`require_token_dir_inputs`) refuses, before it reads anything else and printing no value, a run with an exported variable whose name ends in `_KEY_COMMAND`, set even empty, or holds `PRIVATE_KEY`, or whose value, read with its whitespace, both surrounding quotes and a byte-order mark taken out, holds a private key's PEM armour anywhere (after `openssl`'s Bag Attributes lines too), is a private key's DER in base64 (`MII`, a length, the version integer 0 that PKCS#1 and PKCS#8 both open with, and 600 or more base64 characters in all), or is base64 that decodes to text holding a private key's armour.
-A public key or a certificate, PEM or base64, is taken.
-It refuses a token directory that is not an existing directory named by an absolute path of letters, digits and `_ . / -`, an App id that is not 1 to 12 digits, a per-role `LEGION_E2E_<ROLE>_APP_ID` set to another id, and a set `LEGION_E2E_IMPLEMENT_APP_SECRET` or `LEGION_E2E_REVIEW_APP_SECRET`, which name broker profiles the route never asks.
-Both roles read are then the one App (`github_apps_one_app`).
-`write_github_apps` writes the implement App alone with `one_app_for_both_roles: true` and the `token_command` `app_file_token_command DIR OWNER` prints, takes `--key-dir` and resolves nothing with it, and refuses `--proxy`.
-That command chooses each call's file by what the daemon tells it:
-a call naming the rig's own owner gets `read.json` under `LEGION_GITHUB_READ_ONLY`, else `review.json` where `LEGION_GITHUB_ROLE` is `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner` or `acceptance`, and `implement.json` where it is `implementer`, `merger` or empty;
-a call naming another login gets that login's file;
-and a call naming no owner gets one release of every owner, the rig's own from `read.json` when read-only and from `implement.json` otherwise, which it requires, then each other login's file the directory holds.
-The two role sets are the daemon's (`internal/appauth`'s `AppRoleFor`), and the two names the daemon tells a role of the deployment or of a plan by, `implementer` and `architect`, are in them.
-A role of neither is refused with no token, and so is a call whose file is missing or holds white space alone, a call naming a login the directory holds no file for included, which the daemon reads as an owner the App is not installed on once its release of every owner has not named it.
-The command reads its files at every call, so a mint step that rewrites them reaches the daemon's next lease;
-it runs in any POSIX `sh` with `cat` and `tr`, and what it prints to stderr names a role, an owner or a file, never a token.
-No function of the route runs `agent-secrets`.
-
 Two key commands an operator might give, as examples and not as values any script here holds:
 
 - from the deployment's own secret store, whose names this repository keeps out, so they stand in angle brackets:
@@ -99,12 +68,16 @@ The proxy route's caller reads the implement role alone, since both roles act as
 `app_token_command NAME` prints the token command for the profile `NAME`, `P=NAME${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"`, whose `${…}` expansions the daemon's `sh` expands:
 the daemon sets `LEGION_GITHUB_OWNER` to the owner it needs a token for (empty for every installation), which `--target` narrows the profile to, and `LEGION_GITHUB_READ_ONLY` to `1` for a read-only token, which asks for the read profile `NAME_READ` and holds what that profile names, cut to what the installation holds, and it asks for no narrowing by repository, so a release reaches every repository the owner's installation holds.
 The `--ttl 12h` is the deployment example's (`docs/deployment.md`): a deployment may hold a role's github-app secret at human tier, a request of one naming no lifetime gets 15 minutes, and the daemon renews a lease about 40 minutes after it mints one, so without the flag every renewal of such a run would wait for a person again, where with it the approver reads the twelve hours on the card and decides them for one profile and target.
-The broker reuses a live grant only for the same profile and target, so a human-tier profile on such a command needs one decision per profile and owner, up to 2N+1 every twelve hours for N owners, and while one waits, the request for another owner is refused `REQUEST_PENDING`, which the daemon retries as it retries exit 75.
+The broker reuses a live grant or joins a pending request only for the same profile, target and session.
+The command inherits the daemon's session environment, such as `OMP_SESSION_ID` or `ENVOY_SESSION_ID`.
+For one session with a human-tier profile, N owners need up to 2N+1 decisions per twelve hours, including the untargeted boot request.
+The daemon retries `REQUEST_PENDING`, `PENDING_REQUEST_LIMIT` and exit 75.
 It depends on nothing but `NAME`.
 `write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE...` writes `$work/github-apps.yaml`, the `github_apps` block a run's `legion.yaml` includes as it is:
 each role gets an `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`).
 Without `--proxy`, the implement App uses `app_token_command` and the review App uses a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
 The daemon never runs the operator's own key command.
+A caller that sets `github_apps_client_preamble` has each `token_command` run that shell text before its `agent-secrets`: a run whose daemon trades at a fake broker ([`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh)) gives the command its own broker and identity back with it.
 A call that writes the review role must take the proxy route, which has no key file, follow a `require_app_inputs` that read one id for both roles, or give its key directory with `--key-dir`.
 A call naming both routes is refused before it writes anything.
 `--key-dir DIR` resolves the key here:
@@ -113,9 +86,12 @@ this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the c
 not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
 `--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) takes where no review App key command is given:
 every role acts as the implement App, whose inputs alone the last `require_app_inputs` must have read.
-That App's `token_command` is `app_proxy_token_command`'s: for the account `OWNER`, which `LEGION_GITHUB_OWNER` names in any case or leaves empty for every installation, it runs a nested `agent-secrets GITHUB_WRITE --target OWNER/REPO --ttl 1h` run, or `GITHUB_READ` under `LEGION_GITHUB_READ_ONLY`, and prints `{"installations":{"OWNER":{"installation_id":1,"token":<that run's placeholder>,"expires_at":<now + 50 minutes>}}}`, and for any other account `{"installations":{}}`, asking the broker nothing.
+That App's `token_command` is `app_proxy_token_command`'s: for the account `OWNER`, which `LEGION_GITHUB_OWNER` names in any case or leaves empty for every installation, it runs a nested `agent-secrets GITHUB_WRITE --target OWNER/REPO --ttl <lifetime>` run, or `GITHUB_READ` under `LEGION_GITHUB_READ_ONLY`, and prints `{"installations":{"OWNER":{"installation_id":1,"token":<that run's placeholder>,"expires_at":<end>}}}`, and for any other account `{"installations":{}}`, asking the broker nothing.
+The broker hands a nested run the session's live grant of the same profile, target and lifetime where one is left, with that grant's own end, so a placeholder can be nearly as old as its lifetime.
+The lifetime is therefore 3540 to 3543 seconds, picked by the half hour of the clock (half hours since the epoch, modulo 4), so a run is handed only a grant made in its own half hour: one of the same lifetime made four half hours before has ended, and the lib's hour-long proxy runs ask another.
+The release's `<end>` is a minute before the earliest end of such a grant, the half hour's start plus the lifetime, both read on the box's clock, so 28 to 58 minutes ahead.
 The daemon checks no form of a release's token, and in token mode an installation id only counts rate use and finds a stale lease, so the fixed id serves;
-the daemon renews a lease once fewer than 20 minutes remain on it, 30 minutes in, while the nested grant still holds.
+the daemon reuses a cached lease only while more than 20 minutes remain on it and mints a new one at its next use after that, and each lease ends at least a minute before its grant does, so no lease it serves outlives its grant.
 `jq` prints the release from its own environment, so the placeholder is in no argv, and a run that set none fails naming the profile.
 A placeholder works only through the airlock proxy of a run that holds it, its own or one it is nested in, so the caller's daemon runs inside an `agent-secrets GITHUB_WRITE --target OWNER/REPO` run, and `check_github_apps` runs its proof inside one of its own (below).
 `OWNER` must be a GitHub login and `REPO` a repository's name, since the command carries both in its shell text, and the call sets `github_apps_proxy` to `OWNER/REPO`.
@@ -188,17 +164,5 @@ It strips the implement App's two profile names, the one the input names and its
 `GH_REVIEW_APP_PRIVATE_KEY_B64`, the variable an older recipe's `private_key_command` read that key out of;
 `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, which this lib alone reads and whose value may be a key itself, since the refusals above turn back the common pastes but a value that holds a key and still runs — a one-line `printf` of a PEM — is taken, and no process a run starts needs it;
 and every exported variable whose name holds `PRIVATE_KEY`.
-`lib/github-apps.test.ts` drives the functions under a stage script's shell options against a stand-in GitHub that serves GraphQL's viewer, `GET /apps/<slug>` and the two App-JWT routes a key proof takes, those two to a request signed with that App's own key, with a stand-in `agent-secrets`:
-the defaults, an unset input taking its default, an empty one refused rather than read as a choice of the default, a malformed one refused by name with its value unprinted, the review App's key command required and an unset, empty or blank one refused by name, a run that still exports the retired review secret input refused by name, a key command that is the key itself refused with no part of the key printed and the same PEM behind a leading newline or space refused the same way, one that is the key as a single base64 word and one that is the key as `base64` wraps it at 76 columns each refused with no line of it printed, a command that reads the key between its PEM markers and one carrying a long base64 word each taken as the command it is, `app_token_command`'s text, the read profile it asks for and the `--target` it passes only when the daemon sets each variable, `write_github_apps` refusing an unread role and writing the daemon's block (the implement App's `token_command`, the review App's `private_key_command`), one id for both roles writing the implement App alone with `one_app_for_both_roles: true` and proving it for both roles, and refusing a review key command set even empty, `app_key_unsets` leaving no App secret in a child's environment, an answer naming another App id refused naming both ids, a secret the broker does not serve failing the check by its role and its input, the same refusal below the first line of the command's stderr failing it the same way, no token and no key in any message, and a match accepted (`lib/app-logins.test.ts` holds the rows over the helper beneath them: a role's missing write permission refused, a failed token command named by its field, exit code and stderr, that command run without the NATS seeds and with owner, repositories and read-only empty, an App proved from its key, its two JWT routes asked before the viewer, refused there too for another id or a missing permission, and its key command named by its field, exit code and stderr when it fails or prints nothing, two roles on one App taken where the block sets `one_app_for_both_roles: true` and refused where it sets it false or not at all, and a block that leaves the review role out proving the implement App for both roles under that setting and refused without it; `lib/claude-backend-choices.test.ts` holds the proxy route's block, its token-command releases and repository/owner restrictions);
-the six shapes a pasted key arrives in — quoted, behind a byte-order mark, its header line gone, behind `openssl`'s Bag Attributes, behind an `export`, and base64 in one word — each refused by name with no part of the key printed, a key quoted with `> ` before each line refused too with the directory the run ran from left empty, and the commands operators write taken whatever they mention, however many lines they have and whatever they redirect;
-the same six put straight into the variable the key mint reads, as a guard that missed a shape would leave them, with no 20-character head of any line of the key, or of the key's `base64`, reaching the run's output or the file it wrote — 20 is the bound below which the key relay passes a run — and the key relay masking a line's PEM armour and base64 while the command's own words pass on;
-the relay writing nothing of its own, the run's stderr holding the command's one masked line and nothing besides, proved behind a stand-in `awk` that warns when it is given `-W` and is the host's own awk otherwise, first on `PATH` for that row alone, since the awk here takes `-W interactive` without a word and a probe that wrongly accepted a warning would pass the row against it; and a key command whose stderr holds NUL bytes bounded at a megabyte all the same, refused with 123, leaving no key file, with the lines that fitted relayed and masked, no NUL byte in the run's stderr and the token the command wrote after them not relayed at all;
-and `write_github_apps --key-dir` running the key command once, here, and writing a block that reads the file it wrote, a failed or empty key command leaving no file, a call that writes the review role without `--key-dir` refused naming the flag and writing nothing, the flag given twice refused, the key reaching its own file and nothing else, and a credential directory unsafe in shell text refused.
+`require_app_inputs` builds that list with `app_credential_unsets [SECRET...]`, which strips each broker secret it is given and its read profile (`SECRET_READ`) before the names above: a rig whose two role Apps are both broker secrets, as [`single-node-acceptance.sh`](../single-node-acceptance.md)'s are, calls it with both and reads no other input of this lib.
 `app_key_left` names a key directory a teardown left behind on stderr, and says nothing once it is gone.
-`lib/github-apps-minted-tokens.test.ts` drives the minted-token route the same way, with a stand-in `agent-secrets` on `PATH` that records any call:
-the block of one App whose ids are both `LEGION_E2E_APP_ID`, proved from the minted implement token with no key directory written;
-the file each call gets, every role of both sets, a read-only call, the second owner and a call naming no owner, each run in busybox's `sh` where the host has it, and a call naming no owner with the second owner's file absent getting the rig owner's entry alone;
-a file rewritten between two calls giving the new token at the second;
-a missing or empty file, the file of a login no mint wrote among them, and an unknown role each exiting non-zero with nothing on stdout;
-a PEM, a quoted base64 DER key, a PEM behind Bag Attributes or a quote and a byte-order mark, a base64 PEM or a `*_KEY_COMMAND` variable refusing the run by name, while a public key's PEM and its base64 are taken, and each of the route's own inputs missing, malformed or contradicting it refusing the run by name;
-and no call reaching `agent-secrets`, beside a control that shows the stand-in records a call made to it.

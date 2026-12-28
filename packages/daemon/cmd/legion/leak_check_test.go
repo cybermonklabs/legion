@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"os/exec"
@@ -25,18 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// noSHA is git's "this ref is not there", which a pre-push line carries for the remote side of a
-// ref the push creates.
 const noSHA = "0000000000000000000000000000000000000000"
 
-// noSharedCheck leaves the command no check to resolve at all: nothing in PUBLIC_LEAK_CHECK, no
-// public-leak-check.sh on any PATH entry, and no pointer file under a configuration home of its
-// own. checker is the deployment's checker the command's environment names
-// (leakguard.CheckerVar), as the runtime tells a role of a deployment that runs a shared check,
-// and "" names none, a role of a deployment that runs no shared check. The PATH it leaves holds
-// git alone, which the guard reads a push's commits with where no check refuses the push first.
-// Every fixture a case needs is built before this, since it replaces the PATH a child of the test
-// would be found on.
 func noSharedCheck(t *testing.T, checker string) {
 	t.Helper()
 	fixtureenv.Unset(t, "PUBLIC_LEAK_CHECK")
@@ -58,12 +49,8 @@ func noSharedCheck(t *testing.T, checker string) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 }
 
-// theChecker is the deployment's checker these tests name where a case runs under a deployment
-// that names a shared check: a stand-in sha256, since no case here runs the check whose program
-// it would name.
 var theChecker = strings.Repeat("5e", 32)
 
-// aPushFixture makes a commit, an empty bare destination, and the hook's update line.
 func aPushFixture(t *testing.T, message string) (dir, url, line string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -76,15 +63,8 @@ func aPushFixture(t *testing.T, message string) (dir, url, line string) {
 	return dir, url, "refs/heads/main " + sha + " refs/heads/main " + noSHA + "\n"
 }
 
-// hostURL is a URL at a host, which names no GitHub repository, so the guard reads no visibility
-// for it and starts no gh. A remote at it keeps a push from its repository guarded: the hook clears
-// only a push from a repository whose every remote is a local path (leakguard's Guard.StaysLocal).
 const hostURL = "https://example.invalid/o/n.git"
 
-// aGuardedPushFixture is aPushFixture's repository with one remote, upstream, at hostURL, so
-// that the hook does not clear a push of it to url, the empty bare destination, and the guard runs
-// on the push: it reads what url holds through the real git (Guard.advertised), and url names no
-// github.com repository, so it reads no visibility.
 func aGuardedPushFixture(t *testing.T, message string) (dir, url, line string) {
 	t.Helper()
 	dir, url, line = aPushFixture(t, message)
@@ -92,15 +72,9 @@ func aGuardedPushFixture(t *testing.T, message string) (dir, url, line string) {
 	return dir, url, line
 }
 
-// leakCheck runs the command as git's hook and a pod's scripts run it: stdin is what they pipe
-// in, and the status and what reached stderr are what they read. Standard output is the hook's
-// own, and the command writes nothing to it. The command's context ends when what is left of the
-// test binary's deadline less testBoundMargin has passed, and a command still running then fails
-// the test by name: a check that a loaded machine makes slow passes. A fixed minute ended a slow
-// check, and the row read the guard's setup failure that followed.
 func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	t.Helper()
-	limit := testwait.Bounded(t, 1<<60, testBoundMargin)
+	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	t.Cleanup(cancel)
 	previous := leakCheckStdin
@@ -109,7 +83,7 @@ func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	var stdout, stderr bytes.Buffer
 	code := run(ctx, append([]string{"legion", "leak-check"}, args...), &stdout, &stderr)
 	if ctx.Err() != nil {
-		t.Fatalf("legion leak-check %q still ran when its limit of %s, %s before the test binary's deadline, passed (exit %d): %s", args, limit.Round(time.Millisecond), testBoundMargin, code, stderr.String())
+		t.Fatalf("legion leak-check %q still ran when its limit of %s passed (exit %d): %s", args, limit.Round(time.Millisecond), code, stderr.String())
 	}
 	if stdout.Len() > 0 {
 		t.Errorf("printed %q on standard output, want nothing", stdout.String())
@@ -117,8 +91,6 @@ func leakCheck(t *testing.T, stdin string, args ...string) (int, string) {
 	return code, stderr.String()
 }
 
-// says fails the test unless printed holds every one of wants, and unless it is empty where
-// there is nothing to want.
 func says(t *testing.T, printed string, wants []string) {
 	t.Helper()
 	if len(wants) == 0 {
@@ -134,20 +106,10 @@ func says(t *testing.T, printed string, wants []string) {
 	}
 }
 
-// `legion leak-check pre-push` is what the image's hook runs: git's update lines on standard
-// input, the repository it ran the hook in as the working directory, and the remote and its URL
-// as its arguments. With the deployment's rule file named (here the fixture's, through
-// LEGION_PRIVATE_NAME_RULES_FILE), either check refuses the push, and the statuses are the shared
-// check's own — 0 clean, 3 refused, 2 a check that could not be made to run. Under a deployment
-// that names no shared check (no leakguard.CheckerVar) a push to a host with no check is not
-// refused for its absence, and the deployment's rules still read it.
 func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
-		name    string
-		message string
-		// standIn is the stand-in shared check's body, and "" is a call with no check at all,
-		// under checker, the deployment's checker the call is told ("" for none).
+		name             string
+		message          string
 		standIn, checker string
 		code             int
 		says             []string
@@ -193,8 +155,6 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, url, line := aGuardedPushFixture(t, tc.message)
-			// git runs its hook in the repository the push is made from, and that working
-			// directory is where the command reads the push's commits from.
 			t.Chdir(dir)
 			if tc.standIn == "" {
 				noSharedCheck(t, tc.checker)
@@ -202,9 +162,6 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 				t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), tc.standIn))
 			}
 			t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
-			// The local bare destination, from a repository with a remote at a host, so the hook does
-			// not clear the push (aGuardedPushFixture). It names no github.com repository, so the
-			// guard reads no visibility and this test starts no gh.
 			code, printed := leakCheck(t, line, "pre-push", "origin", url)
 			if code != tc.code {
 				t.Errorf("exited %d, want %d: %s", code, tc.code, printed)
@@ -233,15 +190,6 @@ func legionLeakCheckPrePush(t *testing.T, dir string, env map[string]string, lin
 	return code, stderr.String()
 }
 
-// A push a real gh makes in a pod — `gh repo create --source=. --push` — runs git's pre-push
-// hook, `legion leak-check pre-push`, under the variable `legion gh` gives every real gh it runs
-// (leakguard.RunByRealGhVar), since gh's git inherits it. With a rule file named, the guard reads
-// the destination's visibility with the real gh, which it runs itself (ghGuardRead), and it
-// blanks the variable in what it hands that read, so the read is not refused and the push is
-// cleared. Under the variable a read made through `gh` on PATH, `legion gh` in a pod, would be
-// refused as a real gh leading back to `legion gh`, and the push with it, leaving the repository
-// gh created empty. The command runs as its own process, so the fixture's rule file is named in
-// that process's environment.
 func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -277,8 +225,6 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 	}
 }
 
-// gitWithNoAdvertisedTips keeps ls-remote offline and models an empty destination. The guard
-// still uses real git to read the local clone and walk the push.
 func gitWithNoAdvertisedTips(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -293,10 +239,7 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 	return bin
 }
 
-// TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead checks that a fork lookup's 404
-// reaches the command's stderr writer without refusing a clean push to a public destination.
 func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
-	// Not parallel: it changes the environment, working directory, leakguardCurl and leakCheckStdin.
 	dir, _, line := aPushFixture(t, "a commit of nothing in particular")
 	bin := gitWithNoAdvertisedTips(t)
 	visibilityArgs := strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ")
@@ -325,15 +268,6 @@ func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
 	}
 }
 
-// `legion leak-check pre-push` in a process whose environment names a real gh (LEGION_GH_PATH)
-// but whose PATH's first gh is not the wrapper that runs `legion gh` — a machine's own gh, in a
-// shell outside a pane — reads the destination's visibility with that gh from PATH, since the
-// guard runs its reads with the real gh itself only where PATH's first gh is that wrapper
-// (ghGuardRead), and the push is cleared. `legion gh` refuses every call in such an environment
-// (ghWrapperPath), since the git gh runs would not authenticate through the wrapper; the hook's
-// read is no such call, and the guard refuses nothing for it. The fork lookup takes its token
-// from that gh too, as a machine's own gh answers `gh auth git-credential get` from its login,
-// and finds acme/widgets no fork. The real gh LEGION_GH_PATH names never runs.
 func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -342,7 +276,6 @@ func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t 
 		t.Fatal(err)
 	}
 	const token = "ghs_acme_write"
-	// The visibility read still names GitHub, but the destination's ref read stays offline.
 	bin := gitWithNoAdvertisedTips(t)
 	if err := execfile.Write(filepath.Join(bin, "gh"), []byte(ghStandInPrefix(help)+
 		"if [ \"$*\" = 'auth git-credential get' ]; then\n  cat >/dev/null\n  printf 'username=x-access-token\\npassword="+token+"\\n'\n  exit 0\nfi\n"+
@@ -374,23 +307,6 @@ func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t 
 	}
 }
 
-// git runs its pre-push hook, `legion leak-check pre-push`, in the terminal's foreground process
-// group with git, and the guard runs the shared check in a process group of its own, which none
-// of the terminal's signals reach; `legion leak-check text` runs its check the same way. A SIGINT
-// to the command's group cancels its context (main's signal.NotifyContext), and a SIGHUP, a pane
-// that closes during the push, is caught while the command runs (hangupCancels) and cancels it the
-// same way; either stops the check's group, and the command ends with 128+<signal>, which refuses
-// the write, and prints nothing (leakCheckReport). The command is started here as the leader of a
-// group of its own, and the stand-in check holds the write (signalWhileHeld).
-//
-// Before, a SIGHUP killed the command where it stood and left the check running, reparented and
-// waited for by nobody, and a SIGINT stopped the check and was answered with the guard's setup
-// error, exit 2.
-//
-// The command is this test binary run as `legion`, through main and its cobra command line, so
-// the guard's context is the one main's signal.NotifyContext cancels: a leakCheckCommand that
-// handed its shape another context leaves each SIGINT row's command running until the row gives up
-// on it, by name, before the test binary's deadline (signalWhileHeld).
 func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {
 	t.Parallel()
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
@@ -398,15 +314,9 @@ func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {
 	}
 	dir, url, line := aGuardedPushFixture(t, "a commit of nothing in particular")
 	for _, shape := range []struct {
-		name  string
-		stdin string
-		// args is the command after `legion`. The push is to a local bare destination from a
-		// repository with a remote at a host, which the hook does not clear (aGuardedPushFixture),
-		// and the destination names no GitHub repository, so the push's guard reads no visibility
-		// and starts no gh, and the write is held in the check, the guard's first child.
-		args []string
-		// seconds is the holding stand-in's sleep for each signal, one per row
-		// (ghroutetest.HoldsStandIn).
+		name    string
+		stdin   string
+		args    []string
 		seconds map[syscall.Signal]string
 	}{
 		{
@@ -438,19 +348,10 @@ func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {
 	}
 }
 
-// `legion leak-check text` is the shape anything about to publish a piece of text runs: the text
-// on standard input, and the kind it is called by in the refusal, which is the one thing the
-// caller knows better than the guard does. The deployment's rule file is the fixture's, named
-// through LEGION_PRIVATE_NAME_RULES_FILE. Under a deployment that names no shared check (no
-// leakguard.CheckerVar) a text with no check is not refused for its absence, and the deployment's
-// rules still read it.
 func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	const kind = "the pull request body"
 	for _, tc := range []struct {
-		name, text string
-		// standIn is the stand-in shared check's body, and "" is a call with no check at all,
-		// under checker, the deployment's checker the call is told ("" for none).
+		name, text       string
 		standIn, checker string
 		code             int
 		says             []string
@@ -510,12 +411,7 @@ func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
 	}
 }
 
-// A push the deployment's rules refuse shows, on standard error, what matched, so the agent that
-// wrote the commit sees what to change: the record, the commit's message; the description of the
-// rule; the text the rule matched, the fixture's host and the space after it; and the line of the
-// message it stands on, its third, whole. The report is the whole of what the command prints.
 func TestLeakCheckPrePushRefusalShowsMatch(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	const line = "moved the run to " + leakguardtest.RulesHost + " this morning"
 	dir, url, update := aGuardedPushFixture(t, "a subject of no interest\n\n"+line)
 	t.Chdir(dir)
@@ -530,11 +426,7 @@ func TestLeakCheckPrePushRefusalShowsMatch(t *testing.T) {
 	}
 }
 
-// A text the deployment's rules refuse shows what matched the same way: the record, the body;
-// the rule's description; the fixture's host and the space after it; and the body's second
-// line, on which it stands.
 func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	const (
 		kind = "the pull request body"
 		line = "the runner answers at " + leakguardtest.RulesHost + " today"
@@ -549,15 +441,7 @@ func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
 	}
 }
 
-// `legion leak-check credentials` runs the credential rules, gitleaks' default rules and the rule
-// of Dispatch's agent token, over what it is piped, and nothing else: a credential is refused,
-// exit 3, with the line and the rule's id on standard error, then the ids of every rule that
-// matched, and never the token or its line; a customer's name in prose passes, exit 0 and nothing
-// printed; and so does the fixture's host while the fixture's rule file is named and the shared
-// check named refuses everything, since the form reads neither. A call it cannot read is 2, as the
-// text form's is (TestLeakCheckRefusesACallItCannotRead).
 func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	sum := sha256.Sum256([]byte("a token the credentials form's test plants"))
 	token := "ghp_" + hex.EncodeToString(sum[:18])
 	const kind = "rebuilt case"
@@ -567,9 +451,15 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 2: github-pat\n  rules: github-pat\n"; code != 3 || printed != want {
 		t.Errorf("legion leak-check credentials over a token = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
 	}
+	password := "True" + base64.RawURLEncoding.EncodeToString(sum[18:30])
+	code, printed = leakCheck(t, "PGPASS"+"WORD="+password+" psql -h db.example\n", "credentials", kind)
+	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 1: generic-api-key\n  rules: generic-api-key\n"; code != 3 || printed != want {
+		t.Errorf("legion leak-check credentials over a password that starts with true = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
+	}
 	for _, text := range []string{
 		"a reader could make Anthropic refuse every INFRA session\n",
 		"the runner answers at " + leakguardtest.RulesHost + " today\n",
+		"enabled=true\n",
 	} {
 		if code, printed := leakCheck(t, text, "credentials", kind); code != 0 || printed != "" {
 			t.Errorf("legion leak-check credentials over %q = exit %d, stderr %q; want exit 0 and nothing printed", text, code, printed)
@@ -577,22 +467,12 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	}
 }
 
-// With no rule file named — LEGION_PRIVATE_NAME_RULES_FILE unset, as in a pod whose launch handed
-// it none — the guard runs the shared check alone, so a write naming the fixture's host, which the
-// fixture's rules refuse, is cleared: exit 0, and standard error holds nothing at all. The command
-// says nothing of the rule it did not run: a script that reads what it prints reads the guard's
-// answer alone, and the daemon's boot has said once, in its own log, that the deployment names no
-// rule file.
 func TestLeakCheckWithNoRuleFileRunsNoRuleSilently(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	t.Run("pre-push", func(t *testing.T) {
 		dir, url, update := aGuardedPushFixture(t, "moved the run to "+leakguardtest.RulesHost+" this morning")
 		t.Chdir(dir)
 		t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 		fixtureenv.Unset(t, leakguard.RulesFileVar)
-		// A repository with a remote at a host, since from one whose every remote is local the hook
-		// would clear the push before any rule could run, and this row would pass whatever the guard
-		// did with no rule file (aGuardedPushFixture).
 		if code, printed := leakCheck(t, update, "pre-push", "origin", url); code != 0 || printed != "" {
 			t.Errorf("legion leak-check pre-push with no rule file = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
 		}
@@ -606,11 +486,8 @@ func TestLeakCheckWithNoRuleFileRunsNoRuleSilently(t *testing.T) {
 	})
 }
 
-// A call the command cannot read is a usage error, exit 2, and no write is checked by it: a hook
-// or a script that called it wrongly has cleared nothing. A help request is the one call that
-// prints the usage, on standard output, and exits 0.
+//nolint:paralleltest // it sets the package variable leakCheckStdin (leakCheck).
 func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
-	// Not parallel: it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -638,21 +515,10 @@ func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
 	}
 }
 
-// git hands a pre-push hook the remote's URL as its name too where the push names a URL rather
-// than a remote (`git push https://<token>@github.com/acme/no-such-repo.git`), and such a URL can
-// carry a token as its userinfo, with no password. Nothing the command prints holds the token, on
-// any of its answers: a call it cannot read, update lines it cannot read, a refusal by either
-// check, and GitHub's 404 for the destination. Each row also holds its answer's own words, the
-// push named by its URL with no credential, so a row that took another path, or printed the
-// push's name some other way, fails too. Two rules stand between the token and the terminal, each
-// answer's own Error() (leakguard's errors.go) and the URL rule on every command's stderr
-// (newRoot), and these rows hold the two together; leakguard's
-// TestNoAnswerPrintsACredentialThePushsNameCarries holds the first alone.
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 	const token = "FAKEtok3nZQ9x"
 	remote := "https://" + token + "@github.com/" + noSuchRepo + ".git"
-	// The push as the command names it (leakguard.PushName), through the URL rule.
 	shown := redact.URLCredentials(leakguard.PushName(remote))
 	root, defaultDir := gitCredentialBundle(t)
 	refusedPush := func(t *testing.T, check, message string) (int, string) {
@@ -660,9 +526,6 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 		t.Chdir(dir)
 		t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), check))
 		t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
-		// The local bare destination, from a repository with a remote at a host, so the hook does
-		// not clear the push (aGuardedPushFixture). It names no github.com repository, so the guard
-		// reads no visibility.
 		return leakCheck(t, line, "pre-push", remote, url)
 	}
 	var ghNotFound visibilityReadCase
@@ -726,18 +589,7 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 	}
 }
 
-// `legion leak-check pre-push` to a repository whose owner the gh bundle holds no directory for:
-// the guard's REST read is refused by `legion gh`'s routing of it (ghGuardRead,
-// ghVisibilityReadChild), naming the owner, and the real gh never runs. The guard then reads the
-// visibility with git's ls-remote and no credential, once. Where ls-remote lists the refs, the
-// repository is public and the push goes on to the scan, which refuses this push's ref name,
-// exit 3. Where GitHub asks ls-remote for a credential, as it does for a private repository, the
-// push is refused as a setup failure naming both reads, exit 2. A push to a repository of an
-// owner the bundle holds is read by the real gh, and git never runs. The fixture rule file is
-// named (LEGION_PRIVATE_NAME_RULES_FILE): with no rule file the guard reads no destination's
-// visibility.
 func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables leakCheckStdin (leakCheck) and ghRoleStateBase.
 	root, defaultDir := gitCredentialBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
 	if err != nil {
@@ -747,11 +599,9 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 	refused := "echo 'fatal: could not read Username for '\\''https://github.com'\\'': terminal prompts disabled' >&2\nexit 128\n"
 	for _, tc := range []struct {
 		name, repo, git string
-		// code and says are the command's exit status and what it prints; reads is what the
-		// stand-ins recorded, in order: rest for the real gh's read, git for ls-remote.
-		code  int
-		says  []string
-		reads string
+		code            int
+		says            []string
+		reads           string
 	}{
 		{
 			name: "an unserved owner's repository ls-remote lists", repo: "other-owner/invented-repo", git: lists,
@@ -772,16 +622,10 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 		{name: "a served owner's private repository", repo: "acme/widgets", git: lists, code: 0, reads: "rest\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The command runs in this test's own process, whose guard keeps a private answer
-			// under ghRoleStateBase for 2 minutes: each row's is a directory of its own, so a run
-			// of the row again in this process (-count=2) reads GitHub again rather than its keep.
 			previous := ghRoleStateBase
 			t.Cleanup(func() { ghRoleStateBase = previous })
 			ghRoleStateBase = t.TempDir()
 			bin, record := t.TempDir(), filepath.Join(t.TempDir(), "reads")
-			// The stand-in real gh names its record by its path: the command runs in this test's
-			// own process, and the guard runs the real gh itself, so gh's environment holds none
-			// of the variables a run of this binary as `legion` hands it (ghChildTestEnviron).
 			stub := filepath.Join(bin, "real-gh")
 			script := ghStandInHelp(help) +
 				"echo rest >> " + shellWord(record) + "\n" +
@@ -802,8 +646,6 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 			} {
 				t.Setenv(name, value)
 			}
-			// A ref the push deletes, named for a host the rules refuse: its name is the push's one
-			// record, so a scan refuses the push and no scan passes it, and no git reads a commit.
 			line := "refs/heads/work " + noSHA + " refs/heads/legion/" + leakguardtest.RulesHost + " " + noSHA + "\n"
 			code, printed := leakCheck(t, line, "pre-push", "origin", "https://github.com/"+tc.repo+".git")
 			if code != tc.code {
@@ -817,19 +659,11 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 	}
 }
 
-// refusedFile is the file the commit of aPushOfARefusedLine adds, and refusedLine the one line it
-// holds: a host the fixture rule file refuses (leakguardtest.RulesHost), so the guard refuses by
-// its rules, whatever the shared check answers, a push of that commit that the hook does not clear
-// and whose destination does not answer that it holds the commit.
 const (
 	refusedFile = "notes.txt"
 	refusedLine = "the runner answers at " + leakguardtest.RulesHost
 )
 
-// aPushOfARefusedLine is a repository at root/repo made as aPushFixture makes one, but whose one
-// commit adds refusedFile holding refusedLine; the runner that made it, for a row that adds a
-// remote or a setting to it; and the line git hands a pre-push hook for a push of that commit to a
-// remote that holds no ref yet. The repository has no remote.
 func aPushOfARefusedLine(t *testing.T, root string) (fixture fixturegit.Runner, dir, line string) {
 	t.Helper()
 	dir = filepath.Join(root, "repo")
@@ -844,9 +678,6 @@ func aPushOfARefusedLine(t *testing.T, root string) (fixture fixturegit.Runner, 
 	return fixture, dir, "refs/heads/main " + sha + " refs/heads/main " + noSHA + "\n"
 }
 
-// writeLegacyRemote writes the legacy remote file name under the repository dir's .git/<kind>
-// (remotes or branches) holding content, as a person or an old tool writes one: git reads a push
-// by that name from it, and `git remote` lists no such remote.
 func writeLegacyRemote(t *testing.T, dir, kind, name, content string) {
 	t.Helper()
 	legacy := filepath.Join(dir, ".git", kind)
@@ -858,23 +689,9 @@ func writeLegacyRemote(t *testing.T, dir, kind, name, content string) {
 	}
 }
 
-// A push that can only write to a path on this machine is cleared with no check: exit 0, nothing
-// printed, no shared check found or run, although its commit adds a line the fixture rule file
-// refuses. Each row runs under a deployment that names a shared check none can be found for,
-// where the guard answers 2, and under a stand-in check that records each run, which must record
-// none. The rows are the four spellings of a local path the
-// hook clears (an absolute path, one from ./ and from ../, and a file URL with no host), each from
-// a repository with no remote and from one whose remotes origin and upstream are local paths; a
-// push from a bare repository, where git runs the hook in the git directory; a push with GIT_DIR
-// naming the repository from another directory, as `jj git push` runs git; a push from a
-// repository whose legacy remote files name local paths; and a push under GIT_SSH_COMMAND, which
-// release-push.sh exports for every deploy push and which no push to a local path runs.
 func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	type row struct {
 		name string
-		// push builds the repository under root, puts the process where git runs the hook, and
-		// answers the line git hands the hook and the URL.
 		push func(t *testing.T, root string) (line, url string)
 	}
 	var rows []row
@@ -935,9 +752,7 @@ func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, check := range []struct {
 				name string
-				// set names the row's shared check, after the repository is built, and answers
-				// the file a stand-in records each run in, "" for none.
-				set func(t *testing.T) string
+				set  func(t *testing.T) string
 			}{
 				{"with no shared check under a deployment that names one", func(t *testing.T) string {
 					noSharedCheck(t, theChecker)
@@ -969,18 +784,11 @@ func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
 	}
 }
 
-// localPush is the repository of a row of TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid
-// (aPushOfARefusedLine) and what the row adds to it with: root is the row's directory, dir the
-// repository, local the absolute path root/remote.git, an empty bare repository, and fixture the
-// runner that made it.
 type localPush struct {
 	root, dir, local string
 	fixture          fixturegit.Runner
 }
 
-// pushElsewhere makes the push of main by remote under runner, as git makes it once its hook exits
-// 0, and answers what root/other.git, a bare repository the row's receive-pack program writes to
-// and the hook's URL does not name, then holds, "" for nothing.
 func (r localPush) pushElsewhere(t *testing.T, runner fixturegit.Runner, remote string) string {
 	t.Helper()
 	other := filepath.Join(r.root, "other.git")
@@ -991,55 +799,15 @@ func (r localPush) pushElsewhere(t *testing.T, runner fixturegit.Runner, remote 
 	return ""
 }
 
-// Every push the hook does not clear gets the guard of main: its exit status and its whole text.
-// Each row's commit adds a line the fixture rule file refuses, and each row runs with no shared
-// check under a deployment that names one, with a stand-in check that refuses, and, where its URL
-// names no repository on GitHub, with a stand-in that passes. A URL that names one makes the guard
-// read its visibility with gh after the shared check has answered,
-// which the first two never let it reach. The rows are a local URL with each condition of the
-// clearing (TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath) broken alone: another
-// remote at a host, a pushurl at a host, a rewrite to a host by insteadOf and by pushInsteadOf,
-// remote.<name>.vcs and remote.<name>.receivepack in the repository's configuration and on git's
-// command line, the git wrapper's mark, GIT_EXEC_PATH at another directory, a legacy remote file
-// at a host, and inputs the guard does not know:
-// GIT_CONFIG=/dev/null over a remote.origin.receivepack that writes to another bare repository, a
-// GIT_ name, a remote.origin. key, a remote..receivepack that writes to another bare repository,
-// which git applies to the remote named .receivepack, and remote.inventedtop, a key of the section
-// remote with no remote's name; and every URL that is not one of the four spellings of a local path
-// the hook clears. A row's destination on this machine is an empty bare repository, which the
-// guard's read of what the destination holds (Guard.advertised) answers through the real git, so
-// with the stand-in that passes the rules read the push's commit and refuse it. Where that read
-// cannot reach the URL (unread), the push is refused as the setup failure of that read; and the
-// push to `.`, the repository itself, whose refs the read answers, adds no commit to it and passes.
-// Where the hook clears the push of the GIT_CONFIG row or of the remote..receivepack row, which the
-// base never did, the row makes the push as git makes it once its hook exits 0, and fails where
-// that push wrote to the other repository. Each expected text is the base's: the hook hands every
-// push it does not clear to the base's guard (leakguard's Guard.Push) as the base's hook did.
 func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
-		name string
-		// push adds to r what the row's repository holds, sets what the push's environment
-		// holds, and answers the URL git hands the hook.
-		push func(t *testing.T, r localPush) string
-		// remote is the remote's name git hands the hook, origin where it is "".
-		remote string
-		// github is whether the URL names a repository on GitHub, whose push the passing
-		// stand-in would hand to a visibility read.
-		github bool
-		// holdsThePush is whether the destination holds every commit of the push, as the guard's
-		// read of what it holds answers (Guard.advertised), so that with the stand-in that passes
-		// the push passes.
+		name         string
+		push         func(t *testing.T, r localPush) string
+		remote       string
+		github       bool
 		holdsThePush bool
-		// unread, where it is not "", is what git says on standard error where the guard's read of
-		// what the destination holds cannot reach the URL, a transport GIT_ALLOW_PROTOCOL=file does
-		// not let through: with the stand-in that passes, the push is refused as the setup failure
-		// of that read.
-		unread string
-		// cleared, where it is not nil, is what git does once its hook exits 0: it makes the push.
-		// The row calls it where the hook cleared the push, and it answers what that push wrote
-		// that the hook's URL does not name, "" for nothing.
-		cleared func(t *testing.T, r localPush) string
+		unread       string
+		cleared      func(t *testing.T, r localPush) string
 	}{
 		{name: "a local URL in a repository that also has a remote at the host URL", push: func(t *testing.T, r localPush) string {
 			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
@@ -1077,8 +845,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 		{name: "remote.origin.receivepack set through GIT_CONFIG_PARAMETERS", push: func(t *testing.T, r localPush) string {
 			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
 			url := r.local
-			// What `git -c remote.origin.receivepack=git-receive-pack push origin` hands its hook
-			// (git 2.47.3).
 			t.Setenv("GIT_CONFIG_PARAMETERS", "'remote.origin.receivepack'='git-receive-pack'")
 			return url
 		}},
@@ -1095,8 +861,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
 			r.fixture.Run(r.dir, "git", "config", "remote.origin.receivepack", "git-receive-pack '"+filepath.Join(r.root, "other.git")+"' #")
 			url := r.local
-			// Of the gits a push runs, only `git config` reads GIT_CONFIG, as the one file it reads:
-			// under it, `git config --list` lists no remote.origin.receivepack, and the push runs it.
 			t.Setenv("GIT_CONFIG", os.DevNull)
 			return url
 		}, cleared: func(t *testing.T, r localPush) string {
@@ -1115,9 +879,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 		{name: "remote..receivepack, which git applies to the remote named .receivepack, writes to another bare repository", remote: ".receivepack", push: func(t *testing.T, r localPush) string {
 			r.fixture.Run(r.root, fixturegit.InitBare(filepath.Join(r.root, "other.git"), "main")...)
 			url := r.local
-			// A key of the section remote whose remote's name is empty is one git applies to the
-			// remote named by what follows `remote.`, here .receivepack, whose URL is the hook's:
-			// `git push .receivepack` runs this receive-pack program (git 2.47.3).
 			r.fixture.Run(r.dir, "git", "config", "remote..receivepack.url", url)
 			r.fixture.Run(r.dir, "git", "config", "remote..receivepack", "git-receive-pack '"+filepath.Join(r.root, "other.git")+"' #")
 			return url
@@ -1145,8 +906,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			if err := execfile.Write(filepath.Join(execPath, "git"), []byte("#!/bin/sh\necho ran >> '"+log+"'\nexit 0\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// The directory stays off PATH, so a git looked up there is the real one, which
-			// the base's guard runs too.
 			t.Setenv("GIT_EXEC_PATH", execPath)
 			t.Cleanup(func() {
 				if ran := readRecord(t, log); ran != "" {
@@ -1164,7 +923,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			return r.local
 		}},
 		{name: "remote.git", push: func(_ *testing.T, r localPush) string {
-			// A relative path, which the guard's read reads against the repository, as git does.
 			r.fixture.Run(r.dir, fixturegit.InitBare(filepath.Join(r.dir, "remote.git"), "main")...)
 			return "remote.git"
 		}},
@@ -1189,15 +947,11 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			remote := cmp.Or(tc.remote, "origin")
 			for _, check := range []struct {
 				name string
-				// set names the row's shared check, after the repository is built, and answers
-				// the status and the whole text the base's guard answers with it for the push to url.
 				set  func(t *testing.T, url string) (int, string)
 				skip bool
 			}{
 				{name: "with no shared check under a deployment that names one", set: func(t *testing.T, _ string) (int, string) {
 					noSharedCheck(t, theChecker)
-					// The pointer file is the last place the guard looks, under the home noSharedCheck
-					// made, and the base's text names it.
 					pointer := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "public-leak-check", "path")
 					return 2, "LEAK CHECK SETUP ERROR: the push to " + remote + ": the shared public leak check could not be found: " +
 						"PUBLIC_LEAK_CHECK names none, public-leak-check.sh is on no PATH entry, and the pointer file " + pointer +

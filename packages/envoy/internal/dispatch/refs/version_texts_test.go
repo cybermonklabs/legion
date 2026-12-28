@@ -8,9 +8,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storeUnread is the Queryer of a read that reads nothing of the store: each statement fails t.
 type storeUnread struct{ t *testing.T }
 
 func (s storeUnread) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
@@ -23,14 +24,22 @@ func (s storeUnread) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, e
 	return nil, errors.New("the store is not read here")
 }
 
-// unreadRow is the row storeUnread answers, which scans nothing.
 type unreadRow struct{}
 
 func (unreadRow) Scan(...any) error { return errors.New("the store is not read here") }
 
-// heldVersions is the numbers of the versions c holds, the most recently read first, read off its
-// list without marking any read. It fails t unless c's map finds each of them at its own element
-// and holds no other.
+type storeAsked struct{ asked *int }
+
+func (s storeAsked) QueryRow(context.Context, string, ...any) pgx.Row {
+	*s.asked++
+	return unreadRow{}
+}
+
+func (s storeAsked) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	*s.asked++
+	return nil, errors.New("the store is not read here")
+}
+
 func heldVersions(t *testing.T, c *VersionTexts) []int {
 	t.Helper()
 	c.mu.Lock()
@@ -49,15 +58,13 @@ func heldVersions(t *testing.T, c *VersionTexts) []int {
 	return held
 }
 
-// A thirty-third version a VersionTexts takes evicts the one read least recently: thirty-three
-// versions put in turn leave the last thirty-two held, the newest first, and the first gone. A
-// read of the oldest held moves it to the newest, so the next version evicts the one after it
-// instead. A held version answers its block's text, and that it holds no other block, reading
-// nothing of the store and parsing nothing.
 func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	t.Parallel()
 	const document = "00000000-0000-4000-8000-000000000001"
-	key := func(version int) versionKey { return versionKey{artifactID: document, version: version} }
+	installed := pmdoc.SchemaVersion()
+	key := func(version int) versionKey {
+		return versionKey{artifactID: document, version: version, schema: installed}
+	}
 	texts := func(version int) map[string]string { return map[string]string{"b": "version " + strconv.Itoa(version)} }
 	var cache VersionTexts
 	for version := 1; version <= versionTextsHeld+1; version++ {
@@ -90,5 +97,13 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	}
 	if parses := cache.Parses(); parses != 0 {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
+	}
+
+	other := versionKey{artifactID: document, version: versionTextsHeld + 3, schema: installed + 1}
+	cache.put(other, texts(other.version))
+	asked := 0
+	if text, _, err := cache.BlockText(ctx, storeAsked{&asked}, document, other.version, "b"); err == nil || asked != 1 {
+		t.Fatalf("block b of version %d, held under schema version %d alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under schema version %d makes",
+			other.version, other.schema, text, err, asked, installed)
 	}
 }

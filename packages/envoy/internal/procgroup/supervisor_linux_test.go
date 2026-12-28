@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheSupervisorArgumentsActOnlyInAGroupLeader: only a complete private argument prefix in a
-// group leader starts a supervisor before the testing package parses flags. Other invocations
-// reach the test binary's own flag handling instead of running the child. None is given a
-// parent-death signal or sent SIGTERM, so even a broken guard cannot kill the test runner's group.
-// A supervisor answers 128 plus the signal that ended its child rather than raising it again.
 func TestTheSupervisorArgumentsActOnlyInAGroupLeader(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -51,9 +46,6 @@ func TestTheSupervisorArgumentsActOnlyInAGroupLeader(t *testing.T) {
 	}
 }
 
-// TestASupervisedChildKeepsItsArgumentsStreamsAndStatus: a child Prepare starts under its
-// supervisor keeps its argv[0], positional arguments, working directory, standard streams and
-// exit status. The shell consumes the real arguments and input; no stand-in command runs.
 func TestASupervisedChildKeepsItsArgumentsStreamsAndStatus(t *testing.T) {
 	t.Parallel()
 	const script = `printf '<%s>\n' "$0" "$@"; IFS= read -r line; printf '%s\n' "$line"; pwd -P; printf 'child stderr\n' >&2; exit 3`
@@ -92,8 +84,6 @@ func TestASupervisedChildKeepsItsArgumentsStreamsAndStatus(t *testing.T) {
 	}
 }
 
-// TestASupervisedChildKeepsItsEnvironment: nil Env inherits at Start, not Prepare, while an
-// explicit empty or custom Env inherits neither of the deliberate test variables.
 func TestASupervisedChildKeepsItsEnvironment(t *testing.T) {
 	// Not parallel: t.Setenv changes the environment inherited by the child.
 	t.Setenv("PROCGROUP_TEST_CUSTOM", "inherited custom")
@@ -120,8 +110,6 @@ func TestASupervisedChildKeepsItsEnvironment(t *testing.T) {
 	}
 }
 
-// TestASupervisedChildWithNoArgumentsUsesItsPath: nil Args keeps exec.Cmd's default argv[0].
-// The shell reads its program from stdin and reports the actual name it received.
 func TestASupervisedChildWithNoArgumentsUsesItsPath(t *testing.T) {
 	t.Parallel()
 	cmd := exec.CommandContext(testwait.Context(t), "/bin/sh")
@@ -135,9 +123,6 @@ func TestASupervisedChildWithNoArgumentsUsesItsPath(t *testing.T) {
 	}
 }
 
-// TestPrepareKeepsMissingCommandErrors: a failed PATH lookup still answers its original error
-// without starting a process. A supervisor whose explicit child path is missing answers 127
-// and reports that path on stderr.
 func TestPrepareKeepsMissingCommandErrors(t *testing.T) {
 	// Not parallel: t.Setenv gives the missing command an isolated PATH.
 	t.Setenv("PATH", t.TempDir())

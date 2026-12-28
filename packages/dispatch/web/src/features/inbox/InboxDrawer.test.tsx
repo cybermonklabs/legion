@@ -15,16 +15,12 @@ import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installInboxApiMocks();
 
-/** A harness matching how `app.tsx` mounts the drawer: a trigger the reader's focus starts on,
- *  the drawer itself as a sibling, state living above both. */
 function Harness() {
   const [open, setOpen] = useState(false);
   return (
@@ -37,7 +33,6 @@ function Harness() {
   );
 }
 
-/** What the drawer must never write to: the address of the page it is a peek over. */
 function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
 }
@@ -107,18 +102,12 @@ test("picking an assignee inside the drawer lists that person there, writes noth
     await within(dialog).findByText("Which approach?");
     expect(within(dialog).queryByText("Bob's question?")).not.toBeInTheDocument();
 
-    // The five controls sit behind the row's one **Filter** trigger, in a panel `AnchoredPanel`
-    // portals onto the body: the trigger is the drawer's, the panel it opens is reached from
-    // the screen, as the assignee popover inside it already was.
     await user.click(within(dialog).getByRole("button", { name: "Filter" }));
     await user.click(
       within(await screen.findByRole("dialog", { name: "Filter" })).getByRole("button", {
         name: "Filter by assignee",
       })
     );
-    // The popover is portalled onto the body, so it is reached from the screen, not the drawer,
-    // and from its own listbox: every open ask's card carries a people picker of its own (the
-    // hand-on control), whose options name the same people.
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(await within(listbox).findByRole("option", { name: /bob/ }));
 
@@ -133,7 +122,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
   }
 });
 
-test("Snooze inside the drawer folds the row into Later, same as the Inbox page", async () => {
+test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox page", async () => {
   const user = userEvent.setup();
   let served: InboxRow[] = [issueAsk()];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
@@ -187,7 +176,6 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     const card = await within(dialog).findByTestId("ask-ask-a");
-    // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
 
@@ -208,7 +196,6 @@ test("Escape with a row focused backs out of the row first; only a second Escape
   const view = renderDrawer();
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
-    // The drawer is drawn at once, over the inbox's loading skeleton, so the row is waited for.
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     const row = (await within(dialog).findByTestId("ask-ask-a")).closest<HTMLElement>(
       "[data-inbox-row]"
@@ -221,7 +208,6 @@ test("Escape with a row focused backs out of the row first; only a second Escape
     expect(screen.queryByRole("dialog", { name: "Inbox" })).not.toBeNull();
     expect(document.activeElement).not.toBe(row);
 
-    // Nothing is focused now, so the press reaches the keymap's window listener through the body.
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Inbox" })).not.toBeInTheDocument()
@@ -235,8 +221,6 @@ test("Escape with a row focused backs out of the row first; only a second Escape
 
 test("at 1440 px the drawer is still today's Inbox: the card in the row, no reading pane", async () => {
   const user = userEvent.setup();
-  // A peek is a strip over the page it covers, so `Inbox pane={false}` holds at every width;
-  // happy-dom answers `matchMedia` from the window, which is how a width is set here.
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
     innerWidth: number;
@@ -254,7 +238,6 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
     expect(card.closest("[data-inbox-row]")?.getAttribute("data-inbox-row")).toBe("ask-a");
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(document.querySelector("[data-inbox-selected]")).toBeNull();
-    // The address under the drawer is still the page's own.
     expect(screen.getByTestId("location").textContent).toBe("");
   } finally {
     view.unmount();
@@ -264,16 +247,12 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
   }
 });
 
-/** Whether the binding `id` of `scope` applies now, as `?` reads it. */
 function bindingApplies(scope: string, id: string): boolean {
   return appKeymap
     .describe()
     .some((entry) => entry.scope === scope && entry.id === id && entry.enabled);
 }
 
-// In the drawer the dialog scope is the only one consulted, so the card's keys and the list's
-// Escape share it with the drawer's own Close; in each scope no two bindings of one key can act
-// at once, and Escape from the card is the list's way back to the row.
 test("on a phone, the drawer holds no two bindings of a key that act at once, and Escape goes back to the row", async () => {
   const user = userEvent.setup();
   const window_ = window as unknown as {
@@ -294,24 +273,19 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     if (row === null) throw new Error("the card is drawn in no row");
     const ship = await within(card).findByRole("radio", { name: "Ship" });
 
-    // From the row: the card's keys reach its card.
     act(() => row.focus());
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
 
-    // From inside the card: its keys still act on it, and the list's way back to the row too.
     act(() => ship.focus());
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
     expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
-    // With no option picked the action asks back; picking one makes it Answer.
     expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
     await user.click(ship);
     expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
 
-    // `b` sends what the box holds as a question back; over an empty box it refuses and sends
-    // nothing, and the action is Answer throughout.
     act(() => ship.focus());
     await user.keyboard("b");
     expect(within(card).getByText("Write something first.")).toBeTruthy();
@@ -319,7 +293,6 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
-    // Escape from the card is the list's: back to the row, the drawer open.
     await user.keyboard("{Escape}");
     expect(row).toHaveFocus();
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(dialog);
@@ -331,9 +304,6 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
   }
 });
 
-// A card's Decline to answer is a dialog inside the drawer's row. As the innermost dialog it owns
-// the keyboard: the list's keys, the drawer's way back to the row among them, stand down while
-// it is open, so Escape closes it, and the drawer and the question stay where they were.
 test("in the drawer, a card's Decline dialog takes Escape before the list's way back to the row", async () => {
   const user = userEvent.setup();
   const window_ = window as unknown as {
@@ -352,7 +322,6 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     const card = await within(drawer).findByTestId("ask-ask-a");
     const ship = await within(card).findByRole("radio", { name: "Ship" });
 
-    // `n`, from the card, opens its Decline dialog, whose note takes the focus.
     act(() => ship.focus());
     await user.keyboard("n");
     const decline = await screen.findByRole("dialog", { name: "Decline to answer" });
@@ -362,7 +331,6 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(false);
     expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(false);
 
-    // From a control of the dialog that takes no text, the list's single keys stand down too.
     act(() => within(decline).getByRole("button", { name: "Cancel" }).focus());
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "next")).toBe(false);
@@ -381,9 +349,6 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   }
 });
 
-// `n` is the key of two actions: the ask card's Decline to answer and the Inbox's New message.
-// The card in hand keeps it, as the page's scope order gives it the card there, and with no
-// question in hand it writes a message.
 test("in the drawer, n declines the question in hand, and with none in hand writes a new message", async () => {
   const user = userEvent.setup();
   const window_ = window as unknown as {
@@ -403,7 +368,6 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");
 
-    // With the question in hand, from its row: `n` is the card's, and opens its Decline dialog.
     act(() => row.focus());
     expect(appKeymap.conflicts()).toEqual([]);
     expect(bindingApplies(DIALOG_SCOPE, "decline")).toBe(true);
@@ -413,7 +377,6 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
     expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument();
     view.unmount();
 
-    // With no question in the drawer: `n` writes a new message.
     getInbox.mockResolvedValue([]);
     view = renderDrawer();
     await user.click(screen.getByRole("button", { name: "Open inbox" }));

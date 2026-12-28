@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -29,35 +30,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The tree of TestHashGateStartsConfirmWithDispatch: a root gated on its spec, which the record
-// holds approved at its latest version 4, and a child of it.
 const (
 	startsRoot  = "LEGION-720"
 	startsChild = "LEGION-721"
 	startsDoc   = "artifact-720"
 )
 
-// startsStanding is Dispatch's approval of the root's spec standing for its latest version with a
-// Dispatch that sends the hash gate's fields: a person's approval of version 3, current for
-// version 4.
 func startsStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 4, DigestOwed: new(false),
 		CurrentSHA256: new(fixtureDigest), By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
-// startsNotStanding is that approval once a version 5 is written whose digest Dispatch still owes:
-// Dispatch shows the approval, but it does not stand for the latest version (Stands).
 func startsNotStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true),
 		By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
-// standingDispatch is a Dispatch that shows every document's approval standing for its latest
-// version (dispatch.Approval.Stands), serves no stored Dispatch event, so a read-back through it
-// fails t (IssueEvent), which a rig that hands the fake to a consumer sets, and reaches the nil
-// Client it embeds for every other call: the read before each start the design gate holds
-// (designGateStandsInDispatch), for a test whose gate is the record's alone. It is no gate seed's
-// answer: it names no version.
 type standingDispatch struct {
 	dispatch.Client
 	t testing.TB
@@ -71,10 +59,6 @@ func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (j
 	return dispatchtest.NoStoredEvents(d.t, "standingDispatch", key, id)
 }
 
-// startsDispatch is a Dispatch that answers each document's approval with answer and counts the
-// reads. It serves no stored Dispatch event, so a read-back through it fails t (IssueEvent), which a
-// rig that hands the fake to a consumer sets. Every other call reaches the nil Client it embeds: a
-// start reads nothing else of it.
 type startsDispatch struct {
 	dispatch.Client
 	mu     sync.Mutex
@@ -95,7 +79,6 @@ func (d *startsDispatch) IssueEvent(_ context.Context, key string, id int64) (js
 	return dispatchtest.NoStoredEvents(d.t, "startsDispatch", key, id)
 }
 
-// reads is how many approval reads the fake has answered.
 func (d *startsDispatch) reads() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -136,6 +119,7 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock },
 	}
 	parent := startsRoot
 	for _, issue := range []record.Issue{
@@ -149,7 +133,6 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	if gate != nil {
 		putOutboxGate(t, pool, records, *gate)
 	}
-	// The holders took version 4, so a merger's start is owed no news.
 	putOutboxTold(t, pool, records, startsRoot, map[record.DesignStep]int{record.DesignStepSpec: 4})
 	return r
 }
@@ -209,86 +192,27 @@ func (r *startsRig) seeds() []record.GateSeed {
 	return gateSeedsOf(r.t, r.pool, startsRoot)
 }
 
-func (r *startsRig) released(role claim.Role) *supervise.Machine {
+func (r *startsRig) queuedMerger() *supervise.Machine {
 	r.t.Helper()
-	if role == claim.RoleMerger {
-		return releasedMergerOf(r.t, r.sup, r.trees, startsRoot)
-	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, role), Project: "legion", Tree: startsRoot,
-		Issue: startsRoot, Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-" + string(role), SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
+		Project: "legion", Tree: startsRoot, Issue: startsRoot, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
+		State:   supervise.StateQueued,
+		Session: "ses-merger", SessionFile: r.t.TempDir() + "/session.jsonl"})
 	if err != nil {
-		r.t.Fatalf("create the released %s's claim: %v", role, err)
+		r.t.Fatalf("create the queued merger's claim: %v", err)
 	}
-	if err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
-		r.t.Fatalf("record the released %s's claim: %v", role, err)
+	if _, err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
+		r.t.Fatalf("record the queued merger's claim: %v", err)
 	}
 	return machine
 }
 
-// releasedMergerOf creates the merger's claim on issue as an idle release left it: suspended with
-// the source `released`, its session intact, and nothing but a wake to bring its pod back. The
-// claim's row goes into trees too, the store the runner reads, as a daemon's supervisor writes the
-// row of every claim it holds (supervisor.Create, store.Store.AdmitClaim): a delivery wake takes
-// nothing for a claim the record holds no row of (store.Store.TakeDeliveryWake), and the rig's
-// supervisor writes its claims to a store of its own (outboxClaimStore).
-func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
-	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
-		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
-	if err != nil {
-		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
-	}
-	if held := machine.Claim(); !held.Released() {
-		t.Fatalf("the merger of %s is %s by %s, want it released", issue, held.State, held.SuspendedBy)
-	}
-	if err := trees.PutClaim(context.Background(), machine.Claim()); err != nil {
-		t.Fatalf("record the released merger's claim on %s: %v", issue, err)
-	}
-	return machine
-}
-
-func (r *startsRig) heldWake(role claim.Role) error {
-	r.t.Helper()
-	const number, head = 42, "head"
-	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
-	if role == claim.RoleMerger {
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
-				Repo: "acme/widgets", Number: number, Branch: "legion/" + startsRoot, HeadSHA: head, Failing: []string{}})
-		}); err != nil {
-			r.t.Fatalf("record the open pull request of %s: %v", startsRoot, err)
-		}
-		return r.runner.execute(r.ctx, removal)
-	}
-	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
-		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
-}
-
-// Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, a
-// merger's start, and a held message that would wake a released merger (deliverHeld). The record
-// is read first: a gate it holds closed holds the start with no read, and a read never opens it.
-// Where the record shows the gate open, the start acts only once Dispatch shows each approval
-// standing (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step,
-// which a second try does not queue again. A read that fails holds the start on its backoff,
-// logged with the reason. A step on an ancestor's basis and a carried copy are not read, and a
-// copy an older daemon carried unmarked is passed over on Dispatch naming its document on another
-// issue. A merger already at work, whose start carries news alone, reads the record alone, and
-// no other start reads Dispatch: a later phase, a held retry, a re-admitted mid-phase member, a
-// return from awaiting_children, a held wake of another role. A tree with no gate row, and a
-// deployment that gates no step, read nothing. Each case counts the fake's reads.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
 	type kind struct {
-		name string
-		// run makes the start of the kind ready on r and runs it once.
-		run func(r *startsRig) error
-		// acted says whether the start acted once it was let through.
+		name  string
+		run   func(r *startsRig) error
 		acted func(r *startsRig) bool
 	}
 	spawned := func(r *startsRig) bool { return r.spawns() == 1 }
@@ -296,19 +220,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
 		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
 		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }, acted: spawned},
-		{name: "a held message to a released merger", run: func(r *startsRig) error {
-			r.merger()
-			if _, found := r.sup.Machine(mustClaimToken(r.t, startsRoot, claim.RoleMerger)); !found {
-				r.released(claim.RoleMerger)
-			}
-			return r.heldWake(claim.RoleMerger)
-		}, acted: func(r *startsRig) bool {
-			machine, _ := r.sup.Machine(mustClaimToken(r.t, startsRoot, claim.RoleMerger))
-			return !machine.Claim().Released()
-		}},
 	}
-	// A held message waits for the pod it woke whether or not the gate let it through, so whether a
-	// kind was held or let through is told by acted.
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
 			t.Parallel()
@@ -388,7 +300,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				t.Cleanup(server.Close)
 				baseURL = server.URL
 			}
-			client := dispatch.New(baseURL, dispatch.BearerTransport("dispatch-token", nil))
+			client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))
 			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 				if tc.bound > 0 {
 					bounded, cancel := context.WithTimeout(ctx, tc.bound)
@@ -459,8 +371,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 	}
 
-	// A copy a daemon from before the carried column carried (Departure D3): Dispatch names its
-	// document on the old root, so the step is logged and passed over, neither held nor seeded.
 	t.Run("an unflagged carried copy is passed over", func(t *testing.T) {
 		t.Parallel()
 		r := newStartsRig(t, steps, startsGate())
@@ -492,7 +402,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			r.client.answers(startsNotStanding())
 			start := r.merger()
 			start.Task, start.News = "", true
-			r.released(claim.RoleMerger)
+			r.queuedMerger()
 			err := r.execute(startsRoot, start)
 			if held := errors.Is(err, wait.ErrWaiting); held != tc.held || (err != nil && !held) {
 				t.Fatalf("the news-only start = %v, want held %t", err, tc.held)
@@ -538,21 +448,6 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a held wake of another role reads nothing", func(t *testing.T) {
-		t.Parallel()
-		r := newStartsRig(t, steps, startsGate())
-		r.client.answers(startsNotStanding())
-		machine := r.released(claim.RoleImplementer)
-		if err := r.heldWake(claim.RoleImplementer); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "released pod") {
-			t.Fatalf("the held wake = %v, want it waiting for the pod it woke", err)
-		}
-		if machine.Claim().Released() || r.client.reads() != 0 {
-			t.Fatalf("released = %t, reads = %d; want the implementer woken with no read", machine.Claim().Released(), r.client.reads())
-		}
-	})
-
-	// A tree with no gate row, and a deployment that gates no step (whose registration writes its
-	// row approved), read nothing.
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep

@@ -1,5 +1,3 @@
-/** The failed-reference focus check without a document or an open ask that can recover the
- * same query through the shared loader. Used by step (8) of c-doc-links. */
 import { createComment, createIssue } from "./api";
 import { type Entry, failRequests, readKeys, recordLedger } from "./doc-links-network";
 import { type Drawn, marginState, readPostLinks, same, setHidden } from "./doc-links-page";
@@ -11,9 +9,6 @@ import { type Browser, expect } from "./test";
 import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
-/** Every post-reference family must recover through its own single read. A fresh issue has no
- * document links and no open asks, so no gathered observer can recover the same cache keys.
- * `keep` is handed every request the ledger recorded, whether the check passes or throws. */
 export async function isolatedFocusRecovery(
   browser: Browser,
   target: string,

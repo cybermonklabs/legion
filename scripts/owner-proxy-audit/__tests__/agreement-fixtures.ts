@@ -1,15 +1,11 @@
-// The records, stand-ins and judge answers the graph-agreement tests share.
-import { graphAskLine } from "../../owner-proxy/graph/ask-marker.ts";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { CtxResult, RunCtx } from "../../owner-proxy/graph/ctx.ts";
-import type { OutcomeEvent, RecordVersion } from "../../owner-proxy/graph/outcome.ts";
+import type { RecordVersion } from "../../owner-proxy/graph/outcome.ts";
 import type { DispatchGet } from "../../owner-proxy/graph/source.ts";
 import type { JudgeAnswer } from "../backtest-judge.ts";
 import type { PacketDeps } from "../backtest-packet.ts";
 
 export const T0 = "2026-11-10T00:00:00Z";
-export const CUT = "2026-11-10T23:59:59Z";
-export const LATER = "2026-11-11T00:00:00Z";
 export const T2 = "2026-11-12T00:00:00Z";
 
 interface Fields {
@@ -17,14 +13,13 @@ interface Fields {
   sources: string[];
   tracked_by?: string[];
   body?: string;
-  title?: string;
 }
 
 export function recordText(fields: Fields): string {
   const lines = [
     "---",
     "type: question",
-    `title: ${JSON.stringify(fields.title ?? "Does Ada Lovelace review acme/graph#4?")}`,
+    'title: "Does Ada Lovelace review acme/graph#4?"',
     `status: ${fields.status}`,
     "owner: unassigned",
     "waiting_on:",
@@ -49,7 +44,7 @@ function ok(stdout: string): CtxResult {
   return { code: 0, stdout, stderr: "", timedOut: false };
 }
 
-export function resolved(text: string): CtxResult {
+function resolved(text: string): CtxResult {
   return ok(
     JSON.stringify({
       version: 1,
@@ -59,7 +54,6 @@ export function resolved(text: string): CtxResult {
   );
 }
 
-/** A thread of three messages: two before the cut, the third after it. */
 const THREAD = [
   "[2026-11-10T01:00:00+00:00] Grace Hopper [top-level]",
   "Can Ada look at acme/graph#4?",
@@ -84,12 +78,11 @@ export const ctxStub: RunCtx = async (args) => {
       "[2026-11-11T00:00:00+00:00] Grace Hopper [top-level]\nMerged it myself, done."
     );
   }
-  // ctx prints its envelope and exits 1 for a pointer it cannot find.
   if (pointer === "slack:C1/9") return notFound(pointer);
   return { code: 1, stdout: "", stderr: `no such pointer ${pointer}`, timedOut: false };
 };
 
-export function notFound(pointer: string): CtxResult {
+function notFound(pointer: string): CtxResult {
   return {
     code: 1,
     stdout: JSON.stringify({
@@ -169,15 +162,6 @@ export const CLOSED_V2: RecordVersion = {
   session: null,
   text: recordText({ status: "answered", sources: ["slack:C1/1", "slack:C1/2"] }),
 };
-export const EVENT: OutcomeEvent = {
-  path: "questions/a.md",
-  outcome: "hand_on",
-  from: T0,
-  cut: CUT,
-  at: T2,
-  commit: "c2",
-  evidence: ["slack:C1/2"],
-};
 
 export const ITEM = "questions/a.md";
 export const CLOSE_ANSWER = {
@@ -214,30 +198,4 @@ export function judgedAs(json: Record<string, unknown>): JudgeAnswer {
     typeof json.verdict === "string" ? (json.verdict as JudgeAnswer["verdict"]) : null;
   const text = `Done.\n\n\`\`\`json\n${JSON.stringify(json)}\n\`\`\``;
   return { verdict, text, excluded: null, models: ["acme-model-1"] };
-}
-
-/** A judge's answer of `verdict` with an act the runner takes, as the judge writes it. */
-export function answer(
-  verdict: JudgeAnswer["verdict"],
-  over: Partial<JudgeAnswer> = {}
-): JudgeAnswer {
-  const acts = {
-    close: CLOSE_ANSWER,
-    link: {
-      verdict: "link",
-      act: { type: "link", urls: ["https://dispatch.example/issues/ACME-3"] },
-      evidence: ["https://dispatch.example/issues/ACME-3"],
-      reason: "ACME-3 tracks it.",
-    },
-    hand_on: {
-      verdict: "hand_on",
-      act: { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" },
-      evidence: ["slack:C1/1"],
-      reason: "An agent can do it.",
-    },
-    ask: askAnswer(`Does Ada review acme/graph#4?\n\n${graphAskLine(ITEM)}`),
-  };
-  const json =
-    verdict === null ? { verdict: null, act: null, reason: "Not settled." } : acts[verdict];
-  return { ...judgedAs(json), ...over };
 }

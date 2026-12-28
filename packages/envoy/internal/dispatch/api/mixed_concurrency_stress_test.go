@@ -11,40 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pooledDocumentHandler serves a Dispatch API whose pool is maxConns wide and whose documents
-// settle after settle, and returns the document service so a test can evict or settle a room.
 func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (http.Handler, *docs.Service) {
-	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
+	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Settle: settle}, nil)
 	return handler, service
 }
 
-// pooledDocumentHandlerWith lets a test wrap the document service the API sees, so it can hold
-// one document call open while it arranges the rest of the pool. The service's shutdown at the
-// test's end is waited for with one bound, the test binary's deadline (testwait.Receive): a
-// shutdown a loaded machine runs slowly passes, and one that never returns fails by name.
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
-	settle time.Duration,
+	deps docs.Deps,
 	wrap func(*docs.Service) docs.API,
 ) (http.Handler, *docs.Service, *store.Store) {
 	t.Helper()
-	handler, service, database, _ := pooledDocumentServer(t, maxConns, settle, wrap)
+	handler, service, database, _ := pooledDocumentServer(t, maxConns, deps, wrap)
 	return handler, service, database
 }
 
-// pooledDocumentServer is pooledDocumentHandlerWith answering also the dependencies its server
-// runs on, so a test serves one call from a connection of its own (oneConnectionHandler) through
-// the same wrapped document service, and watches that call's backend.
 func pooledDocumentServer(
 	t *testing.T,
 	maxConns int32,
-	settle time.Duration,
+	documentDeps docs.Deps,
 	wrap func(*docs.Service) docs.API,
 ) (http.Handler, *docs.Service, *store.Store, Deps) {
 	t.Helper()
@@ -59,11 +51,10 @@ func pooledDocumentServer(
 		}
 		database.Pool = store.NewPool(pool)
 		testcleanup.Add(t, pool.Close)
-		service = docs.New(docs.Deps{Store: database, Settle: settle})
+		documentDeps.Store = database
+		service = docs.New(documentDeps)
 		testcleanup.Add(t, func() {
-			shut := make(chan error, 1)
-			go func() { shut <- service.Shutdown(context.Background()) }()
-			if err := testwait.Receive(t, "the document service's shutdown", shut); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})
@@ -75,6 +66,7 @@ func pooledDocumentServer(
 	return handler, service, database, deps
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 	t.Parallel()
 	handler, _ := pooledDocumentHandler(t, 2, time.Hour)
@@ -107,10 +99,9 @@ func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConcurrentConditionalAndUnconditionalEditsDoNotWedge(t *testing.T) {
 	t.Parallel()
-	// Unconditional edits hold a transaction connection before warm-up and wedge
-	// at pool_max_conns≈3 even on c34767d4; the follow-up fix owns that baseline.
 	handler, _ := pooledDocumentHandler(t, 8, time.Hour)
 	issue := createInteractionIssue(t, handler, "TEST", "Mixed concurrency", "alpha")
 	for round := range 40 {

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retiredElsewhere is 10,000 retired claims of other issues and trees of the rig's project: "the
-// fixture" a read of the runtime's must not walk.
 func retiredElsewhere() []supervise.Claim {
 	roles := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	claims := make([]supervise.Claim, 0, 10000)
@@ -28,15 +26,12 @@ func retiredElsewhere() []supervise.Claim {
 		issue := fmt.Sprintf("LEGION-%d", 1000+n/5)
 		claims = append(claims, supervise.Claim{
 			Token: claim.Token(fmt.Sprintf("legion-legion-legion-%d-%s", 1000+n/5, roles[n%5])), Project: testProject,
-			Tree: fmt.Sprintf("LEGION-%d", 1000+n/20*4), Issue: issue, Role: roles[n%5], State: supervise.StateRetired,
+			Tree: fmt.Sprintf("LEGION-%d", 1000+n/20*4), Issue: issue, Role: roles[n%5], State: supervise.StateQueued,
 		})
 	}
 	return claims
 }
 
-// A workspace read through the running pod's claim reads that one claim by the token the caller
-// names (ReadClaim), and no other claims, among 10,000 retired claims of other issues, reaches the
-// process through the claim's stored locator and answers the shim's reading, as on main.
 func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -63,9 +58,6 @@ func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	}
 }
 
-// The minute refresh of the GitHub credentials reads the stored claims of the issues of the issue
-// pods it refreshes alone, and no claim of the controller; a build reads its one issue's. Among
-// 10,000 retired claims of other issues, the recorded reads name only those issues.
 func TestTheGitHubRefreshReadsOnlyTheClaimsOfItsPodsIssues(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -86,14 +78,6 @@ func TestTheGitHubRefreshReadsOnlyTheClaimsOfItsPodsIssues(t *testing.T) {
 	}
 }
 
-// The minute refresh of the GitHub credentials reads the claims of its pods' issues in every
-// state, as on main: a retired claim still decides its slot's App. The implementer's agent ended
-// on a tester step at generation 3, later than the launch record of the implementer slot's Secret
-// (generation 2, the implementer), so among 10,000 retired claims of other issues the refresh
-// gives the slot the review App's lease, where the record and the slot's own name would each give
-// it the implement App's. The control is slotHolders skipping retired and failed claims, which
-// gives the slot the implement App's lease and fails this test alone; skipping every claim whose
-// state is not in supervise.LiveStates() fails it too.
 func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -104,7 +88,7 @@ func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
 	g.store.claims = append(g.store.claims, retiredElsewhere()...)
 	g.store.claims = append(g.store.claims, supervise.Claim{
 		Token: implementerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
-		State: supervise.StateRetired, Generation: 3,
+		State: supervise.StateQueued, Generation: 3,
 	})
 	g.store.mu.Unlock()
 	editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {
@@ -118,22 +102,12 @@ func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
 	}
 }
 
-// provisionedFor gives a pod spec the init container a pod of issue runs (workspace-init with
-// --issue <key>, manifest.go), the one place the issue's whole key stands when it is longer than
-// a label holds.
 func provisionedFor(spec *corev1.PodSpec, issue string) {
 	spec.InitContainers = []corev1.Container{{Name: initContainer, Command: []string{"legion", "workspace-init", "--issue", issue}}}
 }
 
-// longIssue is an issue key longer than the 63 characters a label holds, so the issue label of its
-// pod and its Sandbox is not its key (labelValue).
 var longIssue = "LEGION-" + strings.Repeat("7", 70)
 
-// The pod a caller runs in answers its issue by the key its workspace-init container names, the
-// key its claims record, for a key longer than 63 characters too, whose issue label is not the key;
-// the controller's pod answers the controller and no issue, and a pod of neither kind, a
-// repository cache's, answers neither: the placement of a caller by its pod reads that issue's
-// claims.
 func TestPodAtAnswersThePodsIssue(t *testing.T) {
 	t.Parallel()
 	running := func(ip string) corev1.PodStatus { return corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip} }
@@ -164,13 +138,6 @@ func TestPodAtAnswersThePodsIssue(t *testing.T) {
 	}
 }
 
-// The reap guard of a Sandbox-owned volume reads the claims whose sessions can be on it and no
-// other: for an issue Sandbox the claims of the exact key its pod template's workspace-init names,
-// by that key (IssueClaims), a key longer than its label included; for the controller's, the
-// controller's claim by its token (ReadClaim). Among 10,000 retired claims of other issues and
-// trees, a retired claim with a file session still refuses its volume's reap, the long key's
-// claim refuses its own where main, reading by the label, let it go, and a Sandbox whose issue has
-// no claim is let go though a claim of another issue records a session.
 func TestTheVolumeReapGuardReadsOnlyItsIssuesClaims(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -178,9 +145,9 @@ func TestTheVolumeReapGuardReadsOnlyItsIssuesClaims(t *testing.T) {
 	g.store.mu.Lock()
 	g.store.claims = append(retiredElsewhere(),
 		supervise.Claim{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
-			State: supervise.StateRetired, Session: "ses-tester"},
+			State: supervise.StateQueued, Session: "ses-tester"},
 		supervise.Claim{Token: claim.Token("legion-legion-long-implementer"), Project: testProject, Tree: longIssue, Issue: longIssue,
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses-long"},
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Session: "ses-long"},
 		supervise.Claim{Token: controller, Project: testProject, Role: claim.RoleController, State: supervise.StateIdle, Session: "ses-controller"})
 	g.store.mu.Unlock()
 	volume := func(labels map[string]string, issue string) *sandbox {

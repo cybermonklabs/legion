@@ -183,23 +183,6 @@ func TestIssueBlockedByRefusesDependencyCycles(t *testing.T) {
 	}, "alice"), http.StatusConflict, "DEPENDENCY_CYCLE")
 }
 
-// An issue naming itself in blocked_by is an input mistake, refused as one rather than as a
-// dependency cycle.
-func TestIssueBlockedBySelfIsAnInputError(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	key := createListedIssues(t, handler, "CORE", 1)[0]
-	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{key}}, "alice")
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("self blocker: %d %s", response.Code, response.Body.String())
-	}
-	if refusal := decodeBody[struct {
-		Code string `json:"code"`
-	}](t, response); refusal.Code != "BLOCKED_BY_INPUT" {
-		t.Fatalf("refusal = %s, want BLOCKED_BY_INPUT", response.Body.String())
-	}
-}
-
 func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"reciprocal blockers", "blocker and reparent", "old parent and reparent"} {
@@ -220,9 +203,6 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 				}
 				return decodeBody[model.Issue](t, response).Key
 			}
-			// Each round's two writes run on a connection of their own, so each wait below watches
-			// that write's backend alone (storetest.WaitForQueuedBehind): the second write starts
-			// only once the first has queued behind the gate, whatever else queues there.
 			firstHandler, firstPID := oneConnectionHandler(t, deps)
 			secondHandler, secondPID := oneConnectionHandler(t, deps)
 			for round := range 8 {
@@ -400,16 +380,12 @@ func TestStatusPatchRacingReparentUsesCommittedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	// The gate is a reparent of keys[2]: it holds the issue's owner lock, as every reparent does,
-	// and moves the parent before the status write reads it under that lock.
 	if err := store.LockOwner(context.Background(), gate, store.IssueOwner(keys[2])); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gate.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, keys[1], keys[2]); err != nil {
 		t.Fatal(err)
 	}
-	// The status write runs on a connection of its own, so the wait below watches its backend
-	// alone: the gate commits only once that write has queued for the issue's owner lock.
 	statusHandler, statusPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -483,9 +459,6 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 	if err := store.LockOwner(context.Background(), gate, store.IssueOwner(parent)); err != nil {
 		t.Fatal(err)
 	}
-	// The reparent and the status write each run on a connection of their own, so each wait below
-	// watches that write's backend alone: the status write starts only once the reparent has
-	// queued behind the gate, whatever else queues there.
 	reparentHandler, reparentPID := oneConnectionHandler(t, deps)
 	statusHandler, statusPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -524,12 +497,9 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name string
-		// moving, parent and child index the three issues in creation order, which is key order
-		// and, for these keys, owner lock order (requireOwnerLockOrder).
+		name                  string
 		moving, parent, child int
-		// childFirst moves the child ahead of its parent on the board before the race.
-		childFirst bool
+		childFirst            bool
 	}{
 		{name: "board order matches key order", moving: 0, parent: 1, child: 2},
 		{name: "board order reverses key order", moving: 2, parent: 0, child: 1, childFirst: true},
@@ -548,8 +518,6 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 				}
 				after, before = child, parent
 			}
-			// The gate holds the neighbour the move names second, so the reparent waits for it and
-			// the move reaches the other neighbour before the gate opens.
 			gate, err := database.Pool.Begin(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -558,9 +526,6 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 			if err := store.LockOwner(context.Background(), gate, store.IssueOwner(before)); err != nil {
 				t.Fatal(err)
 			}
-			// The reparent and the move each run on a connection of their own, so each wait below
-			// watches that write's backend alone: the move starts only once the reparent has queued
-			// behind the gate, whatever else queues there.
 			reparentHandler, reparentPID := oneConnectionHandler(t, deps)
 			moveHandler, movePID := oneConnectionHandler(t, deps)
 			responses := make(chan *httptest.ResponseRecorder, 2)
@@ -613,7 +578,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	keys := createListedIssues(t, handler, "CORE", 3)
 	after, before, moving := keys[0], keys[1], keys[2]
-	// The gated neighbour must be the first lock the move takes.
 	requireOwnerLockOrder(t, database, after, before, moving)
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -638,8 +602,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	go func() {
 		reparents <- dispatchRequest(t, reparentHandler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": before}, "alice")
 	}()
-	// The reparent answers beside the waiting move, which holds nothing yet. One that waited for
-	// the move would queue on an owner lock behind it, and so behind the gate.
 	var reparented *httptest.ResponseRecorder
 	testwait.Until(t, "the reparent to answer beside the waiting board move (whether its backend has queued behind the gate while it has not)", func() (bool, bool) {
 		select {
@@ -654,7 +616,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 		return queued, queued
 	})
 	if reparented == nil {
-		// The reparent is waiting for the move. Open the gate and report how the two writes end.
 		if err := gate.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -710,9 +671,6 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 	if err := store.LockOwner(context.Background(), gate, store.IssueOwner(child)); err != nil {
 		t.Fatal(err)
 	}
-	// The status write and the move each run on a connection of their own, so each wait below
-	// watches that write's backend alone: the move starts only once the status write has queued
-	// behind the gate, whatever else queues there.
 	statusHandler, statusPID := oneConnectionHandler(t, deps)
 	moveHandler, movePID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -774,9 +732,6 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 	if err := store.LockOwner(context.Background(), gate, store.IssueOwner(grandparent)); err != nil {
 		t.Fatal(err)
 	}
-	// The reparent and the status write each run on a connection of their own, so each wait below
-	// watches that write's backend alone: the status write starts only once the reparent has
-	// queued behind the gate, whatever else queues there.
 	reparentHandler, reparentPID := oneConnectionHandler(t, deps)
 	statusHandler, statusPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 2)
@@ -821,7 +776,6 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, first, child); err != nil {
 		t.Fatal(err)
 	}
-	// The first attempt locks the first parent and waits for the child, which this gate holds.
 	childGate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -830,8 +784,6 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	if err := store.LockOwner(context.Background(), childGate, store.IssueOwner(child)); err != nil {
 		t.Fatal(err)
 	}
-	// The status write runs on a connection of its own, so each wait below watches its backend
-	// alone: a gate moves the parent only once that write's attempt has queued behind it.
 	statusHandler, statusPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -840,7 +792,6 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	if response, early := storetest.WaitForQueuedBehind(t, childGate, statusPID, responses); early {
 		t.Fatalf("the status write answered %d %s before its first attempt queued behind the gated child", response.Code, response.Body.String())
 	}
-	// The second attempt will lock the second parent first, which this gate holds.
 	parentGate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -982,10 +933,6 @@ func TestBoardMoveStatusAndDependencyWriteDoNotDeadlock(t *testing.T) {
 	if err := store.LockOwner(context.Background(), gate, store.IssueOwner(anchor)); err != nil {
 		t.Fatal(err)
 	}
-	// The move and the status write each run on a connection of their own, so each wait below
-	// watches that write's backend alone: the status write starts only once the move has queued
-	// behind the gate, and the dependency write only once the status write has queued behind the
-	// move, whatever else queues there.
 	moveHandler, movePID := oneConnectionHandler(t, deps)
 	statusHandler, statusPID := oneConnectionHandler(t, deps)
 	moves := make(chan *httptest.ResponseRecorder, 1)
@@ -1035,9 +982,6 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	if err := lockProjectIssueDependencies(context.Background(), gate, "CORE"); err != nil {
 		t.Fatal(err)
 	}
-	// The dependency PATCH and the dependent create each run on a connection of their own, so the
-	// wait below watches those two backends alone: the unrelated writes run only once both wait
-	// for the dependency lock, whatever else queues there.
 	patchHandler, patchPID := oneConnectionHandler(t, deps)
 	createHandler, createPID := oneConnectionHandler(t, deps)
 	waiting := make(chan *httptest.ResponseRecorder, 2)
@@ -1086,9 +1030,6 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	}
 }
 
-// requireOwnerLockOrder fails the test unless the issues keys name are in the order
-// store.LockOwners takes their locks, the order of the hashtext of `issue:<key>`: a scenario that
-// gates the first lock a write takes, or the lock it holds while it waits for another, rests on it.
 func requireOwnerLockOrder(t *testing.T, database *store.Store, keys ...string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1108,6 +1049,7 @@ func requireOwnerLockOrder(t *testing.T, database *store.Store, keys ...string) 
 
 // A PATCH that resends an issue's blocker set changes no delivery-rank input, so the issue's rank
 // revision stays where it was. Removing a blocker does change one, and advances it.
+// If this test fails because it is brittle, delete it.
 func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

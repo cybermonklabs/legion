@@ -50,7 +50,7 @@ func TestStagingDedupLooksPastNonAuthoritativeEndings(t *testing.T) {
 	r := newStagingRig(t)
 	r.step(t)
 	other := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: []mergebot.Member{{Number: 9, Head: "head-9"}}}
-	if ok, err := r.s.StartStaging(t.Context(), other); err != nil || !ok {
+	if ok, err := r.s.StartStaging(t.Context(), other, nil); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, other.ID, 0, 0, mergebot.StagingNotReady, nil, nil, mergebot.ModeLand); err != nil || !ok {
@@ -109,9 +109,7 @@ func TestStagingCancelCooldownDoesNotResetWithAnotherGroupOrBase(t *testing.T) {
 func TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	for _, run := range []int64{100, 200, 300} {
-		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
-	}
+	r.g.everyRun([]mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}})
 	for n, delay := range []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour} {
 		for range 3 {
 			r.step(t)
@@ -130,9 +128,7 @@ func TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads(t *testing.
 			t.Fatal("consecutive cancel cooldown did not expire")
 		}
 	}
-	for _, run := range []int64{100, 200, 300} {
-		r.g.jobs[run] = greenStagingJobs()
-	}
+	r.g.everyRun(greenStagingJobs())
 	r.step(t)
 	if stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
 		t.Fatal("healthy work remained held after repeated cancels")

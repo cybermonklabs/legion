@@ -14,11 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A read that GitHub answers not at all, a timeout or a dropped connection, is 502
-// GITHUB_UPSTREAM, whose text says the read failed, with one WARN line that names the read's
-// error. An answer kept from an earlier read is not served in GitHub's place, and the failed read
-// removes it.
-func TestAReadThatFailsWithNoAnswerIsA502AndDropsTheKeptAnswer(t *testing.T) {
+func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		fail http.HandlerFunc
@@ -45,8 +41,6 @@ func TestAReadThatFailsWithNoAnswerIsA502AndDropsTheKeptAnswer(t *testing.T) {
 			var status atomic.Int32
 			status.Store(http.StatusOK)
 			fake.read = func(w http.ResponseWriter, r *http.Request) {
-				// While failing, every request fails, so the transport's own retry of a dropped
-				// connection fails too.
 				if failing.Load() {
 					tc.fail(w, r)
 					return
@@ -75,33 +69,25 @@ func TestAReadThatFailsWithNoAnswerIsA502AndDropsTheKeptAnswer(t *testing.T) {
 			}
 
 			failing.Store(false)
-			wantPull(t, read(upstreamPull))
+			wantKeptPull(t, read(upstreamPull), "")
 			now = now.Add(30 * time.Second)
 			failing.Store(true)
 			logged := captureProxyLog(t)
-			got = read(upstreamPull)
-			wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
-			if _, message := errorBody(t, got); !strings.Contains(message, "failed") {
-				t.Errorf("error %q with an answer kept, want words that say the read failed", message)
-			}
+			wantKeptPull(t, read(upstreamPull), "30")
 			warnings := logged.Lines("level=WARN")
-			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, `msg="dispatch: GitHub proxy read failed"`) ||
-				!strings.Contains(warnings, "error=") {
-				t.Errorf("WARN lines %q, want one read-failed line that names the read's error", warnings)
+			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, `msg="dispatch: GitHub proxy served a kept answer"`) ||
+				!strings.Contains(warnings, "age_seconds=30") || !strings.Contains(warnings, "error=") {
+				t.Errorf("WARN lines %q, want one kept-answer line with age_seconds=30 that names the read's error", warnings)
 			}
 
-			// The failed read dropped the kept answer, so the next read asks GitHub without a
-			// validator and gets its answer.
 			failing.Store(false)
+			status.Store(http.StatusInternalServerError)
 			now = now.Add(10 * time.Second)
-			wantPull(t, read(upstreamPull))
+			wantKeptPull(t, read(upstreamPull), "40")
 		})
 	}
 }
 
-// A repository whose App installation is suspended is a fact of the request, as one with no
-// installation is: 404 GITHUB_APP_NOT_INSTALLED, whose text says the installation is suspended,
-// answered with no new installation lookup for proxyAbsentWindow and looked up again after it.
 func TestASuspendedInstallationIsA404GitHubAppNotInstalledAndRemembered(t *testing.T) {
 	var lookups atomic.Int32
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

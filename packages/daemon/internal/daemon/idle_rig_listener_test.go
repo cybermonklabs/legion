@@ -21,26 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, supplied by
-// testbuild.EnvoyBinary and run as its own process for the rig: the one component that
-// sees a message published to a role topic no live session holds and a message sent to the agent
-// subject of a session that is gone, and reports both to the daemon on notifications.legion.wake.
-//
-// It is started the way scripts/e2e/envoy-session-delivery.sh starts one — a build of this
-// checkout's cmd/listener, on a server fixturebuckets gave the buckets a listener copies, then
-// PORT, ENVOY_LISTEN_HOST, ENVOY_MACHINE_ID, NATS_URLS and a HOME of its own, waited on until
-// /healthz says healthy — but on a listening socket the test holds from the listener's first start
-// until the test ends, handed to each start as ENVOY_LISTEN_FD, so no other program can take the
-// port before the first start or between a stop and the next. The rig adds one other setting of its
-// own, its agent wait (idleRigAgentWait).
 type idleRigListener struct {
-	t   *testing.T
-	url string
-	// ctx bounds every request the rig makes of the listener (replyContext, cancelled when the
-	// test ends).
-	ctx context.Context
-	// socket is the test's descriptor of the listening socket on port, which each start inherits
-	// as ENVOY_LISTEN_FD.
+	t      *testing.T
+	url    string
 	socket *os.File
 	logs   string
 	cmd    *exec.Cmd
@@ -48,44 +31,24 @@ type idleRigListener struct {
 	stop   func()
 }
 
-// idleRigAgentWait is the rig listener's ENVOY_UNPLACEABLE_RETRY_WINDOW: how long the listener
-// waits before it reports the wake of a message stored for a session with no record
-// (cmd/listener's noRecordAgentDelivery). The listener's default is 60 seconds. At ten seconds,
-// the wake report of a pod woken only by that report, as a message routed straight onto the
-// stream wakes one, comes ten seconds after the message rather than a minute after it, and the
-// pod comes back after its launch on top of that. The held-stop pod's stop lasts longer than this
-// wait (idleRigStopDelay), so the listener's report of its stored copy comes during the release,
-// as the send route's report does.
 const idleRigAgentWait = 10 * time.Second
 
-// startIdleRigListener runs a listener of machine id against natsURL until t ends, and returns it
-// once /healthz answers healthy. env is each NAME=VALUE the listener is started with beside the
-// rig's own, such as the session windows a test shortens.
 func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) *idleRigListener {
 	t.Helper()
 	socket, port := heldSocket(t)
 	return startIdleRigListenerOn(t, natsURL, machine, socket, port, env...)
 }
 
-// startIdleRigListenerOn is startIdleRigListener on the socket the test holds, listening on port,
-// so a listener restarted mid-test comes back where every URL already handed out reaches it.
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	testbuild.ProvisionFixtureBuckets(t, natsURL)
-	// The listener's HOME is also where it runs, and the only path the test writes under it is
-	// the log below.
 	home := testtmp.Dir(t, "listener.log")
 	logs := filepath.Join(home, "listener.log")
 	file, err := os.Create(logs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A test that fails prints the end of this listener's log, as it prints the daemon's
-	// (idleWakeRig.logFile), so a failure the listener caused shows its cause. The cleanup is
-	// registered before the two that close the file and stop the process, so it runs after them
-	// and the log holds the listener's shutdown too. It runs before the removal of the directory
-	// that holds the log, which testtmp.Dir registered first.
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -106,14 +69,10 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = home
-	// What the caller names comes after the rig's own, so it takes the place of any of them it
-	// names again.
 	cmd.Env = append(append(os.Environ(),
 		"HOME="+home, "PORT="+fmt.Sprint(port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_LISTEN_FD=3",
 		"ENVOY_MACHINE_ID="+machine, "NATS_URLS="+natsURL,
 		"ENVOY_UNPLACEABLE_RETRY_WINDOW="+idleRigAgentWait.String()), env...)
-	// ExtraFiles' first entry is the listener's descriptor 3. The test keeps its own descriptor of
-	// the socket open, so the port stays held while no listener runs.
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stdout, cmd.Stderr = file, file
 	if err := cmd.Start(); err != nil {
@@ -125,19 +84,7 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	// Every request the rig makes of the listener carries replyContext's context and no timeout of
-	// the rig's own, so a listener a loaded machine answers late is answered, and a poll that asks
-	// the listener as it gives up, 30 s before the test binary's deadline, still has its answer.
-	replies, cancelReplies := replyContext(t)
-	t.Cleanup(cancelReplies)
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
-	// The stop kills the process (exec's default Cancel, SIGKILL) and returns only once it has
-	// ended, so its NATS clients are gone before the test's server checks that it holds none
-	// (testnats' leak check). It waited a fixed 15 s before, and on a loaded machine (load5 1,100
-	// to 2,000) a killed listener had not ended when that span did: the stop returned, the leak
-	// check found the listener's clients still on the server, and the next test to take the server
-	// failed for them. A SIGKILL cannot be caught, so only the kernel can make a killed process end
-	// late, and the wait is the shared one: its failure names the process's state.
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, logs: logs, cmd: cmd, port: port}
 	var once sync.Once
 	l.stop = func() {
 		once.Do(func() {
@@ -155,7 +102,9 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	}
 	t.Cleanup(l.stop)
 	idleRigEventually(t, "the Envoy listener answering /healthz healthy", func() bool {
-		request, err := http.NewRequestWithContext(l.ctx, http.MethodGet, l.url+"/healthz", nil)
+		replies, cancelReplies := replyContext(t)
+		defer cancelReplies()
+		request, err := http.NewRequestWithContext(replies, http.MethodGet, l.url+"/healthz", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +124,6 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	return l
 }
 
-// publishesTo returns the caller records for publishes to any of topics.
 func (l *idleRigListener) publishesTo(topics ...string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(l.log(), "\n") {
@@ -190,8 +138,6 @@ func (l *idleRigListener) publishesTo(topics ...string) []string {
 	return lines
 }
 
-// log is the listener's own output so far, which a test reads its request lines from
-// (idleRigNoSessionRefusals, publishesTo).
 func (l *idleRigListener) log() string {
 	read, err := os.ReadFile(l.logs)
 	if err != nil {
@@ -200,8 +146,6 @@ func (l *idleRigListener) log() string {
 	return string(read)
 }
 
-// idleRigProcessState is what /proc says of a process that has not ended: its State line (`D` is
-// a wait in the kernel that a kill does not interrupt) and the kernel function it waits in.
 func idleRigProcessState(pid int) string {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
@@ -220,28 +164,32 @@ func idleRigProcessState(pid int) string {
 	return state + ", wchan " + string(wchan)
 }
 
-// publish publishes one message to a topic, as a sender's envoy_publish does. It answers the
-// listener's status and body, since a publish to a role topic no live session holds is answered
-// 202 kept or 404, and either answer says what the listener found of the role's holder.
 func (l *idleRigListener) publish(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/publish", body)
+	return l.stored("/v1/messages/publish", body)
 }
 
-// send sends one message to a session's agent subject, as a sender's envoy_send does.
 func (l *idleRigListener) send(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/send", body)
+	return l.stored("/v1/messages/send", body)
 }
 
-// freeClaims removes a session's interest record and frees every role claim the session holds,
-// as an operator's DELETE /v1/interests/<session> does (the listener's forced release). It is
-// how the rig frees the claim a released session left standing at once: the listener's role
-// claim reaper frees it only past the live window and at its own interval, neither of which the
-// rig's listener shortens. It answers the listener's status and body.
+func (l *idleRigListener) stored(path string, body map[string]any) (int, string) {
+	l.t.Helper()
+	var status int
+	var answer string
+	testwait.Holds(testwait.Remaining(l.t), testwait.Poll, func() bool {
+		status, answer = l.call(path, body)
+		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
+	})
+	return status, answer
+}
+
 func (l *idleRigListener) freeClaims(session string) (int, string) {
 	l.t.Helper()
-	request, err := http.NewRequestWithContext(l.ctx, http.MethodDelete, l.url+"/v1/interests/"+session, nil)
+	replies, cancelReplies := replyContext(l.t)
+	defer cancelReplies()
+	request, err := http.NewRequestWithContext(replies, http.MethodDelete, l.url+"/v1/interests/"+session, nil)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -254,7 +202,9 @@ func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(l.ctx, http.MethodPost, l.url+path, bytes.NewReader(encoded))
+	replies, cancelReplies := replyContext(l.t)
+	defer cancelReplies()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, l.url+path, bytes.NewReader(encoded))
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -262,7 +212,6 @@ func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 	return l.answer(request)
 }
 
-// answer makes one request of the listener and answers its status and body.
 func (l *idleRigListener) answer(request *http.Request) (int, string) {
 	l.t.Helper()
 	response, err := http.DefaultClient.Do(request)

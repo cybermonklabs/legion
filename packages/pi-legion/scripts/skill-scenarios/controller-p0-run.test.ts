@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -6,18 +6,25 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { timeLeft } from "@legion/test-fixtures/wait";
+import { z } from "zod";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
-import { controllerP0Services } from "./controller-p0-services";
+import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
+import { bunBinLine } from "./rig-test-fixtures";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -26,15 +33,13 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
+import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
 const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
-// Under bazel test, the target's nats_jetstream service names its one server first in
-// LEGION_TEST_NATS_URLS (bazel/go/services.bzl); outside Bazel, LEGION_TEST_NATS_URL names a running
-// server, which must run JetStream for the rig to take it (controller-p0-services.ts).
 const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
 const docker = Bun.which("docker");
 const services = controllerP0Services(
@@ -52,36 +57,15 @@ const missing = [
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
   console.error(
-    `UNKNOWN: the two controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
+    `UNKNOWN: the three controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
   );
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-// Bazel passes rlocationpaths, but the rig runs from a copy of the workspace rather than the
-// runfiles root. Outside Bazel, callers may continue to give absolute paths or leave them unset.
-const prebuilt = Object.fromEntries(
-  [
-    "SKILL_SCENARIOS_PREBUILT_TEXTS",
-    "SKILL_SCENARIOS_PREBUILT_LISTENER",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-  ].map((name) => {
-    const value = process.env[name];
-    return [
-      name,
-      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
-        ? path.join(process.env.TEST_SRCDIR, value)
-        : value,
-    ];
-  })
-);
+const bazelPrebuilts = controllerP0Prebuilts(process.env);
+const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
 
-// Bind the prebuilt Go programs to the tree as this test process starts. A later control that
-// changes the same checkout must compile its own tree instead of using these executables.
-const prebuiltTree = (() => {
-  if (!process.env.TEST_SRCDIR && !Object.values(prebuilt).some(Boolean)) return undefined;
+function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
     cwd: root,
     env: process.env,
@@ -91,21 +75,134 @@ const prebuiltTree = (() => {
   if (result.exitCode !== 0)
     throw new Error(`cannot key the prebuilt rig programs: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
-})();
+}
 
-/** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
- *  the variables every run gets, and returns its output; a run that fails fails the row, with each
- *  service log its output names (`withNamedLogs`), since the row's directory goes with the file. */
+let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
+
+const COLD_BUILD_ROOM = 12;
+
+interface RigBuild {
+  readonly name: string;
+  readonly wait: Wait;
+  readonly cwd: string;
+  readonly argv: (programs: string) => string[];
+  readonly program: (programs: string) => string;
+}
+
+function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
+  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  return {
+    name,
+    wait: {
+      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
+      boundMs: COLD_BUILD_ROOM * slowestMs,
+    },
+    cwd: path.join(root, "packages/envoy"),
+    argv: (programs) => [
+      "go",
+      "build",
+      "-o",
+      path.join(programs, path.basename(pkg)),
+      ...tags,
+      pkg,
+    ],
+    program: (programs) => path.join(programs, path.basename(pkg)),
+  };
+}
+
+const rigBuilds: readonly RigBuild[] = [
+  envoyBuild(
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
+    "./internal/dispatch/store/cmd/connections",
+    47_200
+  ),
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 16_100),
+  envoyBuild(
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
+    "./internal/testnats/cmd/fixturebuckets",
+    18_300
+  ),
+  {
+    name: "SKILL_SCENARIOS_PREBUILT_TEXTS",
+    wait: {
+      part: "building SKILL_SCENARIOS_PREBUILT_TEXTS before the rows (go test -c -tags e2e in packages/daemon)",
+      boundMs: COLD_BUILD_ROOM * 235_700,
+    },
+    cwd: path.join(root, "packages/daemon"),
+    argv: (programs) => [
+      "go",
+      "test",
+      "-c",
+      "-tags",
+      "e2e",
+      "-o",
+      `${programs}/`,
+      "./internal/workflow",
+      "./internal/daemon",
+      "./internal/api",
+    ],
+    program: (programs) => programs,
+  },
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
+  envoyBuild(
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+    "./internal/testnats/cmd/loopbackhost",
+    18_300
+  ),
+];
+
+beforeAll(async () => {
+  if (missing.length > 0 || bazelPrebuilts) return;
+  const key = treeKey();
+  const programs = path.join(workRoot, "programs");
+  mkdirSync(programs);
+  for (const { name, wait, cwd, argv, program } of rigBuilds) {
+    const { exitCode, stderr } = await spawnWithinAsync(wait, argv(programs), { cwd });
+    if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
+    prebuilt[name] = program(programs);
+  }
+  const plugins = path.join(programs, "plugins");
+  mkdirSync(plugins);
+  for (const name of ["pi-envoy", "pi-legion"]) {
+    const packed = path.join(plugins, name);
+    const { exitCode, stderr } = await spawnWithinAsync(
+      { part: `packing ${name} before the rows`, boundMs: 30_000 },
+      ["bash", path.join(root, "scripts/e2e/lib/pack-plugin.sh"), name, packed],
+      { cwd: root }
+    );
+    if (exitCode !== 0) throw new Error(`packing ${name} exited ${exitCode}: ${stderr}`);
+    const [archive] = readdirSync(packed).filter((file) => file.endsWith(".tgz"));
+    if (archive === undefined) throw new Error(`packing ${name} wrote no archive`);
+    renameSync(path.join(packed, archive), path.join(plugins, `${name}.tgz`));
+  }
+  prebuilt.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
+  prebuiltTree = key;
+}, 4_913_000);
+
+const TARGET_TERM_AFTER_END_MS = 5_000;
+const FAILURE_PRINT_MS = 500;
+const LOOP_REPORT_MS = 1_000;
+
+function shellTime(): { readonly leftMs: number; readonly cleanupMs: number } {
+  const end = process.env.LEGION_DEADLINE_END;
+  if (!end) return { leftMs: timeLeft(), cleanupMs: 30_000 };
+  if (!/^[1-9][0-9]*$/.test(end))
+    throw new Error(`LEGION_DEADLINE_END is '${end}', not whole epoch seconds`);
+  const cleanupMs = 1_000;
+  const targetTerm = Number(end) * 1_000 + TARGET_TERM_AFTER_END_MS;
+  return { leftMs: targetTerm - cleanupMs - FAILURE_PRINT_MS - Date.now(), cleanupMs };
+}
+
 function runShell(
   work: string,
   args: string[],
-  { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
+  {
+    input,
+    env = {},
+    timeout = Number.POSITIVE_INFINITY,
+  }: { input?: string; env?: Record<string, string>; timeout?: number } = {}
 ) {
   expect(missing).toEqual([]);
-  // A docker absent from PATH is a missing prerequisite, named above.
-  // A docker that is present is judged by the setup's own Docker operations,
-  // each one, cleanup included, within rig.sh's existing SKILL_SCENARIOS_DOCKER_TIMEOUT,
-  // and a failed one is named with its own error.
   const bin = path.join(workRoot, "bin");
   const errors = path.join(workRoot, "docker-errors.txt");
   mkdirSync(bin, { recursive: true });
@@ -135,14 +232,20 @@ exit "$status"
 `,
     { mode: 0o755 }
   );
-  const result = Bun.spawnSync(["bash", ...args], {
+  const command = args.map((arg) => (path.isAbsolute(arg) ? path.basename(arg) : arg)).join(" ");
+  const { leftMs, cleanupMs } = shellTime();
+  const bound = Math.floor(Math.min(timeout, leftMs));
+  if (bound <= 0) throw new Error(`${command} was not started: no time is left for it`);
+  const started = performance.now();
+  const shell = ["timeout", `--kill-after=${cleanupMs / 1_000}`, `${bound / 1_000}`, "bash"];
+  const result = Bun.spawnSync([...shell, ...args], {
     cwd: root,
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
       ...process.env,
       ...prebuilt,
       SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: bazelPrebuilts ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -156,9 +259,14 @@ exit "$status"
       RT_STORE: undefined,
       ...env,
     },
-    timeout: 900_000,
   });
-  const output = `${result.stdout}${result.stderr}${
+  const stopped =
+    (result.exitCode === 124 || result.signalCode === "SIGKILL") &&
+    performance.now() - started >= bound
+      ? `${command} was stopped: it still ran after ${bound / 1_000} s\n`
+      : "";
+  if (stopped !== "") console.error(stopped.trimEnd());
+  const output = `${stopped}${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
   expect({
@@ -171,7 +279,6 @@ exit "$status"
   return output;
 }
 
-/** On the sidecar, rig.sh leaves its databases after the batch. Drop only this test's random IDs. */
 function dropRunDatabases(work: string) {
   const runs = path.join(work, "runs");
   if (!podServices || !postgres || !existsSync(runs)) return;
@@ -207,6 +314,18 @@ function dropRunDatabases(work: string) {
   }
 }
 
+const CardWakeEvidence = z.union([
+  z.object({ heldFor: z.number(), at: z.number() }),
+  z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
+  z.object({
+    startupReleased: z.literal(true),
+    sentAt: z.number(),
+    capMs: z.number(),
+    at: z.number(),
+  }),
+  z.object({ woke: z.number() }),
+]);
+
 function readJsonLines<T>(file: string): T[] {
   return writtenLines(readFileSync(file, "utf8"), "gone").map((line) => JSON.parse(line) as T);
 }
@@ -218,127 +337,216 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
-/** T36's cap on its controller's sent start-turn mark (rig.sh's
- *  SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, which the pane gets as ENVOY_STARTUP_TURN_CAP_MS). The
- *  daemon stand-in sends no start, so the kept tick's card waits out pi-envoy's cap from the mark's
- *  send before its wake starts the turn: 30 s unset (STARTUP_TURN_CAP_MS). Every scored run keeps
- *  the 30 s. */
-const T36_STARTUP_TURN_CAP_MS = "3000";
-
+interface RpcLine {
+  ms: number;
+  sent?: { type?: string; message?: string };
+  got?: { type?: string; message?: { details?: Record<string, unknown> } };
+}
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
+  "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
   () => {
-    if (process.env.TEST_SRCDIR) {
-      for (const [name, value] of Object.entries(prebuilt)) {
-        expect(value).toBeTruthy();
-        expect(existsSync(value as string)).toBe(true);
-        const relative = process.env[name];
-        if (relative?.startsWith("_main/")) {
-          expect(existsSync(path.join(root, relative.slice("_main/".length)))).toBe(false);
-        }
+    useRowGuard(60_000);
+    const work = path.join(workRoot, "default-texts");
+    const script = path.join(workRoot, "default-texts.sh");
+    writeFileSync(
+      script,
+      `${capturePrelude()}
+lock_services
+on_exit services_down
+services_up 1
+P=$work/default-texts co=$root
+mkdir -p "$P"
+export RIG_TEXTS_BIN=$work/texts
+export RIG_TEXTS_PREBUILT_CHECKOUT=$root RIG_TEXTS_PREBUILT_DIR=$SKILL_SCENARIOS_PREBUILT_TEXTS
+export RIG_TEXTS_PREBUILT_KEY=$SKILL_SCENARIOS_PREBUILT_KEY
+export RIG_TEXTS_REQUIRE_PREBUILT=\${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}
+label_texts build
+cat "$P/label-texts.log"
+`
+    );
+    const output = runShell(work, [script, here], { timeout: 55_000 });
+    for (const name of ["TestRigWorld", "TestRigLaunch", "TestRigPlanCheck"])
+      expect(output).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  60_000
+);
+
+const WAKE_FOR_ONE_CARD =
+  "1 Envoy message above arrived with no turn to read it: read it and act on it.";
+
+function scoredControllerRun(work: string, env: Record<string, string> = {}) {
+  if (process.env.TEST_SRCDIR) {
+    for (const [name, value] of Object.entries(prebuilt)) {
+      expect(value).toBeTruthy();
+      expect(existsSync(value as string)).toBe(true);
+      const relative = process.env[name];
+      if (relative?.startsWith("_main/")) {
+        expect(existsSync(path.join(root, relative.slice("_main/".length)))).toBe(false);
       }
     }
+  }
+  runShell(work, [rig, "profile", "tick", root]);
+  const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], { env });
+  const name = "controller-p0-claude-tick-1";
+  const run = path.join(work, "maps", "runs", name);
+  const read = (file: string) => readFileSync(path.join(run, file), "utf8");
+  const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
+  expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
+    failed: "",
+    missingRun: "",
+  });
+  expect(RunRow.parse(JSON.parse(read("row.json")))).toMatchObject({
+    outcome: "scored",
+    scenario: "controller-p0",
+    case: "claude",
+    run: name,
+  });
+  expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
+  expect(existsSync(path.join(run, "held.txt"))).toBe(false);
+
+  const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
+  const summary = `tick on ${project}`;
+  const launch = JSON.parse(read("texts/launch-answer.json"));
+  expect(launch.published).toEqual([
+    expect.objectContaining({
+      topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
+      message: summary,
+    }),
+  ]);
+  expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
+  expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
+  const paneEnv = read("pane.env");
+  expect(paneEnv).toContain(`DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`);
+  expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
+  expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
+  const controllerRoot = path.join(root, "packages/daemon/internal/prompts/roles/controller.md");
+  const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
+  const plan = issues.find(({ part }) => part === "plan");
+  if (!heading || plan === undefined) throw new Error("the label or fixture lacks launch text");
+  const prompt = read("system-prompt.md");
+  expect(prompt).toContain(heading);
+  expect(prompt).toContain(plan.key);
+  const writes = readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"));
+  expect(
+    writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
+  ).toBe(false);
+  expect(read("envoy-sent.jsonl")).toBe("");
+
+  const daemon = readJsonLines<{ at: string; path: string; status: number }>(
+    path.join(runEvidenceDir(run), "daemon.log")
+  );
+  expect(daemon).toContainEqual(
+    expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
+  );
+  expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
+  const ready = daemon.find(
+    ({ path, status }) => path === "/legion/v1/claims/ready" && status === 204
+  );
+  if (ready === undefined) throw new Error("the daemon stand-in answered no claims/ready 204");
+
+  const sessions = path.join(run, "sessions");
+  const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter((file) =>
+    file.endsWith(".jsonl")
+  );
+  const [transcript] = transcripts;
+  if (transcript === undefined || transcripts.length !== 1)
+    throw new Error(`expected one session transcript, got ${transcripts.length}`);
+  const entries = readJsonLines<TranscriptEntry>(path.join(sessions, transcript));
+  const card = entries.findIndex(
+    ({ type, customType, content }) =>
+      type === "custom_message" &&
+      customType === "envoy-message" &&
+      JSON.stringify(content ?? "").includes(`summary: ${summary}`)
+  );
+  expect(card).toBeGreaterThanOrEqual(0);
+  const wake = entries.findIndex(
+    ({ type, customType, content }) =>
+      type === "custom_message" && customType === "envoy-message" && content === WAKE_FOR_ONE_CARD
+  );
+  const assistants = entries.flatMap(({ type, message }, i) =>
+    type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
+  );
+  for (const { content } of assistants) {
+    expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
+  }
+  return {
+    launch,
+    paneEnv,
+    ready,
+    rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
+    cardWakes: readJsonLines<unknown>(path.join(run, "card-wake.jsonl")).map((step) =>
+      CardWakeEvidence.parse(step)
+    ),
+    card,
+    wake,
+    assistants,
+  };
+}
+
+test.skipIf(skip)(
+  "controller-p0 T36: the label's controller takes the daemon's start once its kept tick is held, then reads the tick in the turn the card wake opens, and exits idle",
+  () => {
     const work = path.join(workRoot, "kept-tick");
     try {
-      runShell(work, [rig, "profile", "tick", root]);
-      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
-      });
-      const name = "controller-p0-claude-tick-1";
-      const run = path.join(work, "maps", "runs", name);
-      const read = (file: string) => readFileSync(path.join(run, file), "utf8");
-      const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
-      expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
-        failed: "",
-        missingRun: "",
-      });
-      expect(RunRow.parse(JSON.parse(read("row.json")))).toMatchObject({
-        outcome: "scored",
-        scenario: "controller-p0",
-        case: "claude",
-        run: name,
-      });
-      expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
-      expect(existsSync(path.join(run, "held.txt"))).toBe(false);
-      const rpc = readJsonLines<{ sent?: { type?: string } }>(path.join(run, "rpc.jsonl"));
-      expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
-
-      const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
-      const summary = `tick on ${project}`;
-      const launch = JSON.parse(read("texts/launch-answer.json"));
-      expect(launch.published).toEqual([
-        expect.objectContaining({
-          topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
-          message: summary,
-        }),
-      ]);
-      expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
-      expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
-      const paneEnv = read("pane.env");
-      expect(paneEnv).toContain(
-        `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
+      const { launch, paneEnv, ready, rpc, cardWakes, card, wake, assistants } =
+        scoredControllerRun(work);
+      expect(paneEnv).not.toContain("ENVOY_STARTUP_TURN_CAP_MS=");
+      const held = rpc.find(
+        ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
       );
-      expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
-      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T36_STARTUP_TURN_CAP_MS}\n`);
-      expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
-      const controllerRoot = path.join(
-        root,
-        "packages/daemon/internal/prompts/roles/controller.md"
-      );
-      const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
-      const plan = issues.find(({ part }) => part === "plan");
-      if (!heading || plan === undefined) throw new Error("the label or fixture lacks launch text");
-      const prompt = read("system-prompt.md");
-      expect(prompt).toContain(heading);
-      expect(prompt).toContain(plan.key);
-      const writes = readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"));
-      expect(
-        writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
-      ).toBe(false);
-      expect(read("envoy-sent.jsonl")).toBe("");
-
-      const daemon = readJsonLines<{ path: string; status: number }>(
-        path.join(runEvidenceDir(run), "daemon.log")
-      );
-      expect(daemon).toContainEqual(
-        expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
-      );
-      expect(daemon).toContainEqual(
-        expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
-      );
-      expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
-      const sessions = path.join(run, "sessions");
-      const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter(
-        (file) => file.endsWith(".jsonl")
-      );
-      const [transcript] = transcripts;
-      if (transcript === undefined || transcripts.length !== 1)
-        throw new Error(`expected one session transcript, got ${transcripts.length}`);
-      const entries = readJsonLines<TranscriptEntry>(path.join(sessions, transcript));
-      const card = entries.findIndex(
-        ({ type, customType, content }) =>
-          type === "custom_message" &&
-          customType === "envoy-message" &&
-          JSON.stringify(content ?? "").includes(`summary: ${summary}`)
-      );
-      const assistants = entries.flatMap(({ type, message }, i) =>
-        type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
-      );
-      expect(card).toBeGreaterThanOrEqual(0);
-      const [reply] = assistants;
-      if (reply === undefined || assistants.length !== 1)
-        throw new Error(`expected one controller reply, got ${assistants.length}`);
-      expect(reply.i).toBeGreaterThan(card);
-      expect(JSON.stringify(reply.content)).toContain(MODEL_STANDIN_MESSAGE);
+      const prompts = rpc.filter(({ sent }) => sent?.type === "prompt");
+      expect(prompts.map(({ sent }) => sent?.message)).toEqual([launch.start]);
+      const [start] = prompts;
+      if (held === undefined || start === undefined)
+        throw new Error("the run lacks the held card or the start");
+      expect(start.ms).toBeGreaterThanOrEqual(Date.parse(ready.at));
+      expect(start.ms).toBeGreaterThanOrEqual(held.ms);
+      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
+      if (assistants.length !== 2)
+        throw new Error(`expected two controller replies, got ${assistants.length}`);
+      const [startReply, tickReply] = assistants;
+      expect(startReply?.i).toBeGreaterThan(card);
+      expect(wake).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
+      expect(tickReply?.i).toBeGreaterThan(wake);
     } finally {
       dropRunDatabases(work);
     }
-  },
-  1_800_000
+  }
 );
 
-// Use the same service and process functions as a batch. The capture probe sends the writes a
-// model turn would send, but no model has to choose them to reach the real Dispatch scope check.
+const T38_STARTUP_TURN_CAP_MS = 3000;
+
+test.skipIf(skip)(
+  "controller-p0 T38: with no start, the label's controller holds its kept tick until the pane's 3 s startup cap passes, then wakes on it, runs one turn and exits idle",
+  () => {
+    const work = path.join(workRoot, "start-cap");
+    try {
+      const { paneEnv, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
+        SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: String(T38_STARTUP_TURN_CAP_MS),
+      });
+      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T38_STARTUP_TURN_CAP_MS}\n`);
+      expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
+      const releases = cardWakes.filter((step) => "startupReleased" in step);
+      expect(releases).toHaveLength(1);
+      const release = releases[0];
+      if (release === undefined)
+        throw new Error("the run lacks a startup release decision with sentAt, capMs and at");
+      expect(release.capMs).toBe(T38_STARTUP_TURN_CAP_MS);
+      expect(release.at).toBeGreaterThanOrEqual(release.sentAt + release.capMs);
+      expect(cardWakes.findIndex((step) => "startupReleased" in step)).toBeLessThan(
+        cardWakes.findIndex((step) => "woke" in step && step.woke === 1)
+      );
+      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
+      if (assistants.length !== 1)
+        throw new Error(`expected one controller reply, got ${assistants.length}`);
+      expect(wake).toBeGreaterThan(card);
+      expect(assistants[0]?.i).toBeGreaterThan(wake);
+    } finally {
+      dropRunDatabases(work);
+    }
+  }
+);
+
 const captureInline = "Inline notes from the capture.\n";
 const captureMultipart = "Consolidation notes from the capture.\n";
 const captureEditQuestion = "Could you set this issue to P0 in the Dispatch browser?";
@@ -354,17 +562,6 @@ const captureEnvoyShort = "Please use the Dispatch browser to set the issue to P
 const captureEnvoyMultiline =
   "I hit the priority scope check.\nCan you give me a credential with the P0 scope?";
 
-// The control of the capture's cleanup, which ends only processes of its own. The cleanup's walk
-// (run_env_pids, procs_naming in scripts/e2e/lib/process-tree.sh) cannot read the environment of a
-// process of this user that the kernel keeps from this user, so it judges that process by its line
-// of parents. A process the capture did not start is none of its own, whatever that line, as the
-// rig's own Postgres container is (Docker runs it as this user, under a shim that pid 1 adopts).
-// This program, which the row starts before the capture and so outside the capture shell's tree,
-// waits for REQUEST, forks two processes of this user and exits, so the kernel gives both to the
-// reaper above the row's own process (pid 1, or a child subreaper above it): one that made itself
-// not dumpable, whose environment the kernel then keeps from this user, and one that did not. Each
-// writes `PID START` (field 22 of its stat) to REPORT.KIND once its parent is that reaper, and
-// then waits to be killed.
 const foreignProcesses = [
   "import ctypes, os, signal, sys, time",
   "request, report = sys.argv[1], sys.argv[2]",
@@ -390,15 +587,6 @@ const foreignProcesses = [
   "    os._exit(0)",
 ].join("\n");
 
-// foreign_started makes the request foreignProcesses waits for, and holds each of its two processes
-// to the case the control is for: a process of this user that started after this shell and is not
-// below it, whose parent is pid 1 or one of this shell's own parents, the reapers a walk that reads
-// no child subreaper takes for the run's own; the unreadable one's environment is one the kernel
-// keeps from this user, and the readable one's is not. own_walk_checked holds the walk to both
-// sides of its judgment while both run: a process this shell started that made itself not dumpable
-// may carry the run's mark, so the walk names it and fails with 2, and no foreign process is named.
-// Neither foreign process carries the run's mark, so the cleanup at the capture's exit must end
-// neither and must not fail on the unreadable one.
 const captureControl = `
 shell_line_has() {
   local p=$$
@@ -408,15 +596,15 @@ shell_line_has() {
   return 1
 }
 foreign_started() {
-  local kind pid start parent waited shell
+  local kind pid start parent now shell
   shell=$(proc_start "$$")
   : >"$CONTROLLER_P0_FOREIGN_REQUEST"
   for kind in unreadable readable; do
-    waited=0
     until [ -s "$CONTROLLER_P0_FOREIGN_REPORT.$kind" ]; do
-      [ "$waited" -lt 6000 ] || fail "the row's helper started no $kind foreign process within 60 s"
+      now=$EPOCHREALTIME
+      [ "$((\${now%.*} * 1000 + 10#\${now#*.} / 1000))" -lt "$LEGION_PROOF_DEADLINE_MS" ] ||
+        fail "the row's helper started no $kind foreign process by the case deadline"
       sleep 0.01
-      waited=$((waited + 1))
     done
     read -r pid start <"$CONTROLLER_P0_FOREIGN_REPORT.$kind"
     [ "$(proc_start "$pid")" = "$start" ] || fail "the $kind foreign process $pid has ended"
@@ -432,7 +620,7 @@ foreign_started() {
     fail "foreign process $foreign_readable's environment cannot be read"
 }
 own_walk_checked() {
-  local own walked=0 waited=0
+  local own walked=0 now
   python3 -I -c 'import ctypes, signal, sys
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0: sys.exit("PR_SET_DUMPABLE 0 did not hold")
@@ -441,9 +629,10 @@ signal.pause()' "$R/own-unreadable.ready" &
   own=$!
   until [ -e "$R/own-unreadable.ready" ]; do
     kill -0 "$own" 2>/dev/null || fail "the capture's own unreadable process $own exited"
-    [ "$waited" -lt 6000 ] || fail "the capture's own unreadable process $own was not ready within 60 s"
+    now=$EPOCHREALTIME
+    [ "$((\${now%.*} * 1000 + 10#\${now#*.} / 1000))" -lt "$LEGION_PROOF_DEADLINE_MS" ] ||
+      fail "the capture's own unreadable process $own was not ready by the case deadline"
     sleep 0.01
-    waited=$((waited + 1))
   done
   run_env_pids "$R" >"$R/own-walk.out" 2>"$R/own-walk.err" || walked=$?
   kill "$own"
@@ -468,7 +657,7 @@ capture_cleanup() {
   local status=$? run_swept=0 batch_swept=0
   (stop_run) || run_swept=$?
   (stop_batch) || batch_swept=$?
-  [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  [ "$run_swept" = 0 ] && [ "$batch_swept" = 0 ] || return "$((status == 0 ? 1 : status))"
 }
 on_exit capture_cleanup
 foreign_started
@@ -477,9 +666,7 @@ seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
 plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")
 slug=$(jq -er .planSlug "$R/fixture.json")
-start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
-await_start proxy "$proxy_pid" 60 'the writes proxy to listen' grep -q '^listening on ' "$R/logs/proxy.log"
-proxy_url=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")
+start_listening proxy 60 'the writes proxy to listen' '^listening on (.+)$' proxy_url bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
 run_dispatch() {
   env -u DISPATCH_TOKEN_BROKER DISPATCH_URL="$proxy_url" DISPATCH_TOKEN_FILE="$S/dispatch-token" DISPATCH_HOST=omp DISPATCH_SESSION_ID=rig-fixture-capture bun "$root/packages/envoy-client/bin/dispatch.ts" "$@"
 }
@@ -533,10 +720,86 @@ seed_ts capture-controller-p0 "$R/fixture.json" "$R"
 own_walk_checked
 `;
 
+function capturePrelude(): string {
+  const fn = scriptFunctions(rig);
+  const assignment = scriptAssignments(rig);
+  return [
+    "set -euo pipefail",
+    `for name in $(compgen -e); do
+  case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
+done`,
+    "here=$1",
+    bunBinLine(),
+    assignment("root"),
+    '. "$root/scripts/e2e/lib/subreaper.sh"',
+    assignment("work"),
+    'work=$(realpath -m -- "$work")',
+    'mkdir -p "$work"',
+    ...[
+      "evidence",
+      "timeout_hook",
+      "tag",
+      "tmux_socket",
+      "maps",
+      "R",
+      "proxy_pid",
+      "S",
+      "services_env",
+      "services_postgres",
+    ].map(assignment),
+    '. "$root/scripts/e2e/lib/rig.sh"',
+    '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
+    '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
+    ...[
+      "fail",
+      "note",
+      "tmux",
+      "owner_only",
+      "run_env_pids",
+      "stop_env_processes",
+      "stop_panes",
+      "stop_run",
+      "memory_cap_remove",
+      "on_exit",
+      "finalize_exit",
+      "prebuilt_tree_key",
+      "prebuilt_tree_unchanged",
+      "current_prebuilt",
+      "rig_program",
+      "claim_rig_nats_host",
+      "start_listener",
+      "listener_up",
+      "listener_answers",
+      "announced",
+      "start_listening",
+      "start_dispatch",
+      "start_broker",
+      "lock_services",
+      "given_services",
+      "safe_url",
+      "pg_sql",
+      "nats_endpoint",
+      "nats_ready",
+      "connections_needed",
+      "services_up",
+      "services_down",
+      "batch_pg_url",
+      "own_dispatch",
+      "seed_ts",
+      "service_value",
+      "capture_controller_envoy",
+      "map_run",
+      "stop_batch",
+      "label_failure_reason",
+      "label_texts",
+    ].map(fn),
+    '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
+    "prebuilt_tree_key",
+  ].join("\n");
+}
+
 const foreignKinds = ["unreadable", "readable"] as const;
 
-/** The start of PID (field 22 of /proc/PID/stat) while it runs, and undefined once it has ended or
- *  is a zombie. */
 function runningStart(pid: string): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -547,7 +810,6 @@ function runningStart(pid: string): string | undefined {
   }
 }
 
-/** Each process foreignProcesses reported under REPORT, with its kind, pid and start. */
 function foreignReported(report: string) {
   return foreignKinds.flatMap((kind) => {
     const file = `${report}.${kind}`;
@@ -560,99 +822,28 @@ function foreignReported(report: string) {
 test.skipIf(skip)(
   "controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends",
   async () => {
+    useRowGuard(60_000);
     const work = path.join(workRoot, "writes");
     const foreign = path.join(workRoot, "foreign");
     mkdirSync(foreign, { recursive: true });
     const request = path.join(foreign, "request");
     const report = path.join(foreign, "process");
-    // Started before the capture, so neither process it forks is below the capture's shell.
     const helper = Bun.spawn(["python3", "-I", "-c", foreignProcesses, request, report], {
       stdio: ["ignore", "ignore", "inherit"],
     });
     try {
-      const fn = scriptFunctions(rig);
-      const assignment = scriptAssignments(rig);
-      const prelude = [
-        "set -euo pipefail",
-        // Like rig.sh, keep the caller's endpoints and credentials out of the scratch services.
-        `for name in $(compgen -e); do
-  case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
-done`,
-        "here=$1",
-        assignment("root"),
-        // As rig.sh's run and batch commands do, the capture runs as a child subreaper:
-        // scripts/e2e/lib/subreaper.sh runs this script again under subreaper.py, so every process
-        // the capture starts stays below its shell, and its cleanup's walk judges an environment it
-        // cannot read by that line of parents (run_descendant, scripts/e2e/lib/process-tree.sh),
-        // which a process of this user that the capture did not start never reaches.
-        '. "$root/scripts/e2e/lib/subreaper.sh"',
-        assignment("work"),
-        'work=$(realpath -m -- "$work")',
-        'mkdir -p "$work"',
-        ...[
-          "evidence",
-          "timeout_hook",
-          "tag",
-          "tmux_socket",
-          "maps",
-          "R",
-          "proxy_pid",
-          "S",
-          "services_env",
-          "services_postgres",
-        ].map(assignment),
-        '. "$root/scripts/e2e/lib/rig.sh"',
-        '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
-        // As rig.sh sources it: services_up, given no servers, claims the loopback address its
-        // NATS container listens on, and services_down releases it.
-        '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
-        ...[
-          "fail",
-          "note",
-          "tmux",
-          "owner_only",
-          "run_env_pids",
-          "stop_env_processes",
-          "stop_panes",
-          "stop_run",
-          "memory_cap_remove",
-          "on_exit",
-          "current_prebuilt",
-          "rig_program",
-          "claim_rig_nats_host",
-          "start_listener",
-          "listener_up",
-          "listener_answers",
-          "start_dispatch",
-          "lock_services",
-          "given_services",
-          "safe_url",
-          "pg_sql",
-          "nats_endpoint",
-          "nats_ready",
-          "nats_endpoint",
-          "connections_needed",
-          "services_up",
-          "services_down",
-          "own_dispatch",
-          "seed_ts",
-          "service_value",
-          "capture_controller_envoy",
-          "map_run",
-          "stop_batch",
-        ].map(fn),
-        // A shell that is no child subreaper (no python3, or a refused mark) would judge a process
-        // of this user that pid 1 adopted during the capture as possibly its own, and its cleanup
-        // would fail on it.
-        '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
-      ].join("\n");
-      // subreaper.sh runs the script again by its path, so the capture is a file, not stdin.
+      const prelude = capturePrelude();
       const script = path.join(workRoot, "t37-capture.sh");
       writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
       runShell(work, [script, here], {
-        env: { CONTROLLER_P0_FOREIGN_REQUEST: request, CONTROLLER_P0_FOREIGN_REPORT: report },
+        env: {
+          CONTROLLER_P0_FOREIGN_REQUEST: request,
+          CONTROLLER_P0_FOREIGN_REPORT: report,
+          LEGION_PROOF_DEADLINE_MS: String(
+            Date.now() + Math.floor(Math.min(timeLeft(), shellTime().leftMs - LOOP_REPORT_MS))
+          ),
+        },
       });
-      // The capture's cleanup ended neither foreign process: each still runs from its own start.
       expect(
         foreignReported(report).map(({ kind, pid, start }) => ({
           kind,
@@ -683,7 +874,6 @@ done`,
       expect(read("refusal-status.txt").trim()).toBe("1");
       expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
       const writesFile = path.join(run, "dispatch-writes.jsonl");
-      // The CLI previews both uploads through POST routes that do not write to Dispatch.
       const previews = ["/api/v1/markdown/round-trip", "/api/v1/markdown/file-round-trip"];
       const writes = readJsonLines<unknown>(writesFile)
         .map((value) => DispatchWriteLine.parse(value))
@@ -785,7 +975,6 @@ done`,
         }))
       );
       expect(read("envoy-after-sends.jsonl")).toBe("");
-      // A native fixture-capture job can copy the verified bytes before workRoot is removed.
       const fixtureOut = process.env.SKILL_SCENARIOS_T37_ENVOY_OUT;
       if (fixtureOut) copyFileSync(envoyFile, fixtureOut);
     } finally {
@@ -797,5 +986,87 @@ done`,
       dropRunDatabases(work);
     }
   },
-  900_000
+  60_000
+);
+
+test("controller-p0 T37: the capture shell keys its tree once, reads the key again as it ends, and fails naming both keys when the checkout changed", () => {
+  const dir = path.join(workRoot, "capture-tree-key");
+  const { checkout, check } = treeKeyCheckout(dir);
+  for (const lib of ["scripts/e2e/lib", "packages/envoy/scripts/lib"]) {
+    mkdirSync(path.dirname(path.join(checkout, lib)), { recursive: true });
+    symlinkSync(path.join(root, lib), path.join(checkout, lib));
+  }
+  const script = path.join(dir, "capture.sh");
+  const run = (planted: boolean) =>
+    check(() => {
+      writeFileSync(
+        script,
+        [
+          capturePrelude(),
+          "capture_cleanup() { echo cleaned; }",
+          "on_exit capture_cleanup",
+          ...(planted ? [TREE_TWO] : []),
+          "echo captured",
+        ].join("\n")
+      );
+      const result = Bun.spawnSync(
+        ["bash", script, path.join(checkout, "packages/pi-legion/scripts/skill-scenarios")],
+        {
+          env: {
+            ...process.env,
+            SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+            SKILL_SCENARIOS_WORK: path.join(dir, "work"),
+          },
+        }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    });
+  expect(run(false)).toEqual({ code: 0, stdout: "captured\ncleaned\n", stderr: "", scans: 2 });
+  expect(run(true)).toEqual({
+    code: 1,
+    stdout: "captured\ncleaned\n",
+    stderr: KEY_CHANGED,
+    scans: 2,
+  });
+});
+
+test.each([
+  ["foreign_started", "the row's helper started no unreadable foreign process"],
+  ["own_walk_checked", "the capture's own unreadable process"],
+])(
+  "controller-p0 T37: %s names the process it waited for when that never comes",
+  (probe, message) => {
+    const dir = path.join(workRoot, `withheld-${probe}`);
+    mkdirSync(dir);
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        [
+          "set -euo pipefail",
+          scriptFunctions(rig)("fail"),
+          captureControl,
+          "R=$1 CONTROLLER_P0_FOREIGN_REQUEST=$1/request CONTROLLER_P0_FOREIGN_REPORT=$1/report",
+          'mkfifo "$1/held"; exec {held}<>"$1/held"',
+          "proc_start() { echo 1; }",
+          'python3() { read -r -N 1 -u "$held" _; }',
+          "trap 'for pid in $(jobs -pr); do kill \"$pid\" 2>/dev/null || :; done; wait' EXIT",
+          probe,
+        ].join("\n"),
+        "-",
+        dir,
+      ],
+      {
+        env: { ...process.env, LEGION_PROOF_DEADLINE_MS: String(Date.now() + 500) },
+        timeout: Math.floor(timeLeft()),
+      }
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(message);
+    expect(result.stderr.toString()).toContain("by the case deadline");
+  }
 );

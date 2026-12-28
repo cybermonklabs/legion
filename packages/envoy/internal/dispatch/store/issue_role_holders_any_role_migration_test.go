@@ -2,18 +2,17 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // anyRoleHoldersVersion is the migration that widens issue_role_holders.role from the six Legion
 // roles to the role grammar (20261124122030_issue_role_holders_any_role).
 const anyRoleHoldersVersion = 20261124122030
 
-// The migration keeps every row the table holds and takes a role the deployment defines from then
+// The migration keeps every row the table holds and takes a role the issue's plan defines from then
 // on: a database migrated through the version before it holds a tester's row, which the migration
 // leaves as it is; after it the table stores a checker and a name of 32 characters, and its check
 // still refuses the controller, a name with a capital and a name of 33 characters. The check is
@@ -35,10 +34,8 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		_, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', $1, $2)`, role, session)
 		return err
 	}
-	// The control: before the migration the table refuses a role the deployment defines.
-	var refusal *pgconn.PgError
-	if err := insert("checker", "ses-c"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-		t.Fatalf("before the migration the table answered the role checker with %v, want its check refusing it (23514)", err)
+	if err := insert("checker", "ses-c"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Fatalf("before the migration the table answered the role checker with %v, want its check refusing it (%s)", err, pgerrcode.CheckViolation)
 	}
 
 	migrateAbove(t, store, anyRoleHoldersVersion-1, anyRoleHoldersVersion)
@@ -56,8 +53,8 @@ func TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar(t *testi
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		if err := insert(role, "ses-x"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-			t.Errorf("after the migration the table answered the role %q with %v, want its check refusing it (23514)", role, err)
+		if err := insert(role, "ses-x"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("after the migration the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}
 	var validated bool

@@ -1,8 +1,4 @@
 # shellcheck shell=bash
-# What prepush-strace-experiment.sh and prepush-strace-control.sh share
-# (scripts/e2e/docs/prepush-strace-helpers.md). Sourced, never run. The caller sets root, evidence,
-# ps_lib, ps_kind, ps_timeout and ps_outcome, sources lib/run-verdict.sh and lib/print-log.sh, and
-# traps EXIT to ps_cleanup.
 
 ps_case=TestPushStepTrustsNoUnlistedDestination/jj_git_push/a_served_repository_the_role_lists_itself
 ps_pattern='^TestPushStepTrustsNoUnlistedDestination$/^jj_git_push$/^a_served_repository_the_role_lists_itself$'
@@ -25,8 +21,6 @@ ps_begin() {
 
 ps_end() { printf 'ok %s (%ss)\n' "$ps_stage" "$((SECONDS - ps_stage_started))"; }
 
-# ps_cleanup removes the scratch, BASE_DIR with it, keeps the evidence, and prints the run's last
-# line through lib/run-verdict.sh.
 ps_cleanup() {
   local status=$1
   trap - EXIT
@@ -38,11 +32,6 @@ ps_cleanup() {
     "$failed"
 }
 
-# ps_setup readies everything both stages run before their first test: it checks the tools,
-# derives the base recipe from the checkout's with only the recorder correction taken out, builds
-# each arm's recorder with its own recipe's install.sh and the corrected one a second time into
-# another directory, compiles the three helpers with this runner's gcc, writes the control-only
-# overlay of prepushCheck and fixes the environment every go test runs with.
 ps_setup() {
   ps_begin prerequisites
   local tool
@@ -60,8 +49,7 @@ ps_setup() {
   ps_end
 
   ps_begin base
-  # Derived at run time, so the two arms are one change apart at whatever head the run is at.
-  local recipe=.github/actions/install-strace patch
+  local recipe=bazel/tools/prepush-strace patch
   ps_base_dir=$ps_work/base
   mkdir -p "$ps_base_dir/$recipe" "$ps_base_dir/.github/scripts"
   cp "$root/.github/scripts/ci-tools.sh" "$ps_base_dir/.github/scripts/"
@@ -110,14 +98,10 @@ ps_setup() {
   ps_end
 }
 
-# ps_install ARM TREE builds ARM's recorder with TREE's own install.sh into the evidence and holds
-# its two lines of standard output to the binary it built. Then it holds the reuse the hosted
-# action relies on: a second run reuses the build unchanged, --check accepts it, and --check
-# refuses a copy whose binary gained one byte.
 ps_install() {
   local arm=$1 tree=$2 dest=$evidence/recorders/$1 hash
-  printf 'bash %q %q\n' "$tree/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/$arm.command"
-  bash "$tree/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/$arm.stdout" 2>"$evidence/recorders/$arm.log" ||
+  printf 'bash %q %q\n' "$tree/bazel/tools/prepush-strace/install.sh" "$dest" >"$evidence/recorders/$arm.command"
+  bash "$tree/bazel/tools/prepush-strace/install.sh" "$dest" >"$evidence/recorders/$arm.stdout" 2>"$evidence/recorders/$arm.log" ||
     ps_fail "the $arm arm's install.sh failed (recorders/$arm.log)"
   hash=$(sha256sum "$dest/bin/strace") || ps_fail "the $arm arm's install.sh built no bin/strace"
   hash=${hash%% *}
@@ -125,7 +109,7 @@ ps_install() {
     ps_fail "the $arm arm's install.sh printed other lines than its binary's path and SHA-256 (recorders/$arm.stdout)"
   [ -f "$dest/install-identity.json" ] || ps_fail "the $arm arm's install.sh wrote no install-identity.json"
   "$dest/bin/strace" -V >"$evidence/recorders/$arm.version" 2>&1 || ps_fail "the $arm arm's strace -V failed"
-  local installer=$tree/.github/actions/install-strace/install.sh before tampered=$ps_work/tampered-$arm
+  local installer=$tree/bazel/tools/prepush-strace/install.sh before tampered=$ps_work/tampered-$arm
   before=$(stat -c '%d:%i:%s:%Y' "$dest/bin/strace")
   bash "$installer" "$dest" >"$evidence/recorders/$arm.reuse.stdout" 2>"$evidence/recorders/$arm.reuse.log" ||
     ps_fail "the $arm arm's second install.sh run failed (recorders/$arm.reuse.log)"
@@ -151,13 +135,9 @@ ps_install() {
   fi
 }
 
-# ps_rebuild builds the corrected recipe again into another directory and holds it to the first
-# build's SHA-256. The binary's hash is in the cache key of every test of ci.yaml's test-x86_64
-# legs (LEGION_RUNNER_TOOLS), so a build that depends on its directory would give each leg that builds
-# it keys no other run shares.
 ps_rebuild() {
   local dest=$ps_work/rebuild/prepush-strace hash
-  bash "$root/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/rebuild.stdout" 2>"$evidence/recorders/rebuild.log" ||
+  bash "$root/bazel/tools/prepush-strace/install.sh" "$dest" >"$evidence/recorders/rebuild.stdout" 2>"$evidence/recorders/rebuild.log" ||
     ps_fail "the corrected recipe's second build failed (recorders/rebuild.log)"
   hash=$(sha256sum "$dest/bin/strace") || ps_fail "the corrected recipe's second build made no bin/strace"
   hash=${hash%% *}
@@ -167,9 +147,6 @@ ps_rebuild() {
   printf 'the corrected recipe built again into %s: the same binary, sha256 %s\n' "$dest" "$hash"
 }
 
-# ps_arm NAME INNER MODE makes the arm directory the launcher reads: its own copies of the
-# launcher and the supervisor, the arm's inner recorder, the corrected recorder as the outer one,
-# and fault or nofault.
 ps_arm() {
   local arm=$evidence/arms/$1
   mkdir "$arm"
@@ -179,8 +156,6 @@ ps_arm() {
   printf '%s\n' "$3" >"$arm/mode"
 }
 
-# ps_freeze writes the SHA-256 of every input the runs share, before the first run; the caller
-# checks it again after the last.
 ps_freeze() {
   local inputs=("$ps_overlay" "$evidence/overlay/prepush_kit_test.go" "$evidence/test-environment.env"
     "$evidence/native/launcher" "$evidence/native/supervisor" "$evidence/native/disposable"
@@ -192,10 +167,6 @@ ps_freeze() {
   done >"$evidence/arms.txt"
 }
 
-# ps_go NAME RECORDER PATTERN [OVERLAY] runs one go test of the leak guard's package from
-# packages/daemon in the frozen environment, with LEGION_PREPUSH_STRACE=RECORDER, and keeps the
-# command, its native -json stream, its standard error, its exit status and its time under
-# runs/NAME. It classifies nothing.
 ps_go() {
   local name=$1 recorder=$2 pattern=$3 overlay=${4:-} run=$evidence/runs/$1 start status=0
   local command=(go test -json -count=1 -timeout "$ps_timeout")
@@ -219,8 +190,6 @@ ps_go() {
   printf 'run %s: go test exited %s after %ss\n' "$name" "$status" "$((SECONDS - start))"
 }
 
-# ps_collect NAME ARM moves under runs/NAME the launch directories ARM's launcher made and the
-# helper's wait statuses, so each run's evidence is its own.
 ps_collect() {
   local run=$evidence/runs/$1 arm=$evidence/arms/$2 item
   mkdir "$run/launches" "$run/helper"

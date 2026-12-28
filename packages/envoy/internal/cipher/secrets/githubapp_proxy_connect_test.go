@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// TestATokenRequestWhoseProxyRefusedItsTunnelIsSentAgain: a broker that reaches GitHub through an
-// HTTPS proxy asks the proxy for a tunnel (CONNECT) before it sends anything to GitHub, and a
-// proxy that refuses that tunnel answers with a status the transport returns as an error of no
-// type of its own. GitHub received nothing, so a check sends its token request again, as a
-// release does, rather than read the refusal as a request GitHub may have minted for: a
-// transport the minter owns, as its own default one is, reports the connection it got to the
-// request's trace before it writes a byte, and this one never got one. This test's transport
-// is one it made itself and registers no protocol on, so it counts as owned. Each run mints
-// exactly one token, at the second tunnel.
 func TestATokenRequestWhoseProxyRefusedItsTunnelIsSentAgain(t *testing.T) {
 	key, err := testAppKey()
 	if own, callers := secrets.OwnClientTracesConnectionsForTest(); !own || callers {
@@ -54,8 +45,6 @@ func TestATokenRequestWhoseProxyRefusedItsTunnelIsSentAgain(t *testing.T) {
 					http.Error(w, "not a CONNECT", http.StatusMethodNotAllowed)
 					return
 				}
-				// The first tunnel carries the installations listing; the second, the token
-				// request's, is refused before anything reaches GitHub.
 				if tunnels.Add(1) == 2 {
 					refused.Add(1)
 					w.WriteHeader(http.StatusBadGateway)

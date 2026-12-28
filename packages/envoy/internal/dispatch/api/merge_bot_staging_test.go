@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These fixture rows use the lowercase journal format, not the domain structs' JSON names.
 type stagingDayRankRow struct {
 	Known     bool   `json:"known"`
 	Unread    string `json:"unread,omitempty"`
@@ -109,7 +108,6 @@ func TestMergeBotStagingRouteShowsAnIntendedPushNotYetSent(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	// The prefix trigger reads this empty report fixture's members as a JSON array.
 	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{})
 	ref := "automation/merge-bot/" + id.String() + "/1"
 	seedExec(t, db, "intended push", `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,intended_at) values ('acme/widgets',$1,1,$2,'first',$3)`, id, ref, day.Add(time.Minute))
@@ -241,6 +239,11 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	seedExec(t, db, "sent push", `insert into merge_bot_staging_pushes
 		(repo,staging,n,ref,reason,intended_at,sent_at,run) values
 		('acme/widgets',$1,1,$2,'first',$3,$3,41)`, first, ref+"/1", day.Add(time.Minute))
+	seedExec(t, db, "cause matched its base", `insert into merge_bot_run_causes
+		(repo,run,attempt,group_sha,at,verdict,named,tests,cancelled,base_runs) values
+		('acme/widgets',41,1,'staging-sha',$1,'lands','{}','{}',false,'[{"run":17,"attempt":2}]'),
+		('acme/widgets',41,2,'staging-sha',$1,'lands','{}','{}',false,'[{"run":18,"attempt":1}]'),
+		('acme/other',41,1,'staging-sha',$1,'lands','{}','{}',false,'[{"run":19,"attempt":1}]')`, day.Add(time.Minute))
 	seedExec(t, db, "cancels", `insert into merge_bot_staging_cancels (repo,staging,n,run,work) values
 		('acme/widgets',$1,1,41,'z-work'),('acme/widgets',$1,2,42,'z-work'),('acme/widgets',$1,1,41,'a-work')`, first)
 	seedExec(t, db, "departure with no issue", `insert into merge_bot_staging_left values
@@ -266,6 +269,8 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	}
 	if len(row.Pushes) != 2 || row.Pushes[0].N != 1 || row.Pushes[0].SentAt == nil ||
 		row.Pushes[0].Run != 41 || row.Pushes[0].RunURL != "https://github.com/acme/widgets/actions/runs/41" ||
+		!slices.Equal(row.Pushes[0].BaseRuns, []mergebot.BaseRun{{Run: 17, Attempt: 2}}) ||
+		row.Pushes[1].BaseRuns == nil || len(row.Pushes[1].BaseRuns) != 0 ||
 		row.Pushes[1].N != 2 || row.Pushes[1].SentAt != nil ||
 		!slices.Equal(row.Pushes[1].Retry, []mergeBotRetryPairV2{{Target: "//pkg:retry", Key: "input-key"}}) {
 		t.Fatalf("push states lost: %+v", row.Pushes)
@@ -273,5 +278,90 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	if !slices.Equal(row.Cancels, []mergeBotStagingCancelV2{{Work: "a-work", Count: 1}, {Work: "z-work", Count: 2}}) ||
 		!slices.Equal(row.Left, []mergeBotStagingLeftV2{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
 		t.Fatalf("cancel/departure states lost: cancels=%+v left=%+v", row.Cancels, row.Left)
+	}
+}
+
+func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	overnight := stagingDayRow(t, db, "acme/widgets", day.Add(-30*time.Minute), members)
+	running := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	intoNextDay := stagingDayRow(t, db, "acme/widgets", day.Add(23*time.Hour+30*time.Minute), members)
+	stagingDayRow(t, db, "acme/other", day.Add(-30*time.Minute), members)
+	seedExec(t, db, "running staging", `update merge_bot_stagings set ended_at=null,verdict=null where id=$1`, running)
+	seedExec(t, db, "overnight departure", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,9,'head-nine','','conflict',0,'file.go')`, overnight)
+	read := func(query string) []mergeBotStagingV2 {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("staging %s = %d %s", query, response.Code, response.Body.String())
+		}
+		var report mergeBotStagingsV2
+		if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		return report.Stagings
+	}
+	ids := func(stagings []mergeBotStagingV2) []string {
+		out := make([]string, len(stagings))
+		for i, staging := range stagings {
+			out[i] = staging.ID
+		}
+		return out
+	}
+	started := []string{running.String(), intoNextDay.String()}
+	for _, query := range []string{"repo=acme/widgets&day=2026-12-07", "repo=acme/widgets&day=2026-12-07&by=started"} {
+		if got := ids(read(query)); !slices.Equal(got, started) {
+			t.Errorf("%s = %v; want the stagings started that day %v", query, got, started)
+		}
+	}
+	ended := read("repo=acme/widgets&day=2026-12-07&by=ended")
+	if got := ids(ended); !slices.Equal(got, []string{overnight.String()}) {
+		t.Fatalf("by=ended = %v; want only the staging that started the day before and ended this day, %s", got, overnight)
+	}
+	if !slices.Equal(ended[0].Left, []mergeBotStagingLeftV2{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
+		t.Errorf("by=ended lost the overnight staging's departure: %+v", ended[0].Left)
+	}
+	assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
+}
+
+func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "publisher-fixture-token"
+	const general = "ordinary-reader-fixture-token"
+	publisher := readOnlyToken(caller.jkt)
+	publisher.Service = "legion-full-suite-publisher"
+	rig.broker.Says(token, publisher)
+	rig.broker.Says(general, readOnlyToken(caller.jkt))
+	createInteractionIssue(t, rig.handler, "READER", "Unrelated issue", "This issue is not a staging receipt.")
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, rig.database, "cybermonklabs/legion", at, nil)
+	const endpoint = "/api/v2/merge-bot/staging?day=2026-12-07&repo="
+	const issue = "/api/v1/issues/READER-1"
+	if res := rig.serve(caller.presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
+		t.Fatalf("publisher cannot read its receipt: %d %s", res.Code, res.Body.String())
+	}
+	if res := rig.serve(caller.presenting(t, http.MethodGet, issue, general, nil)); res.Code != http.StatusOK {
+		t.Fatalf("control: ordinary reader cannot read the issue: %d %s", res.Code, res.Body.String())
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, issue},
+		{http.MethodGet, endpoint + "cybermonklabs%2Fother"},
+		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&by=ended"},
+		{http.MethodPost, issue + "/comments"},
+	} {
+		res := rig.serve(caller.presenting(t, tc.method, tc.path, token, nil))
+		if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "only Legion merge-bot staging records") {
+			t.Errorf("publisher %s %s = %d %s, want the staging-only refusal", tc.method, tc.path, res.Code, res.Body.String())
+		}
+	}
+	res := rig.serve(caller.presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion&repo=cybermonklabs%2Fother", token, nil))
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "repo is given 2 times") {
+		t.Fatalf("publisher duplicate repo = %d %s, want the typed query refusal", res.Code, res.Body.String())
 	}
 }

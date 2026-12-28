@@ -13,11 +13,10 @@ type mergeBotTreeChecksV2 struct {
 }
 
 type mergeBotTreeCheckV2 struct {
-	Kind    string `json:"kind" enum:"head,merge_group"`
-	HeadSHA string `json:"head_sha"`
-	HeadRef string `json:"head_ref"`
-	BaseSHA string `json:"base_sha"`
-	// Bound members carry only public pull-request identities, never issue details.
+	Kind       string                 `json:"kind" enum:"head,merge_group"`
+	HeadSHA    string                 `json:"head_sha"`
+	HeadRef    string                 `json:"head_ref"`
+	BaseSHA    string                 `json:"base_sha"`
 	Members    []mergeBotQueueEntryV2 `json:"members"`
 	Verdict    string                 `json:"verdict"`
 	Staging    *string                `json:"staging"`
@@ -35,7 +34,7 @@ type mergeBotTreeCheckReads interface {
 }
 
 func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
-	repo, day, _, ok := s.mergeBotDayViewer(w, r)
+	repo, day, _, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
 	if !ok {
 		return
 	}

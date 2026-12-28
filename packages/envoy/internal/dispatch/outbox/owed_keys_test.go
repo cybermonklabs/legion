@@ -34,6 +34,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
+	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
 		name    string
@@ -50,10 +51,36 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "the legacy subject reached but the project subject still owed",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
 			},
 			want: []string{model.OwedTopicFamily},
+		},
+		{
+			name:  "Dispatch's form with no project and the topic family, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: noProjectForm}}},
+			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name:  "Dispatch's form under a project beside the session's own subject, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: projectForm}, {subject: s1}}},
+			want:  []string{s1},
+		},
+		{
+			name: "the session's own subject, reached on Dispatch's form by an earlier batch",
+			event: batchEvent{
+				delivered:      recordedSetOf([]string{topic, noProjectForm}),
+				destinationsOf: []destination{{subject: topic}, {subject: s1}},
+			},
+			want: []string{},
+		},
+		{
+			name: "Dispatch's form under a project, reached on the session's own subject by an earlier batch",
+			event: batchEvent{
+				delivered:      recordedSetOf([]string{s1}),
+				destinationsOf: []destination{{subject: projectForm}},
+			},
+			want: []string{},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",
@@ -77,7 +104,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "reached by an earlier batch, and by this one",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: s1}},
 			},
 			reached: []string{s1},
@@ -193,7 +220,14 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			// comment, so the rule below reads its role route, not a record older than the comment
 			// (owed_seq behind T-1's last_seq), which would hold every session's copy. Where next
 			// holds the role already, the same scan keys the earlier event's route on next, so the
-			// outbox's own order holds the comment's forward to next behind it.
+			// outbox's own order holds the comment's forward to next behind it. The event's own
+			// back-off is one second on the database's clock (retry.Delay(1)), which a loaded
+			// machine passes before this scan; it would then forward the event to next and owe
+			// nothing (INFRA-7852), so the back-off is moved an hour out first.
+			if _, err := rig.database.Pool.Exec(ctx,
+				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				t.Fatalf("hold the earlier event not due: %v", err)
+			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int
@@ -278,8 +312,12 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 		t.Fatalf("the earlier event has next_attempt_at %v and %d attempts, want it backed off", next, attempts)
 	}
 	t.Logf("backed off: owed_keys %v, next_attempt_at %v, %d attempts", owed, next, attempts)
-	if _, err := database.Pool.Exec(ctx, `update events set owed_keys = array['notifications.agent.ses_gone'] where id = $1`, earlier.ID); err != nil {
-		t.Fatalf("make the earlier event's owed_keys stale: %v", err)
+	// The back-off lasts about a second, which the scans below can outlive.
+	if err := database.Pool.QueryRow(ctx, `
+		update events set owed_keys = array['notifications.agent.ses_gone'], next_attempt_at = now() + interval '1 hour'
+		where id = $1 returning next_attempt_at
+	`, earlier.ID).Scan(&next); err != nil {
+		t.Fatalf("make the earlier event's owed_keys stale and its back-off far: %v", err)
 	}
 
 	commentID := seedComment(t, database, "T-1", alice, "a later comment", nil)

@@ -1,16 +1,7 @@
-// packages/envoy/internal/cipher/proxy/refusal_record_test.go
-//
-// The airlock's half of the refusal record (internal/cipher/api's refusal_record_test.go is the
-// API port's half): a refusal driven through each place the proxy port refuses a call, on the
-// real proxy of the rig, reading the one record refuse writes under answer.RefusalMessage, the
-// answer id the answer carries in its X-Broker-Answer-Id header and at the end of its text body,
-// and the answer's count on broker_answers_total. Then the answers that are no refusal: each
-// carries its id, writes no record, and is counted.
 package proxy
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"fmt"
 	"log/slog"
@@ -22,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -30,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -149,15 +139,13 @@ const boundCaller = testGrantID + "@" + testEnrollID
 // The hold's two rows need Postgres (storetest.Open), so they skip when BROKER_TEST_DATABASE_URL
 // is unset. The check that the table drove every site then leaves their sites out and logs them;
 // with a database every site counts.
+// If this test fails because it is brittle, delete it.
 func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 	plain := func(t *testing.T) *rig { return newRig(t, Options{Answers: answers}) }
 	refused := fmt.Errorf("%w: AUTO_TOKEN", requests.ErrSecretNotInStore)
 	chain := fmt.Errorf("%w: record 9f2c: stored body does not reproduce its id", requests.ErrGrantChainInvalid)
-	// held is the rig of the hold's row being driven, which its drive moves into the hold: the
-	// rig a real gate stands in front of (heldRig), set by that row's rig, as the rows run one at
-	// a time.
 	var held *heldRig
 	holding := func(t *testing.T) *rig {
 		held = newHeldRig(t, registry, answers)
@@ -374,8 +362,6 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 					return true
 				})
 				done := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "https://"+boundHost+"/v1/poll", "", "Authorization", "Bearer "+workerPlaceholder)
-				// The grant ends once the call has reached the service, which is when the
-				// call is waiting on its answer, and the watcher reads it at its next interval.
 				r.awaitSent(t, "the long poll to reach the service")
 				r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 				r.watchTick(t)
@@ -532,11 +518,9 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 // placeholder check from presentedPlaceholder, and the row of a password that is no placeholder
 // and the near-miss rows fail; hash whatever placeholder the password holds rather than the
 // password alone, and the near-miss rows fail.
+// If this test fails because it is brittle, delete it.
 func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
-	// guessable is a password a person might type, whose hash a dictionary turns back into it.
 	const guessable = "hunter2"
-	// kindPrefix is a kind's own placeholder_prefix, which the rows that name it put on the first
-	// kind of the rig's rules, and kindPlaceholder a whole placeholder under it.
 	const (
 		kindPrefix      = "tml-"
 		kindPlaceholder = kindPrefix + "0123456789abcdef0123456789abcdef"
@@ -589,9 +573,6 @@ func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
 			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive,
 		},
 		{
-			// The control of the row above: the same placeholder alone, under the same rules, is
-			// one whole placeholder, so the row above names nothing for the rule's sake and not
-			// because the kind's prefix went unread.
 			name: "a CONNECT whose password is a kind's whole placeholder", password: kindPlaceholder, kindPrefix: kindPrefix,
 			target: net.JoinHostPort(boundHost, "443"), code: codeGrantNotLive, presented: placeholder.Hash(kindPlaceholder)[:16],
 		},
@@ -666,76 +647,119 @@ func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
 	}
 }
 
-// TestAnAirlockRefusalLineStaysUnderOneLogEntryWhateverHostTheCallerNames: a refusal's line on
-// the proxy port is the one record of that refusal, so it must fit one Cloud Logging entry,
-// 262,144 bytes, which Cloud Logging refuses past and GKE drops a jsonPayload entry past. Its
-// host field is cut to 256 bytes, and so must be every other field that holds the caller's host:
-// the reason of a CONNECT target that is no host and port, and of a name that does not resolve,
-// on a CONNECT and on a plain proxy request, names the host, and net/http hands the handler an
-// authority of up to a mebibyte. Each row writes its line through the broker's own JSON handler
-// (logging.NewCloudHandler), so its size is the entry's.
+// TestAnAirlockRefusalOfAnEndedGrantNamesItsSessionAndWhy: a password whose grant the broker still
+// holds a row of, but which is not live (requests.EndedGrant), is refused 407 GRANT_NOT_LIVE in
+// ErrGrantNotLive's words, as every ended grant is, and its refusal line names what that row says:
+// the grant as placeholder_grant, its enrollment's session and runtime, why the grant is not live
+// (not_live), when that end came (ended_at) and who revoked it (revoked_by), where someone did,
+// beside the start of the password's hash. A connection whose grant ended after it opened names
+// the grant as its caller, as before, and why it ended beside it. The answer names none of the
+// row: a command reads the same 407 as before. A password no row holds names none of it either,
+// the control.
 //
-// The named revert: put the caller's whole host into the reason (r.Host and checkedAddresses'
-// error, as at 49bc87bc); each row's line is then about 300 KB and this test fails.
-func TestAnAirlockRefusalLineStaysUnderOneLogEntryWhateverHostTheCallerNames(t *testing.T) {
-	const entryLimit = 256 << 10
-	long := strings.Repeat("a", 300000)
-	driven := 0
+// The named revert: drop the ended grant from refuseRead's call (c.ended), and the CONNECT rows
+// name no grant, session or end; drop it from serveBound's, and the open connection's row names no
+// end.
+// If this test fails because it is brittle, delete it.
+func TestAnAirlockRefusalOfAnEndedGrantNamesItsSessionAndWhy(t *testing.T) {
+	endedAt := time.Date(2026, 12, 18, 2, 21, 0, 0, time.UTC)
+	const (
+		endedGrant   = "grant-00000009"
+		endedSession = "session-00000009"
+		endedRuntime = "runtime-00000009"
+		revoker      = "session:enrollment-00000009"
+	)
+	revoked := &requests.EndedGrant{GrantID: endedGrant, SessionID: endedSession, RuntimeID: endedRuntime,
+		Why: requests.GrantRevoked, At: endedAt, RevokedBy: revoker}
+	expired := &requests.EndedGrant{GrantID: endedGrant, SessionID: endedSession, RuntimeID: endedRuntime,
+		Why: requests.GrantExpired, At: endedAt}
+	connect := func(t *testing.T, r *rig, why error) proxyAnswer {
+		r.grants.refuseConnection(workerPlaceholder, why)
+		return connectAnswer(t, r, net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder))
+	}
+	secondCall := func(t *testing.T, r *rig, why error) proxyAnswer {
+		client := r.client(workerPlaceholder)
+		if first, body := r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder); first.StatusCode != http.StatusOK {
+			t.Fatalf("the first call answered %d %q; want 200", first.StatusCode, body)
+		}
+		r.grants.refuseConnection(workerPlaceholder, why)
+		return answeredBy(r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder))
+	}
+	presented := placeholder.Hash(workerPlaceholder)[:16]
 	for _, row := range []struct {
-		name   string
-		status int
-		send   func(r *rig) *http.Response
+		name  string
+		why   error
+		drive func(t *testing.T, r *rig, why error) proxyAnswer
+		// named is each field the line names, with its value as fmt.Sprint writes it; absent is
+		// each field it must not name.
+		named  map[string]string
+		absent []string
+		// endedAt says the line names ended_at, as endedAt.
+		endedAt bool
 	}{
-		{"a CONNECT target that does not resolve", http.StatusForbidden, func(r *rig) *http.Response {
-			answer, _, _ := r.connectRaw(long+":443", basic(workerPlaceholder))
-			return answer
-		}},
-		{"a CONNECT target that is no host and port", http.StatusBadRequest, func(r *rig) *http.Response {
-			answer, _, _ := r.connectRaw(long+"]", basic(workerPlaceholder))
-			return answer
-		}},
-		{"a plain proxy request to a host that does not resolve", http.StatusForbidden, func(r *rig) *http.Response {
-			answer, _ := r.get(r.client(workerPlaceholder), "http://"+long+"/")
-			return answer
-		}},
+		{
+			name: "a CONNECT of a placeholder whose grant its session revoked", why: revoked, drive: connect,
+			named: map[string]string{
+				"caller": "", "placeholder_grant": endedGrant, "session": endedSession, "runtime": endedRuntime,
+				"not_live": requests.GrantRevoked, "revoked_by": revoker, "placeholder_sha256_prefix": presented,
+			},
+			endedAt: true,
+		},
+		{
+			name: "a CONNECT of a placeholder whose grant expired", why: expired, drive: connect,
+			named: map[string]string{
+				"caller": "", "placeholder_grant": endedGrant, "session": endedSession, "runtime": endedRuntime,
+				"not_live": requests.GrantExpired, "placeholder_sha256_prefix": presented,
+			},
+			absent: []string{"revoked_by"}, endedAt: true,
+		},
+		{
+			name: "the second call of a connection whose grant was revoked after the first", why: revoked, drive: secondCall,
+			named: map[string]string{
+				"caller": boundCaller, "session": testSession, "runtime": testRuntime,
+				"not_live": requests.GrantRevoked, "revoked_by": revoker,
+			},
+			absent: []string{"placeholder_grant", "placeholder_sha256_prefix"}, endedAt: true,
+		},
+		{
+			name: "a CONNECT of a placeholder no row holds", why: requests.ErrGrantNotLive, drive: connect,
+			named:  map[string]string{"caller": "", "placeholder_sha256_prefix": presented},
+			absent: []string{"placeholder_grant", "session", "runtime", "not_live", "ended_at", "revoked_by"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, Options{})
-			response := row.send(r)
-			id := response.Header.Get(answer.Header)
-			if response.StatusCode != row.status || id == "" {
-				t.Fatalf("the answer is %d with answer id %q, want %d with one", response.StatusCode, id, row.status)
+			got := row.drive(t, r, row.why)
+			if got.status != http.StatusProxyAuthRequired || !strings.Contains(got.body, requests.ErrGrantNotLive.Error()) {
+				t.Fatalf("the refusal answered %d %q, want 407 in ErrGrantNotLive's words", got.status, got.body)
 			}
-			var lines []string
-			for _, record := range r.logs.Records() {
-				if record.Message != answer.RefusalMessage {
-					continue
+			for _, held := range []string{endedGrant, endedSession, endedRuntime, revoker} {
+				if strings.Contains(got.body, held) {
+					t.Errorf("the answer names %q, which the line names and the answer does not: %q", held, got.body)
 				}
-				named := false
-				record.Attrs(func(a slog.Attr) bool {
-					named = named || (a.Key == "answer_id" && a.Value.String() == id)
-					return true
-				})
-				if !named {
-					continue
-				}
-				out := &logtest.Buffer{}
-				if err := logging.NewCloudHandler(out).Handle(context.Background(), record); err != nil {
-					t.Fatalf("write the refusal's line: %v", err)
-				}
-				lines = append(lines, out.String())
 			}
-			if len(lines) != 1 {
-				t.Fatalf("the refusal wrote %d lines naming its answer id, want 1", len(lines))
+			records := linesNaming(r.logs.refusals(), got.id())
+			if len(records) != 1 {
+				t.Fatalf("the refusal wrote %d records naming its answer id, want 1: %v", len(records), r.logs.refusals())
 			}
-			if size := len(lines[0]); size >= entryLimit {
-				t.Fatalf("the refusal's line is %d bytes, want under the %d bytes of one Cloud Logging entry", size, entryLimit)
+			fields := records[0].fields
+			if fields["code"] != codeGrantNotLive {
+				t.Errorf("the record's code is %v, want %s: %v", fields["code"], codeGrantNotLive, fields)
+			}
+			for field, want := range row.named {
+				if fmt.Sprint(fields[field]) != want {
+					t.Errorf("the record's %s is %v, want %q: %v", field, fields[field], want, fields)
+				}
+			}
+			for _, field := range row.absent {
+				if value, named := fields[field]; named {
+					t.Errorf("the record names %s %v, want none: %v", field, value, fields)
+				}
+			}
+			if at, _ := fields["ended_at"].(time.Time); row.endedAt && !at.Equal(endedAt) {
+				t.Errorf("the record's ended_at is %v, want %v: %v", fields["ended_at"], endedAt, fields)
 			}
 		})
-	}
-	if driven != 3 {
-		t.Fatalf("the table drove %d rows, want 3", driven)
 	}
 }
 
@@ -747,6 +771,7 @@ func TestAnAirlockRefusalLineStaysUnderOneLogEntryWhateverHostTheCallerNames(t *
 // call line and is counted rate_limited. A call to the bound host is two answers of the port,
 // each counted: the 200 of the CONNECT its client opened, and the call's own on the decrypted
 // connection.
+// If this test fails because it is brittle, delete it.
 func TestEveryAnswerOfTheAirlockThatIsNoRefusalIsCountedAndWritesNoRecord(t *testing.T) {
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)

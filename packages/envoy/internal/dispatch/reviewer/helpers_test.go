@@ -22,10 +22,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// standInToken is the credential every call to the stand-in model presents, which reads none.
 func standInToken(context.Context) (string, error) { return "stand-in", nil }
 
-// chatModel is a model group of kind azure at url: a Chat Completions deployment.
 func chatModel(url, deployment string) Model {
 	return Model{
 		Model:   agentloop.Model{Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: url, Token: standInToken}, ID: deployment, Effort: "off"},
@@ -33,7 +31,6 @@ func chatModel(url, deployment string) Model {
 	}
 }
 
-// anthropicModel is a model group of kind anthropic at url: an Anthropic Messages service.
 func anthropicModel(url, id string) Model {
 	return Model{
 		Model:   agentloop.Model{Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: url, Token: standInToken}, ID: id, Effort: "off"},
@@ -41,7 +38,6 @@ func anthropicModel(url, id string) Model {
 	}
 }
 
-// asJSON is v as the JSON text a stand-in model answers with.
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
 	encoded, err := json.Marshal(v)
@@ -51,9 +47,6 @@ func asJSON(t *testing.T, v any) string {
 	return string(encoded)
 }
 
-// sentSchema is the reply schema a request to the stand-in carried, where its protocol carries
-// one: output_config.format.schema on Anthropic Messages, response_format.json_schema.schema on
-// Chat Completions.
 func sentSchema(t *testing.T, request modeltest.Request) json.RawMessage {
 	t.Helper()
 	var body struct {
@@ -77,9 +70,6 @@ func sentSchema(t *testing.T, request modeltest.Request) json.RawMessage {
 	return body.ResponseFormat.JSONSchema.Schema
 }
 
-// propertyOrder is the names of the properties of the object schema that path leads to in schema,
-// in the order schema writes them, which is the order a structured reply writes them in. Each
-// step of path is the name of a property, or "items" for an array's items.
 func propertyOrder(t *testing.T, schema json.RawMessage, path ...string) []string {
 	t.Helper()
 	for _, step := range path {
@@ -120,15 +110,11 @@ func propertyOrder(t *testing.T, schema json.RawMessage, path ...string) []strin
 	return names
 }
 
-// The markers of the prompts' own text, by which a stand-in's rule tells the calls apart.
 const (
 	rewriteMarker = "You write a text again for its reader."
 	defineMarker  = "You define words for a reader."
 )
 
-// askRecord is the record of an ask with two options, a thread, the document it stands in, the
-// issue's decisions document, the writer's texts and the words its reader asked about before. Its
-// options carry no id, as the ask's row holds them (AskSubject).
 func askRecord() Record {
 	return Record{
 		Text: Text{
@@ -152,8 +138,6 @@ func askRecord() Record {
 	}
 }
 
-// keptRewrite is a rewrite of askRecord's ask that keeps every rule of what a rewrite keeps, as
-// the schema has a reply write it: options with no id.
 func keptRewrite() Text {
 	return Text{
 		Kind: KindAsk,
@@ -165,9 +149,6 @@ func keptRewrite() Text {
 	}
 }
 
-// servedAs is a proxy in front of the stand-in that answers each reply as served by served: it
-// writes served in place of the model the request named, as an Azure deployment or a gateway
-// alias answers with the model behind it.
 func servedAs(t *testing.T, stand *modeltest.Model, named, served string) string {
 	t.Helper()
 	target, err := url.Parse(stand.URL)

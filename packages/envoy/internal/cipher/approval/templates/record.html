@@ -1,6 +1,6 @@
 {{define "token"}}
 {{- range .Printed}}<input type="hidden" name="printed" value="{{.}}">{{end -}}
-{{- range .Profiles}}<input type="hidden" name="profile_digest" value="{{.}}">{{end -}}
+{{- range .Scopes}}<input type="hidden" name="scope_digest" value="{{.}}">{{end -}}
 <input type="hidden" name="token" value="{{.Token}}"><input type="hidden" name="expires" value="{{.Expires}}">
 {{- end}}
 
@@ -56,6 +56,10 @@
 <dt>Proxy hosts</dt>
 <dd>{{.ProxyHosts}}</dd>
 {{- end}}
+{{- if .ProxyHeaders}}
+<dt>Proxy headers</dt>
+<dd>{{.ProxyHeaders}}</dd>
+{{- end}}
 {{- end}}
 {{- range $r.Proxied}}
 <dt>Behind the proxy</dt>
@@ -64,8 +68,14 @@
 <dd><code>{{.Kind}}</code></dd>
 <dt>Proxy hosts</dt>
 <dd>{{.ProxyHosts}}</dd>
+<dt>Proxy headers</dt>
+<dd>{{if .ProxyHeaders}}{{.ProxyHeaders}}{{else}}none: the kind sends no header{{end}}</dd>
 <dt>Allowed requests</dt>
 <dd>{{.Allow}}</dd>
+{{- end}}
+{{- range $r.Unproxied}}
+<dt>Google scopes of <code>{{.Name}}</code></dt>
+<dd>{{.Scopes}}</dd>
 {{- end}}
 {{- range $r.Projects}}
 <dt>Project of <code>{{.Secret}}</code></dt>

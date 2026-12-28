@@ -14,43 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// RereadBudget is the whole fleet's budget of POST /v1/secrets/{name}/reread on the 1Password store:
-// one reread every 10 seconds. internal/cipher/api divides it among the pods by the replica count
-// squared (RereadOverallFor), since every pod rereads each accepted name, so the fleet makes at
-// most one reread Describe every 10 seconds, 8,640 a day. Each costs a Get for a title the store
-// has listed, and a List and a Get for one it has not, so rereads alone could spend up to 17,280
-// requests a day. Describe has its own cap of a tenth of
-// BROKER_ONEPASSWORD_DAILY_REQUESTS, excluded from List's allowance so rereads
-// cannot consume reload headroom. Saturating that cap can halve the value-read reserve.
-// This rate bounds POST /reread alone.
-// Miss-path rereads answer the last List with no call, even after a failed reload (Store.Describe,
-// secretstore.ReadOptions.FromLastList). Its burst is four, the measured
-// floor of one person's write sequence, which internal/cipher/api's RereadOverallFor never divides
-// (its limits.go says how that floor was measured).
 var RereadBudget = ratelimit.Limit{Every: 10 * time.Second, Burst: 4}
 
-// Backend is the 1Password store's registry entry.
 type Backend struct{}
 
 func (Backend) Name() string { return Name }
 func (Backend) ID() string   { return "onepassword" }
 
-// ServiceSDKs is the 1Password Go SDK, which agent-secrets and cipherd import for this store alone.
 func (Backend) ServiceSDKs() []string {
 	return []string{"github.com/1password/onepassword-sdk-go"}
 }
 
 func (Backend) Development() bool             { return false }
 func (Backend) RereadBudget() ratelimit.Limit { return RereadBudget }
-func (Backend) Variables() []string {
-	return []string{vaultVariable, tokenFileVariable, dailyRequestsVariable}
-}
 
-// OpenStore reads the service account token from the file cfg names, once, and opens the vault
-// through the 1Password SDK signed in with it, spending from the deployment's daily budget of
-// requests, which env's database counts for every replica (NewBudget). No failure prints the token
-// file's path, its contents or the SDK's own text: a setting that names a secret's file is where a
-// person who pasted the secret itself puts it, and the broker logs a failure here as its fatal line.
+func (Backend) Variables() []string     { return []string{vaultVariable} }
+func (Backend) OpenVariables() []string { return []string{tokenFileVariable, dailyRequestsVariable} }
+
 func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config, env secretstore.OpenEnv) (secretstore.Opened, error) {
 	c := cfg.(config)
 	raw, err := os.ReadFile(c.tokenFile)
@@ -75,15 +55,10 @@ func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config, env secret
 	return secretstore.Opened{Store: New(client, c.vault, budget, env.Now), Credentials: "service account token file"}, nil
 }
 
-// settingsVault is the store's settings field naming its vault (SettingsFields.Vault).
 const settingsVault = "onepassword_vault"
 
-// Kind is the store's kind as the CLI's lines name it.
 func (Backend) Kind() string { return "1Password" }
 
-// Place is the vault the broker's settings put the agent secrets in, as a line names it after
-// Kind: "vault <id>", "" where they name none; as the broker's address lets its answer print
-// (Settings.Words).
 func (Backend) Place(s secretstore.Settings) string {
 	if vault := s.Fields[settingsVault]; vault != "" {
 		return "vault " + s.Words(vault)
@@ -91,12 +66,6 @@ func (Backend) Place(s secretstore.Settings) string {
 	return ""
 }
 
-// OpenWriter refuses settings that name no vault id or no title prefix, reads its own
-// collaborators from opts (Options, 1Password's own where they are unset), then signs in as
-// 1Password's own tools do: through the SDK with OP_SERVICE_ACCOUNT_TOKEN where it is set and the
-// SDK builds for this system (sdkSupported), and otherwise through the person's op, which signs in
-// as op does, OP_SERVICE_ACCOUNT_TOKEN and OP_ACCOUNT included, every op through opts.Run. The
-// vault's permissions decide each write.
 func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
 	vault := s.Fields[settingsVault]
 	if !vaultPattern.MatchString(vault) {
@@ -128,7 +97,6 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 	return &Writer{Store: New(client, vault, Unlimited, nil), SignIn: signIn, prefix: s.Prefix, deadline: opts.CallDeadline}, nil
 }
 
-// HelpRows are the 1Password variables of the CLI's environment table.
 func (Backend) HelpRows() []secretstore.HelpRow {
 	return []secretstore.HelpRow{
 		{Variable: tokenVariable, Lines: []string{
@@ -142,7 +110,6 @@ func (Backend) HelpRows() []secretstore.HelpRow {
 	}
 }
 
-// ProfileHint is the 1Password clause of the CLI's --profile refusal.
 func (Backend) ProfileHint() (secretstore.ProfileHint, bool) {
 	return secretstore.ProfileHint{Rank: 30, Clause: "on 1Password set OP_SERVICE_ACCOUNT_TOKEN, or sign in with op"}, true
 }

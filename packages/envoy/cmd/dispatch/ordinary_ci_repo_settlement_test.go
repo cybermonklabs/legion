@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestStageOneSettlementPreservesOrdinaryRepositoryScope seeds an ordinary check carrying
-// ci_repo through the live browser-peer path because API creation is staged by the manifest.
-// A real Dispatch process settles the document without erasing scope or recording block.invalid.
 func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -49,8 +46,6 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 	waitForSettlementOwed(t, database, artifactID, false)
 	_, initialMarkdown, _ := latestVersion(t, database, artifactID)
 
-	// The live browser peer adds ordinary ci_repo without using the staged API create path.
-	// A second paragraph ensures settlement writes version 2 even if scope is lost.
 	editor := process.openEditor(t, artifactID, initialMarkdown)
 	defer editor.Close()
 	fragment := editor.Doc.GetXmlFragment("prosemirror")

@@ -33,11 +33,14 @@ const (
 	AttributeSource = "source"
 )
 
-// SourceGoingRequests is the source every interaction node this build writes holds: a run of the
-// command bar, which going_requests projects. The sweep states such a node gone once its run is
-// more than an hour old (api's sweepGoingRequests), and reads the value to leave alone an
-// interaction node of any other source, which a later release writes.
+// SourceGoingRequests identifies a short answer, whose one-hour sweep leaves other sources alone.
 const SourceGoingRequests = "going_requests"
+
+// InteractionSourceAgentRun identifies a command-bar run, with one node per going_runs row.
+const InteractionSourceAgentRun = "going_runs"
+
+// AttributeConversation holds the first run's ID, or this run's ID when it starts a conversation.
+const AttributeConversation = "conversation"
 
 // RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
 // going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
@@ -93,24 +96,57 @@ type Interaction struct {
 // Every fact is made by the author, at the moment the run was asked, and caused by no event: a
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
-	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
-	attributes := InteractionAttributes{
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
 		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
-	}
+	})
+}
+
+// AgentInteraction is the graph projection of a going_runs row. It carries neither the request
+// text nor the streamed frames.
+type AgentInteraction struct {
+	ID           string
+	Author       model.Actor
+	Project      string
+	Conversation string
+	At           time.Time
+}
+
+// AgentInteractionFacts records a private run node, its author, and the source and conversation
+// value tuples. It uses the creation time of the run and no source event.
+func AgentInteractionFacts(run AgentInteraction) ([]Node, []Tuple) {
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Source: InteractionSourceAgentRun, Conversation: run.Conversation,
+	})
+}
+
+// AgentRunAuthor returns the person the run row names, independent of the original credential.
+func AgentRunAuthor(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(login), Proven: true}
+}
+
+// AgentRunSweepWriter identifies the system actor that expires a command-bar run.
+func AgentRunSweepWriter() model.Actor {
+	return model.Actor{Kind: "system", ID: "going-sweep"}
+}
+
+func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
+	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
-		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: attributes,
-		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Visibility: VisibilityAuthor, State: StateLive, Project: project,
+		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
-	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
-	// interaction type declares them.
-	stated := []Tuple{
-		valueTupleOf(node, AttributeWords, attributes.Words),
-		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
-		valueTupleOf(node, AttributeSource, attributes.Source),
+	var tuples []Tuple
+	if attributes.Source == InteractionSourceAgentRun {
+		tuples = make([]Tuple, 0, 2+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeSource, attributes.Source),
+			valueTupleOf(node, AttributeConversation, attributes.Conversation))
+	} else {
+		tuples = make([]Tuple, 0, 3+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeWords, attributes.Words),
+			valueTupleOf(node, AttributeEndsAt, attributes.EndsAt), valueTupleOf(node, AttributeSource, attributes.Source))
 	}
-	return append([]Node{node}, authors...), append(stated, authored...)
+	return append([]Node{node}, authors...), append(tuples, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the
@@ -131,9 +167,12 @@ const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 fo
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
+// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
+// lifts the session's default statement_timeout for that statement alone and keeps any bound the
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := tx.Exec(ctx, NodeRowLockSQL, KindInteraction, run)
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
@@ -226,7 +265,7 @@ func RunNextSequenceSQL(run string) string {
 
 // RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an
 // issue message whose text it gave its model no longer stands: a going_request_posts row of the
-// run (api's recordGoingPosts) that no comments or messages row answers with deleted_at unset,
+// run (api's recordGoingSources) that no comments or messages row answers with deleted_at unset,
 // which is a deleted post and a post whose row is gone alike. It is the one test of a withdrawn
 // run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf), and the
 // graph read of the run's own address reads it to answer what the stream answers (refs'

@@ -2,17 +2,14 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 const agentTokenScopesIssueCreateVersion = 20261211035406
 
-// The reader release admits the new scope without granting it to any stored token, changing
-// the default, weakening approve's person requirement or widening the read-only table.
 func TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,12 +70,11 @@ func TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate(t *testing
 		"read and issue-create":    {"read", "issue-create"},
 	} {
 		err := insertAgentTokenRow(ctx, store, "agent_tokens", name, scopes)
-		var refusal *pgconn.PgError
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "agent_tokens_scopes_check" {
-			t.Errorf("insert %s: %v, want SQLSTATE 23514 naming agent_tokens_scopes_check", name, err)
+		if s := ReadSQLState(err); !s.Is(pgerrcode.CheckViolation) || s.PgError().ConstraintName != "agent_tokens_scopes_check" {
+			t.Errorf("insert %s: %v, want SQLSTATE %s naming agent_tokens_scopes_check", name, err, pgerrcode.CheckViolation)
 		}
 	}
-	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and issue-create", []string{"read", "issue-create"}); !isSQLState(err, "23514") {
-		t.Errorf("insert a read-only issue-create token: %v, want SQLSTATE 23514", err)
+	if err := insertAgentTokenRow(ctx, store, "agent_read_tokens", "read and issue-create", []string{"read", "issue-create"}); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Errorf("insert a read-only issue-create token: %v, want SQLSTATE %s", err, pgerrcode.CheckViolation)
 	}
 }

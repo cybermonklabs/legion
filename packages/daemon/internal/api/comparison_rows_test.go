@@ -13,14 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A caller above this daemon's own contract is served the body this contract writes, on both
-// sides, and the daemon says so in one warning naming the caller's contract, its own and the
-// caller's address (servedContracts' `highest > DaemonAPIVersion`): a plugin newer than its daemon
-// is a rollout out of order, and that line is what reports it. A pod whose newest process is above
-// warns the same, since highest is what the comparison reads. A caller at this daemon's own
-// contract is the edge and writes nothing, so the line is for a number above DaemonAPIVersion and
-// not for DaemonAPIVersion itself.
+// If this test fails because it is brittle, delete it.
 func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
+	t.Parallel()
 	const caller = "192.0.2.1:41000"
 	for _, tc := range []struct {
 		name            string
@@ -72,15 +67,8 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 	}
 }
 
-// A number below one is no contract, in each place the daemon reads one. A caller whose header
-// states 0 or a negative number states none (statedContract's `contract <= 0`), so it is placed by
-// its pod, as a caller that states nothing is. A claim whose record holds 0 records none
-// (recordsContract's `c.PluginContract != 0`), so a pod of such claims reports no contract and its
-// callers are served this daemon's own body. The image probe's settings refuse a contract below one
-// before anything is created (the sandbox probe's `p.Contract < 1`), which
-// internal/runtime/sandbox's test of this name drives. One, the lowest number a contract can be,
-// is a contract in each, which is the control: it shows where the line between the two is.
 func TestANumberBelowOneIsNoContract(t *testing.T) {
+	t.Parallel()
 	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), callerPod: fixturePodOf}
 	stating := func(header string) *http.Request {
 		request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)

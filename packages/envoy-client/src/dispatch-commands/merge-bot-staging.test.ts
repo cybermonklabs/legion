@@ -30,6 +30,7 @@ const report: MergeBotStagingsV2 = {
             project: "",
             resolved_priority: null,
             board_rank: "",
+            ranked: null,
           },
         },
       ],
@@ -43,6 +44,7 @@ const report: MergeBotStagingsV2 = {
           run: 41,
           run_url: "https://github.com/acme/widgets/actions/runs/41",
           retry: [],
+          base_runs: [],
         },
         {
           n: 2,
@@ -53,6 +55,7 @@ const report: MergeBotStagingsV2 = {
           run: 0,
           run_url: "",
           retry: [],
+          base_runs: [],
         },
       ],
       cancels: [{ work: "shard (1)", count: 1 }],
@@ -110,7 +113,6 @@ async function cli(extra: string[] = [], answer: unknown = report, day = "2026-1
   return { code, output, requests };
 }
 
-// Dropping a push or rendering a pending intent as sent loses an operator's recovery state.
 test("dispatch merge-bot-staging prints members, sent and intended pushes, cancels and departures", async () => {
   const result = await cli();
   expect(result.code, result.output).toBe(0);

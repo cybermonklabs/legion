@@ -17,6 +17,8 @@ package api
 // answer as before, so DaemonAPIFloor does not move.
 const narrowedGithubCredentialsContract = 20261216100342
 
+func DaemonAPINarrowedGitHub() int { return entryNumber(narrowedGithubCredentialsContract) }
+
 func init() {
 	registerEntry(contractEntry{id: narrowedGithubCredentialsContract, slug: "narrowed-github-credentials"})
 }

@@ -7,14 +7,6 @@ import (
 	"testing"
 )
 
-// The stated limit of the email rule: an address user@host with no path after it reads as the
-// address of a person, also in an honest command that names a machine. So scp and rsync to the
-// home folder (the colon ends the address, or white space follows it), a remote glob that starts
-// with "?", and an ssh or sftp target with no path are refused as a person, and the refusal
-// writes the line of that finding. The two controls, a person's address alone and before a colon
-// and a space, are refused too, and the same commands with a path after the colon, or with the
-// user and the host apart, are refused by no rule. The rows are the acceptance test's remote
-// targets, which stay refused by this limit.
 func TestAnAddressOfAMachineWithNoPathIsReadAsAPerson(t *testing.T) {
 	read := func(t *testing.T, body string) []Finding {
 		t.Helper()
@@ -47,8 +39,6 @@ func TestAnAddressOfAMachineWithNoPathIsReadAsAPerson(t *testing.T) {
 			continue
 		}
 		refusal := Message(ActRequest, findings, len(findings), "").Refusal
-		// The line is written here, not read from findingLine, and the refusal must hold it whole,
-		// so a line that writes more than the finding's detail fails this row.
 		line := fmt.Sprintf("- %s %s in %s: %s.", found.Kind, found.Node, found.Where, found.Detail)
 		if !slices.Contains(strings.Split(refusal, "\n"), line) {
 			t.Errorf("%s: the refusal\n%s\ndoes not hold the line %q of the finding", form, refusal, line)

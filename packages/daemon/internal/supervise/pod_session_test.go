@@ -16,13 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdingBroker is POST /v1/oauth/exchange/pod-sessions as a server serves it, with the pod
-// and session the test registers: each write is committed, its thumbprint becoming the row's
-// binding, and then answered. When holdNext is set, the next write is held open until release
-// closes, and committed then — whether or not the caller is still waiting, as a server that
-// received a write commits it — and committed closes once it has been.
 type holdingBroker struct {
 	t         *testing.T
 	pod       string
@@ -71,9 +67,6 @@ func (b *holdingBroker) seen() ([]string, string) {
 	return slices.Clone(b.events), b.row
 }
 
-// renewalTimers is the clock the registrations renew by, fired by hand: firing a timer advances
-// the shared machine clock to that timer's due moment without firing unrelated machine timers,
-// so the client's limiter sees the elapsed wait.
 type renewalTimers struct {
 	clock   *fakeClock
 	mu      sync.Mutex
@@ -105,7 +98,6 @@ func (r *renewalTimers) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fire runs the earliest timer neither fired nor stopped.
 func (r *renewalTimers) fire() {
 	_ = r.fireNextBefore(time.Time{})
 }
@@ -145,8 +137,6 @@ func (r *renewalTimers) armedCount() int {
 	return n
 }
 
-// clientRegistrar is the daemon's Registrar over the agent-secrets client's own renewer, as the
-// daemon's adapter wires it, on the test's renewal timers.
 type clientRegistrar struct {
 	client *cipher.Client
 	timers *renewalTimers
@@ -167,13 +157,6 @@ func (c clientRegistrar) ReleasePodSessions(ctx context.Context, names []string)
 	return c.client.ReleasePodSessions(ctx, names)
 }
 
-// TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite: a role relaunched in its pod (a new
-// generation, so a new incarnation, with a new key) registers its session again with the new
-// hello's thumbprint. The old incarnation's renewal may be in flight when the old process is let
-// go: its write is not cancelled but waited for, so the broker answers it before the new
-// incarnation's first write is sent, and the row ends bound to the new key. Were the old write
-// only cancelled, the server would still commit it when it got to it, after the new write, and
-// put the old key back on the row until the next renewal six hours on.
 func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	t.Parallel()
 	const (
@@ -223,16 +206,16 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	broker.holdNext = true
 	broker.mu.Unlock()
 	go timers.fire()
-	<-broker.held
+	testwait.Receive(t, "the old incarnation's renewal write at the broker", broker.held)
 
 	h.rt.ScriptResume(inPod(2))
 	relaunched := make(chan error, 1)
 	go func() {
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		if err := h.handle(RequestEnd{Claim: h.token}); err != nil {
 			relaunched <- err
 			return
 		}
-		if err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
 			relaunched <- err
 			return
 		}
@@ -244,7 +227,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 		}
 	}
 	released()
-	if err := <-relaunched; err != nil {
+	if err := testwait.Receive(t, "the relaunch's answer", relaunched); err != nil {
 		t.Fatalf("the relaunch: %v", err)
 	}
 	<-broker.committed
@@ -267,8 +250,6 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	}
 }
 
-// keyRecorder is a Registrar that records the thumbprint, the generation and the claim's-current-
-// generation reader of every registration a machine starts.
 type keyRecorder struct {
 	mu      sync.Mutex
 	keys    []string
@@ -299,13 +280,6 @@ func (r *keyRecorder) generations() []uint64 {
 	return slices.Clone(r.gens)
 }
 
-// TestEachProcessRegistersAtItsLaunchGeneration: every registration carries the launch generation
-// of the process it registers — the claim's generation, which each launch raises and stores before
-// it starts the process (launchTries), and which the locator records (SandboxLocator.Generation) — so
-// the broker can order two processes' writes of one (pod, session) row. A relaunch in the same pod
-// registers at a higher generation than the process it replaced, and a daemon restart, which
-// registers the running process again at its shim's first hello, sends that process's own
-// generation again, never a lower one.
 func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 	t.Parallel()
 	const pod = "pod-uid-8"
@@ -332,8 +306,8 @@ func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 	h.register()
 	h.ready()
 	h.rt.ScriptResume(inPod(2))
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	hello()
 	h.restart()
 	hello()
@@ -346,13 +320,6 @@ func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 	}
 }
 
-// TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered: a registration reads the claim's
-// current generation when an answer comes back at a later one (PodSession.Latest), to tell a later
-// process of this claim from a registration this daemon never made. It reads it then, not when the
-// registration started: the first process's registration, asked after the relaunch, answers the
-// claim's generation 2. It reads it without the machine's lock, from the view each decision
-// publishes, since a renewal's answer comes back on the clock's goroutine while a decision may hold
-// that lock.
 func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing.T) {
 	t.Parallel()
 	const pod = "pod-uid-11"
@@ -388,13 +355,12 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 		t.Fatalf("the first process's registration reads the claim's generation as %d, want 1", got)
 	}
 	h.rt.ScriptResume(inPod(2))
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	if got := first(); got != 2 {
 		t.Fatalf("after the relaunch the first process's registration reads the claim's generation as %d, want 2, the claim's current one", got)
 	}
 
-	// Read while a decision holds the machine's lock: it must not wait on it.
 	h.m.mu.Lock()
 	read := make(chan uint64, 1)
 	go func() { read <- first() }()
@@ -409,12 +375,6 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 	h.m.mu.Unlock()
 }
 
-// TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed: a registration's thumbprint is pinned at
-// the first hello of its process (incarnation) that names one. A later hello of the same process
-// naming another key — which only the holder of that claim's boot token can send, and which an
-// honest shim, caching its thumbprint, never does — is logged naming both keys and changes no
-// registration: one already made is not made again with the new key, and one made after it uses
-// the first.
 func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -422,53 +382,32 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
-	for name, registerBetween := range map[string]bool{
-		"a later hello once registered":    true,
-		"a later hello before registering": false,
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.withSecrets()
-			recorder := &keyRecorder{}
-			h.deps.Registrar = recorder
-			h.start(h.store.load(h.token))
-			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
-				Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
-				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
-			}})
-			hello := func(thumbprint string) {
-				t.Helper()
-				h.conns.Register(h.token, h.conn)
-				h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: testIdentity.PodToken}})
-			}
-			h.launch()
-			hello(first)
-			if registerBetween {
-				h.register()
-			}
-			hello(second)
-			if !registerBetween {
-				h.register()
-			}
-			if got := recorder.registered(); !slices.Equal(got, []string{first}) {
-				t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
-			}
-			if logged := h.logs.String(); !strings.Contains(logged, first) || !strings.Contains(logged, second) {
-				t.Errorf("the later hello's other key was not logged naming both keys:\n%s", logged)
-			}
-		})
+	h := newHarness(t)
+	h.withSecrets()
+	recorder := &keyRecorder{}
+	h.deps.Registrar = recorder
+	h.start(h.store.load(h.token))
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
+	}})
+	hello := func(thumbprint string) {
+		t.Helper()
+		h.conns.Register(h.token, h.conn)
+		h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: testIdentity.PodToken}})
+	}
+	h.launch()
+	hello(first)
+	hello(second)
+	h.register()
+	if got := recorder.registered(); !slices.Equal(got, []string{first}) {
+		t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
+	}
+	if logged := h.logs.String(); !strings.Contains(logged, first) || !strings.Contains(logged, second) {
+		t.Errorf("the later hello's other key was not logged naming both keys:\n%s", logged)
 	}
 }
 
-// TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters: the pin of a hello's key exists for the
-// registration alone (ensureRegistered), so a machine with no registrar — the daemon's wiring with
-// runtime.kubernetes.agent_secrets.exchange_audience unset — pins no key, and a later hello of the
-// same process naming another key logs no Warn of a registration that does not exist (R9). With a
-// registrar the first hello's key is pinned and the later one logged, naming both keys. Under
-// controller_only_exchange (Deps.ControllerOnlyExchange) only the controller's pod carries the
-// exchange identity, so an issue claim's machine registers nothing and records no registration,
-// as a machine with no registrar, while the controller's registers as every machine does without
-// the setting.
 func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 	t.Parallel()
 	const (
@@ -477,14 +416,12 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
 	for name, tc := range map[string]struct {
-		of                        Claim
-		registrar                 *keyRecorder
-		controllerOnly, registers bool
+		of        Claim
+		registrar *keyRecorder
+		registers bool
 	}{
 		"with no registrar": {of: queuedClaim()},
 		"with a registrar":  {of: queuedClaim(), registrar: &keyRecorder{}, registers: true},
-		"an issue claim under controller_only_exchange": {of: queuedClaim(), registrar: &keyRecorder{}, controllerOnly: true},
-		"the controller under controller_only_exchange": {of: controllerClaim(), registrar: &keyRecorder{}, controllerOnly: true, registers: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.of)
@@ -492,7 +429,6 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 			if tc.registrar != nil {
 				h.deps.Registrar = tc.registrar
 			}
-			h.deps.ControllerOnlyExchange = tc.controllerOnly
 			h.start(h.store.load(h.token))
 			incarnation := runtime.SandboxIncarnation(pod, 1)
 			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{

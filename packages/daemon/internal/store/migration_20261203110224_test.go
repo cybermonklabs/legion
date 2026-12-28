@@ -6,29 +6,10 @@ import (
 	"testing"
 )
 
-// claimSessionAgentVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimSessionAgentVersion = 20261203110224
 
-// claimSessionAgentRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const claimSessionAgentRelease = "the release that records the agent of a claim's session"
 
-// 20261203110224 adds claims.session_agent, the agent whose session a claim holds
-// (supervise.Claim.SessionAgent). Every claim the release before left whose name no plan row of
-// its issue holds, as here on an issue with no plan rows, takes the default, the empty string,
-// which records no agent: such a claim takes the agent of the next step's start that brings it
-// back, and keeps the session it holds for that agent. A claim whose name a plan row holds
-// records the agent of such a row, with a key or without one (`key:a`, `step:2:t`:
-// migration_20261203110224_keys_test.go). A row the release before inserts names no such column
-// and takes the default.
-//
-// This release also decodes a step's agent on a supervise start (record.SuperviseRequest.Agent),
-// a key the release before does not know: it decodes strictly, so a start left queued with it would
-// fail at every attempt. The way back, the last paragraph of the migration's header
-// (migrations.WayBack), takes that key off each queued supervise row and leaves every other key,
-// drops the function claim_agent_from_steps and the column, and deletes the version row, so the
-// roll forward runs the migration again.
 func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,8 +21,6 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// The release before's write of a claim names each column it writes, and session_agent is none
-	// of them.
 	const releaseBeforesClaim = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', 'idle', 0, 0, 0, 0)`
@@ -56,11 +35,8 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`
-	// A rollback past this migration runs the way back of each migration above it first, newest
-	// first: the generation bounds' (20261215102522), which puts back the step runs' check on
-	// step_starts, the legacy reviewer runs' (20261210084214), which deletes its version row alone,
-	// then the step runs' (20261207052831), which gives claim_agent_from_steps and step_starts back
-	// the shape this migration's own way back and its roll forward read.
+	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
+	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
 	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))

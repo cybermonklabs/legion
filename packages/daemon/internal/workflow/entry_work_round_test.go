@@ -27,11 +27,11 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 	}{
 		{name: "deployment testing", role: "checker", typ: plan.TypeTesting, at: phase.Step, reuse: true},
 		{name: "deployment review", role: "checker", typ: plan.TypeReview, at: phase.Step, suffix: reviewround.CommitSentence(stepCommitW)},
-		{name: "built-in reviewer", role: claim.RoleReviewer, typ: plan.TypeReview, at: phase.Reviewing, suffix: reviewround.Sentences(stepCommitW, 3)},
+		{name: "built-in reviewer", role: claim.RoleReviewer, typ: plan.TypeReview, at: phase.Reviewing, suffix: reviewround.RoundSentence(stepCommitW)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, tc.at)
 			seedPlanSteps(t, pool, root.Key, root.Generation, record.NameAgents(nil, nil, nil, []record.PlanStep{
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
@@ -76,7 +76,7 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 			if held == "" || strings.Contains(held, reason) {
 				t.Fatalf("the held task = %q, want a fresh resume task instead of its stored entry text %q", held, stored)
 			}
-			if strings.Contains(held, reviewround.CommitLabel) || strings.Contains(held, reviewround.EntryLabel) {
+			if strings.Contains(held, reviewround.CommitLabel) {
 				t.Fatalf("the held resume task = %q, want no round suffix before the return decorates it", held)
 			}
 		})

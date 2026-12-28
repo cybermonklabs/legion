@@ -3,12 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -21,8 +23,6 @@ import (
 
 const rootIssue, childIssue = "LEGION-208", "LEGION-209"
 
-// seedLingeringRoot is the tree-close state a workflow cleanup reservation binds to: the root's
-// issue row lingering at generation after its close, done as its close leaves it (putRunIssue).
 func seedLingeringRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
 	until := time.Now().Add(time.Hour)
@@ -30,8 +30,6 @@ func seedLingeringRoot(t *testing.T, store *Store, generation int) {
 		Generation: uint64(generation), Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
 }
 
-// openLingeringTree is a workflow tree admitted at epoch one whose root now lingers at generation
-// one after its close.
 func openLingeringTree(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.OpenTreeLifecycle(context.Background(), "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -40,8 +38,6 @@ func openLingeringTree(t *testing.T, store *Store) {
 	seedLingeringRoot(t, store, 1)
 }
 
-// countingReleaser is a runtime that holds nothing per tree and counts the releases it was asked
-// for.
 type countingReleaser struct{ calls int }
 
 func (r *countingReleaser) CleanupTree(context.Context, string) error {
@@ -49,9 +45,6 @@ func (r *countingReleaser) CleanupTree(context.Context, string) error {
 	return nil
 }
 
-// A close reserves the tree barrier before any process of the tree exists. The delayed root claim
-// cannot persist; confirming the empty cleanup lets only a fresh explicit workflow admission open
-// epoch two and write it.
 func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -83,9 +76,6 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	}
 }
 
-// A workflow close that names a generation its root never lingered at, or none, reserves nothing
-// and is no error: the outbox's ordinary fences finish its row, so no boot census has to refuse
-// it, and the tree stays open for its claims.
 func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -102,13 +92,6 @@ func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) 
 	}
 }
 
-// An open retro after a close holds no other issue (INFRA-5602's P8, as its architect ruled), and it
-// keeps its agent and its pod: the linger's end applies at its deadline and closes every other
-// claim of the tree, but the tree's cleanup is not reserved while that retro is open, since a
-// reservation would refuse every launch into the tree and wait for the retro's agent to retire.
-// While it is open the retro's agent binds the tree's open epoch, as a woken agent or the root
-// architect a finding wakes must; once it has ended the next close reserves the cleanup, which then
-// refuses a start as any reservation does.
 func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -148,9 +131,6 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	}
 }
 
-// A workflow close cannot select the explicit operator authority by passing a malformed lifecycle
-// input. The authority is stored when the authenticated root producer opened the tree, not inferred
-// from a zero/sentinel generation at cleanup.
 func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -162,11 +142,9 @@ func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
 		t.Fatalf("workflow reserve against operator tree: reserved %t, err %v", reserved, err)
 	}
-	// A zero generation is not an authority tag: the workflow entry point reserves nothing.
 	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 0); err != nil || reserved {
 		t.Fatalf("workflow reserve with generation 0: reserved %t, err %v", reserved, err)
 	}
-	// Nor can a physical cleanup run without an explicit reserved epoch.
 	releaser := &countingReleaser{}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, 0, releaser); err == nil || releaser.calls != 0 {
 		t.Fatalf("cleanup with epoch 0 = %v after %d releases; want a refusal before any release", err, releaser.calls)
@@ -176,8 +154,6 @@ func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 	}
 }
 
-// A reservation whose transaction commits while a start waits on the shared serializer wins: the
-// start is refused with the named cleanup wait once the reservation commits, and writes nothing.
 func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -190,7 +166,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+	if _, err := treelifecycle.ReserveCleanup(heldForTest(t, ctx), tx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	child := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
@@ -207,7 +183,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-admitted; !errors.Is(err, treelifecycle.ErrCleanupReserved) || !errors.Is(err, wait.ErrWaiting) {
+	if err := testwait.Receive(t, "the start's answer once the reservation committed", admitted); !errors.Is(err, treelifecycle.ErrCleanupReserved) || !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("start after the reservation committed = %v, want the reservation's wait", err)
 	}
 	var count int
@@ -216,9 +192,6 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 	}
 }
 
-// A restart reads the same unconfirmed reservation from Postgres. It still rejects delayed claim
-// persistence, and its retry returns the original epoch rather than losing the cleanup marker in a
-// runtime-local cache.
 func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -232,6 +205,7 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.Pool().UseProject(testProject)
 	t.Cleanup(restarted.Close)
 	claim := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	if _, err := restarted.AdmitClaim(ctx, claim); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
@@ -243,10 +217,6 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	}
 }
 
-// The reserved cleanup waits, releasing nothing, while any stored claim of the tree has not
-// retired; once every claim retired it releases the tree and confirms. A retained claim token is
-// then no authority to launch a later tree lifetime: re-admission writes the same token only after
-// that confirmation, and its persisted TreeEpoch changes with the newly opened lifecycle.
 func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -257,27 +227,34 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err != nil || first.TreeEpoch != 1 {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
+	first.State, first.Generation = supervise.StateLaunching, 1
+	if _, err := store.PutClaim(ctx, first); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 	}
 	releaser := &countingReleaser{}
 	err = store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser)
-	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":queued") || releaser.calls != 0 {
-		t.Fatalf("cleanup with a queued claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":launching") || releaser.calls != 0 {
+		t.Fatalf("cleanup with a launching claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
 	}
-	first.State = supervise.StateRetired
-	if err := store.PutClaim(ctx, first); err != nil {
+	first.State = supervise.StateQueued
+	if _, err := store.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err != nil || releaser.calls != 1 {
-		t.Fatalf("cleanup once every claim retired = %v after %d releases; want one release and a confirmation", err, releaser.calls)
+		t.Fatalf("cleanup once every claim's session ended = %v after %d releases; want one release and a confirmation", err, releaser.calls)
 	}
-	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err == nil || releaser.calls != 1 {
-		t.Fatalf("cleanup of a confirmed reservation = %v after %d releases; want a refusal and no second release", err, releaser.calls)
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
+		t.Fatalf("cleanup of a confirmed reservation = %v after %d releases; want the confirmed cleanup's answer and no second release", err, releaser.calls)
 	}
 	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
+	}
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
+		t.Fatalf("cleanup of epoch %d's reservation once epoch 2 opened = %v after %d releases; want the confirmed cleanup's answer and no second release", lifecycle.Epoch, err, releaser.calls)
 	}
 	second, err := store.AdmitClaim(ctx, c)
 	if err != nil || second.TreeEpoch != 2 {
@@ -285,10 +262,49 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	}
 }
 
-// Every lifecycle operation takes the shared apply_fact serializer before any lifecycle row. A
-// fact transaction holds that serializer and then locks those rows (admission binding work), so a
-// cleanup step that locked a row first and then waited for the serializer would deadlock against
-// it and Postgres would abort one of the two.
+func TestAdmissionMovesOnlyARetryToItsIssuesCurrentTree(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	for _, tree := range []string{rootIssue, childIssue} {
+		if _, err := store.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open lifecycle of %s: %v", tree, err)
+		}
+	}
+	putRunIssue(t, store, record.Issue{Key: childIssue, Tree: childIssue, Project: "LEGION", Title: "child", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+	stored := func(token claim.Token) string {
+		t.Helper()
+		c, held, err := store.ReadClaim(ctx, token)
+		if err != nil || !held {
+			t.Fatalf("read claim %s = held %t, err %v", token, held, err)
+		}
+		return c.Tree
+	}
+	c := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+	fresh, err := store.AdmitClaim(ctx, c)
+	if err != nil || fresh.Tree != rootIssue || stored(c.Token) != rootIssue {
+		t.Fatalf("a new claim admitted in %s = %+v, err %v; want it kept in the tree it was given", rootIssue, fresh, err)
+	}
+	revived, err := store.AdmitClaim(ctx, fresh)
+	if err != nil || revived.Tree != rootIssue || stored(c.Token) != rootIssue {
+		t.Fatalf("the same never-launched claim admitted again = %+v, err %v; want it kept in %s", revived, err, rootIssue)
+	}
+	retry := revived
+	retry.Generation = 1
+	moved, err := store.AdmitClaim(ctx, retry)
+	if err != nil || moved.Tree != childIssue || moved.TreeEpoch != 1 || stored(c.Token) != childIssue {
+		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s at epoch 1", moved, err, childIssue)
+	}
+	failed := supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleTester, State: supervise.StateFailed}
+	retried, err := store.AdmitClaim(ctx, failed)
+	if err != nil || retried.Tree != childIssue || stored(failed.Token) != childIssue {
+		t.Fatalf("a failed claim re-admitted after its issue moved = %+v, err %v; want it in %s", retried, err, childIssue)
+	}
+}
+
 func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	t.Parallel()
 	const lifecycleRow = `select 1 from tree_lifecycles where project = 'legion' and tree = $1 for update`
@@ -318,9 +334,85 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 	})
 }
 
-// holdSerializerThenLock is the fact side of the lock order: it takes the serializer, waits until
-// step is blocked behind it, then locks the row lock names for rootIssue, and only then commits.
-// The row lock must not wait on step, and step must succeed once the fact commits.
+func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
+	}
+	fact, err := store.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fact.Rollback(ctx) }()
+
+	released, goOn := make(chan struct{}), make(chan struct{})
+	firstReleases := 0
+	first := make(chan error, 1)
+	go func() {
+		first <- store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaserFunc(func(context.Context, string) error {
+			firstReleases++
+			close(released)
+			<-goOn
+			return nil
+		}))
+	}()
+	select {
+	case <-released:
+	case err := <-first:
+		t.Fatalf("the first cleanup = %v before it released the tree", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the first cleanup neither released the tree nor ended within testwait's span")
+	}
+	if err := takeExclusiveForTest(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+	close(goOn)
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return serializerWaiters(t, store) == 1 }) {
+		t.Fatal("the first cleanup's confirmation never waited for the project barrier")
+	}
+
+	secondReleaser := &countingReleaser{}
+	second := make(chan error, 1)
+	go func() {
+		second <- store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, secondReleaser)
+	}()
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return len(second) > 0 || serializerWaiters(t, store) > 1 }) {
+		t.Fatal("the second cleanup neither answered nor waited for the project barrier")
+	}
+	if len(second) == 0 {
+		t.Fatal("the second cleanup waits for the barrier behind the first's pending confirmation, so it took the tree the first had freed before confirming")
+	}
+	if err := <-second; !errors.Is(err, wait.ErrWaiting) || secondReleaser.calls != 0 {
+		t.Fatalf("the second cleanup while the first's confirmation is pending = %v after %d releases; want a wait and no release", err, secondReleaser.calls)
+	}
+
+	if err := fact.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the first cleanup's confirmation", first); err != nil || firstReleases != 1 {
+		t.Fatalf("the first cleanup after the fact committed = %v after %d releases; want one release and a confirmation", err, firstReleases)
+	}
+}
+
+type releaserFunc func(ctx context.Context, tree string) error
+
+func (f releaserFunc) CleanupTree(ctx context.Context, tree string) error { return f(ctx, tree) }
+
+func serializerWaiters(t *testing.T, st *Store) int {
+	t.Helper()
+	var waiters int
+	if err := st.Pool().QueryRow(context.Background(), `select count(*) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()
+		and `+lockwaittest.WaitingOn("advisory")).Scan(&waiters); err != nil {
+		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+	}
+	return waiters
+}
+
 func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func() error) {
 	t.Helper()
 	ctx := context.Background()
@@ -329,13 +421,18 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 		t.Fatal(err)
 	}
 	defer func() { _ = fact.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, fact); err != nil {
+	if err := takeExclusiveForTest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- step() }()
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return waitingOnTheSerializer(t, store) }) {
-		t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", <-done)
+		select {
+		case err := <-done:
+			t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", err)
+		default:
+			t.Fatal("the cleanup step was not seen waiting for the serializer, and it has not returned")
+		}
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -345,18 +442,11 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 	if err := fact.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the cleanup step's answer", done); err != nil {
 		t.Fatalf("cleanup step after the fact committed: %v", err)
 	}
 }
 
-// IssueSandboxHome is the tree an issue's Sandbox belongs to now, and only while the issue is in that
-// tree or can still be admitted into it: a live hand-over fence names the issue's own key; otherwise
-// the record's tree, while its lifecycle is open or releasing, or, for a tree never opened, while
-// the issue waits in admission's line or lingers after its own close. Every other case is no tree,
-// the Sandbox anybody's to delete: a carried child that left the line (backlog, done, its label
-// taken off), a fence cancelled or naming a tree the record has moved from, a tree whose cleanup
-// confirmed, an issue never recorded.
 func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -368,12 +458,12 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 	}
 	for _, tc := range []struct {
 		name       string
-		tree       string // the child's record's tree
+		tree       string
 		status     string
 		handedOver bool
 		lingers    bool
 		fence      *fence
-		lifecycles map[string]string // tree: open, releasing (cleanup started, not confirmed) or confirmed
+		lifecycles map[string]string
 		want       string
 	}{
 		{"a child of a live tree", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "open"}, rootIssue},
@@ -391,8 +481,6 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 		{"a carried child that left the line, inside its own linger", childIssue, "done", true, true, nil, nil, childIssue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The seed of each case writes the child's plan rows and runs beside its record
-			// (putRunIssue), so each case starts from none of them.
 			if _, err := store.Pool().Exec(ctx, `truncate handovers, tree_lifecycles, issues, issue_plans, step_starts cascade`); err != nil {
 				t.Fatal(err)
 			}
@@ -429,13 +517,6 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 	}
 }
 
-// The operator's spawn of another project's issue runs in a Sandbox of this project's, labelled
-// with that issue and with the spawn's own tree, and the issues table holds the record that
-// project's daemon keeps of the issue. That record is no record of this project's, so this
-// project reads the Sandbox's home as that of an issue it never recorded, no tree, and the orphan
-// sweep deletes the Sandbox once the spawn's own tree is gone, whatever the other project's record
-// says of the issue waiting in its line, lingering or being handed over. The other project's
-// daemon reads its own record as before.
 func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -453,8 +534,6 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 		{name: "the other project's record is being handed over", status: "in_progress", fence: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The seed of each case writes the issue's plan rows and runs beside its record
-			// (putRunIssue), so each case starts from none of them.
 			if _, err := store.Pool().Exec(ctx, `truncate handovers, tree_lifecycles, issues, issue_plans, step_starts cascade`); err != nil {
 				t.Fatal(err)
 			}
@@ -481,9 +560,41 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 	}
 }
 
-// A tree that never had a lifecycle (a root that left admission's waiting line before a slot
-// opened it) reserves no cleanup at its linger's close: there is nothing for one to release, and
-// the outbox's ordinary fences finish the close.
+func TestRunningTaskBranchesReadsOnlyTheCurrentIssuesRunningSecondaryBranches(t *testing.T) {
+	t.Parallel()
+	f := newPlanFixture(t, `
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 2, 'in_progress', 'A', 1),
+	('LEGION-209', 'LEGION-208', 'LEGION', 'child', 'implementing', 2, 'in_progress', 'B', 1);
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+	('LEGION-208', 1, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-208', 2, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-209', 2, 1, 'owner', 'plan', 'architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
+	('LEGION-208', 1, 'old', 1, 'old run', 'running', 'step', 1, 'legion/LEGION-208.old'),
+	('LEGION-208', 2, 'sdk', 1, 'sdk', 'running', 'step', 1, 'legion/LEGION-208.sdk'),
+	('LEGION-208', 2, 'docs', 1, 'docs', 'running', 'step', 1, 'legion/LEGION-208.docs.2'),
+	('LEGION-208', 2, 'own', 1, 'issue branch', 'running', 'step', 1, 'legion/LEGION-208'),
+	('LEGION-208', 2, 'blank', 1, 'no branch', 'running', 'step', 1, ''),
+	('LEGION-208', 2, 'finished', 1, 'finished', 'done', '', 0, 'legion/LEGION-208.finished'),
+	('LEGION-209', 2, 'child', 1, 'child work', 'running', 'step', 1, 'legion/LEGION-209.child');
+`)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		project, issue string
+		want           []string
+	}{
+		{"legion", "LEGION-208", []string{"legion/LEGION-208.docs.2", "legion/LEGION-208.sdk"}},
+		{"legion", "LEGION-209", []string{"legion/LEGION-209.child"}},
+		{"other", "LEGION-208", nil},
+	} {
+		got, err := f.st.RunningTaskBranches(ctx, tc.project, tc.issue)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("running task branches for %s/%s = %q, %v, want %q", tc.project, tc.issue, got, err, tc.want)
+		}
+	}
+}
+
 func TestAWorkflowCloseOfATreeNeverOpenedReservesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

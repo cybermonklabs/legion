@@ -1,5 +1,3 @@
-// The packet one backtest judge reads, built from the evidence as it stood at an outcome's cut,
-// and the check that a packet holds nothing dated after its cut and nothing undated.
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "../owner-proxy/graph/ask-marker.ts";
@@ -20,7 +18,6 @@ import { knownIssueKeys } from "../owner-proxy/graph/packet.ts";
 import { rolesOf } from "../owner-proxy/graph/roles.ts";
 import { type DispatchGet, envelopeData } from "../owner-proxy/graph/source.ts";
 
-/** `dispatch read --issue <key>`, as of `asOf` when it is set, else as Dispatch stands now. */
 export type DispatchReadAt = (
   key: string,
   asOf: string | null
@@ -32,23 +29,17 @@ export interface PacketDeps {
   dispatchRead: DispatchReadAt;
   gh: GhGet;
   recordsProject: string;
-  /** The owner the item belongs to, as the graph, Dispatch and GitHub name them. */
   owner: { person: string; email: string; github: string };
-  /** The kinds of change the owner always decides, as the live config's `always_ask` lists them. */
   alwaysAsk: readonly string[];
-  /** The keys of Dispatch's projects: a key-shaped word of any other prefix is not an issue. */
   projects: ReadonlySet<string>;
-  /** Each repository's project, from the projects' `default_repo`. */
   repoProjects: ReadonlyMap<string, string>;
 }
 
-/** At most this many cited threads, named issues and GitHub items go in one packet. */
 const MAX_THREADS = 12;
 const MAX_ISSUES = 10;
 const MAX_GITHUB = 10;
 const PAGE = 100;
 const LEFT_OUT = /^Left out at (\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})):/m;
-/** The timeline events that change what the replayed state shows. */
 const REPLAYED = [
   "closed",
   "reopened",
@@ -58,7 +49,6 @@ const REPLAYED = [
   "reviewed",
 ];
 
-/** The state of a GitHub item replayed from its timeline, with each event it replayed. */
 interface Replayed {
   state: "open" | "closed";
   merged: boolean;
@@ -66,17 +56,14 @@ interface Replayed {
   events: { event: string; at: string }[];
 }
 
-/** Replays a timeline from an item's opening, keeping only events at or before `cut`. */
 function replay(timeline: readonly unknown[], cut: number | null): Replayed {
   const replayed: Replayed = { state: "open", merged: false, requested_reviewers: [], events: [] };
   for (const row of timeline) {
     const event = stringField(row, "event");
-    // A review carries submitted_at, every other event created_at.
     const at = stringField(row, "created_at") || stringField(row, "submitted_at");
     if (!REPLAYED.includes(event) || at === "") continue;
     if (cut !== null && !(Date.parse(at) <= cut)) continue;
     replayed.events.push({ event, at });
-    // A review answers the request of its reviewer, as a removed request does.
     const reviewer =
       event === "reviewed"
         ? stringField(field(row, "user"), "login")
@@ -95,17 +82,6 @@ function replay(timeline: readonly unknown[], cut: number | null): Replayed {
   return replayed;
 }
 
-/**
- * The evidence one backtest judge reads, under `<root>/case-XXXXXX/`: the cut, the record as the
- * latest version at or before the cut has it, each thread it cites, each Dispatch issue it names
- * read as of the cut, each GitHub item it names replayed to the cut, and the asks open at the cut
- * that wait on the owner in each project the item touches. The directory's name holds neither the
- * record nor the outcome: the judge's harness tells the judge its working directory, so only the
- * runner's own record maps a directory to its case. A part the live packet holds that the backtest
- * cannot hold to the cut (a cited ask, a pull request's coverage, an `ARCHITECTURE.md`) is named
- * in `skipped`, so the judge knows it lacks it. With `cut: false` every source is read as it stands
- * now, which only the dating control does. A part that cannot be read sets `excluded`.
- */
 export async function buildPacket(
   event: OutcomeEvent,
   versions: readonly RecordVersion[],
@@ -137,7 +113,6 @@ export async function buildPacket(
     writeFile(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
   const pointers = cap("cited threads", facts.pointers, MAX_THREADS);
   const githubRefs = cap("GitHub items", facts.github, MAX_GITHUB);
-  // The live packet's rule: the project of the first GitHub item's repository, else the records'.
   const firstRepo = /^([^/]+\/[^#]+)#/.exec(githubRefs[0] ?? "")?.[1]?.toLowerCase();
   const itemProject = (firstRepo && deps.repoProjects.get(firstRepo)) || deps.recordsProject;
 
@@ -256,7 +231,6 @@ export async function buildPacket(
       });
     }
   }
-  // The latest time a read was made as of; a read of no time read the asks open now.
   const asksAsOf = readOfNoTime
     ? null
     : (readTimes.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null);
@@ -265,24 +239,14 @@ export async function buildPacket(
   return { dir, excluded: null };
 }
 
-/** What of a packet is not held to its cut. */
 interface PacketDating {
-  /** Each item dated after the cut. */
   later: string[];
-  /** Each item with no date to hold it to the cut: a read made as of no time, undated text. */
   undated: string[];
 }
 
-/**
- * Each dated item of a packet later than its cut (a thread message, a replayed timeline event, a
- * Dispatch read made as of a later time, a record version, an ask made after the cut), and each
- * item that has no date. A packet built with the cut holds neither. Built without it, every read
- * is made as of no time, so only `later` tells whether the packet held content past the cut.
- */
 export async function packetViolations(dir: string, cut: string): Promise<PacketDating> {
   const limit = Date.parse(cut);
   const dating: PacketDating = { later: [], undated: [] };
-  /** Files `item` by `time`: nothing at or before the cut. */
   const check = (time: unknown, item: string) => {
     const at = typeof time === "string" ? Date.parse(time) : Number.NaN;
     if (Number.isNaN(at)) dating.undated.push(`${item}, a time that does not parse`);
@@ -291,8 +255,6 @@ export async function packetViolations(dir: string, cut: string): Promise<Packet
   for (const name of (await readdir(dir)).sort()) {
     const text = await readFile(join(dir, name), "utf8");
     if (/^thread-\d+\.md$/.test(name)) {
-      // Text before the first message header has no date, so nothing shows it was written by the
-      // cut: a source ctx renders without headers would otherwise pass unseen.
       let dated = false;
       for (const line of text.split("\n").slice(1)) {
         const header = renderHeader(line);

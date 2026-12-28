@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# K9's cases, arms, conditions, evidence and exit statuses are in scripts/e2e/docs/broker-boot-recovery.md.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -36,7 +35,7 @@ default_image=ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d
 daemon_dir=packages/daemon/internal/daemon
 driver_files=(
   broker_boot_recovery_diagnostics_test.go
-  broker_boot_recovery_capture_test.go
+  broker_boot_recovery_diagnostics_live_test.go
   broker_boot_recovery_origin_test.go
   broker_boot_recovery_proxy_test.go
   broker_boot_recovery_kernel_test.go
@@ -209,7 +208,6 @@ PY
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }
 
-# Only the selected client closure is shared; unrelated server edits do not change its source.
 bind_clients() {
   local tree=$1 name=$2
   go -C "$tree/packages/daemon" env -json GOWORK GOMOD GOFLAGS GOTOOLCHAIN GOVERSION GOOS GOARCH CGO_ENABLED GOEXPERIMENT \
@@ -377,7 +375,6 @@ binaries_of() {
   printf 'the %s ran the built cipherd, dispatch and dev-oidc-issuer' "$2"
 }
 
-# Corrupt evidence cannot count as an expected behavioral failure in a control.
 transport_evidence_of() {
   python3 - "$1" "$2" <<'PY'
 import json
@@ -524,7 +521,6 @@ judge() {
   esac
 }
 
-# Only start-of-line summary entries count; a request's "result <seq> unknown ..." is no summary.
 docker_cleanup_of() {
   python3 - "$1" <<'PY'
 import fcntl
@@ -660,7 +656,6 @@ done
 docker info >/dev/null 2>&1 || refuse "docker does not answer, and the nginx sidecars run in it"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable)"
-# lib/loopback-dsn.sh's require_loopback_dsn says why these three are cleared first.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" || refuse "$db_host"
@@ -669,7 +664,9 @@ psql_env LEGION_TEST_PG_DSN -X -q -t -c 'select 1' >/dev/null 2>&1 || refuse "th
 check=build
 declare -A built
 for name in cipherd dispatch dev-oidc-issuer; do
-  go -C "$root/packages/envoy" build -o "$work/bin/$name" "./cmd/$name" || fail "the head's ./cmd/$name did not build"
+  tags=()
+  [ "$name" = dispatch ] && tags=(-tags testhooks)
+  go -C "$root/packages/envoy" build "${tags[@]}" -o "$work/bin/$name" "./cmd/$name" || fail "the head's ./cmd/$name did not build"
   built[$name]=$(sha256sum "$work/bin/$name" | cut -d' ' -f1)
   echo "Built $name, sha256 ${built[$name]}" | tee -a "$evidence/sources.log"
 done

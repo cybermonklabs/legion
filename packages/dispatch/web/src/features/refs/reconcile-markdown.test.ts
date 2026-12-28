@@ -89,7 +89,6 @@ test("equal Mermaid keeps its whole figure while an open fence restores the auth
   const pre = open.firstElementChild as HTMLPreElement;
   const slices = reconcileMarkdown(live, open, noOutlets, noOutlets, pre, Infinity, false);
   for (const _slice of slices) {
-    // Finish the reconciliation, including its incremental writes.
   }
   expect(live.firstElementChild).toBe(pre);
   expect(live.textContent).toBe(source.textContent);

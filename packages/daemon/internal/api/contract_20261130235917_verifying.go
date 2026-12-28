@@ -49,14 +49,8 @@ func init() {
 	})
 }
 
-// verifyingPhase is the phase word this entry adds to an issue's `phase` and to the two fields
-// that read the workflow's phases, `heldFrom` and `pendingTask.phase`, one value at each row.
 var verifyingPhase = []EnumeratedValue{{Value: "verifying", Since: verifyingContract}}
 
-// withoutCloseWait is the issue with no `closeWait`, the key this entry added to an issue. It is
-// an `omitempty` pointer, set only on an issue whose close waits or that holds a reported defect,
-// so the band reports a move only for an issue that carries it. The issue is a value of its own,
-// so the state the source answered is left as it was.
 func withoutCloseWait(issue Issue) (Issue, bool) {
 	moved := issue.CloseWait != nil
 	issue.CloseWait = nil

@@ -6,7 +6,7 @@ body: |-
   shim or the pod's launcher; a turn that starts after the read voids it. Over a drift the pod's
   roles can keep working under, a read that finds work that no branch or tag on origin holds, or
   that fails, ends the round with no replacement: the pod and its roles keep working on the old
-  image and settings, the keep is recorded as an idle release's decline, the open phase's worker
+  image and settings, the keep is recorded as a pod's decline, the open phase's worker
   or else the architect is told once (`workspace-kept`), and the workspace is read again after each
   turn of the issue, and an hour after a failed read, until a read finds nothing. A drift of the
   Kubernetes service account the pod runs as breaks the pod, and so does a drift of the pod's

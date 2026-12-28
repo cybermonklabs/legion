@@ -1,13 +1,3 @@
-// A `--preload` for a child process that answers its fetch of a name under `.invalid` as the
-// system's resolver answers a name it cannot find, and asks no DNS server. RFC 6761 reserves
-// `.invalid`: no such name resolves, so the stand-in gives a resolver's answer without a resolver's
-// wait, and a row's verdict is what the child does with the failure, not how fast the machine's DNS
-// answers. Measured on Bun 1.4.4 (`.bun-version`), a fetch of such a name throws a TypeError
-// `getaddrinfo ENOTFOUND <host>` with that code and syscall, and errno 4; the stand-in throws the
-// same, so the child's error still names the host, as the real one does. Every other request goes
-// to the real fetch. Each name the stand-in answered is written to a file of its own, one per line,
-// so a row can check that its request reached the stand-in rather than the machine's resolver.
-
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 

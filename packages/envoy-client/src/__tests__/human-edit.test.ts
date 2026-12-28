@@ -28,11 +28,13 @@ describe("a person's edit as the card shows it", () => {
     expect(humanEditDiffBlock("-a\n+b", false)).toBe("```diff\n-a\n+b\n```");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an empty diff shows no block, and the cut note alone when Dispatch cut it", () => {
     expect(humanEditDiffBlock("", false)).toBe("");
     expect(humanEditDiffBlock(undefined, true)).toBe(HUMAN_EDIT_DIFF_CUT_NOTE);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a diff longer than the server's own limit is cut at a line end, and says so", () => {
     const line = `+${"a".repeat(79)}\n`;
     const long = line.repeat(400);

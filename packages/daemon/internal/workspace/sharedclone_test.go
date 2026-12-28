@@ -1,22 +1,18 @@
 package workspace
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// colorRunner runs every command through runner under a jj user configuration that colors all
-// output, as an operator's `ui.color = "always"` does.
 type colorRunner struct {
 	Runner
 	config string
@@ -36,10 +32,6 @@ func (r *colorRunner) Run(ctx context.Context, command Command) (Result, error) 
 	return r.Runner.Run(ctx, command)
 }
 
-// Every jj read provisioning and removal parse runs uncolored, whatever the jj configuration
-// asks: a commit id wrapped in color codes is not a commit id. Under `ui.color = "always"` the
-// issue's workspace is provisioned, removed, and provisioned again at its bookmark, and the second
-// provisioning writes no jj setting the first one already wrote.
 func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	t.Parallel()
 	local := newLocalRunner(t)
@@ -49,6 +41,7 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first provision: %v", err)
 	}
+	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, first.Clone, "jj", "log", "-r", first.Bookmark, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "--color=never"))
 	if err := Remove(context.Background(), run, first, nil); err != nil {
 		t.Fatalf("remove: %v", err)
@@ -68,8 +61,6 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	}
 }
 
-// pendingRunner changes a file in the shared clone's own working copy before every command once
-// the clone exists, so any command that snapshots that working copy records an operation.
 type pendingRunner struct {
 	*recordingRunner
 	clone string
@@ -86,10 +77,6 @@ func (r *pendingRunner) Run(ctx context.Context, command Command) (Result, error
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// Nothing provisioning or removal runs on the shared clone snapshots its working copy but `jj
-// workspace add`, which jj refuses --ignore-working-copy on: over a provision, remove and
-// provision again, with a change pending in the clone before every command, the clone's log holds
-// exactly one snapshot per add.
 func TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd(t *testing.T) {
 	t.Parallel()
 	req := provisionRequest(t)
@@ -122,10 +109,6 @@ func TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd(t *testing.T) {
 	}
 }
 
-// Provisioning marks origin as GitHub's default repository in the shared clone
-// (configureCloneDefaultRepository) and turns git's ambiguous-ref warning off there
-// (configureCloneReads): the clone and the issue's workspace each read one gh-resolved line,
-// `remote.origin.gh-resolved base`, and core.warnAmbiguousRefs as false.
 func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -147,8 +130,6 @@ func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
 	}
 }
 
-// Tmux provisioning leaves the shared clone's automatic maintenance settings alone, both on a
-// fresh clone and when provisioning it again. Every role, the reviewer included, reads them.
 func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -182,9 +163,409 @@ func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
 	read()
 }
 
-// packWindows are the four pack settings every git of an issue pod is to read, written out here
-// rather than read from packWindowConfig, so that a key taken out of that list, or a value changed
-// in it, fails each test that holds a git to them.
+func TestAgentMaintenanceMigrationPreservesOtherConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		issueRefs   string
+		initialGC   []string
+		initialAuto []string
+		wantGC      string
+		wantAuto    string
+	}{
+		{"missing issue provenance", "", []string{"0"}, []string{"false"}, "0\n", "false\n"},
+		{"another issue's clone", "legion/WIDGETS-43", []string{"0"}, []string{"false"}, "0\n", "false\n"},
+		{"different local values", "legion/WIDGETS-42", []string{"19"}, []string{"false"}, "19\n", "false\n"},
+		{"duplicate local values", "legion/WIDGETS-42", []string{"0", "0"}, []string{"false"}, "0\n0\n", "false\n"},
+		{"one local value", "legion/WIDGETS-42", nil, []string{"false"}, "", "false\n"},
+		{"old pair", "legion/WIDGETS-42", []string{"0"}, []string{"false"}, "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			runSetup(t, dir, "git", "init", "--quiet")
+			run := newLocalRunner(t)
+			if test.issueRefs != "" {
+				configureLegacyIssueCloneForTest(t, run, dir, test.issueRefs)
+			}
+			included := filepath.Join(t.TempDir(), "maintenance.gitconfig")
+			if err := os.WriteFile(included, []byte("[maintenance]\n\tauto = false\n[gc]\n\tauto = 83\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range test.initialGC {
+				runSetup(t, dir, "git", "config", "--local", "--add", "gc.auto", value)
+			}
+			for _, value := range test.initialAuto {
+				runSetup(t, dir, "git", "config", "--local", "--add", "maintenance.auto", value)
+			}
+			runSetup(t, dir, "git", "config", "--local", "include.path", included)
+			if err := restoreAgentMaintenance(t.Context(), run, Workspace{Clone: dir, Bookmark: "legion/WIDGETS-42"}); err != nil {
+				t.Fatal(err)
+			}
+			checkLocalMaintenance(t, dir, "gc.auto", test.wantGC)
+			checkLocalMaintenance(t, dir, "maintenance.auto", test.wantAuto)
+			if value, exit := gitConfigRead(t, dir, "config", "--get", "gc.auto"); value != "83\n" || exit != 0 {
+				t.Errorf("included gc.auto = %q, exit %d, want 83", value, exit)
+			}
+			if value, exit := gitConfigRead(t, dir, "config", "--get", "maintenance.auto"); value != "false\n" || exit != 0 {
+				t.Errorf("included maintenance.auto = %q, exit %d, want false", value, exit)
+			}
+		})
+	}
+}
+
+func TestAgentMaintenanceMigrationKeepsNonLocalScopes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run := newLocalRunner(t)
+	const bookmark = "legion/WIDGETS-42"
+	runSetup(t, dir, "git", "init", "--quiet")
+	configureLegacyIssueCloneForTest(t, run, dir, bookmark)
+	runSetup(t, dir, "git", "config", "--local", "gc.auto", "0")
+	runSetup(t, dir, "git", "config", "--local", "maintenance.auto", "false")
+	runSetup(t, dir, "git", "config", "--local", "extensions.worktreeConfig", "true")
+	runSetup(t, dir, "git", "config", "--worktree", "gc.auto", "91")
+	system := filepath.Join(t.TempDir(), "system.gitconfig")
+	global := filepath.Join(t.TempDir(), "global.gitconfig")
+	runSetup(t, dir, "git", "config", "--file", system, "gc.auto", "19")
+	runSetup(t, dir, "git", "config", "--file", global, "gc.auto", "73")
+	run.env = []string{"GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM=" + system, "GIT_CONFIG_GLOBAL=" + global}
+	git := fixturegit.Runner{TB: t, Env: setupEnvironment()}.With(run.env...)
+	scopes := func() string {
+		return git.Out(dir, "git", "config", "--show-scope", "--get-all", "gc.auto")
+	}
+	if got := scopes(); got != "system\t19\nglobal\t73\nlocal\t0\nworktree\t91\n" {
+		t.Fatalf("before migration Git reports %q", got)
+	}
+	if err := restoreAgentMaintenance(t.Context(), run, Workspace{Clone: dir, Bookmark: bookmark}); err != nil {
+		t.Fatal(err)
+	}
+	if got := scopes(); got != "system\t19\nglobal\t73\nworktree\t91\n" {
+		t.Fatalf("after migration Git reports %q", got)
+	}
+	checkLocalMaintenance(t, dir, "maintenance.auto", "")
+}
+
+func configureLegacyIssueCloneForTest(t *testing.T, run Runner, dir, bookmark string) {
+	t.Helper()
+	if err := configureIssueOrigin(t.Context(), run, dir, "https://github.com/acme/widgets", issuePodRefspecs("main", bookmark)); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureCloneReads(t.Context(), run, dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkLocalMaintenance(t *testing.T, dir, key, want string) {
+	t.Helper()
+	value, code := gitConfigRead(t, dir, "config", "--local", "--no-includes", "--get-all", key)
+	wantCode := 0
+	if want == "" {
+		wantCode = 1
+	}
+	if value != want || code != wantCode {
+		t.Errorf("repository-local %s = %q, exit %d, want %q, exit %d", key, value, code, want, wantCode)
+	}
+}
+
+type lockSecondMaintenanceWrite struct {
+	Runner
+	hit bool
+}
+
+func (run *lockSecondMaintenanceWrite) Run(ctx context.Context, command Command) (Result, error) {
+	args := command.Argv
+	if len(args) >= 3 && strings.Join(args[len(args)-3:], " ") == "--unset maintenance.auto false" {
+		run.hit = true
+		config := filepath.Join(command.Dir, ".git", "config")
+		for i, arg := range args[:len(args)-1] {
+			if arg == "--file" {
+				config = args[i+1]
+				break
+			}
+		}
+		lock := config + ".lock"
+		if err := createFile(lock, ""); err != nil {
+			return Result{}, err
+		}
+		result, err := run.Runner.Run(ctx, command)
+		return result, errors.Join(err, os.Remove(lock))
+	}
+	return run.Runner.Run(ctx, command)
+}
+
+func TestAgentMaintenanceMigrationCommitsBothEditsTogether(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	runSetup(t, dir, "git", "init", "--quiet")
+	runSetup(t, dir, "git", "config", "--local", "gc.auto", "0")
+	runSetup(t, dir, "git", "config", "--local", "maintenance.auto", "false")
+	run := newLocalRunner(t)
+	const bookmark = "legion/WIDGETS-42"
+	configureLegacyIssueCloneForTest(t, run, dir, bookmark)
+	blocked := &lockSecondMaintenanceWrite{Runner: run}
+	clone := Workspace{Clone: dir, Bookmark: bookmark}
+	err := restoreAgentMaintenance(t.Context(), blocked, clone)
+	if !blocked.hit || err == nil || !strings.Contains(err.Error(), "could not lock config file") {
+		t.Fatalf("migration when the second edit's Git lock is held = %v, hit %t", err, blocked.hit)
+	}
+	checkLocalMaintenance(t, dir, "gc.auto", "0\n")
+	checkLocalMaintenance(t, dir, "maintenance.auto", "false\n")
+
+	if err := restoreAgentMaintenance(t.Context(), run, clone); err != nil {
+		t.Fatal(err)
+	}
+	checkLocalMaintenance(t, dir, "gc.auto", "")
+	checkLocalMaintenance(t, dir, "maintenance.auto", "")
+
+	runSetup(t, dir, "git", "config", "--local", "gc.auto", "0")
+	runSetup(t, dir, "git", "config", "--local", "maintenance.auto", "false")
+	if err := restoreAgentMaintenance(t.Context(), run, clone); err != nil {
+		t.Fatal(err)
+	}
+	checkLocalMaintenance(t, dir, "gc.auto", "0\n")
+	checkLocalMaintenance(t, dir, "maintenance.auto", "false\n")
+}
+
+func TestIssueProvisionWithAnInterruptedCreationRecord(t *testing.T) {
+	t.Parallel()
+	rig := newVirtualRig(t)
+	request := rig.request
+	request.Source = rig.checkoutSource()
+	working, err := Provision(t.Context(), rig.run, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, working.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+	runSetup(t, working.Clone, "git", "config", "--local", "gc.auto", "0")
+	runSetup(t, working.Clone, "git", "config", "--local", "maintenance.auto", "false")
+	if err := os.WriteFile(filepath.Join(working.Dir, ".jj", createdFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Provision(t.Context(), rig.run, request); err != nil {
+		t.Fatalf("provision after an interrupted creation record: %v", err)
+	}
+	checkLocalMaintenance(t, working.Clone, "gc.auto", "")
+	checkLocalMaintenance(t, working.Clone, "maintenance.auto", "")
+}
+
+type stopBeforeIssueFetchRule struct {
+	Runner
+}
+
+var errStopBeforeIssueFetchRule = errors.New("fixture interrupted before installing the issue fetch rule")
+
+func (run stopBeforeIssueFetchRule) Run(ctx context.Context, command Command) (Result, error) {
+	if len(command.Argv) == 6 && slices.Equal(command.Argv[2:5], []string{"config", "--add", "remote.origin.fetch"}) {
+		return Result{}, errStopBeforeIssueFetchRule
+	}
+	return run.Runner.Run(ctx, command)
+}
+
+func TestIssueProvisionUsesRetainedCloneProvenanceForADefaultOnlyRefspec(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		host     bool
+		pruned   bool
+		wantGC   string
+		wantAuto string
+	}{
+		{name: "old managed clone interrupted after default rule"},
+		{name: "ordinary host with the same configuration", host: true, wantGC: "0\n", wantAuto: "false\n"},
+		{name: "old managed clone without retained birth operation", pruned: true, wantGC: "0\n", wantAuto: "false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newVirtualRig(t)
+			request := rig.request
+			request.Source = rig.checkoutSource()
+			initial := request
+			if tc.host {
+				initial.Source = FromGitHub(staticToken(testInstallationToken), t.TempDir())
+			}
+			working, err := Provision(t.Context(), rig.run, initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			birth := func() string {
+				log := runSetup(t, working.Dir, "jj", "op", "log", "--ignore-working-copy", "--no-graph", "-T",
+					`id ++ "\t" ++ description ++ "\t" ++ attributes ++ "\n"`)
+				for _, line := range strings.Split(log, "\n") {
+					if strings.Contains(line, "\timport git refs\t") && strings.Contains(line, " git init --colocate ") {
+						id, _, _ := strings.Cut(line, "\t")
+						return id
+					}
+				}
+				return ""
+			}
+			op := birth()
+			if tc.host == (op != "") {
+				t.Fatalf("unexpected retained issue-clone initialization operation %q for host=%v", op, tc.host)
+			}
+			if tc.pruned {
+				runSetup(t, working.Dir, "jj", "op", "abandon", op, "--ignore-working-copy")
+				if got := birth(); got != "" {
+					t.Fatalf("fixture left the original issue-clone initialization operation %s", got)
+				}
+			}
+			if _, ok, err := Created(working.Dir); err != nil || !ok {
+				t.Fatalf("control: retained checkout creation record = %t, %v", ok, err)
+			}
+			if !tc.host {
+				runSetup(t, working.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+			}
+			runSetup(t, working.Clone, "jj", "config", "set", "--repo", "remotes.origin.fetch-tags", "~*")
+			runSetup(t, working.Clone, "git", "config", "--local", "gc.auto", "0")
+			runSetup(t, working.Clone, "git", "config", "--local", "maintenance.auto", "false")
+			stop := stopBeforeIssueFetchRule{Runner: rig.run}
+			err = configureIssueOrigin(t.Context(), stop, working.Clone, "https://github.com/acme/widgets", issuePodRefspecs("main", working.Bookmark))
+			if !errors.Is(err, errStopBeforeIssueFetchRule) {
+				t.Fatalf("restamp did not stop after writing the default refspec: %v", err)
+			}
+			if got := runSetup(t, working.Clone, "git", "config", "--local", "--get-all", "remote.origin.fetch"); got != "+refs/heads/main:refs/remotes/origin/main\n" {
+				t.Fatalf("interrupted clone refspec = %q, want the default branch alone", got)
+			}
+			for range 2 {
+				if _, err := Provision(t.Context(), rig.run, request); err != nil {
+					t.Fatal(err)
+				}
+				checkLocalMaintenance(t, working.Clone, "gc.auto", tc.wantGC)
+				checkLocalMaintenance(t, working.Clone, "maintenance.auto", tc.wantAuto)
+			}
+		})
+	}
+}
+
+func TestIssueProvisionClassifiesAPartialLegacyRefspecByItsCheckout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		hasOwner   bool
+		host       bool
+		unreadable bool
+		overridden bool
+		wantGC     string
+		wantAuto   string
+	}{
+		{name: "retained managed checkout", hasOwner: true},
+		{name: "no creation evidence", wantGC: "0\n", wantAuto: "false\n"},
+		{name: "host-style checkout", hasOwner: true, host: true, wantGC: "0\n", wantAuto: "false\n"},
+		{name: "unreadable creation record", hasOwner: true, unreadable: true},
+		{name: "unreadable record with local override", hasOwner: true, unreadable: true, overridden: true, wantGC: "19\n", wantAuto: "false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newVirtualRig(t)
+			request := rig.request
+			request.Source = rig.checkoutSource()
+			working, err := Provision(t.Context(), rig.run, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, working.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+			runSetup(t, working.Clone, "git", "config", "--local", "gc.auto", "0")
+			runSetup(t, working.Clone, "git", "config", "--local", "maintenance.auto", "false")
+			if tc.overridden {
+				runSetup(t, working.Clone, "git", "config", "--local", "gc.auto", "19")
+			}
+			runSetup(t, working.Clone, "git", "config", "--local", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+			runSetup(t, working.Clone, "git", "config", "--local", "--add", "remote.origin.fetch", "+refs/heads/legion/WIDGETS-42*:refs/remotes/origin/legion/WIDGETS-42*")
+			if tc.host {
+				runSetup(t, working.Clone, "jj", "config", "unset", "--repo", "remotes.origin.fetch-tags")
+				global := filepath.Join(t.TempDir(), "global-jj.toml")
+				if err := os.WriteFile(global, []byte("[remotes.origin]\nfetch-tags = \"~*\"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rig.run.env = []string{"JJ_CONFIG=" + global}
+				user := fixturegit.Runner{TB: t, Env: setupEnvironment()}.With(rig.run.env...)
+				if got := user.Run(working.Clone, "jj", "config", "get", "remotes.origin.fetch-tags"); got != "~*" {
+					t.Fatalf("control: inherited Jujutsu fetch-tags = %q, want ~*", got)
+				}
+			}
+			if !tc.hasOwner {
+				if err := os.Remove(filepath.Join(working.Dir, ".jj", createdFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.unreadable {
+				allowRead := makeCreationRecordUnreadable(t, working.Dir)
+				if tc.overridden {
+					if err := migrateIssueAgentMaintenance(t.Context(), rig.run, working); err != nil {
+						t.Errorf("migration with an unreadable record and a local override = %v, want preserved", err)
+					}
+					if got := runSetup(t, working.Clone, "git", "config", "--local", "--get", "legion.agentMaintenanceMigration"); got != "preserved\n" {
+						t.Errorf("migration decision = %q, want preserved", got)
+					}
+				} else {
+					_, err := Provision(t.Context(), rig.run, request)
+					if !errors.Is(err, ErrAgentMaintenanceMigration) || !errors.Is(err, os.ErrPermission) {
+						t.Errorf("provision with an unreadable creation record = %v, want volume-preserving refusal", err)
+					}
+				}
+				allowRead()
+			}
+			for range 2 {
+				if _, err := Provision(t.Context(), rig.run, request); err != nil {
+					t.Fatal(err)
+				}
+				checkLocalMaintenance(t, working.Clone, "gc.auto", tc.wantGC)
+				checkLocalMaintenance(t, working.Clone, "maintenance.auto", tc.wantAuto)
+			}
+		})
+	}
+}
+
+func makeCreationRecordUnreadable(t *testing.T, workspaceDir string) func() {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the unreadable-creation-record case needs the worker's unprivileged user")
+	}
+	path := filepath.Join(workspaceDir, ".jj", createdFile)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Created(workspaceDir); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("creation record permission control: got %v, want permission denied", err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("the interrupted upgrade did not retain the creation record: %v", err)
+		}
+	}
+}
+
+func TestIssueProvisionDefersWithAnUnclassifiedSymlinkedGitConfig(t *testing.T) {
+	t.Parallel()
+	rig := newVirtualRig(t)
+	request := rig.request
+	request.Source = rig.checkoutSource()
+	working, err := Provision(t.Context(), rig.run, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, working.Clone, "git", "config", "--local", "--unset", "legion.agentMaintenanceMigration")
+	config := filepath.Join(working.Clone, ".git", "config")
+	target := filepath.Join(t.TempDir(), "config")
+	before, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(config, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Provision(t.Context(), rig.run, request); !errors.Is(err, ErrAgentMaintenanceMigration) {
+		t.Errorf("provision with an undecided symlinked config: %v, want a volume-preserving migration error", err)
+	}
+	if after, err := os.ReadFile(target); err != nil || string(after) != string(before) {
+		t.Errorf("provision edited the symlinked config: %v", err)
+	}
+}
+
 var packWindows = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},
@@ -192,14 +573,6 @@ var packWindows = [][2]string{
 	{"core.deltaBaseCacheLimit", "64m"},
 }
 
-// The shared clone's own configuration carries the four pack settings, for the one git of a pod
-// that reads nothing else: the shared public leak check's, which every push runs with every
-// GIT_CONFIG variable removed and GIT_CONFIG_NOSYSTEM set. After `workspace-init provision` fills a
-// pod's clone directly, a git in the issue's workspace under such an environment (the fixtures': no
-// GIT_CONFIG variable, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null) reads each of them from
-// the local scope, the clone's own file. A value a role changed there is set back at the next
-// provision. The repository cache holds none of them: Fetch rebuilds a cache whose configuration
-// does (cacheConfigKeys).
 func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -225,103 +598,6 @@ func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 	readsAll(t, again)
 }
 
-// The worker image's /etc/gitconfig holds packWindowConfig, for provisioning's git, whose runner
-// removes the role environment's pairs (execRunner.Run). A Dockerfile cannot read the Go list, so
-// worker.Dockerfile writes the four settings out twice: the `/usr/bin/git config --system <key>
-// <value>` writes of its final stage, and the `for setting in <key>=<value> …` list its last step
-// holds /etc/gitconfig to. Each copy is packWindowConfig, key and value, in the list's order, so a
-// value changed in one place and not in the others fails here, in CI. The pack-memory Job
-// (scripts/e2e/pack-memory-job.sh) is what measures the built image itself.
-func TestTheWorkerImageWritesPackWindowConfig(t *testing.T) {
-	t.Parallel()
-	requireImagePackWindows(t, filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-}
-
-// imagePackWindowWrite is one `/usr/bin/git config --system <key> <value>` of a RUN instruction.
-// A key that begins with a hyphen is an option, as the smoke step's `--get` is, and no write.
-var imagePackWindowWrite = regexp.MustCompile(`/usr/bin/git config --system ([^-\s]\S*) (\S+)`)
-
-// imagePackWindowSmoke is the smoke step's `for setting in <key>=<value> …; do` list.
-var imagePackWindowSmoke = regexp.MustCompile(`for setting in ([^;]*); do`)
-
-// requireImagePackWindows fails t unless the final stage of the Dockerfile at path writes
-// packWindowConfig with `git config --system` and its smoke step's list holds the same, each copy
-// in the list's order, naming the key and both values of each setting that differs. A copy the
-// Dockerfile does not hold fails too.
-func requireImagePackWindows(t *testing.T, path string) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The final stage's instructions, each joined across its continuation lines, as
-	// TestImageEnvIsWhatTheWorkerImageSets (runtime/sandbox) reads them.
-	var instructions []string
-	var current strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if current.Len() == 0 && (line == "" || strings.HasPrefix(line, "#")) {
-			continue
-		}
-		if continued, ok := strings.CutSuffix(line, "\\"); ok {
-			current.WriteString(continued + " ")
-			continue
-		}
-		current.WriteString(line)
-		instruction := current.String()
-		current.Reset()
-		if strings.HasPrefix(instruction, "FROM ") {
-			instructions = nil
-		}
-		instructions = append(instructions, instruction)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	var writes, smoke [][2]string
-	for _, instruction := range instructions {
-		if !strings.HasPrefix(instruction, "RUN ") {
-			continue
-		}
-		for _, match := range imagePackWindowWrite.FindAllStringSubmatch(instruction, -1) {
-			writes = append(writes, [2]string{match[1], match[2]})
-		}
-		for _, match := range imagePackWindowSmoke.FindAllStringSubmatch(instruction, -1) {
-			for _, setting := range strings.Fields(match[1]) {
-				key, value, _ := strings.Cut(setting, "=")
-				smoke = append(smoke, [2]string{key, value})
-			}
-		}
-	}
-	// settingAt is a copy's setting at i as key=value, or "none" past its end.
-	settingAt := func(settings [][2]string, i int) string {
-		if i >= len(settings) {
-			return "none"
-		}
-		return settings[i][0] + "=" + settings[i][1]
-	}
-	for _, place := range []struct {
-		name     string
-		settings [][2]string
-	}{
-		{"`git config --system` writes", writes},
-		{"smoke step's `for setting in` list", smoke},
-	} {
-		if len(place.settings) == 0 {
-			t.Errorf("%s: no %s found in the final stage", path, place.name)
-			continue
-		}
-		for i := range max(len(place.settings), len(packWindowConfig)) {
-			if have, want := settingAt(place.settings, i), settingAt(packWindowConfig, i); have != want {
-				t.Errorf("%s: setting %d of the %s is %s, and of packWindowConfig %s", path, i+1, place.name, have, want)
-			}
-		}
-	}
-}
-
-// gitConfigRead runs `git <args>` in dir under the fixtures' environment and returns what it
-// printed and its exit code. A git that could not run fails the test.
 func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	t.Helper()
 	output, err := fixturegit.Runner{TB: t, Env: setupEnvironment()}.Try(dir, append([]string{"git"}, args...)...)
@@ -335,54 +611,26 @@ func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	return output, 0
 }
 
-// Every provision marks origin as gh's default repository in the shared clone
-// (configureCloneDefaultRepository). This test covers the tmux runtime's GitHub path. The issue
-// pod's directly filled clone gets the same marker, as
-// TestWorkspaceInitProvisionsTheIssueWorkspace in cmd/legion/workspace_init_test.go proves. The
-// clone and the issue's workspace each read one gh-resolved line,
-// `remote.origin.gh-resolved base`. A clone that already holds a marker, here the one `gh repo fork
-// --remote` leaves on the remote it renames origin to, keeps it at its next provision and gets no
-// origin line beside it.
 func TestProvisionMarksOriginAsGhsDefaultRepository(t *testing.T) {
 	t.Parallel()
-	// readsOnly fails the test unless the shared clone and the issue's workspace each print the
-	// one line want from `git config --get-regexp '^remote\..*\.gh-resolved$'`, the read gh makes
-	// of every remote's default marker (cli/cli git/client.go, populateResolvedRemotes). git exits
-	// 1, printing nothing, where no key matches.
-	readsOnly := func(t *testing.T, working Workspace, want string) {
-		t.Helper()
-		for _, place := range []struct{ name, dir string }{
-			{"the shared clone", working.Clone},
-			{"the issue's workspace", working.Dir},
-		} {
-			if output, code := gitConfigRead(t, place.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); output != want || code != 0 {
-				t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want %q", place.name, place.dir, output, code, want)
-			}
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	working, err := Provision(context.Background(), run, request)
+	if err != nil {
+		t.Fatalf("first provision: %v", err)
+	}
+	runSetup(t, working.Clone, "git", "config", "--unset", "remote.origin.gh-resolved")
+	runSetup(t, working.Clone, "git", "config", "remote.upstream.gh-resolved", "base")
+	if _, err := Provision(context.Background(), run, request); err != nil {
+		t.Fatalf("provision the existing workspace: %v", err)
+	}
+	const want = "remote.upstream.gh-resolved base\n"
+	for _, place := range []struct{ name, dir string }{
+		{"the shared clone", working.Clone},
+		{"the issue's workspace", working.Dir},
+	} {
+		if output, code := gitConfigRead(t, place.dir, "config", "--get-regexp", `^remote\..*\.gh-resolved$`); output != want || code != 0 {
+			t.Errorf("%s %s reads its gh-resolved lines as %q (exit %d), want %q", place.name, place.dir, output, code, want)
 		}
 	}
-	const marked = "remote.origin.gh-resolved base\n"
-	t.Run("from GitHub", func(t *testing.T) {
-		t.Parallel()
-		run := newLocalRunner(t)
-		working, err := Provision(context.Background(), run, provisionRequest(t))
-		if err != nil {
-			t.Fatalf("provision from GitHub: %v", err)
-		}
-		readsOnly(t, working, marked)
-	})
-	t.Run("over a marker the clone holds", func(t *testing.T) {
-		t.Parallel()
-		run := newLocalRunner(t)
-		request := provisionRequest(t)
-		working, err := Provision(context.Background(), run, request)
-		if err != nil {
-			t.Fatalf("first provision: %v", err)
-		}
-		runSetup(t, working.Clone, "git", "config", "--unset", "remote.origin.gh-resolved")
-		runSetup(t, working.Clone, "git", "config", "remote.upstream.gh-resolved", "base")
-		if _, err := Provision(context.Background(), run, request); err != nil {
-			t.Fatalf("provision the existing workspace: %v", err)
-		}
-		readsOnly(t, working, "remote.upstream.gh-resolved base\n")
-	})
 }

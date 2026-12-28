@@ -2,21 +2,14 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
-// deliveryDropProductionJobNameVersion is the migration that drops delivery_settings'
-// production_job_name with the trigger that kept it at the list's first name (LEGION-761).
 const deliveryDropProductionJobNameVersion = 111
 
-// TestMigrationDropsTheProductionJobName runs the shipped files: a row written before the migration
-// keeps its list and apply step, the column, the trigger and its function are gone, a write of the
-// list and the apply step reads back as written, the list's check still refuses an empty list, and a
-// write naming the dropped column (a task older than the release that added 0109) is refused.
 func TestMigrationDropsTheProductionJobName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,8 +69,7 @@ func TestMigrationDropsTheProductionJobName(t *testing.T) {
 		t.Fatal("an empty production_job_names was stored, want the check to refuse it")
 	}
 	_, err := store.Pool.Exec(ctx, `update delivery_settings set production_job_name = 'release / release' where singleton`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
-		t.Fatalf("a write naming production_job_name = %v, want undefined_column (42703)", err)
+	if !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("a write naming production_job_name = %v, want undefined_column (%s)", err, pgerrcode.UndefinedColumn)
 	}
 }
