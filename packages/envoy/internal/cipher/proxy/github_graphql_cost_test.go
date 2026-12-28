@@ -95,8 +95,9 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 // GITHUB_ACCOUNTS_MIXED naming the first two, and the names it read are each account once, in the
 // order the body names them, a name spelled twice held once. It bounds the whole decision by the
 // give-up alone, at the size of a real body, where a cost that grows as the square can still end in
-// time. Of the decision's parts, the rows beside it check the cost of graphQLTokens, of
-// graphQLArguments and of githubNames.add.
+// time. The rows beside it check how the cost grows of three of the decision's parts, each in one
+// way: graphQLTokens with block strings, graphQLArguments with nested lists and githubNames.add with
+// names.
 // If this test fails because it is brittle, delete it.
 func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder

@@ -213,7 +213,7 @@ func newKMSRig(t *testing.T) *kmsRig {
 	r.kms.AddVersion(kmsVersion(1), keys[0])
 	r.kms.AddVersion(kmsVersion(2), keys[1])
 	r.app = secrets.GitHubApp{
-		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()},
+		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()}, Retry: oneTryToTheGiveUp(t),
 		KMSKeyVersions: map[string]string{kmsSecretOf(kmsVersion(1)): kmsVersion(1), kmsSecretOf(kmsVersion(2)): kmsVersion(2)},
 	}
 	return r
