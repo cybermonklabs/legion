@@ -1,0 +1,24 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Scratch, never merged (INFRA-9656): what the lint pass over //... lints, and what the whole step does.
+[
+    sh_test(
+        name = name + "_test",
+        timeout = "eternal",
+        srcs = [name + ".sh"],
+        tags = [
+            "exclusive",
+            "external",
+            "local",
+            "manual",
+            "no-cache",
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+    for name in [
+        "lint",
+        "pair",
+        "step",
+    ]
+]
