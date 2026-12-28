@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -103,11 +104,11 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	}
 }
 
-func TestANoticeOfACopyTheStreamNoLongerHoldsEndsItsEventAsGone(t *testing.T) {
+func TestANoticeOfACopyTheStreamNoLongerHoldsKeepsItsEventAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "expiry-copy-retention"
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	event := expiredOnce(t, rig, outbox, role)
 	notice, err := rig.client.LastStoredMessage(ctx, bus.KeptExpiredSubject(role))
 	if err != nil {
@@ -123,23 +124,26 @@ func TestANoticeOfACopyTheStreamNoLongerHoldsEndsItsEventAsGone(t *testing.T) {
 	outbox.passKeptExpiries(ctx, unfenced{})
 
 	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
-		t.Fatalf("event %d's expiries are %+v, want its one row settled undelivered", event.ID, rows)
+	if len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+		t.Fatalf("event %d's expiries are %+v, want its one row settled kept", event.ID, rows)
 	}
-	records := undeliveredRecords(t, rig.database, "T-1")
-	if len(records) != 1 || records[0].Payload.(model.RoleUndeliveredEventPayload).Reason != model.RoleUndeliveredCopyGone {
-		t.Fatalf("T-1 holds role.undelivered records %+v, want one with the reason %s", records, model.RoleUndeliveredCopyGone)
+	key := fmt.Sprintf("dispatch-%d", event.ID)
+	if lane := keptLane(t, rig.client, role); len(lane) != 1 || lane[0].MsgID != bus.KeptAttemptMsgID(key, role, 2) {
+		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the event's second keep alone", role, len(lane), lastMsgID(lane))
+	}
+	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+		t.Fatalf("T-1 holds the undelivered comments %+v, want none of an event kept again", comments)
 	}
 }
 
-func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
+func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyKeepsItsOwnEventAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "expiry-copy-replaced"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	first := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	second := rig.routedEvent(t, "T-2", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 	firstCopy, secondCopy := newestCopyOf(t, rig, role, first.ID), newestCopyOf(t, rig, role, second.ID)
 	if _, err := rig.database.Pool.Exec(ctx, `
@@ -151,15 +155,14 @@ func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 
 	outbox.passKeptExpiries(ctx, unfenced{})
 
-	if rows := expiryRows(t, rig.database, first.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
-		t.Fatalf("event %d's expiries are %+v, want its one row settled undelivered", first.ID, rows)
+	if rows := expiryRows(t, rig.database, first.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+		t.Fatalf("event %d's expiries are %+v, want its one row settled kept", first.ID, rows)
 	}
-	records := undeliveredRecords(t, rig.database, "T-1")
-	if len(records) != 1 || records[0].Payload.(model.RoleUndeliveredEventPayload).Reason != model.RoleUndeliveredCopyGone {
-		t.Fatalf("T-1 holds role.undelivered records %+v, want one with the reason %s", records, model.RoleUndeliveredCopyGone)
+	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+		t.Fatalf("T-1 holds the undelivered comments %+v, want none of an event kept again", comments)
 	}
-	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's two and no keep again", role, len(lane), lastMsgID(lane))
+	if lane := keptLane(t, rig.client, role); len(lane) != 3 || envelopeOf(t, lane[2]).SourceEventID != fmt.Sprint(first.ID) {
+		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's two and event %d's second keep", role, len(lane), lastMsgID(lane), first.ID)
 	}
 	if rows := expiryRows(t, rig.database, second.ID, role); len(rows) != 0 {
 		t.Fatalf("the outbox recorded %+v for event %d, want nothing", rows, second.ID)
@@ -323,7 +326,7 @@ func (r *roleRig) flipStored(t *testing.T, server *testnats.Server, body []byte)
 	})
 }
 
-func TestAnExpiredCopyTheServerCannotReadStaysOwedItsKeep(t *testing.T) {
+func TestAnExpiredCopyTheServerCannotReadKeepsItsEventAgain(t *testing.T) {
 	ctx := context.Background()
 	server, rig := newRoleRigOfItsOwnServer(t)
 	const role = "expiry-owed-unreadable"
@@ -336,20 +339,8 @@ func TestAnExpiredCopyTheServerCannotReadStaysOwedItsKeep(t *testing.T) {
 
 	rig.flipStored(t, server, kept.Data)
 	outbox.passKeptExpiries(ctx, unfenced{})
-	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled || rows[0].failures != 1 {
-		t.Fatalf("event %d's expiries are %+v, want the notice's one, owed its keep after one failed read of its copy", event.ID, rows)
-	}
-	if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-		t.Fatalf("event %d has %d role.undelivered records while its copy cannot be read, want none", event.ID, records)
-	}
-
-	rig.flipStored(t, server, kept.Data)
-	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1`, event.ID); err != nil {
-		t.Fatalf("make the expiry of event %d due: %v", event.ID, err)
-	}
-	outbox.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
-		t.Fatalf("event %d's expiries are %+v once the server reads its copy, want it kept again", event.ID, rows)
+		t.Fatalf("event %d's expiries are %+v while the server cannot read its expired copy, want its one row settled kept", event.ID, rows)
 	}
 }
 
@@ -373,10 +364,10 @@ func TestANoticeIsTakenWhereNoMessageUpToItsCopyReads(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		sequence uint64
-		owed     error
+		unread   error
 	}{
 		{name: "the copy left after the damaged oldest message", sequence: left},
-		{name: "the copy is the damaged oldest message", sequence: oldest, owed: bus.ErrUnreadableSubject},
+		{name: "the copy is the damaged oldest message", sequence: oldest, unread: bus.ErrUnreadableSubject},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -384,9 +375,9 @@ func TestANoticeIsTakenWhereNoMessageUpToItsCopyReads(t *testing.T) {
 			if reason, err := noticedCopy(ctx, rig.client, bus.StoredMessage{Sequence: later}, notice); reason != "" || err != nil {
 				t.Errorf("the notice of the copy at %d is refused %q, %v; want it taken", row.sequence, reason, err)
 			}
-			_, held, err := readExpiredCopy(ctx, rig.deps(), expiredCopy{eventID: 1, role: role, sequence: row.sequence, dedupeKey: "dispatch-1"})
-			if held || !errors.Is(err, row.owed) {
-				t.Errorf("the expired copy at %d is held %t, %v; want it not held, with %v", row.sequence, held, err, row.owed)
+			held, err := laneCopyAt(ctx, rig.client, role, row.sequence, bus.KeptCopyOutbox, "1", "dispatch-1")
+			if held.state != laneCopyNone || !errors.Is(err, row.unread) {
+				t.Errorf("the read of the copy at %d answered state %d, %v; want none, with %v", row.sequence, held.state, err, row.unread)
 			}
 		})
 	}
@@ -422,9 +413,6 @@ func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
 		reason, err := noticedCopy(testwait.Context(t), deps.KeptLanes, bus.StoredMessage{Sequence: later}, notice)
 		if err != nil || (reason == "") != accepted {
 			t.Fatalf("a notice that names %s is judged %q, %v; want it accepted %t", what, reason, err, accepted)
-		}
-		if _, held, err := readExpiredCopy(testwait.Context(t), deps, expiredCopy{eventID: 1, role: role, sequence: sequence, dedupeKey: "dispatch-1"}); err != nil || held {
-			t.Fatalf("the expired copy at %s is held %t, %v; want it gone", what, held, err)
 		}
 	}
 	for _, laneHolds := range []string{"nothing", "a later copy"} {
