@@ -627,6 +627,108 @@ test("Back keeps a pending question visible while the previous document's ask re
   }
 });
 
+test("a later-started document read keeps the pending question that an earlier request saw", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "# Release plan\n", title: "Release" });
+  const answer = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+    session
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const traffic = watchApiRequests(page);
+  const listPath = `/api/v1/issues/${issue.key}/asks`;
+  const isList = (url: URL) =>
+    url.pathname === listPath && url.searchParams.get("state") === "all";
+  const isWhole = (url: URL) =>
+    isList(url) && !url.searchParams.has("document") && !url.searchParams.has("thread");
+  const isSpec = (url: URL) =>
+    isList(url) &&
+    url.searchParams.get("document") === issue.primary_artifact_id &&
+    url.searchParams.get("include_issue_open") === "1";
+  type Row = { id: string; state: string };
+  const wholeStarted = Promise.withResolvers<void>();
+  const readWhole = Promise.withResolvers<void>();
+  const specSample = Promise.withResolvers<Row[]>();
+  const sendSpec = Promise.withResolvers<void>();
+  const nextSpecStarted = Promise.withResolvers<void>();
+  const allowLaterReads = Promise.withResolvers<void>();
+  try {
+    await page.goto(`/issues/${issue.key}/spec`);
+    const answeredCard = needsYouCards(page).getByTestId(`ask-${answer.id}`);
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
+
+    let heldWhole = false;
+    await page.route(isWhole, async (route) => {
+      if (heldWhole) {
+        await allowLaterReads.promise;
+        await route.fallback();
+        return;
+      }
+      heldWhole = true;
+      wholeStarted.resolve();
+      await readWhole.promise;
+      await route.fulfill({ response: await route.fetch() });
+    });
+    await answeredCard.getByRole("radio", { name: "Ship" }).check();
+    await wholeStarted.promise;
+
+    let heldSpec = false;
+    await page.route(isSpec, async (route) => {
+      if (heldSpec) {
+        nextSpecStarted.resolve();
+        await allowLaterReads.promise;
+        await route.fallback();
+        return;
+      }
+      heldSpec = true;
+      const response = await route.fetch();
+      specSample.resolve(await response.json());
+      await sendSpec.promise;
+      await route.fulfill({ response });
+    });
+    const written = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
+    );
+    await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
+    expect((await written).ok()).toBe(true);
+    const earlierRows = await specSample.promise;
+
+    const pending = await createAsk(issue.key, { question: "Who publishes the release?" }, session);
+    expect(earlierRows.some((ask) => ask.id === pending.id)).toBe(false);
+    const wholeResponse = page.waitForResponse((response) => isWhole(new URL(response.url())));
+    readWhole.resolve();
+    const whole = await wholeResponse;
+    expect(whole.status()).toBe(200);
+    expect(await whole.json()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: pending.id, state: "open" })])
+    );
+    const pendingCard = needsYouCards(page).getByTestId(`ask-${pending.id}`);
+    await expect(pendingCard).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+
+    const specResponse = page.waitForResponse((response) => isSpec(new URL(response.url())));
+    sendSpec.resolve();
+    const spec = await specResponse;
+    expect(spec.status()).toBe(200);
+    expect(await spec.json()).toEqual(earlierRows);
+    await nextSpecStarted.promise;
+    await nextFrames(page);
+    await expect(pendingCard).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+  } finally {
+    readWhole.resolve();
+    sendSpec.resolve();
+    allowLaterReads.resolve();
+    await alice.close();
+  }
+});
+
 test("a quote-anchored ask identifies its document in the margin and Conversation", async ({
   browser,
 }) => {

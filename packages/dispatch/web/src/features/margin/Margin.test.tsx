@@ -884,7 +884,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
     await waitFor(() =>
       expect(queryClient.getQueryData<IssueAskRow[]>(everyAskKey)).toEqual([askRow(anchoredAsk)])
     );
-    expect(queryClient.issueAskDataReadAt(everyAskKey)).toBeGreaterThan(cachedSpecReadAt);
+    expect(queryClient.askListReadTime(everyAskKey)?.startedAt).toBeGreaterThan(cachedSpecReadAt);
     await user.click(await within(needsYou).findByRole("radio", { name: "Ship" }));
     await user.click(within(needsYou).getByRole("button", { name: "Answer" }));
     await waitFor(() =>
@@ -1009,6 +1009,92 @@ test("an answered question anchored to the previous document stays out when Back
     issueRead.resolve(settled);
     view.unmount();
     for (const spy of [getAsk, getIssue, answerAsk, listIssueAsks]) spy.mockRestore();
+  }
+});
+
+test("a pending margin card keeps its place when a later-started document read missed its opening", async () => {
+  const user = userEvent.setup();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const pending = { ...unanchoredAsk, id: "ask-opened-later", question: "Who publishes the notes?" };
+  const answered: Ask = {
+    ...unanchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  };
+  const specAsks = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(specAsks, [askRow(unanchoredAsk)]);
+  client.setQueryData(["user-state"], {});
+  client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const getAsk = answerAskThreads(unanchoredAsk, pending);
+  const write = answerAskAnswers().mockResolvedValue(answered);
+  const fullStarted = Promise.withResolvers<number>();
+  const fullRead = Promise.withResolvers<IssueAskRow[]>();
+  const nextFullRead = Promise.withResolvers<IssueAskRow[]>();
+  const specRead = Promise.withResolvers<IssueAskRow[]>();
+  let fullRequests = 0;
+  const lists = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) => {
+    if (document === specArtifact.id) return specRead.promise;
+    if (fullRequests++ > 0) return nextFullRead.promise;
+    fullStarted.resolve(Date.now());
+    return fullRead.promise;
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const oldCard = () =>
+    document.querySelector(
+      `[data-margin-item="${unanchoredAsk.id}"][data-margin-section="needs-you"]`
+    );
+  try {
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(within(card).getByRole("radio", { name: "Ship" }));
+    const started = await fullStarted.promise;
+    await waitFor(() => expect(Date.now()).toBeGreaterThan(started));
+    await user.click(within(card).getByRole("button", { name: /^Answer$/ }));
+    await waitFor(() => expect(write).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(lists).toHaveBeenCalledWith(issue.key, "all", specArtifact.id, true)
+    );
+
+    await act(async () => fullRead.resolve([askRow(answered), askRow(pending)]));
+    const stillOpen = await marginAskCard(pending.id, "needs-you");
+    expect(oldCard()).toBeNull();
+
+    await act(async () => specRead.resolve([]));
+    await waitFor(() => expect(client.getQueryData<IssueAskRow[]>(specAsks)).toEqual([]));
+    await act(async () => nextFrame());
+    expect(stillOpen).toBeInTheDocument();
+    expect(oldCard()).toBeNull();
+
+    await act(async () => client.refetchQueries({ exact: true, queryKey: specAsks }));
+    await waitFor(() => expect(stillOpen).not.toBeInTheDocument());
+    await act(async () => {
+      client.setQueryData(issueAsksQuery(issue.key).queryKey, [
+        askRow(answered),
+        askRow({ ...pending, question: "Who publishes the revised notes?" }),
+      ]);
+      await nextFrame();
+    });
+    expect(
+      document.querySelector(`[data-margin-item="${pending.id}"][data-margin-section="needs-you"]`)
+    ).toBeNull();
+  } finally {
+    fullRead.resolve([]);
+    nextFullRead.resolve([]);
+    specRead.resolve([]);
+    view.unmount();
+    client.clear();
+    for (const spy of [lists, write, getAsk, getIssue]) spy.mockRestore();
   }
 });
 
@@ -2747,6 +2833,89 @@ const documentArtifact = {
   issue_key: null,
   primary: false,
 };
+
+test("Back to a document margin cannot restore an answered ask from a read that was already out", async () => {
+  const user = userEvent.setup();
+  const other = { ...documentArtifact, id: "other-project-document", slug: "other-notes-md" };
+  const path = buildProjectPath({
+    kind: "document",
+    project: documentArtifact.project,
+    slug: documentArtifact.slug,
+  });
+  const otherPath = buildProjectPath({ kind: "document", project: other.project, slug: other.slug });
+  const question = { ...anchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
+  const pending = { ...unanchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
+  const answered: Ask = {
+    ...question,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  };
+  const key = ["artifact", documentArtifact.id, "asks"];
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  for (const artifact of [documentArtifact, other]) {
+    client.setQueryData(["artifact-ref", `${artifact.project}/${artifact.slug}`], artifact);
+    client.setQueryData(["artifact", artifact.id, "comments"], []);
+  }
+  client.setQueryData(["artifact", other.id, "asks"], []);
+  client.setQueryData(key, [question, pending]);
+  const stale = Promise.withResolvers<Ask[]>();
+  const fresh = Promise.withResolvers<Ask[]>();
+  let reads = 0;
+  const lists = spyOn(api, "listArtifactAsks").mockImplementation((id) => {
+    if (id !== documentArtifact.id) return Promise.resolve([]);
+    return reads++ === 0 ? stale.promise : fresh.promise;
+  });
+  const comments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getAsk = answerAskThreads(question, pending);
+  const write = answerAskAnswers().mockResolvedValue(answered);
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Link to={otherPath}>Read the other document</Link>
+          <BackToPreviousDocument />
+          <LocationLabel />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await marginAskCard(question.id, "needs-you");
+    await user.click(within(card).getByRole("radio", { name: "Ship" }));
+    await act(async () => {
+      void client.refetchQueries({ exact: true, queryKey: key });
+    });
+    await waitFor(() => expect(lists).toHaveBeenCalledWith(documentArtifact.id, "all"));
+    const updates = client.getQueryState(key)?.dataUpdateCount ?? 0;
+    await user.click(within(card).getByRole("button", { name: /^Answer$/ }));
+    await waitFor(() => expect(write).toHaveBeenCalled());
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await user.click(screen.getByRole("link", { name: "Read the other document" }));
+    expect(screen.getByLabelText("Current path").textContent).toBe(otherPath);
+    await act(async () => stale.resolve([question, pending]));
+    await waitFor(() =>
+      expect(client.getQueryState(key)?.dataUpdateCount).toBeGreaterThan(updates)
+    );
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByLabelText("Current path").textContent).toBe(path);
+    expect(await marginAskCard(pending.id, "needs-you")).toBeVisible();
+    expect(
+      document.querySelector(
+        `[data-margin-item="${question.id}"][data-margin-section="needs-you"]`
+      )
+    ).toBeNull();
+  } finally {
+    stale.resolve([answered, pending]);
+    fresh.resolve([answered, pending]);
+    view.unmount();
+    client.clear();
+    for (const spy of [write, getAsk, comments, lists]) spy.mockRestore();
+  }
+});
 
 function documentComment(id: string, body: string, replyTo: string | null = null): Comment {
   return {

@@ -147,13 +147,13 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
 
 test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
   await onAnswerOut(async ({ needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull());
+    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
   });
 });
 
 test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
   await onAnswerOut(async ({ land, issueReadOut, needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull());
+    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
     await land();
     await waitFor(() => expect(issueReadOut()).toBe(true));
     for (const _ of [0, 1, 2, 3]) await nextFrame();

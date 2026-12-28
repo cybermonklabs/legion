@@ -118,31 +118,43 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
   };
 }
 
+function isAskListKey(key: QueryKey): boolean {
+  return key[0] === "asks" || (key.length === 3 && key[0] === "artifact" && key[2] === "asks");
+}
+
+interface AskListReadTime {
+  readonly startedAt: number;
+  readonly landedAt: number;
+}
+
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
-  readonly #issueAskReads = new WeakMap<Query, number>();
-  readonly #issueAskDataReads = new WeakMap<Query, number>();
+  readonly #askReads = new WeakMap<Query, number>();
+  readonly #askDataReads = new WeakMap<Query, AskListReadTime>();
 
   constructor(config?: QueryClientConfig) {
     super(config);
     this.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "success") return;
-      if (event.query.queryKey[0] !== "asks") return;
+      if (!isAskListKey(event.query.queryKey)) return;
       if (event.action.manual === true) return;
-      const started = this.#issueAskReads.get(event.query);
+      const started = this.#askReads.get(event.query);
       if (started === undefined) {
-        this.#issueAskDataReads.delete(event.query);
+        this.#askDataReads.delete(event.query);
       } else {
-        this.#issueAskDataReads.set(event.query, started);
+        this.#askDataReads.set(event.query, {
+          startedAt: started,
+          landedAt: event.query.state.dataUpdatedAt,
+        });
       }
     });
   }
 
-  issueAskDataReadAt(queryKey: QueryKey): number | undefined {
+  askListReadTime(queryKey: QueryKey): AskListReadTime | undefined {
     const query = this.getQueryCache().find({ exact: true, queryKey });
-    return query === undefined ? undefined : this.#issueAskDataReads.get(query);
+    return query === undefined ? undefined : this.#askDataReads.get(query);
   }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
@@ -187,8 +199,8 @@ export class DispatchQueryClient extends QueryClient {
       const query = this.getQueryCache().get(queryHash);
       const run = firstAttemptFunction(query, queryFn);
       const send = () => {
-        if (query?.queryKey[0] === "asks") {
-          this.#issueAskReads.set(query, Date.now());
+        if (query !== undefined && isAskListKey(query.queryKey)) {
+          this.#askReads.set(query, Date.now());
         }
         return run(context);
       };

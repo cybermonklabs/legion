@@ -514,7 +514,7 @@ export function useMarginItems(
         isInBlock(ask.anchor, blockFilterId) &&
         (everyOpenAsk || visible.has(ask.id)) &&
         ((visible.has(ask.id) && drawnHere?.has(ask.id)) ||
-          !takenOut(ask.id, answeredAsks.listedAt))
+          !takenOut(ask.id, answeredAsks.listedReadAt(ask.id)))
     );
     return {
       needsYou: everyOpenAsk ? inInboxOrder(open, askComments) : open,
@@ -523,7 +523,7 @@ export function useMarginItems(
   }, [
     answeredAsks.asks,
     answeredAsks.listed,
-    answeredAsks.listedAt,
+    answeredAsks.listedReadAt,
     blockFilterId,
     askComments,
     drawnHere,
