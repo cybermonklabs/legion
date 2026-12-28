@@ -553,14 +553,14 @@ export const ConversationTab = memo(function ConversationTab({
           <div className="flex items-center justify-end">
             <fieldset
               aria-label="Conversations"
-              className={`flex rounded-md border ${secondaryButtonBorder}`}
+              className={`flex rounded-lg border p-0.5 ${secondaryButtonBorder}`}
             >
               {FILTERS.map(({ label, value }) => (
                 <button
                   aria-pressed={filter === value}
-                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
+                  className={`min-h-11 rounded-md px-3 text-sm font-medium motion-safe:transition-shadow md:min-h-8 ${
                     filter === value
-                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
+                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted} shadow-sm`
                       : textSecondaryOnCanvas
                   }`}
                   key={value}

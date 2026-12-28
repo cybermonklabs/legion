@@ -135,7 +135,7 @@ export function IssueTableStatus({
   return (
     <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
       <p
-        className={STRIP_COUNTS}
+        className={`issue-totals ${STRIP_COUNTS}`}
         title={`${queuedCount} in Legion's queue, ${runningCount} running, ${epics.length} ${epicWord}`}
       >
         <span className="mr-5">

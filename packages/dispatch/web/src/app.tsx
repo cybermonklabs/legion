@@ -442,7 +442,7 @@ function NavigationContents({
   );
   return (
     <>
-      <div className="flex items-center justify-between">
+      <div className="navigation-brand flex items-center justify-between">
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <Link className="text-lg font-semibold" onClick={onClose} to="/">
           Dispatch
@@ -464,6 +464,21 @@ function NavigationContents({
       <RailButton
         ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
         className="mt-4"
+        icon={
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          >
+            <circle cx="7" cy="7" r="5" />
+            <path d="m11 11 4 4" />
+          </svg>
+        }
         label="Search"
         onOpen={() => {
           onClose();
@@ -475,6 +490,20 @@ function NavigationContents({
       <RailButton
         ariaKeyshortcuts="C"
         className="mt-1"
+        icon={
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          >
+            <path d="M8 2v12M2 8h12" />
+          </svg>
+        }
         label="New issue"
         onOpen={() => {
           onClose();

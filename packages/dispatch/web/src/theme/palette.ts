@@ -2,42 +2,46 @@ import type { Oklch } from "@legion/design/checks/contrast";
 
 export interface Swatch {
   readonly name: string;
-  readonly oklch: Oklch;
+  readonly oklch: Oklch | null;
 }
 
 function swatch(name: string, l: number, c: number, h: number): Swatch {
   return { name, oklch: { l, c, h } };
 }
 
+function cssSwatch(name: string): Swatch {
+  return { name, oklch: null };
+}
+
 export const WHITE = swatch("white", 1, 0, 0);
 
-export const SLATE_50 = swatch("slate-50", 0.984, 0.003, 247.858);
-export const SLATE_100 = swatch("slate-100", 0.968, 0.007, 247.896);
-export const SLATE_200 = swatch("slate-200", 0.929, 0.013, 255.508);
-export const SLATE_300 = swatch("slate-300", 0.869, 0.022, 252.894);
-export const SLATE_400 = swatch("slate-400", 0.704, 0.04, 256.788);
-export const SLATE_500 = swatch("slate-500", 0.554, 0.046, 257.417);
-export const SLATE_600 = swatch("slate-600", 0.446, 0.043, 257.281);
-export const SLATE_700 = swatch("slate-700", 0.372, 0.044, 257.287);
-export const SLATE_800 = swatch("slate-800", 0.279, 0.041, 260.031);
-export const SLATE_900 = swatch("slate-900", 0.208, 0.042, 265.755);
-export const SLATE_950 = swatch("slate-950", 0.129, 0.042, 264.695);
+export const SLATE_50 = cssSwatch("slate-50");
+export const SLATE_100 = cssSwatch("slate-100");
+export const SLATE_200 = cssSwatch("slate-200");
+export const SLATE_300 = cssSwatch("slate-300");
+export const SLATE_400 = cssSwatch("slate-400");
+export const SLATE_500 = cssSwatch("slate-500");
+export const SLATE_600 = cssSwatch("slate-600");
+export const SLATE_700 = cssSwatch("slate-700");
+export const SLATE_800 = cssSwatch("slate-800");
+export const SLATE_900 = cssSwatch("slate-900");
+export const SLATE_950 = cssSwatch("slate-950");
 
 export const NEUTRAL_100 = swatch("neutral-100", 0.97, 0, 0);
 export const NEUTRAL_300 = swatch("neutral-300", 0.87, 0, 0);
 export const NEUTRAL_900 = swatch("neutral-900", 0.205, 0, 0);
 
-export const SKY_50 = swatch("sky-50", 0.977, 0.013, 236.62);
-export const SKY_100 = swatch("sky-100", 0.951, 0.026, 236.824);
-export const SKY_200 = swatch("sky-200", 0.901, 0.058, 230.902);
-export const SKY_300 = swatch("sky-300", 0.828, 0.111, 230.318);
-export const SKY_400 = swatch("sky-400", 0.746, 0.16, 232.661);
-export const SKY_500 = swatch("sky-500", 0.685, 0.169, 237.323);
-export const SKY_600 = swatch("sky-600", 0.588, 0.158, 241.966);
-export const SKY_700 = swatch("sky-700", 0.5, 0.134, 242.749);
-export const SKY_800 = swatch("sky-800", 0.443, 0.11, 240.79);
-export const SKY_900 = swatch("sky-900", 0.391, 0.09, 240.876);
-export const SKY_950 = swatch("sky-950", 0.293, 0.066, 243.157);
+export const SKY_50 = cssSwatch("sky-50");
+export const SKY_100 = cssSwatch("sky-100");
+export const SKY_200 = cssSwatch("sky-200");
+export const SKY_300 = cssSwatch("sky-300");
+export const SKY_400 = cssSwatch("sky-400");
+export const SKY_500 = cssSwatch("sky-500");
+export const SKY_600 = cssSwatch("sky-600");
+export const SKY_700 = cssSwatch("sky-700");
+export const SKY_800 = cssSwatch("sky-800");
+export const SKY_900 = cssSwatch("sky-900");
+export const SKY_950 = cssSwatch("sky-950");
 
 export const ROSE_50 = swatch("rose-50", 0.969, 0.015, 12.422);
 export const ROSE_100 = swatch("rose-100", 0.941, 0.03, 12.58);

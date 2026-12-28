@@ -124,7 +124,7 @@ const renderings = (
       const key = row.original.issue.key;
       const number = issueNumber(key);
       return (
-        <span className="flex flex-wrap items-center gap-1 font-semibold">
+        <span className="flex flex-wrap items-center gap-1 font-medium tabular-nums">
           <Link
             aria-label={key}
             className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
@@ -159,7 +159,7 @@ const renderings = (
           {...referenceTriggerProps({ key: row.original.issue.key, kind: "issue" })}
         >
           <span
-            className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
+            className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words font-semibold ${textPrimaryOnCanvas}`}
             title={wrapTitles ? row.original.issue.title : undefined}
           >
             {row.original.issue.title}
