@@ -175,6 +175,12 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 		} else {
 			field.value = *p.item
 		}
+		if object && dec.PeekKind() == 'n' {
+			if err := dec.SkipValue(); err != nil {
+				return err
+			}
+			continue
+		}
 		if comma {
 			out.WriteByte(',')
 		}
