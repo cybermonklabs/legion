@@ -189,7 +189,8 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon", "Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
-		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
+		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}, names)
 	for _, row := range earlyFamilyRows() {

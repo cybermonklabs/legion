@@ -184,6 +184,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		}
 		answer.CredentialCreatedAt = claims.CredentialCreatedAt
 	}
+	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
+		answer.Authority = authority
+	}
 	person := answer.Person
 	if person == "" {
 		person = claims.Operator
