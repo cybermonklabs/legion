@@ -258,16 +258,33 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	// a transaction cannot prune the versions it left behind: a few threads to a transaction keep
 	// that row's chain short, which one statement for all of them made quadratic.
 	writes := []*threadScaleWrite{}
-	for _, seed := range []struct{ what, statement string }{
-		{"comment threads", threadScaleIssueComments},
-		{"message threads", threadScaleIssueMessages},
-	} {
-		for first := shape.issueThreads + 1; first <= size.issueThreads; first += threadScaleThreadsPerWrite {
-			writes = append(writes, &threadScaleWrite{what: seed.what, statement: seed.statement,
-				from: first, to: min(first+threadScaleThreadsPerWrite-1, size.issueThreads)})
+	chunks := func(what, statement string, from, to, per int) []*threadScaleWrite {
+		made := []*threadScaleWrite{}
+		for first := from; first <= to; first += per {
+			made = append(made, &threadScaleWrite{what: what, statement: statement, from: first, to: min(first+per-1, to)})
 		}
+		return made
 	}
-	threadScaleTimeWrites(t, shape, writes, threadScaleWriters, "all")
+	from, to := shape.issueThreads+1, size.issueThreads
+	span := to - from + 1
+	cut := func(part int) int { return from + span*part/4 }
+	for _, phase := range []struct {
+		name             string
+		from, to         int
+		per, writersUsed int
+	}{
+		{"comments-1w-25", cut(0), cut(1) - 1, 25, 1},
+		{"comments-4w-5", cut(1), cut(2) - 1, 5, 4},
+		{"comments-4w-25", cut(2), cut(3) - 1, 25, 4},
+		{"comments-1w-5", cut(3), cut(4) - 1, 5, 1},
+	} {
+		made := chunks("comment threads", threadScaleIssueComments, phase.from, phase.to, phase.per)
+		threadScaleTimeWrites(t, shape, made, phase.writersUsed, phase.name)
+		writes = append(writes, made...)
+	}
+	made := chunks("message threads", threadScaleIssueMessages, from, to, 25)
+	threadScaleTimeWrites(t, shape, made, 4, "messages-4w-25")
+	writes = append(writes, made...)
 	for _, write := range writes {
 		if write.err != nil {
 			t.Fatalf("write the issue's other %s %d to %d: %v", write.what, write.from, write.to, write.err)
