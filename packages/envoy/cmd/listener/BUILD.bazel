@@ -15,6 +15,35 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
+# keep
+_NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
+
+# keep
+_DISPATCH_STORE = [
+    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
+    "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
+    "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
+    "TestAParentSubscriptionRespectsTheChildsProject",
+    "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
+    "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
+    "TestAnIssueSubscriptionConcealsPrivateRelationships",
+    "TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled",
+    "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
+    "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
+    "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
+    "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
+    "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
+    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+    "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
+]
+
+# keep
+_DISPATCH_ROLE_ROUTE = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
+    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -33,6 +62,7 @@ go_library(
         "connection_probe.go",
         "consumer_hold.go",
         "consumer_naming.go",
+        "copy_scope.go",
         "delivery.go",
         "delivery_identity.go",
         "delivery_outcomes.go",
@@ -45,6 +75,7 @@ go_library(
         "gap_notice.go",
         "interest_row_held.go",
         "issuer_health.go",
+        "lane_rule.go",
         "legacy_subjects_log.go",
         "legion_agents.go",
         "legion_handoff.go",
@@ -57,6 +88,8 @@ go_library(
         "observation_barriers.go",
         "observation_hooks.go",
         "observation_hooks_control.go",
+        "origin_copy.go",
+        "per_session_forms.go",
         "presence_observer.go",
         "private_frames.go",
         "private_projects.go",
@@ -73,6 +106,7 @@ go_library(
         "relay_ci_copy.go",
         "relay_log.go",
         "relay_moves.go",
+        "relay_per_session_forms.go",
         "relay_receipt.go",
         "relay_socket.go",
         "relay_socket_caller.go",
@@ -82,7 +116,6 @@ go_library(
         "repository_warning_cache.go",
         "request_record.go",
         "role_forward_retry.go",
-        "role_frame.go",
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
@@ -103,6 +136,7 @@ go_library(
         "shutdown_wait.go",
         "starting_gate.go",
         "stored_copy.go",
+        "taken_subjects.go",
         "task_subagent_send.go",
         "unplaceable_delivery.go",
         "wake.go",
@@ -128,6 +162,7 @@ go_library(
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
@@ -140,6 +175,7 @@ go_library(
         "//packages/envoy/internal/owedwakes",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
@@ -422,6 +458,18 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["armed"]},
 )
 
+# keep
+go_binary(
+    name = "listener_test_paced_relay",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
+    x_defs = {
+        "main.relayPauseFirstBuild": "250ms",
+        "main.relayReceiptWaitBuild": "500ms",
+    },
+)
+
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "observation_fast_health": [
@@ -547,7 +595,9 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/legion-wake-envelopes.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
+    "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
+    "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
@@ -604,6 +654,7 @@ go_test(
         "consumer_hold_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
+        "copy_scope_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
@@ -616,6 +667,11 @@ go_test(
         "delivery_outcomes_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
+        "delivery_transcript_copies_test.go",
+        "delivery_transcript_relay_test.go",
+        "delivery_transcript_routes_test.go",
+        "delivery_transcript_sessions_test.go",
+        "delivery_transcript_test.go",
         "delivery_unplaceable_test.go",
         "deployed_dispatch_compatibility_test.go",
         "dispatch_kept_role_test.go",
@@ -675,13 +731,20 @@ go_test(
         "forced_order_mode_test.go",
         "forced_order_restart_handover_test.go",
         "forced_order_test.go",
+        "forged_origin_test.go",
+        "form_copy_too_large_test.go",
+        "form_mail_test.go",
+        "form_origin_test.go",
         "forward_may_have_stored_test.go",
-        "frame_fields_test.go",
+        "forward_origin_test.go",
         "full_stream_answer_test.go",
         "gap_notice_live_test.go",
         "gap_notice_test.go",
         "github_body_test.go",
         "github_status_route_test.go",
+        "handed_direct_message_test.go",
+        "health_monitor_relay_recovery_test.go",
+        "health_monitor_terminal_recovery_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_incomplete_read_test.go",
@@ -722,6 +785,8 @@ go_test(
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",
+        "lane_redelivery_test.go",
+        "lane_rule_test.go",
         "lastseqfault_kept_cursor_test.go",
         "lastseqfault_rig_test.go",
         "lastseqfault_takeover_test.go",
@@ -760,6 +825,7 @@ go_test(
         "missing_buckets_process_test.go",
         "missing_buckets_reads_test.go",
         "missing_buckets_split_test.go",
+        "missing_buckets_tick_order_test.go",
         "missing_ci_state_test.go",
         "missing_known_lost_test.go",
         "missing_known_sessions_test.go",
@@ -774,8 +840,13 @@ go_test(
         "observation_hooks_control_test.go",
         "oidc_discovery_process_test.go",
         "old_plugin_registration_test.go",
+        "origin_frame_test.go",
+        "origin_readers_agree_test.go",
+        "origin_size_test.go",
         "other_sender_repeat_test.go",
         "ownership_transition_live_test.go",
+        "per_session_form_readers_test.go",
+        "per_session_forms_test.go",
         "plain_role_handoff_reads_test.go",
         "plain_send_no_receiver_test.go",
         "port_refusal_test.go",
@@ -848,13 +919,17 @@ go_test(
         "relay_probe_receipt_test.go",
         "relay_receipt_test.go",
         "relay_restart_closed_test.go",
+        "relay_scope_header_test.go",
+        "relay_scope_subject_test.go",
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
         "relay_socket_live_test.go",
         "relay_socket_notice_test.go",
         "relay_socket_reconnect_test.go",
+        "relay_socket_scope_test.go",
         "relay_socket_test.go",
+        "relay_stored_subject_test.go",
         "relay_too_large_fixture_test.go",
         "relay_too_large_notice_test.go",
         "relay_too_large_outcomes_test.go",
@@ -976,7 +1051,6 @@ go_test(
         "sender_limit_test.go",
         "sender_stamp_test.go",
         "served_series_test.go",
-        "server_change_drain_test.go",
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
         "session_consumer_deployed_subjects_test.go",
@@ -1046,6 +1120,7 @@ go_test(
         "subject_not_deployed_routes_test.go",
         "sweep_phase_test.go",
         "takeover_host_fixture_test.go",
+        "takeover_start_test.go",
         "task_subagent_send_test.go",
         "test_build_test.go",
         "testmain_test.go",
@@ -1055,6 +1130,7 @@ go_test(
         "unclaimed_role_keep_test.go",
         "unplaceable_delivery_acceptance_test.go",
         "unread_record_handoff_test.go",
+        "unreadable_subject_test.go",
         "unsubscribe_filter_loss_test.go",
         "wake_copies_test.go",
         "wake_dual_publication_test.go",
@@ -1076,7 +1152,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1085,7 +1161,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 24,  # keep
+    shards = 22,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1153,6 +1229,7 @@ go_test(
         "//packages/envoy/internal/owedwakes",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
@@ -1164,6 +1241,7 @@ go_test(
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
@@ -1199,6 +1277,10 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
@@ -1206,6 +1288,20 @@ go_tagged_test(
     services = ["postgres"],
     tag = "natslive",
     tags = [],
+    tools = ["nats_servers"],
+)
+
+# keep
+go_test_part(
+    name = "listener_natslive_project_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
+    deadline = 60,
     tools = ["nats_servers"],
 )
 
@@ -1271,6 +1367,28 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_dispatch_store_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_STORE),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_role_route_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_ROLE_ROUTE),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "event_store_containers_test_part_1",
     size = "small",
     timeout = "short",
@@ -1285,7 +1403,7 @@ go_test_part(
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
     services = [
-        "clickhouse_migrated",
+        "clickhouse_migrated_in_memory",
         "nats_event_store",
     ],
     shared_inner = True,
