@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-12926-dispatch-38cc4a56ff553c2e99a729a01de6872d51111881
+  group: legion-fill-12926-dispatch-0ee37b440638a38a3edf24c18b50ac6c66471630
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 38cc4a56ff553c2e99a729a01de6872d51111881
+          ref: 0ee37b440638a38a3edf24c18b50ac6c66471630
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 38cc4a56ff553c2e99a729a01de6872d51111881 ]]
+          [[ "$head" == 0ee37b440638a38a3edf24c18b50ac6c66471630 ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=4ccffebe75eb45831259bd6bc8a1caeef9376e20
-          [[ "$(git show -s --format=%P "$head")" == "4ccffebe75eb45831259bd6bc8a1caeef9376e20 efd4ff17999d3a7399ce64489c4bea91f4c3339c" ]]
+          base=be43b2931b13bdb866312f0e5f0f143b37746862
+          [[ "$(git show -s --format=%P "$head")" == "be43b2931b13bdb866312f0e5f0f143b37746862 504525e232193f427d474b0a52d23bcf841e7e79" ]]
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -594,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: efd4ff17999d3a7399ce64489c4bea91f4c3339c
+          CI_TEST_HEAD: 504525e232193f427d474b0a52d23bcf841e7e79
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
