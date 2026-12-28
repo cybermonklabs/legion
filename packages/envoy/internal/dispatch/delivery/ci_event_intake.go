@@ -440,7 +440,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
-		if c.replaying && delivering.Err() == nil && !c.tuning.now().Before(c.replayAfter) {
+		if c.replaying && delivering.Err() == nil {
 			c.replayBatch(delivering)
 		}
 		if hook := c.tuning.fetched.Load(); hook != nil {
