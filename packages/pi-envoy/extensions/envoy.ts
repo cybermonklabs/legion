@@ -6021,6 +6021,7 @@ function installAgentStream(
       return;
     }
     vars.agentStreamTurn = undefined;
+    agentStreamWork.turnEnded();
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (vars.shuttingDown) return;
     publishAgentStreamTurn(turn.session);
@@ -8967,9 +8968,9 @@ function installRunHooks(
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
-    }
-    if (!vars.shuttingDown && session !== "" && session === vars.sessionID) {
-      agentStreamWork.turnStarted(context.sessionManager.getBranch?.() ?? []);
+      if (session === vars.sessionID) {
+        agentStreamWork.turnStarted(context.sessionManager.getBranch?.() ?? []);
+      }
     }
     runSeq += 1;
     startEnvoyRun({ vars, cardWake, session });
@@ -9030,7 +9031,6 @@ function installRunHooks(
     ) {
       settleAgentStreamTurn();
     }
-    if (id === vars.sessionID) agentStreamWork.turnEnded();
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");

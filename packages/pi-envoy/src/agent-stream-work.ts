@@ -40,6 +40,7 @@ function snapshotPhases(raw: unknown): unknown[] | undefined {
 
 function startsTurn(raw: unknown): boolean {
   const entry = fields(raw);
+  if (entry?.type === "custom_message") return entry.startedTurn === true;
   return entry?.type === "message" && fields(entry.message)?.role === "user";
 }
 
@@ -242,7 +243,9 @@ export class SessionWork {
     if (moved) this.#switchReason = undefined;
     if (!kept) this.#clearedPlan = undefined;
     const { phases, followed } = newestSnapshot(branch);
-    this.#show(planOf(phases), followed);
+    const plan = planOf(phases);
+    if (moved && followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
+    this.#show(plan);
     if (kept) this.publish();
     else this.#subagents.clear();
   }
@@ -250,14 +253,14 @@ export class SessionWork {
   messageEnded(message: unknown): void {
     const phases = snapshotPhases({ type: "message", message });
     if (phases === undefined) return;
-    this.#show(planOf(phases), false);
+    this.#show(planOf(phases));
     this.publish();
   }
 
   turnStarted(branch: readonly unknown[]): void {
     const plan = latestPlan(branch);
     if (finished(plan)) this.#clearedPlan = JSON.stringify(plan);
-    this.#show(plan, false);
+    this.#show(plan);
     this.#subagents.turnStarted();
     this.publish();
   }
@@ -278,9 +281,9 @@ export class SessionWork {
     this.#subagents.stop();
   }
 
-  #show(plan: AgentStreamPlanEntry[], followed: boolean): void {
+  #show(plan: AgentStreamPlanEntry[]): void {
     const json = JSON.stringify(plan);
     if (json !== this.#clearedPlan) this.#clearedPlan = undefined;
-    this.#plan = json === this.#clearedPlan || (followed && finished(plan)) ? [] : plan;
+    this.#plan = json === this.#clearedPlan ? [] : plan;
   }
 }

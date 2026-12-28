@@ -22085,6 +22085,33 @@ describe("envoy OMP extension", () => {
       expect(lastOf("subagents")?.subagents).toEqual([]);
     });
 
+    test("a run the host continues is one turn, so its finished list and ended subagents stay", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("work-continued-run", { branch });
+      await watched();
+      const lifecycle = (id: string, status: string) =>
+        fixture.pi.events.emit("task:subagent:lifecycle", { id, status });
+      await fixture.handlers.get("agent_start")?.({}, context);
+      lifecycle("Scout", "started");
+      lifecycle("Wren", "started");
+      lifecycle("Scout", "completed");
+      branch.push({ type: "message", id: "todo-1", message: todo("completed") });
+      await fixture.handlers.get("message_end")?.({ message: todo("completed") }, context);
+      await fixture.handlers.get("agent_end")?.({ messages: [], willContinue: true }, context);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      lifecycle("Wren", "completed");
+      expect(lastOf("plan")?.entries).toHaveLength(1);
+      expect(lastOf("subagents")?.subagents.map(({ state }) => state)).toEqual([
+        "completed",
+        "completed",
+      ]);
+
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      expect(lastOf("plan")?.entries).toEqual([]);
+      expect(lastOf("subagents")?.subagents).toEqual([]);
+    });
+
     test("a session that shuts down sends its unfinished subagents as incomplete", async () => {
       const { context, fixture } = await bootDirectSession("work-shutdown-incomplete");
       await watched();

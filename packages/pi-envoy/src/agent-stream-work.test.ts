@@ -153,18 +153,39 @@ describe("a session's to-do list and subagents together", () => {
     expect(published.at(-1)?.plan).toEqual([]);
   });
 
-  test("a finished list a later turn followed on the branch is read as cleared, and one no turn followed is shown", () => {
+  test("after a restart, a finished list a later turn followed on the branch is read as cleared, and one no turn followed is shown", () => {
     const person = { type: "message", message: { role: "user", content: "Next." } };
+    const wake = {
+      type: "custom_message",
+      customType: "envoy",
+      content: "Wake.",
+      startedTurn: true,
+    };
+    const note = { type: "custom_message", customType: "envoy", content: "Note." };
     const reply = { type: "message", message: { role: "assistant", content: [] } };
-    const { published, session } = work();
-    session.restore([...finished, reply], true);
-    expect(published.at(-1)?.plan).toHaveLength(2);
-    session.restore([...finished, reply, person], true);
-    expect(published.at(-1)?.plan).toEqual([]);
+    for (const later of [person, wake]) {
+      const { published, session } = work();
+      session.restore([...finished, reply, note], true);
+      expect(published.at(-1)?.plan).toHaveLength(2);
+      session.restore([...finished, reply, later], true);
+      expect(published.at(-1)?.plan).toEqual([]);
+      session.restore([...finished, reply, later], false);
+      expect(published.at(-1)?.plan).toEqual([]);
 
-    const open = todoResult([phase("Plan", { content: "Open", status: "in_progress" })]);
-    session.restore([open, person], true);
-    expect(published.at(-1)?.plan).toHaveLength(1);
+      const open = todoResult([phase("Plan", { content: "Open", status: "in_progress" })]);
+      session.restore([open, later], true);
+      expect(published.at(-1)?.plan).toHaveLength(1);
+    }
+  });
+
+  test("a person's message after a finished list does not clear it at a watch before the next turn", () => {
+    const person = { type: "message", message: { role: "user", content: "Next." } };
+    const { published, session } = work();
+    session.restore([], true);
+    session.turnStarted([]);
+    session.messageEnded(finished[0]?.message);
+    session.restore([...finished, person], false);
+    expect(published.at(-1)?.plan).toHaveLength(2);
   });
 
   test("a subagent whose end an earlier turn took leaves when the next turn starts, and running ones stay", () => {
