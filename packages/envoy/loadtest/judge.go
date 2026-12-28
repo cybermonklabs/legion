@@ -836,7 +836,9 @@ func renderReportMarkdown(r report) string {
 			r.Run.DumpServerVersion, r.Run.CopyServerVersion)
 	}
 	fmt.Fprintf(&b, ".\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
-	renderProductionMarkdown(&b, r.Production)
+	if r.Production != nil {
+		renderProductionMarkdown(&b, *r.Production)
+	}
 	if r.Run.MixMode != "" {
 		fmt.Fprintf(&b, "Mix mode `%s`", r.Run.MixMode)
 		if r.Run.CreateProject != "" {
