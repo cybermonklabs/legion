@@ -279,6 +279,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useEffect(() => {
     if (phase !== "review" || planKey === undefined || firstShown.current?.key === planKey) return;
     firstShown.current = { at: Date.now(), key: planKey };
+    if (viewRef.current !== null) viewRef.current.scrollTop = 0;
   }, [phase, planKey]);
 
   const plan = run?.plan;

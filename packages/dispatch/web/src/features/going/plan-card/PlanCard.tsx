@@ -14,6 +14,7 @@ import {
   borderDefault,
   calloutDangerBg,
   dangerText,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
@@ -78,7 +79,7 @@ const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
 function IssueKey({ issue }: { readonly issue: string }): ReactNode {
   return (
     <ReferenceLink
-      className={`font-mono text-xs underline ${textSecondaryOnSurface}`}
+      className={`whitespace-nowrap font-mono text-xs underline ${textSecondaryOnSurface}`}
       label={issue}
       reference={`dispatch://${issue}`}
     />
@@ -352,11 +353,11 @@ function PlanList({
   return (
     <section
       aria-label="Plan"
-      className={`overflow-hidden rounded-md border ${borderDefault}`}
+      className={`rounded-md border ${borderDefault}`}
       onKeyDown={onKeyDown}
     >
       <header
-        className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
+        className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
       >
         <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
         <span className={textMutedOnSurface}>{planCount(rows)}</span>
@@ -380,7 +381,9 @@ function ReviewActions({
 }): ReactNode {
   const busy = model.busy !== undefined;
   return (
-    <div className={`flex flex-wrap items-center gap-2 border-t px-3 py-2 ${borderDefault}`}>
+    <div
+      className={`sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-b-md border-t px-3 py-2 ${borderDefault} ${surfaceBg}`}
+    >
       <Button
         onClick={model.approve}
         pending={busy && model.busy === "approve"}
@@ -417,7 +420,7 @@ function ResultSummary({
 }): ReactNode {
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${borderDefault} ${model.undo === undefined ? "" : calloutSuccessBg}`}
+      className={`sticky bottom-0 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${borderDefault} ${model.undo === undefined ? surfaceBg : calloutSuccessBg}`}
     >
       <span className={textPrimaryOnSurface}>
         {model.undo === undefined ? resultWords(plan) : "Undone"}

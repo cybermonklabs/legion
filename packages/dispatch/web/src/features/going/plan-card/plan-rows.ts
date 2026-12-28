@@ -250,12 +250,23 @@ export function rowView(
       )
         .map((field) => reader.change(field, null, after))
         .filter((change): change is ValueChange => change !== undefined && change.after.length > 0);
-      if (row.created === undefined) {
+      if (row.created === undefined && row.state === "waiting") {
         return {
           ...base,
           changes,
           newTitle: reader.newTitle(row),
           sentence: [text("File a new issue in"), text(row.item)],
+        };
+      }
+      if (row.created === undefined) {
+        return {
+          ...base,
+          changes,
+          sentence: [
+            text(row.state === "done" ? "Filed" : "File"),
+            text(`“${reader.newTitle(row)}”`),
+            text(`in ${row.item}`),
+          ],
         };
       }
       const parent = typeof after.parent === "string" ? after.parent : undefined;
