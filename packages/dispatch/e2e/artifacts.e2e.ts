@@ -374,11 +374,17 @@ test("the version history compares two versions of a document with the change vi
     { as: "agent" }
   );
 
+  const transport = await documentTransport(page, { holding: true });
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
   const compare = page.getByRole("region", { name: "Compare versions for notes.md" });
   await compare.getByRole("button", { name: "Show comparison" }).click();
   await compare.getByRole("button", { name: "Compare notes.md from" }).click();
-  await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+  const first = page.getByRole("option", { name: /^Version 1(?: — |$)/ });
+  await expect(first, "the list did not open while the document loads").toBeInViewport();
+  await transport.release();
+  await expect(documentEditor(page)).toContainText("seven leases");
+  await expect(first, "the document's draw put the open list outside the window").toBeInViewport();
+  await first.click();
   await compare.getByRole("button", { name: "Compare notes.md to" }).click();
   await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
   const changed = compare.getByTestId("change-view").locator('[data-change="changed"]');
