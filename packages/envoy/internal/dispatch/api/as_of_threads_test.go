@@ -37,7 +37,12 @@ type asOfThreadWorld struct {
 
 func newAsOfThreadWorld(t *testing.T, project string) (*asOfThreadWorld, func() asof.Cut) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), clock: clock.Real(), relay: true})
+	return newAsOfThreadWorldOn(t, project, newAsOfListener(t))
+}
+
+func newAsOfThreadWorldOn(t *testing.T, project, envoyURL string) (*asOfThreadWorld, func() asof.Cut) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoyURL, clock: clock.Real(), relay: true})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Threads at a cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	world := &asOfThreadWorld{handler: handler, served: served}
@@ -713,6 +718,109 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 				if len(attempts) != 1 || attempts[0].(map[string]any)["state"] != "sent" {
 					t.Errorf("the attempt its receipt dates reads at the cut as %s, want it whole, sent", abbreviateValue(attempts))
 				}
+			}
+		})
+	}
+}
+
+// TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut: a role with no holder has its mention
+// and its message kept, so each one's receipt names no agent, and the holder's reply writes the
+// agent on the attempt with no receipt of its own. Every read at a cut gives the agent the present
+// read gave at that time, none before the reply and the holder after it, and the holder's answers
+// list both posts only after it.
+func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
+	t.Parallel()
+	const holder, role = "asof-role-holder", "role:" + unstartedRole
+	listener := newStoppedAgentListener(t)
+	world, takeCut := newAsOfThreadWorldOn(t, "ASOK", listener.URL)
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
+		map[string]any{"question": "Who reviews this?"})).ID
+	comment := world.comment(t, map[string]any{"body": "The reviewer decides.", "ask_id": ask, "mentions": []map[string]any{{"target": role}}})
+	message := world.message(t, map[string]any{"body": "Please review this.", "target": role, "delivery": "aside"}, "alice").ID
+
+	issue := "/api/v1/issues/" + world.issue
+	reads := []struct{ name, target, post string }{
+		{"the issue's comments", issue + "/comments", comment},
+		{"the comment's own read", "/api/v1/comments/" + comment, comment},
+		{"the ask's own read", "/api/v1/asks/" + ask, comment},
+		{"the issue's asks with their threads", issue + "/asks?thread=1", comment},
+		{"the inbox", "/api/v1/inbox", comment},
+		{"the issue's messages", issue + "/messages", message},
+		{"the message's own read", "/api/v1/messages/" + message, message},
+	}
+	agentOf := func(t *testing.T, doc any, post string) string {
+		t.Helper()
+		posts := postsByID(doc)[post]
+		if len(posts) != 1 {
+			t.Fatalf("the answer holds post %s %d times, want once: %s", post, len(posts), abbreviateValue(doc))
+		}
+		attempts, _ := posts[0].object["deliveries"].([]any)
+		if len(attempts) != 1 {
+			t.Fatalf("post %s has the attempts %s, want one", post, abbreviateValue(attempts))
+		}
+		agent, given := attempts[0].(map[string]any)["session_id"]
+		if !given {
+			t.Fatalf("the attempt of post %s leaves out its agent: %s", post, abbreviateValue(attempts))
+		}
+		named, _ := agent.(string)
+		return named
+	}
+	answers := "/api/v1/agents/" + holder + "/answers"
+	listed := func(doc any) []string {
+		items, _ := doc.(map[string]any)["items"].([]any)
+		ids := []string{}
+		for _, item := range items {
+			ids = append(ids, item.(map[string]any)["id"].(string))
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	both := []string{comment, message}
+	slices.Sort(both)
+	type moment struct {
+		name  string
+		cut   asof.Cut
+		agent string
+		items []string
+	}
+	take := func(name, agent string, items []string) moment {
+		t.Helper()
+		cut := takeCut()
+		for _, read := range reads {
+			if named := agentOf(t, world.readNow(t, read.target), read.post); named != agent {
+				t.Fatalf("%s, %s names the agent %q at the present, want %q", name, read.name, named, agent)
+			}
+		}
+		if ids := listed(world.readNow(t, answers)); !slices.Equal(ids, items) {
+			t.Fatalf("%s, the agent's answers at the present list %v, want %v", name, ids, items)
+		}
+		awaitDatabasePast(t, world.served.deps.Store, cut.Time().Add(time.Millisecond))
+		return moment{name, cut, agent, items}
+	}
+	kept := take("before the reply", "", []string{})
+	listener.roleHolder.Store(new(holder))
+	for _, post := range []string{"comments/" + comment, "messages/" + message} {
+		if reply := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/"+post+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "body": "Reviewed.",
+		}); reply.Code != http.StatusCreated {
+			t.Fatalf("the holder's reply to %s: status=%d body=%s", post, reply.Code, reply.Body.String())
+		}
+	}
+	answered := take("after the reply", holder, both)
+
+	for _, at := range []moment{kept, answered} {
+		for _, read := range reads {
+			t.Run(at.name+", "+read.name, func(t *testing.T) {
+				doc, _ := world.readAt(t, read.target, at.cut)
+				if named := agentOf(t, doc, read.post); named != at.agent {
+					t.Fatalf("the attempt at the cut names the agent %q, want %q", named, at.agent)
+				}
+			})
+		}
+		t.Run(at.name+", the agent's answers", func(t *testing.T) {
+			doc, _ := world.readAt(t, answers, at.cut)
+			if ids := listed(doc); !slices.Equal(ids, at.items) {
+				t.Fatalf("the answers at the cut list %v, want %v: the comment is %s, the message %s", ids, at.items, comment, message)
 			}
 		})
 	}
