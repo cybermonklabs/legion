@@ -38,6 +38,11 @@ func documentsTourSteps() []tourStep {
 			return request
 		}
 	}
+	onReadSpec := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.readIssue(t).Document}, Query: query, As: alice}
+		}
+	}
 	onProjectDocument := func(query url.Values, body any) func(*testing.T, *routeTour) tourRequest {
 		return func(t *testing.T, tour *routeTour) tourRequest {
 			return tourRequest{Path: map[string]string{"id": tour.document(t)}, Query: query, Body: body, As: alice}
@@ -103,11 +108,11 @@ func documentsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}", Status: http.StatusOK,
-			Setup: onSpec(nil, nil), Missing: documentMissing,
+			Setup: onReadSpec(nil), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "with its text and its blocks", Status: http.StatusOK,
-			Setup: onSpec(url.Values{"include": {"text,blocks"}}, nil), Missing: documentMissing,
+			Setup: onReadSpec(url.Values{"include": {"text,blocks"}}), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a file of an agent's conversation", Status: http.StatusOK,
@@ -160,7 +165,7 @@ func documentsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
+				issue := tour.readIssue(t)
 				return tourRequest{Path: map[string]string{"id": issue.Document, "block_id": tour.firstBlock(t, issue.Document)}, As: alice}
 			},
 			Missing: append([]tourMissing{{Param: "block_id", Value: "no-such-block", Code: apicode.BlockNotFound}}, documentMissing...),
@@ -225,7 +230,7 @@ func documentsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/reviews", Status: http.StatusOK,
-			Setup: onSpec(nil, nil), Missing: documentMissing,
+			Setup: onReadSpec(nil), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Status: http.StatusCreated,
@@ -260,11 +265,11 @@ func documentsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/versions", Status: http.StatusOK,
-			Setup: onSpec(nil, nil), Missing: documentMissing,
+			Setup: onReadSpec(nil), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/versions", Name: "newest first, a page of one", Status: http.StatusOK,
-			Setup: onSpec(url.Values{"sort": {"-number"}, "limit": {"1"}}, nil), Missing: documentMissing,
+			Setup: onReadSpec(url.Values{"sort": {"-number"}, "limit": {"1"}}), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/versions", Status: http.StatusCreated,
@@ -294,14 +299,14 @@ func documentsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: alice}
+				return tourRequest{Path: map[string]string{"key": tour.readIssue(t).Key}, As: alice}
 			},
 			Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Name: "the spec by its slug, with its text and its blocks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
+				issue := tour.readIssue(t)
 				return tourRequest{
 					Path:  map[string]string{"key": issue.Key},
 					Query: url.Values{"slug": {tour.slugOf(t, issue.Document)}, "include": {"text,blocks"}},

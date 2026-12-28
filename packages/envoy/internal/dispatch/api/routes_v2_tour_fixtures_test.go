@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type routeTour struct {
@@ -44,7 +46,10 @@ type routeTour struct {
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
+	commits                     *tourCommitTracer
 	keys                        atomic.Int32
+	sharedIssueMu               sync.Mutex
+	sharedIssue                 *tourIssue
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -101,6 +106,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	statements := &statementCounter{}
+	commits := &tourCommitTracer{statements: statements}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -122,7 +128,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
-		tracer:                   statements,
+		tracer:                   commits,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
 	})
@@ -136,6 +142,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 		statements:     statements,
+		commits:        commits,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
@@ -195,8 +202,67 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[tourIssue](t, created)
-	awaitSettled(t, tour.database, issue.Document)
+	tour.awaitSettled(t, issue.Document)
 	return issue
+}
+
+func (tour *routeTour) readIssue(t *testing.T) tourIssue {
+	t.Helper()
+	tour.sharedIssueMu.Lock()
+	defer tour.sharedIssueMu.Unlock()
+	if tour.sharedIssue == nil {
+		issue := tour.issue(t)
+		tour.sharedIssue = &issue
+	}
+	return *tour.sharedIssue
+}
+
+func (tour *routeTour) awaitSettled(t *testing.T, document string) {
+	t.Helper()
+	documents := []string{document}
+	testwait.UntilChanged(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool, <-chan struct{}) {
+		committed := tour.commits.next()
+		var pending int
+		if err := tour.database.Pool.QueryRow(context.Background(), `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, documents).Scan(&pending); err != nil {
+			t.Fatalf("read pending settlements: %v", err)
+		}
+		return pending, pending == 0, committed
+	})
+}
+
+type tourCommitTracer struct {
+	statements *statementCounter
+	mu         sync.Mutex
+	committed  chan struct{}
+}
+
+func (c *tourCommitTracer) next() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.committed == nil {
+		c.committed = make(chan struct{})
+	}
+	return c.committed
+}
+
+func (c *tourCommitTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return c.statements.TraceQueryStart(ctx, conn, data)
+}
+
+func (c *tourCommitTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	c.statements.TraceQueryEnd(ctx, conn, data)
+	if data.CommandTag.String() != "COMMIT" {
+		return
+	}
+	c.mu.Lock()
+	committed := c.committed
+	c.committed = nil
+	c.mu.Unlock()
+	if committed != nil {
+		close(committed)
+	}
 }
 
 const tourSourceMap = "index-tour.js.map"

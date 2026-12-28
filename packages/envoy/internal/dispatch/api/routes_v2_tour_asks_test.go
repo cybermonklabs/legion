@@ -58,7 +58,7 @@ func asksTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/asks", Name: "a source's question map", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Query: url.Values{"source": {"artifact:" + tour.issue(t).Document}}, As: alice}
+				return tourRequest{Query: url.Values{"source": {"artifact:" + tour.readIssue(t).Document}}, As: alice}
 			},
 		},
 		{

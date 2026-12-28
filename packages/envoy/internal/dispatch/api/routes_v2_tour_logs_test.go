@@ -20,7 +20,7 @@ func logsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	issueEvents := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
 		return func(t *testing.T, tour *routeTour) tourRequest {
-			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, Query: query, As: alice}
+			return tourRequest{Path: map[string]string{"key": tour.readIssue(t).Key}, Query: query, As: alice}
 		}
 	}
 	return []tourStep{
@@ -63,13 +63,13 @@ func logsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/references", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Query: url.Values{"to": {"dispatch://" + tour.issue(t).Key}}, As: alice}
+				return tourRequest{Query: url.Values{"to": {"dispatch://" + tour.readIssue(t).Key}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/references", Name: "the mentions above a source_seq", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Query: url.Values{"to": {"dispatch://" + tour.issue(t).Key}, "after": {"0"}}, As: alice}
+				return tourRequest{Query: url.Values{"to": {"dispatch://" + tour.readIssue(t).Key}, "after": {"0"}}, As: alice}
 			},
 		},
 		{

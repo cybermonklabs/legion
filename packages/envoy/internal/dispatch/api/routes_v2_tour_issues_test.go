@@ -32,6 +32,11 @@ func issuesTourSteps() []tourStep {
 			return request
 		}
 	}
+	onReadIssue := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.readIssue(t).Key}, Query: query, As: alice}
+		}
+	}
 	withChecks := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
 		return func(t *testing.T, tour *routeTour) tourRequest {
 			issue := tour.issue(t)
@@ -61,14 +66,14 @@ func issuesTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Query: url.Values{"project": {tour.projectOf(t, tour.issue(t))}}, As: alice}
+				return tourRequest{Query: url.Values{"project": {tour.projectOf(t, tour.readIssue(t))}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues", Name: "across projects, every filter", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Query: url.Values{
-					"project": {tour.projectOf(t, tour.issue(t)), tour.project(t)}, "status": {"backlog", "doing"},
+					"project": {tour.projectOf(t, tour.readIssue(t)), tour.project(t)}, "status": {"backlog", "doing"},
 					"label": {"tour"}, "priority": {"1", "none"}, "advances": {"none"}, "open": {"true"}, "moved": {"true"},
 					"updated_from": {"2026-01-01T00:00:00Z"}, "updated_to": {"2099-01-01T00:00:00Z"},
 					"closed_from": {"2026-01-01T00:00:00Z"}, "closed_to": {"2099-01-01T00:00:00Z"},
@@ -85,7 +90,7 @@ func issuesTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues", Name: "by an issue reference", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Query: url.Values{"ref": {tour.issue(t).Key}}, As: alice}
+				return tourRequest{Query: url.Values{"ref": {tour.readIssue(t).Key}}, As: alice}
 			},
 		},
 		{
@@ -116,32 +121,32 @@ func issuesTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.readIssue(t))}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/labels", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.readIssue(t))}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
-			Setup: onIssue(nil, nil), Missing: issueMissing,
+			Setup: onReadIssue(nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
-			Setup: onIssue(nil, nil), Missing: issueMissing,
+			Setup: onReadIssue(nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
-			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
+			Setup: onReadIssue(url.Values{"limit": {"2"}, "offset": {"0"}}), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,
-			Setup: onIssue(url.Values{"exclude": {"artifacts"}}, nil), Missing: issueMissing,
+			Setup: onReadIssue(url.Values{"exclude": {"artifacts"}}), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with every include", Status: http.StatusOK,
@@ -226,7 +231,7 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Status: http.StatusOK,
-			Setup: onIssue(nil, nil), Missing: issueMissing,
+			Setup: onReadIssue(nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Status: http.StatusOK,
@@ -239,7 +244,7 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Name: "with the spec's open questions", Status: http.StatusOK,
-			Setup: onIssue(url.Values{"include": {"open_questions"}}, nil), Missing: issueMissing,
+			Setup: onReadIssue(url.Values{"include": {"open_questions"}}), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Status: http.StatusOK,
