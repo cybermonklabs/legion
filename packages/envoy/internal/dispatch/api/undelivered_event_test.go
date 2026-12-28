@@ -177,34 +177,56 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		})
 	}
 
-	const own, another = "legion-test-test-7-tester", "legion-other-other-9-tester"
+	const (
+		own, another = "legion-test-test-7-tester", "legion-other-other-9-tester"
+		inTheLog     = ". The details are in the server's log."
+	)
+	child := func(key string) map[string]any {
+		return map[string]any{contracts.DispatchChildKeyField: key, "from": "todo", "to": "done"}
+	}
+	result := func(from string) map[string]any {
+		return map[string]any{"result_id": "r-1", "issue": from, "check_issue": rig.issue, "verdict": "pass"}
+	}
 	for _, row := range []struct {
-		name, child, role, want string
-		known                   rolesend.Account
+		name, eventType, key string
+		payload              func(key string) map[string]any
+		role, want           string
+		known                rolesend.Account
 	}{
-		{"a child of another project", "OTHER-9", own, "Dispatch did not deliver an event to the role `" + own + "`. The details are in the server's log.",
-			rolesend.TellExpiry(false)},
-		{"a child of another project, for a role of its own", "OTHER-9", another,
-			"Dispatch did not deliver an event to a role of another project. The details are in the server's log.", rolesend.TellExpiry(false)},
-		{"a child of another project, that may have arrived", "OTHER-9", own,
-			"Dispatch does not know whether an event reached the role `" + own + "`. The details are in the server's log.", rolesend.TellExpiry(true)},
-		{"a child whose key names no project", "other-9", own,
-			"Dispatch did not deliver an event to the role `" + own + "`. The details are in the server's log.", rolesend.TellExpiry(false)},
+		{"a child of another project", contracts.DispatchChildStatus, "OTHER-9", child, own,
+			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
+		{"a child of another project, for a role of its own", contracts.DispatchChildStatus, "OTHER-9", child, another,
+			"Dispatch did not deliver an event to a role of another project" + inTheLog, rolesend.TellExpiry(false)},
+		{"a child of another project, that may have arrived", contracts.DispatchChildStatus, "OTHER-9", child, own,
+			"Dispatch does not know whether an event reached the role `" + own + "`" + inTheLog, rolesend.TellExpiry(true)},
+		{"a child whose key names no project", contracts.DispatchChildStatus, "other-9", child, own,
+			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
+		{"a result that an issue of another project recorded", "result.recorded", "OTHER-9", result, own,
+			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
+		{"a result of another project's issue, retracted", "result.retracted", "OTHER-9", result, own,
+			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			id, _ := appended(t, issueOwner(rig.issue), contracts.DispatchChildStatus,
-				map[string]any{contracts.DispatchChildKeyField: row.child, "from": "todo", "to": "done"})
-			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id}, row.want, row.child, contracts.DispatchChildStatus)
+			id, _ := appended(t, issueOwner(rig.issue), row.eventType, row.payload(row.key))
+			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id}, row.want, row.key, row.eventType)
 		})
 	}
-	t.Run("a child of the own project", func(t *testing.T) {
-		id, what := appended(t, issueOwner(rig.issue), contracts.DispatchChildStatus,
-			map[string]any{contracts.DispatchChildKeyField: "TEST-9", "from": "todo", "to": "done"})
-		if !strings.Contains(what, contracts.DispatchChildStatus) {
-			t.Fatalf("the event is named %q, want its type in it", what)
-		}
-		rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry(false), EventID: id},
-			"Dispatch did not deliver "+what+" to the role `"+own+"`. It was written at TIME, and Dispatch stopped at TIME: "+
-				"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
-	})
+	for _, row := range []struct {
+		name, eventType string
+		payload         map[string]any
+	}{
+		{"a child of the own project", contracts.DispatchChildStatus, child("TEST-9")},
+		{"a result that an issue of the own project recorded", "result.recorded", result("TEST-9")},
+		{"a step of the issue itself", "step.recorded", map[string]any{"issue": rig.issue}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			id, what := appended(t, issueOwner(rig.issue), row.eventType, row.payload)
+			if !strings.Contains(what, row.eventType) {
+				t.Fatalf("the event is named %q, want its type in it", what)
+			}
+			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry(false), EventID: id},
+				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was written at TIME, and Dispatch stopped at TIME: "+
+					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
+		})
+	}
 }

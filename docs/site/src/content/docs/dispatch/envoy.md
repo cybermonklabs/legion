@@ -780,7 +780,7 @@ document. An event whose project document is deleted gets no comment, only a lin
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
 role either.
 A role of another project than the comment's is "a role of another project" there, and an event that
-tells of another project's issue, such as `child.status`, is "an event" without its times and reason:
+tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
 the server's log has the rest.
 
 A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it

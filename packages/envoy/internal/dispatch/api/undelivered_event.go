@@ -24,8 +24,9 @@ type undeliveredEvent struct {
 	writtenAt  time.Time
 	stopped    time.Time
 	document   undeliveredDocument
-	// child is the issue that the event tells its owner of, as the key in its payload.
-	child *string
+	// second is the key of the issue that the event tells its owner of: a child, or the issue that
+	// recorded a result for a check. Of a step or a plan it is the owner itself.
+	second *string
 }
 
 type undeliveredDocument struct {
@@ -45,13 +46,14 @@ func readUndeliveredEvent(ctx context.Context, tx pgx.Tx, eventID int64) (undeli
 		select e.type, e.issue_key, e.artifact_id::text, coalesce(e.payload ->> 'id', ''), e.created_at, now(),
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
 		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false),
-		       case when e.payload ? $2 then coalesce(e.payload ->> $2, '') end
+		       case when e.payload ? $2 then coalesce(e.payload ->> $2, '')
+		            when e.payload ? 'issue' then coalesce(e.payload ->> 'issue', '') end
 		from events e
 		left join artifacts ar on ar.id::text = coalesce(e.artifact_id::text, e.payload ->> 'artifact_id')
 		where e.id = $1
 	`, eventID, contracts.DispatchChildKeyField).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID, &event.writtenAt, &event.stopped,
 		&document.id, &document.issueKey, &document.project, &document.session, &document.slug, &document.kind, &document.primary,
-		&event.child)
+		&event.second)
 	return event, err
 }
 
@@ -66,10 +68,10 @@ func (e undeliveredEvent) project() string {
 // tellsOfAnotherProject says whether the event tells its owner of an issue of another project. A key
 // that names no project counts as one.
 func (e undeliveredEvent) tellsOfAnotherProject() bool {
-	if e.child == nil {
+	if e.second == nil {
 		return false
 	}
-	project, ok := contracts.IssueProject(*e.child)
+	project, ok := contracts.IssueProject(*e.second)
 	return !ok || project != e.project()
 }
 
