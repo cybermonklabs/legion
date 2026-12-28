@@ -15,7 +15,7 @@ A Legion issue pod does not run that whole package: the shared issue prompt (`pa
 The GitHub `ci` job runs only small tests (`--test_size_filters=small`); the deployment's full-suite run (`bazel test //...`, published as `legion/full-suite`, see [running-tests-with-bazel.md](running-tests-with-bazel.md)) runs the package under `-race` as one binary in 46 shards.
 `api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_46` run the rest.
 Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
-its source-guard tests, two of the tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), and the walk of every route that answers stored text (`api_stored_text_routes_test`, medium like the shards), run by name as targets of their own in the same run.
+its source-guard tests, two of the tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), and the walk of every route that answers stored text with the read-only token walks of the mounted server (`api_stored_text_routes_test`, medium like the shards), run by name as targets of their own in the same run.
 `docs` runs under `-race` in the same run as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
