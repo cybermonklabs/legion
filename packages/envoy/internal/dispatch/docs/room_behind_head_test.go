@@ -1287,11 +1287,13 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 
 // A cold write is outside the gate: it holds no room, so nothing says the document it was made
 // on is behind the head. A browser that opens the document behind the write's store read and
-// types reaches a room the write did not read; the browser's append waits on the advisory lock the
-// write holds from its read, so the head cannot move under the write, and the write's own append
-// lands, then the browser's - its update is a Yjs update, which commutes with the browser's, and
-// the room that holds the document after the publish holds both edits. Gated on that room, the
-// write would answer 503 for a conflict Yjs resolves (coldFork, appendingCursor).
+// types into another paragraph reaches a room the write did not read; the browser's append waits
+// on the advisory lock the write holds from its read, so the head cannot move under the write, and
+// the write's own append lands, then the browser's - its update is a Yjs update, which commutes
+// with the browser's, and the room that holds the document after the publish holds both edits.
+// Gated on that room, the write would answer 503 for a conflict Yjs resolves (coldFork,
+// appendingCursor). The browser changes a paragraph's text, not the list of blocks: an append of
+// its own would change the fragment the write's insert changes, which releases the write.
 func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1307,7 +1309,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 		}
 		opened = true
 		editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"},
-			appendBlocks(t, "Alice's paragraph.\n"))
+			replaceRun("First.", "First, alice."))
 	}
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
@@ -1322,7 +1324,7 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 		t.Fatalf("the document's head is %d, want it past %d: the write's append and the browser's", head, read+1)
 	}
 	stored := storedMarkdown(t, service.store, artifactID)
-	for _, want := range []string{"Alice's paragraph.", "Agent's paragraph."} {
+	for _, want := range []string{"First, alice.", "Agent's paragraph."} {
 		if !strings.Contains(stored, want) {
 			t.Fatalf("the stored document after the cold write = %q, want it to hold %q", stored, want)
 		}
