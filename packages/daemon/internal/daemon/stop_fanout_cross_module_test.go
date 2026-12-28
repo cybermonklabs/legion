@@ -248,10 +248,13 @@ func TestADispatchStopReachesARunningGrandchildBeneathAChildItsDaemonDoesNotWalk
 		t.Run(tc.name, func(t *testing.T) {
 			root := board.issue(stopRootProject, "", "in_progress", "legion")
 			child := board.issue(testpg.Project, root, "in_progress", tc.labels...)
-			grandchild := board.issue(testpg.Project, child, "in_progress", "legion")
+			// A move into icebox is itself a stop of every open descendant (the fan-out notifies them
+			// for every cause), so C moves before G exists: G is a run started beneath the icebox C,
+			// which only R's later stop reaches.
 			if tc.status != "in_progress" {
 				board.move(child, tc.status)
 			}
+			grandchild := board.issue(testpg.Project, child, "in_progress", "legion")
 			p2 := newStopFanoutDaemon(t)
 			if tc.recorded {
 				p2.outOfWorkflow(child, root, tc.status)
