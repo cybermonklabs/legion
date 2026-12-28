@@ -87,7 +87,6 @@ export interface ComposerSend {
   readonly focus?: WritePress;
   readonly rowKey: string;
   readonly restored?: true;
-  readonly sentAgain?: true;
   readonly stoppedSend?: SentRequest;
 }
 
@@ -111,7 +110,6 @@ interface KeptComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: KeptSentRequest;
   readonly rowKey?: string;
-  readonly sentAgain?: true;
   readonly stoppedSend?: KeptSentRequest;
 }
 
@@ -124,7 +122,6 @@ export type HeldSend = {
   readonly pressedAt: number;
   readonly rowKey: string;
   readonly restored?: true;
-  readonly sentAgain?: true;
   readonly signingOutElsewhere: boolean;
 } & (
   | { readonly status: "waiting" }
@@ -335,7 +332,6 @@ const keptComposerSend = shape.record({
   mutationKey: shape.array(shape.string),
   request: keptRequest,
   rowKey: shape.optional(shape.string),
-  sentAgain: shape.optional(shape.oneOf(true)),
   stoppedSend: shape.optional(keptRequest),
 }) satisfies Shape<KeptComposerSend>;
 
@@ -452,13 +448,12 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     isSessionSend(request) ? `session:${request.owner.sessionId}` : undefined,
   draft: (write) => write.detail.draft.draft.body,
   keep: (send) => {
-    const { draft, mutationKey, request, rowKey, sentAgain, stoppedSend } = send;
+    const { draft, mutationKey, request, rowKey, stoppedSend } = send;
     return {
       draft,
       mutationKey: savesHeldEdit(send) ? [HELD_EDIT_NAME, ...mutationKey] : mutationKey,
       request: keptRequestOf(request),
       rowKey: rowKey === request.sendKey ? undefined : rowKey,
-      sentAgain,
       stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
     };
   },
@@ -473,7 +468,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     refusal.kind === "api" &&
     refusal.status === 400 &&
     refusal.code === "PRECONDITION_REQUIRED",
-  restore: ({ draft, mutationKey: kept, request, rowKey, sentAgain, stoppedSend }) => {
+  restore: ({ draft, mutationKey: kept, request, rowKey, stoppedSend }) => {
     const mutationKey = kept[0] === HELD_EDIT_NAME ? kept.slice(1) : kept;
     return {
       draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
@@ -484,7 +479,6 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       request: restoredRequest(request),
       restored: true,
       rowKey: rowKey ?? request.sendKey,
-      sentAgain,
       stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
     };
   },
@@ -534,7 +528,6 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
     request,
     restored: write.detail.restored,
     rowKey: write.detail.rowKey,
-    sentAgain: write.detail.sentAgain,
     signingOutElsewhere: write.signingOutElsewhere,
   };
   switch (write.status) {
@@ -705,22 +698,15 @@ export class HeldSends {
         this.#writes.supersede(write.id);
         continue;
       }
-      const sameText =
-        (draft.draft.body === visibleDraft.body &&
-          draft.draft.replacement === visibleDraft.replacement) ||
-        unedited(request, next);
-      if (!sameText) continue;
       if (
         retry === undefined &&
         retriesUnderItsKey(write.refusal) &&
-        !keyExpired(request.sendKey, now)
+        !keyExpired(request.sendKey, now) &&
+        ((draft.draft.body === visibleDraft.body &&
+          draft.draft.replacement === visibleDraft.replacement) ||
+          unedited(request, next))
       ) {
         retry = write;
-      } else {
-        this.#writes.amend(write.id, composerSend, (detail) => ({
-          ...detail,
-          sentAgain: true as const,
-        }));
       }
     }
     return retry ?? definitive;

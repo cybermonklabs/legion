@@ -36,7 +36,7 @@ import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
-import { DISCARD_LABEL, notConfirmedRowText, sentAgainNote } from "./write-words";
+import { DISCARD_LABEL } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
   const detail = ofKind(row, composerSend)?.detail;
@@ -249,7 +249,6 @@ export function PendingWritesIndicator(): ReactNode {
                 row.status === "refused" &&
                 row.refusal instanceof KeptEditNotHeldError;
               const draft = checking?.draft.draft.body ?? writeDraft(row);
-              const sentAgain = ofKind(row, composerSend)?.detail.sentAgain === true;
               return (
                 <li
                   className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
@@ -264,13 +263,11 @@ export function PendingWritesIndicator(): ReactNode {
                             ? KEPT_EDIT_WORDS.notHeldInPending
                             : checkFailure(row.refusal)
                           : conflict === undefined
-                            ? sentAgain
-                              ? `${notConfirmedRowText(row.label, row.made)} ${sentAgainNote(row.made)}`
-                              : refusedLine(row, row.refusal)
+                            ? refusedLine(row, row.refusal)
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld && !sentAgain ? (
+                      {conflict === undefined && !notHeld ? (
                         <button
                           className={secondaryButtonCompact}
                           onClick={() => writes.retry(row.id)}
