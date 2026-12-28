@@ -172,6 +172,41 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
 }
 
+// rewindLossCursors moves each cursor of epoch's ranges, and of its interior scan, that has passed a
+// receipt of released back to just before the earliest such receipt, at its sequences with no
+// delivery, and gives each such range the first turn, so a claim released at the start of a pass
+// has its receipts read in that pass and not when the range comes round again.
+func rewindLossCursors(ctx context.Context, tx pgx.Tx, epoch int64, released []lossPosition) error {
+	if len(released) == 0 {
+		return nil
+	}
+	raws, receipts, guids := make([]int64, len(released)), make([]int64, len(released)), make([]string, len(released))
+	for i, p := range released {
+		raws[i], receipts[i], guids[i] = p.raw, p.receipt, p.guid
+	}
+	if _, err := tx.Exec(ctx, `update ci_loss_recovery l set after_raw = e.raw, after_receipt = e.receipt, after_guid = '',
+			checked_at = '-infinity'
+		from (
+			select distinct on (r.id) r.id, p.raw, p.receipt, p.guid
+			from ci_loss_recovery r join unnest($2::bigint[], $3::bigint[], $4::text[]) as p(raw, receipt, guid)
+				on p.raw between r.first_seq and r.last_seq
+			where r.stream_epoch = $1 and r.phase in ('waiting', 'ready')
+			order by r.id, p.raw, p.receipt, p.guid
+		) e
+		where l.id = e.id and (l.after_raw, l.after_receipt, l.after_guid) >= (e.raw, e.receipt, e.guid)`,
+		epoch, raws, receipts, guids); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `update ci_loss_interior_scan c set after_raw = e.raw, after_receipt = e.receipt, after_guid = ''
+		from (
+			select p.raw, p.receipt, p.guid from unnest($2::bigint[], $3::bigint[], $4::text[]) as p(raw, receipt, guid)
+			order by p.raw, p.receipt, p.guid limit 1
+		) e
+		where c.stream_epoch = $1 and (c.after_raw, c.after_receipt, c.after_guid) >= (e.raw, e.receipt, e.guid)`,
+		epoch, raws, receipts, guids)
+	return err
+}
+
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	copyStream := s.Publisher.CopyStream()
 	legacy := copyStream == bus.Stream
