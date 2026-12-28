@@ -1244,15 +1244,18 @@ describe("EnvoyClient", () => {
       const orders: number[] = [];
       const sent: [string, readonly string[], number][] = [];
       const holds = new Map<number, Promise<void>>();
-      const arrivals = new Map<number, { promise: Promise<void>; resolve: () => void }>();
-      const arrival = (index: number) => {
-        let arrived = arrivals.get(index);
-        if (arrived === undefined) {
-          arrived = Promise.withResolvers<void>();
-          arrivals.set(index, arrived);
+      const answerHolds = new Map<number, Promise<void>>();
+      const lost = new Set<number>();
+      const signal = (signals: Map<number, { promise: Promise<void>; resolve: () => void }>) => (index: number) => {
+        let fired = signals.get(index);
+        if (fired === undefined) {
+          fired = Promise.withResolvers<void>();
+          signals.set(index, fired);
         }
-        return arrived;
+        return fired;
       };
+      const arrival = signal(new Map());
+      const landing = signal(new Map());
       const fetch = async (
         input: string | URL | Request,
         init?: RequestInit
@@ -1290,6 +1293,9 @@ describe("EnvoyClient", () => {
           }
         }
         sent.push([path, body.topics, 200]);
+        landing(index).resolve();
+        if (lost.has(index)) throw new TypeError("fetch failed: the answer was lost");
+        await answerHolds.get(index);
         return path === SUBSCRIBE_PATH
           ? jsonResponse({ ...SUBSCRIBED, topics: [...state.topics] })
           : new Response("ok");
@@ -1299,13 +1305,21 @@ describe("EnvoyClient", () => {
         holds.set(index, gate.promise);
         return () => gate.resolve();
       };
+      const holdAnswer = (index: number) => {
+        const gate = Promise.withResolvers<void>();
+        answerHolds.set(index, gate.promise);
+        return () => gate.resolve();
+      };
       return {
         state,
         orders,
         sent,
         fetch,
         hold,
+        holdAnswer,
+        loseAnswer: (index: number) => lost.add(index),
         reached: (index: number) => arrival(index).promise,
+        landed: (index: number) => landing(index).promise,
       };
     };
 
@@ -1380,6 +1394,141 @@ describe("EnvoyClient", () => {
           [UNSUBSCRIBE_PATH, [TOPIC], 409],
           [UNSUBSCRIBE_PATH, [TOPIC], 200],
         ],
+      });
+    });
+
+    const OTHER = "notifications.team.other";
+    const THIRD = "notifications.team.third";
+    const naming = (topics: readonly string[]) => ({ ...SUBSCRIPTION, topics: [...topics] });
+
+    test("a removal refused because a newer subscribe naming its topic landed first keeps the topic while that subscribe's answer is still on its way", async () => {
+      const listener = fencedListener({});
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await client.subscribe(naming([TOPIC, OTHER]));
+      const releaseRemoval = listener.hold(1);
+      const removal = outcomeOf(client.unsubscribe(REMOVAL));
+      await settled("the removal reaches the listener", listener.reached(1));
+      const releaseAnswer = listener.holdAnswer(2);
+      const newer = outcomeOf(client.subscribe(naming([TOPIC, OTHER, THIRD])));
+      await settled("the newer subscribe lands", listener.landed(2));
+      releaseRemoval();
+      const removalOutcome = await settled("the removal ends", removal);
+      releaseAnswer();
+      const newerOutcome = await settled("the newer subscribe ends", newer);
+
+      expect({
+        removalOutcome,
+        newerOutcome,
+        row: [...listener.state.topics],
+        sent: listener.sent,
+      }).toEqual({
+        removalOutcome: "resolved",
+        newerOutcome: "resolved",
+        row: [TOPIC, OTHER, THIRD],
+        sent: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, THIRD], 200],
+          [UNSUBSCRIBE_PATH, [TOPIC], 409],
+        ],
+      });
+    });
+
+    test("a removal refused after a newer subscribe naming its topic was sent keeps the topic, also when the listener then refuses that subscribe", async () => {
+      const listener = fencedListener({});
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await client.subscribe(naming([TOPIC, OTHER, THIRD]));
+      const releaseRemoval = listener.hold(1);
+      const removal = outcomeOf(client.unsubscribe(REMOVAL));
+      await settled("the removal reaches the listener", listener.reached(1));
+      const releaseNewer = listener.hold(2);
+      const newer = outcomeOf(client.subscribe(naming([TOPIC, OTHER])));
+      await settled("the newer subscribe reaches the listener", listener.reached(2));
+      await client.unsubscribe({ ...REMOVAL, topics: [THIRD] });
+      releaseRemoval();
+      const removalOutcome = await settled("the removal ends", removal);
+      releaseNewer();
+      const newerOutcome = await settled("the newer subscribe ends", newer);
+
+      expect(newerOutcome).toStartWith("threw");
+      expect({ removalOutcome, row: [...listener.state.topics], sent: listener.sent }).toEqual({
+        removalOutcome: "resolved",
+        row: [TOPIC, OTHER],
+        sent: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, THIRD], 200],
+          [UNSUBSCRIBE_PATH, [THIRD], 200],
+          [UNSUBSCRIBE_PATH, [TOPIC], 409],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 409],
+        ],
+      });
+    });
+
+    test("a removal refused because a newer subscribe naming its topic landed first keeps the topic when that subscribe's answer is lost", async () => {
+      const listener = fencedListener({});
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        retryDelayMs: 0,
+      });
+      await client.subscribe(naming([TOPIC, OTHER]));
+      const releaseRemoval = listener.hold(1);
+      const removal = outcomeOf(client.unsubscribe(REMOVAL));
+      await settled("the removal reaches the listener", listener.reached(1));
+      listener.loseAnswer(2);
+      const releaseRetry = listener.hold(3);
+      const newer = outcomeOf(client.subscribe(naming([TOPIC, OTHER, THIRD])));
+      await settled("the newer subscribe lands", listener.landed(2));
+      releaseRemoval();
+      const removalOutcome = await settled("the removal ends", removal);
+      releaseRetry();
+      const newerOutcome = await settled("the newer subscribe ends", newer);
+
+      expect({
+        removalOutcome,
+        newerOutcome,
+        row: [...listener.state.topics],
+        sent: listener.sent,
+      }).toEqual({
+        removalOutcome: "resolved",
+        newerOutcome: "resolved",
+        row: [TOPIC, OTHER, THIRD],
+        sent: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, THIRD], 200],
+          [UNSUBSCRIBE_PATH, [TOPIC], 409],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, THIRD], 200],
+        ],
+      });
+    });
+
+    test("after a restart on a host whose clock is behind, a removal's resend above the stored order leaves out a topic that a subscribe called after it names", async () => {
+      const listener = fencedListener({ topics: [TOPIC], ahead: HOUR });
+      const warned: string[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        warn: (line) => warned.push(line),
+      });
+      const releaseRemoval = listener.hold(0);
+      const releaseSubscribe = listener.hold(1);
+      const removal = outcomeOf(client.unsubscribe(REMOVAL));
+      await settled("the removal reaches the listener", listener.reached(0));
+      const subscribed = outcomeOf(client.subscribe(naming([TOPIC])));
+      await settled("the subscribe reaches the listener", listener.reached(1));
+      releaseRemoval();
+      const removalOutcome = await settled("the removal ends", removal);
+      releaseSubscribe();
+      await settled("the subscribe ends", subscribed);
+
+      expect({
+        removalOutcome,
+        row: [...listener.state.topics],
+        removals: listener.sent.filter(([path]) => path === UNSUBSCRIBE_PATH),
+        warned: warned.length,
+      }).toEqual({
+        removalOutcome: "resolved",
+        row: [TOPIC],
+        removals: [[UNSUBSCRIBE_PATH, [TOPIC], 409]],
+        warned: 1,
       });
     });
 

@@ -823,6 +823,7 @@ type RequestOptions = {
   readonly onUnanswered?: () => void;
   readonly onNotSent?: () => void;
   readonly onAttempt?: () => void;
+  readonly onSend?: () => void;
   readonly busUnansweredStands?: boolean;
   readonly actingSession?: string;
   readonly readsKeyTaken?: boolean;
@@ -887,7 +888,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     deadlineMs: number,
     actingSession: string | undefined,
     refusedByStop: () => boolean,
-    lastWord: boolean
+    lastWord: boolean,
+    onSend: (() => void) | undefined
   ): Promise<AttemptOutcome> => {
     if (refusedByStop()) return { stopping: true };
     let response: Response;
@@ -917,6 +919,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         const why = unminted === undefined ? config.noCredential : unmintedText(unminted);
         if (why !== undefined) withoutNotice = config.withoutCredential?.(why, actingSession);
       }
+      onSend?.();
       response = await config.fetch(url, {
         ...init,
         headers,
@@ -974,7 +977,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         options.timeoutMs ?? timeoutMs,
         options.actingSession,
         refusedByStop,
-        lastAttempt && options.lastWord !== false
+        lastAttempt && options.lastWord !== false,
+        options.onSend
       );
       if ("stopping" in outcome) {
         if (sent && lastEnd !== undefined) throw lastEnd();
@@ -1069,23 +1073,24 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
 
   const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
   let calls = 0;
-  const accepted = new Map<string, { readonly call: number; readonly topics: readonly string[] }>();
+  const newestSent = new Map<string, { readonly call: number; readonly topics: readonly string[] }>();
   const subscribed = new Map<string, Set<string>>();
 
-  const restartedAbove = (
-    call: "subscribe" | "unsubscribe" | "handBack",
-    sent: number,
-    error: unknown
-  ): number | undefined => {
+  const restartedAbove = (error: unknown): number | undefined => {
     const stored = isInterestOrderSuperseded(error) ? error.storedOrder : undefined;
     if (stored === undefined || stored <= issuedInterestOrder) return undefined;
     issuedInterestOrder = stored;
-    const resent = nextInterestOrder();
-    config.warn?.(
-      `${call} was refused at interest order ${sent}, below the ${stored} the listener stores for this session, which this process never issued, as after a restart on a host whose clock is behind; it is sent once more at interest order ${resent}`
-    );
-    return resent;
+    return stored;
   };
+  const warnRestart = (
+    call: "subscribe" | "unsubscribe" | "handBack",
+    sent: number,
+    stored: number,
+    resent: number | undefined
+  ) =>
+    config.warn?.(
+      `${call} was refused at interest order ${sent}, below the ${stored} the listener stores for this session, which this process never issued, as after a restart on a host whose clock is behind; ${resent === undefined ? "a newer subscribe of this process names every topic it took, so it is not sent again" : `it is sent once more at interest order ${resent}`}`
+    );
 
   const removeTopics = async (
     call: "unsubscribe" | "handBack",
@@ -1128,17 +1133,22 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       await remove(named, first);
     } catch (error) {
       if (!isInterestOrderSuperseded(error)) throw error;
-      const restarted = restartedAbove(call, first, error);
-      if (restarted !== undefined) {
-        await remove(named, restarted);
-        return;
+      const stored = restartedAbove(error);
+      const newer = newestSent.get(input.sessionID);
+      const followed =
+        newer !== undefined && newer.call > made
+          ? new Set(newer.topics.map(interestOf))
+          : undefined;
+      let resend: readonly string[] | undefined;
+      if (followed !== undefined) {
+        const unfollowed = took.filter((topic) => !followed.has(interestOf(topic)));
+        resend = unfollowed.length > 0 ? unfollowed : undefined;
+      } else {
+        resend = stored !== undefined ? named : took.length > 0 ? took : undefined;
       }
-      const newer = accepted.get(input.sessionID);
-      const followed = new Set(
-        newer !== undefined && newer.call > made ? newer.topics.map(interestOf) : []
-      );
-      const unfollowed = took.filter((topic) => !followed.has(interestOf(topic)));
-      if (unfollowed.length > 0) await remove(unfollowed, nextInterestOrder());
+      const order = resend === undefined ? undefined : nextInterestOrder();
+      if (stored !== undefined) warnRestart(call, first, stored, order);
+      if (resend !== undefined && order !== undefined) await remove(resend, order);
     }
   };
 
@@ -1149,10 +1159,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       const fullPath = subscribeFullPath(input);
       const last = lastSubscribe.get(input.sessionID);
       const first = last?.fullPath === fullPath ? last.order : nextInterestOrder();
-      let topics: readonly string[] = [];
       const send = (order: number) => {
         const sent = subscribeBody(input, order);
-        topics = sent.topics;
         lastSubscribe.set(input.sessionID, { fullPath, order });
         let ever = subscribed.get(input.sessionID);
         if (ever === undefined) {
@@ -1163,6 +1171,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         return post("subscribe", "/v1/interests/subscribe", sent, {
           actingSession: input.sessionID,
           busUnansweredStands: true,
+          onSend: () => {
+            if ((newestSent.get(input.sessionID)?.call ?? 0) < made) {
+              newestSent.set(input.sessionID, { call: made, topics: sent.topics });
+            }
+          },
           ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
           ...(input.registrationProof !== undefined && {
             registrationProof: input.registrationProof,
@@ -1173,15 +1186,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       try {
         answer = await send(first);
       } catch (error) {
-        const restarted = restartedAbove("subscribe", first, error);
-        if (restarted === undefined) {
+        const stored = restartedAbove(error);
+        if (stored === undefined) {
           if (isInterestOrderSuperseded(error)) lastSubscribe.delete(input.sessionID);
           throw error;
         }
-        answer = await send(restarted);
-      }
-      if ((accepted.get(input.sessionID)?.call ?? 0) < made) {
-        accepted.set(input.sessionID, { call: made, topics });
+        const resent = nextInterestOrder();
+        warnRestart("subscribe", first, stored, resent);
+        answer = await send(resent);
       }
       const body = answerJson(answer, "POST", "/v1/interests/subscribe", true);
       try {
