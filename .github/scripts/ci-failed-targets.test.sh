@@ -160,7 +160,7 @@ class FailedTargets(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')
 class BazelBudget(unittest.TestCase):
-    def run_build(self, behavior):
+    def run_build(self, behavior, tests_exit=''):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bazel = root / 'bazel'
@@ -179,10 +179,11 @@ class BazelBudget(unittest.TestCase):
             wrapper = Path(writer).with_name('ci-build-and-test.sh')
             env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', RUNNER_TEMP=str(root),
                        BEP_DIR=str(root / 'bazel-bep'), TESTED_SHA=head, BAZEL_PROBE_BEHAVIOR=behavior, LC_ALL='POSIX')
-            run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare 2; ci_bazel_run build',
-                                  'test', str(wrapper)], env=env, text=True, capture_output=True, timeout=15)
+            run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare 2; printf %s "$2" > "$state/test.exit"; ci_bazel_run build',
+                                  'test', str(wrapper), tests_exit], env=env, text=True, capture_output=True, timeout=15)
             subprocess.run(['bash', str(wrapper), 'record', 'fixture', behavior], env=env, check=True)
-            result = json.loads((root / 'bazel-bep/ci-failed-targets.json').read_text())
+            record = 'ci-failed-targets-build.json' if tests_exit else 'ci-failed-targets.json'
+            result = json.loads((root / 'bazel-bep' / record).read_text())
             self.assertIn('Bazel locale=POSIX', run.stdout)
             self.assertIn('Bazel stderr', run.stderr)
             return run, result
@@ -198,6 +199,12 @@ class BazelBudget(unittest.TestCase):
                 message = re.search(r'build budget expired with no tests judged \(budget: 2 s, elapsed: (\d+) s\)', run.stderr)
                 self.assertIsNotNone(message, run.stderr)
                 self.assertGreaterEqual(int(message.group(1)), minimum_elapsed)
+
+    def test_a_build_past_its_budget_after_the_tests_says_nothing_about_them(self):
+        run, result = self.run_build('term', tests_exit='0')
+        self.assertEqual(run.returncode, 124)
+        self.assertEqual((result['command'], result['termination'], result['exit_code']), ('build', 'timed_out', 124))
+        self.assertRegex(run.stderr, r'build budget expired \(budget: 2 s, elapsed: \d+ s\)')
 
     def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
         run, result = self.run_build('unrelated')
