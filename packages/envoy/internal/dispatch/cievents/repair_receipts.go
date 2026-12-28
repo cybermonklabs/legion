@@ -327,7 +327,7 @@ const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, 
 	from ci_receipt_debts
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 	group by repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through
-	having bool_or(lease_through = claimed_through and claimed_at < clock_timestamp() - $2::bigint * interval '1 microsecond')
+	having false and bool_or(lease_through = claimed_through and claimed_at < clock_timestamp() - $2::bigint * interval '1 microsecond')
 	order by min(claimed_at) filter (where lease_through = claimed_through), repo, head_sha, kind, object_id, context, attempt,
 		stream_epoch, claimed_through`
 
