@@ -273,6 +273,92 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	}
 }
 
+func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-208"
+	const path = "/api/v2/issues/" + issue
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"transport outage", http.StatusServiceUnavailable, "UNAVAILABLE"},
+		{"stale close decision", http.StatusConflict, dispatch.CloseRevisionStale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []dispatch.CloseRequest
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: issue, Project: project, Revision: 10, Status: "in_progress", Open: true, Labeled: true,
+				Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{{ID: "test", Role: "tester"}}},
+				Tasks: []dispatch.WorkflowTaskSlot{
+					{ID: "test", Key: "test", Role: "tester", Attempt: "attempt-test"},
+				},
+				Attempts: []dispatch.WorkflowAttempt{{
+					ID: "attempt-test", Task: "test", TaskKey: "test", Current: true,
+					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "test-result", Status: report.Accepted},
+				}},
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+					_ = json.NewEncoder(w).Encode(snapshot)
+				case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+					var request dispatch.CloseRequest
+					if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+						t.Errorf("read the close request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					requests = append(requests, request)
+					if len(requests) == 1 {
+						snapshot.Status, snapshot.Revision = "backlog", 11
+					}
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": tc.code, "error": "close did not commit"})
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
+				dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}
+			queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+				return work.applyTaskSnapshot(ctx, current, client, nil)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reconcile := func(revision int64) error {
+				return queue.reconcile(t.Context(), intake.IssueHint{Issue: issue, Revision: revision, Reload: true})
+			}
+			if err := reconcile(10); (err != nil) != (tc.status == http.StatusServiceUnavailable) {
+				t.Fatalf("reconcile revision 10 = %v after HTTP %d", err, tc.status)
+			}
+			for _, revision := range []int64{11, 10} {
+				if err := reconcile(revision); err != nil {
+					t.Errorf("after the park, reconcile hint at revision %d: %v", revision, err)
+				}
+			}
+			current, err := client.WorkflowSnapshot(t.Context(), issue)
+			if err != nil || current.Status != "backlog" || current.Revision != 11 {
+				t.Errorf("issue after close refusal and replay = %s at revision %d, %v, want backlog at 11", current.Status, current.Revision, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(requests) != 1 || requests[0].ExpectedRevision != 10 || requests[0].RequestID == "" {
+				t.Errorf("close requests = %+v, want only the in-flight request at revision 10", requests)
+			}
+		})
+	}
+}
+
 type twoMergeRetroSpecs struct {
 	outboxSpecs
 	head string
