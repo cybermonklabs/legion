@@ -61,6 +61,7 @@ A lint rule in `biome.json` holds that.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
+  A question of the host asks for a read of its own, since a claim that is granted settles what the library wanted to know and not what the host did.
 
 - A wait cannot be made without the time that ends it.
   A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
@@ -101,7 +102,14 @@ A lint rule in `biome.json` holds that.
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
 
+- A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
+
+- A push can be lost between two NATS servers when it follows the subscription at once.
+  The role service pushes again each minute while mail waits, so the library sends nothing for that case.
+
+`src/__tests__/native-role-cases.test.ts` has one test for each case that both client libraries agreed on, on a hub in memory and a clock that the test moves.
 `src/__tests__/native-role-links.test.ts` runs all of it on a NATS server, against a stand-in of the services (`test/native/role-service.ts`).
+`src/__tests__/native-roles-hub.test.ts` does so on three servers with the rights of `packages/contracts/fixtures/role-grants.json`, which `packages/envoy/natsgrant` writes and holds true.
 `src/__tests__/native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
 

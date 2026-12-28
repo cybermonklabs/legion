@@ -64,20 +64,16 @@ ${this.#authorization}
     });
     closeSync(output);
     const log = () => readFileSync(journal, "utf-8");
-    await until(`${name} to be ready`, () => {
-      if (process.exitCode !== null) throw new Error(`${name} ended at its start: ${log()}`);
-      return log().includes("Server is ready");
-    });
-    const bound = (what: string) => {
-      const address = log().match(new RegExp(`${what} (\\S+:\\d+)$`, "m"))?.[1];
-      if (address === undefined) throw new Error(`${name} names no address after "${what}"`);
-      return address;
-    };
+    const bound = (what: string) =>
+      until(`${name} to say "${what}"`, () => {
+        if (process.exitCode !== null) throw new Error(`${name} ended at its start: ${log()}`);
+        return log().match(new RegExp(`${what} (\\S+:\\d+)$`, "m"))?.[1];
+      });
     this.#members.set(index, {
       process,
-      url: `nats://${bound("Listening for client connections on")}`,
-      route: `nats-route://${bound("Listening for route connections on")}`,
-      monitor: bound("Starting http monitor on"),
+      url: `nats://${await bound("Listening for client connections on")}`,
+      route: `nats-route://${await bound("Listening for route connections on")}`,
+      monitor: await bound("Starting http monitor on"),
     });
     await until(`${name} to have a route to each other server`, () => this.#isWhole());
   }

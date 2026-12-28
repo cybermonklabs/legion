@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   type CanonicalScope,
+  ENVOY_CATCHUP_PREFIX,
+  ENVOY_CATCHUP_REPLY_TOKEN,
   ENVOY_HEARTBEAT_VERB,
   type EnvoyPresence,
-  sessionReplyPrefix,
-  sessionServiceSubject,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
@@ -24,7 +24,7 @@ setDefaultTimeout(HANG_GUARD_MS);
 const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
 const REVIEWER = { role: "reviewer", project: "ACME" };
 const WAITING = 250;
-const CLOSE_MS = 250;
+const PUSH_AGAIN_MS = 200;
 const FIRST = rightsTo("ACME");
 const LATER = rightsTo("ACME", "OPS");
 const PRESENCE: EnvoyPresence = {
@@ -63,24 +63,24 @@ function userOf(name: string, grant: Grant, context = ""): string {
   } }`;
 }
 
+const READ_SERVICE: Grant = {
+  publish: [`_INBOX_envoy.session.*.*.${ENVOY_CATCHUP_REPLY_TOKEN}.>`],
+  subscribe: [`${ENVOY_CATCHUP_PREFIX}${ENVOY_HEARTBEAT_VERB}.>`],
+};
+
 const AUTHORIZATION = `authorization { users: [
 ${userOf("service", grants.service)}
 ${userOf("storage", grants.storage)}
+${userOf("read-service", READ_SERVICE)}
 ${userOf(contextOf(FIRST), grants.session, contextOf(FIRST))}
 ${userOf(contextOf(LATER), grants.session, contextOf(LATER))}
 ] }`;
-
-const isOfTheHeartbeat = (line: string) =>
-  [FIRST, LATER].some(
-    (rights) =>
-      line.includes(sessionServiceSubject(ENVOY_HEARTBEAT_VERB, SESSION, contextOf(rights))) ||
-      line.includes(`${sessionReplyPrefix(SESSION, contextOf(rights))}.catchup.`)
-  );
 
 describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS servers", () => {
   const directory = useNatsServerDirectory();
   let cluster: NatsCluster;
   let mail: RoleMail | undefined;
+  let stopPushing: (() => void) | undefined;
   const connections: NatsConnection[] = [];
 
   beforeEach(async () => {
@@ -89,7 +89,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
   });
 
   afterEach(async () => {
-    await mail?.close(CLOSE_MS);
+    await mail?.close();
+    stopPushing?.();
     await Promise.all(connections.splice(0).map((connection) => connection.close()));
     await cluster.stop();
   });
@@ -109,7 +110,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     const service = new StandInRoleService({
       calls: await dial(1, "service"),
       pushes: await dial(2, "storage"),
+      heartbeats: await dial(2, "read-service"),
     });
+    stopPushing = service.pushAgainEvery(PUSH_AGAIN_MS);
     const stored: string[] = [];
     const store = (count: number, options?: { readonly push: boolean }) => {
       for (let i = 0; i < count; i += 1) {
@@ -134,7 +137,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
           setTimeout(() => answer("handled"), 1);
         },
         tell: ({ role }, { kind }) => told.push(`${role} ${kind}`),
-        tellSession: () => {},
+        tellSession: ({ kind }) => told.push(kind),
       },
       signIn: async () => {
         const stated = rights;
@@ -187,7 +190,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
     expect(told).toEqual(["reviewer held"]);
     expect(service.faults).toEqual([]);
     expect(sessions).toHaveLength(2);
-    expect(cluster.refusals().filter((line) => !isOfTheHeartbeat(line))).toEqual([]);
-    expect(logged.filter((line) => !isOfTheHeartbeat(line))).toEqual([]);
+    expect(cluster.refusals()).toEqual([]);
+    expect(logged).toEqual([]);
   });
 });

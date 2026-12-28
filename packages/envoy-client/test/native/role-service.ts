@@ -183,6 +183,15 @@ export class StandInRoleService {
     );
   }
 
+  pushAgainEvery(ms: number): () => void {
+    const again = setInterval(() => {
+      for (const { role, project, mail } of this.#roles.values()) {
+        if (mail.length > 0) this.push(role, project);
+      }
+    }, ms);
+    return () => clearInterval(again);
+  }
+
   waiting(role = "reviewer", project = "ACME"): number {
     return this.role(role, project).mail.length;
   }

@@ -6,6 +6,7 @@ import {
   decodeRoleEndAnswer,
   decodeRoleLeaseRead,
   decodeRolePush,
+  ENVOY_CATCHUP_REPLY_TOKEN,
   ENVOY_HEARTBEAT_VERB,
   type EnvoyPresence,
   encodeHeartbeatRequest,
@@ -36,7 +37,6 @@ import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
 import type { RoleWire } from "./role-mail";
 
-const CATCHUP_REPLY_TOKEN = "catchup";
 const FRAME_HEADER = "Nats-Stream";
 
 export interface RoleLinkEvents {
@@ -76,7 +76,7 @@ export class RoleLink implements Omit<RoleWire, "close"> {
     );
     this.#catchup = new ReplyInbox(
       connection,
-      `${sessionReplyPrefix(session, this.#context)}.${CATCHUP_REPLY_TOKEN}`
+      `${sessionReplyPrefix(session, this.#context)}.${ENVOY_CATCHUP_REPLY_TOKEN}`
     );
     this.#pushes = new Listener(connection, sessionLiveSubject(session, this.#context), (message) =>
       this.#takePush(message)
