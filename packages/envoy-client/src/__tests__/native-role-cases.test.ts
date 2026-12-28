@@ -878,6 +878,17 @@ describe("claims", () => {
         calls.map((mode) => `claim reviewer ${mode}${mode === "hard" ? seen : ""}`)
       );
     }
+    const late = await heldWithOpen("m1");
+    late.service.give("reviewer", OTHER_SESSION);
+    late.service.plan("claim", { answer: "lost" });
+    late.service.plan("read", { answer: { lateBy: 4_000 } });
+    late.program.mail.take(REVIEWER);
+    await late.run(1);
+    late.answer("m1", "handled");
+    await late.run(20 * MINUTE);
+    expect(late.hears()).toEqual([`${LOST}nobody known`, "reviewer held", "m1, maybe again"]);
+    expect(late.asked("claim")).toEqual(["claim reviewer hard", "claim reviewer soft"]);
+    expect(late.asked("release")).toEqual([]);
     const own = await heldWithOpen("m1");
     own.program.break();
     await own.run(1);
@@ -927,6 +938,15 @@ describe("rights", () => {
       expect(lastRead(bench, start)).toBeGreaterThan(9 * MINUTE);
       expect(lastRead(bench, start)).toBeLessThan(12 * MINUTE);
     }
+    const again = newBench();
+    const program = again.start({ rights: FEWER });
+    await again.run(MINUTE);
+    again.forgetAsked();
+    program.break();
+    await again.run(1);
+    program.comeBack();
+    await again.run(20 * MINUTE);
+    expect(again.asked("claim", "catchup")).toEqual([]);
   });
 
   test("A2", async () => {

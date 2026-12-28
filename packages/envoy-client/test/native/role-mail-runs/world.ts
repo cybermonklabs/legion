@@ -178,6 +178,7 @@ interface RoleState {
   taken: number;
   carried: number;
   lastOffAt: number;
+  furthest: number;
   off: HostCall | undefined;
   begun: number;
   holdOpen: Sent | undefined;
@@ -226,6 +227,7 @@ function newRoleState(): RoleState {
     working: false,
     back: 0,
     underWay: [],
+    furthest: 0,
     taken: 0,
     carried: 0,
     lastOffAt: Number.NEGATIVE_INFINITY,
@@ -868,7 +870,7 @@ class World {
     this.#judgeGap(l, at);
     return this.#host(lives, l, {
       what: `gap ${l} ${at}`,
-      place: 1 + Math.max(0, ...role.open.filter((x) => !x.isGap).map((x) => x.place)),
+      place: 2 * role.furthest + 1,
       isGap: true,
       count,
       answer,
@@ -901,6 +903,7 @@ class World {
       this.#fail("the limits", `${role.open.length + 1} calls of role ${l} are with the host`);
     }
     this.#judgeStart(l, call);
+    role.furthest = Math.max(role.furthest, Math.floor(call.place / 2));
     if (fault === "host_not_given") {
       this.#say(() => `the host does not get ${call.what}`);
       this.#judgeTaken(l, call, "not now");

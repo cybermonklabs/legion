@@ -501,6 +501,16 @@ describe("answers that end a hold", () => {
     expect(rig.wait(MINUTE).since()).toEqual(["receipt 7 m1", "read", "told lost"]);
   });
 
+  test("superseded for a read of the epoch before the present one ends nothing", () => {
+    const rig = new Rig().holds().on({ kind: "down" }).on({ kind: "up" });
+    expect(rig.since()).toEqual(["claim soft", "catchup 7 after 0"]);
+    rig.on({ kind: "let-go", mode: "release" }).answer("claim", { ...HELD, holder_epoch: 8n });
+    rig.answer("catchup", { result: "superseded" });
+    expect(rig.wait(SECOND).since()).toEqual(["release 8"]);
+    rig.on({ kind: "want" }).answer("release", DONE);
+    expect(rig.wait(SECOND).since()).toEqual(["claim soft"]);
+  });
+
   test("C6: another process of the session makes the role pending", () => {
     const rig = new Rig()
       .holds(1)
