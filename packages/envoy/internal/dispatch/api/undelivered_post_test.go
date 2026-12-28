@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -41,14 +40,14 @@ func holds(session string, capabilities ...string) http.HandlerFunc {
 	}
 }
 
-// postRig relays posts to role, a role of issue's own that nobody holds, so the listener keeps each
-// one that is on the issue. The listener runs during before it answers.
+// postRig relays posts to a role that nobody holds and that a daemon answers for, so the listener keeps
+// each one. The listener runs during before it answers.
 type postRig struct {
-	handler     http.Handler
-	database    *store.Store
-	server      *server
-	issue, role string
-	during      func()
+	handler  http.Handler
+	database *store.Store
+	server   *server
+	issue    string
+	during   func()
 }
 
 func newPostRig(t *testing.T) *postRig {
@@ -57,7 +56,7 @@ func newPostRig(t *testing.T) *postRig {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no holder for role ` + rig.role + `","reason":"unclaimed"}`))
+			_, _ = w.Write([]byte(`{"error":"no holder for role ` + servedRole + `","reason":"unclaimed","answering":true}`))
 			return
 		}
 		if rig.during != nil {
@@ -73,13 +72,12 @@ func newPostRig(t *testing.T) *postRig {
 	rig.handler, rig.database, deps = newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastAnyRun})
 	rig.server = directServer(deps)
 	rig.issue = createInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
-	rig.role = legionclaim.RoleToken("test", rig.issue, "planner")
 	return rig
 }
 
 func (rig *postRig) seed(t *testing.T, kind string) listenerwire.DispatchPost {
 	t.Helper()
-	return seedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+rig.role).post
+	return seedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+servedRole).post
 }
 
 func (rig *postRig) exec(t *testing.T, statement string, args ...any) {
@@ -99,7 +97,7 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 		return
 	}
 	defer tx.Rollback(t.Context())
-	end := store.KeptDeliveryExpiry{EnvelopeID: keptEnvelope, Role: rig.role, PostKind: post.Kind, PostID: post.ID}
+	end := store.KeptDeliveryExpiry{EnvelopeID: keptEnvelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID}
 	if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, end, forwardUnconfirmed); err != nil {
 		t.Errorf("record the end of the copy: %v", err)
 		return
@@ -107,16 +105,6 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Errorf("commit the end of the copy: %v", err)
 	}
-}
-
-// endByAge puts the write of post behind the relay's limit. It was tried tries times, and lastError is
-// what the last try left.
-func (rig *postRig) endByAge(t *testing.T, post listenerwire.DispatchPost, tries int, lastError string) {
-	t.Helper()
-	rig.exec(t, `
-		update delivery_intents set created_at = now() - interval '25 hours', attempt_count = $2, last_error = nullif($3, '')
-		where post_id = $1
-	`, post.ID, tries, lastError)
 }
 
 func (rig *postRig) onDocument(t *testing.T, post listenerwire.DispatchPost) model.Artifact {
@@ -186,7 +174,7 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.exec(t, `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, $2, 2, 'steer', $3)
-			`, post.ID, "role:"+rig.role, state)
+			`, post.ID, "role:"+servedRole, state)
 		}
 	}
 	for _, row := range []struct {
@@ -218,9 +206,6 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 		{"a later attempt was kept", "comment", false, laterAttempt("queued"), 0},
 	} {
 		for _, when := range []string{"before the send", "during the send"} {
-			if row.onDocument && when == "during the send" {
-				continue
-			}
 			t.Run(row.name+", "+when, func(t *testing.T) {
 				t.Parallel()
 				rig := newPostRig(t)
@@ -228,7 +213,6 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 				document := ""
 				if row.onDocument {
 					document = rig.onDocument(t, post).ID
-					rig.endByAge(t, post, 0, "")
 				}
 				if row.change != nil && when == "before the send" {
 					row.change(t, rig, post, document)
@@ -260,37 +244,38 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	}
 	pastTheLimit := func(tries int, lastError string) func(*testing.T, *postRig, listenerwire.DispatchPost) {
 		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
-			rig.endByAge(t, post, tries, lastError)
+			rig.exec(t, `
+				update delivery_intents set created_at = now() - interval '25 hours', attempt_count = $2, last_error = nullif($3, '')
+				where post_id = $1
+			`, post.ID, tries, lastError)
 		}
 	}
-	onIssue, anywhere := []string{"comment", "message"}, []string{"comment", "message", "comment on a document"}
 	const (
 		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
 		lookFirst = model.MayHaveArrivedAdvice
 	)
 	for _, row := range []struct {
 		name    string
-		places  []string
 		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
 		want    string
 	}{
-		{"kept, and nobody took it", onIssue, keptUntilItsEnd(false),
+		{"kept, and nobody took it", keptUntilItsEnd(false),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no session took it in time (`expired`). " + sendAgain},
-		{"kept, and forwarded without an answer", onIssue, keptUntilItsEnd(true),
+		{"kept, and forwarded without an answer", keptUntilItsEnd(true),
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
-		{"never tried", anywhere, pastTheLimit(0, ""),
+		{"never tried", pastTheLimit(0, ""),
 			"Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 				"it could not be sent within 24 hours of its write. " + sendAgain},
-		{"tried by a build that did not record when", anywhere, pastTheLimit(3, "envoy listener: no answer"),
+		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
 			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"envoy listener: no answer. " + sendAgain},
-		{"a try that may have arrived, then the limit", anywhere, pastTheLimit(3, receiptTimeout),
+		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
 	} {
-		for _, place := range row.places {
+		for _, place := range []string{"comment", "message", "comment on a document"} {
 			t.Run(row.name+", "+place, func(t *testing.T) {
 				t.Parallel()
 				rig := newPostRig(t)
@@ -315,7 +300,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 					return at.UTC().Format("2006-01-02 15:04 UTC")
 				}
 				want := owner + ": " + strings.NewReplacer(
-					"POST", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "ROLE", rig.role,
+					"POST", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "ROLE", servedRole,
 					"FIRST", minute(intent.FirstTriedAt), "STOPPED", minute(intent.SettledAt),
 				).Replace(row.want)
 				if comments := undeliveredComments(t, rig.database); len(comments) != 1 || comments[0] != want {
