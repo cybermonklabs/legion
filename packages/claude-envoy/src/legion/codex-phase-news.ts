@@ -546,9 +546,6 @@ export async function retainManagedCodexAcceptance(
           if (request.eventId === undefined) {
             throw new Error("The retained Codex acceptance has no authenticated relay event")
           }
-          if (request.eventId !== eventId) {
-            throw new Error("The retained Codex acceptance belongs to another relay event")
-          }
           return request
         }
         if (create === undefined) return undefined
