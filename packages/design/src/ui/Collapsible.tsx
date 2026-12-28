@@ -25,11 +25,13 @@ export function Collapsible({
   const navigation = variant === "navigation";
   const spacing = navigation ? " md:any-pointer-coarse:gap-4" : "";
   const heading = navigation ? " border-0! px-2! text-xs! text-text-muted!" : "";
+  const triggerControls =
+    controls === undefined || props.open === false ? {} : { "aria-controls": controls };
   return (
     <BaseCollapsible.Root {...props} className={`flex flex-col gap-2${spacing}`}>
       <BaseCollapsible.Trigger
         aria-label={triggerLabel}
-        aria-controls={controls}
+        {...triggerControls}
         className={`group self-start ${buttonLook("ghost", false)}${heading}`}
         data-design-focus=""
       >

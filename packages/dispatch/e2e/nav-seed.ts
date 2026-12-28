@@ -1,10 +1,12 @@
 import { expect, type Page } from "@playwright/test";
-import { setLiveSessions } from "./agents";
 import type * as Api from "./api";
 import { sessionIds } from "./session-ids";
-import { workspaceSessions } from "./workspace";
 
 export async function seedNavColumn(api: typeof Api) {
+  const [{ setLiveSessions }, { workspaceSessions }] = await Promise.all([
+    import("./agents"),
+    import("./workspace"),
+  ]);
   await setLiveSessions(
     workspaceSessions.filter((agent) => agent.session_id === sessionIds.planner)
   );

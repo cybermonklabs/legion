@@ -1,6 +1,7 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import {
   type ComponentPropsWithRef,
+  type ComponentType,
   cloneElement,
   lazy,
   type ReactElement,
@@ -10,10 +11,11 @@ import {
   useRef,
   useState,
 } from "react";
+import type { TooltipPopupProps } from "./TooltipPopup";
 import { useTooltipsOn } from "./TooltipsOff";
 import { importTooltipPopup } from "./tooltip-popup-loader";
 
-const Popup = lazy(async () => {
+const Popup = lazy<ComponentType<TooltipPopupProps>>(async () => {
   const module = await importTooltipPopup().catch(() => undefined);
   return { default: module?.TooltipPopup ?? (() => null) };
 });
@@ -104,8 +106,13 @@ export function DeferredTooltip({
       })}
       {anchor === undefined ? null : (
         <BaseTooltip.Root
-          onOpenChange={(next) => {
-            if (!next) dismiss();
+          onOpenChange={(next, details) => {
+            if (next) return;
+            if (details.reason === "escape-key" && !shown) {
+              details.cancel();
+              details.allowPropagation();
+            }
+            dismiss();
           }}
           open={open}
         >
