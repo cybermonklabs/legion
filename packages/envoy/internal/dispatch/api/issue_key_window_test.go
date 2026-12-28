@@ -41,6 +41,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
 	}
 	claim := `{"claim": "` + claimTokenOf(key, "implementer") + `"}`
+	const writer = "ses-of-the-request"
 	for _, window := range []struct {
 		name    string
 		repeats int
@@ -57,6 +58,8 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 		}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+		{name: "the use of the session it comes from", send: plant(`insert into agent_sessions (id) values ($1)`, writer)},
+		{name: "a row of another session", send: plant(`insert into agent_sessions (id) values ('ses-of-nobody')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
 		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
 		{name: "the key after an ampersand in a table it writes", writes: []string{"events"}, send: event(`{"page": "a&` + key + `"}`),
@@ -86,7 +89,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			for range max(window.repeats, 1) {
 				opened := openKeyWindow(t, key, window.writes, tour.served)
 				window.send(t)
-				found, _ := opened.problems(t, nil, "", "")
+				found, _ := opened.problems(t, nil, writer, "", "")
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {
@@ -143,14 +146,30 @@ func answeredAtOnce(t *testing.T, hold *lockstep.Hold, handler http.Handler, pid
 }
 
 type windowState struct {
-	tables map[string]string
-	proofs map[dpopProof]bool
-	owners map[string]bool
+	tables   map[string]string
+	proofs   map[dpopProof]bool
+	owners   map[string]bool
+	sessions map[string]string
 }
 
 func readWindowState(t *testing.T, database *store.Store) windowState {
 	t.Helper()
-	return windowState{tables: databaseFingerprint(t, database), proofs: dpopProofRows(t, database), owners: sessionOwnerRows(t, database)}
+	return windowState{tables: databaseFingerprint(t, database), proofs: dpopProofRows(t, database), owners: sessionOwnerRows(t, database),
+		sessions: agentSessionRows(t, database)}
+}
+
+func agentSessionRows(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select id, md5(s::text) from agent_sessions s`)
+	if err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	held := map[string]string{}
+	var id, row string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &row}, func() error { held[id] = row; return nil }); err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	return held
 }
 
 type keyWindow struct {
@@ -231,7 +250,9 @@ func partitionsOf(t *testing.T, database *store.Store, tables []string) []string
 	return parts
 }
 
-func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun string) ([]string, windowState) {
+// problems is what the window wrote and should not have. A request may write one row of agent_sessions, that of writer,
+// the session it comes from: its use is recorded before its refusal.
+func (w *keyWindow) problems(t *testing.T, sending *http.Request, writer, tie, keptRun string) ([]string, windowState) {
 	t.Helper()
 	if queued := w.drain(t); queued != "" {
 		return []string{queued}, windowState{}
@@ -241,6 +262,14 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun s
 	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, w.database, w.writes)...) {
 		delete(judgedBefore, table)
 		delete(judgedAfter, table)
+	}
+	ofWriter := func(id, _ string) bool { return id == writer }
+	sessionsBefore, sessionsAfter := maps.Clone(w.before.sessions), maps.Clone(after.sessions)
+	maps.DeleteFunc(sessionsBefore, ofWriter)
+	maps.DeleteFunc(sessionsAfter, ofWriter)
+	if maps.Equal(sessionsBefore, sessionsAfter) {
+		delete(judgedBefore, "agent_sessions")
+		delete(judgedAfter, "agent_sessions")
 	}
 	var proof dpopProof
 	carried := false
