@@ -24,6 +24,11 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	// Read is Markdown's positioned read, each block of Tree placed in the bytes this write
+	// stores, so a caller that stores them indexes its blocks from this read rather than parsing
+	// the same bytes again (refs.PlanBlocks). It shares Tree, and neither may be changed by a
+	// consumer of the read-back. It is nil where the read-back failed.
+	Read *VersionRead
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -86,8 +91,23 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 }
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+	read := &VersionRead{Markdown: markdown}
+	back, err := parseMarkdown(
+		blockReader,
+		markdown,
+		fromStart,
+		dropLeadingMark,
+		true,
+		"",
+		readBackBudget(),
+		read.placing(markdown),
+	)
+	if err != nil {
+		read = nil
+	} else {
+		ensureBlockIDs(back, mintBlockID)
+	}
+	return WrittenReadBack{Markdown: markdown, Tree: back, Read: read}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
