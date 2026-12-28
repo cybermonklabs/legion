@@ -50,6 +50,7 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
+        "//packages/envoy/procchildren",
         "@com_github_google_uuid//:uuid",
     ],
 )

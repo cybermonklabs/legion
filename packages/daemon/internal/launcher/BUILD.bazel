@@ -214,6 +214,7 @@ go_test(
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/fault",
@@ -221,6 +222,7 @@ go_test(
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "//conditions:default": [],
     }),
