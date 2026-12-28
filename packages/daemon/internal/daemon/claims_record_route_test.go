@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -167,33 +168,11 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
 		sent := trace.since(mark)
-		var pullReads int
-		for _, statement := range sent {
-			if !strings.Contains(statement.SQL, "from pull_requests") {
-				continue
-			}
-			if !strings.Contains(statement.SQL, "from pull_requests where issue = any($1)") {
-				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
-				continue
-			}
-			pullReads++
-			if len(statement.Args) != 1 {
-				t.Fatalf("record of %s: pull request read has %d arguments, want one", key, len(statement.Args))
-			}
-			issues, ok := statement.Args[0].([]string)
-			if !ok || !slices.Equal(issues, []string{key}) {
-				t.Errorf("record of %s reads pull requests for %v, want only %s", key, statement.Args[0], key)
-			}
-		}
-		wantPullReads := 1
-		if inState.Status == string(api.Unrecorded) {
-			wantPullReads = 0
-		}
-		if pullReads != wantPullReads {
-			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
-		}
 		var holdReads int
 		for _, statement := range sent {
+			if recordPullRequestRead.MatchString(statement.SQL) {
+				t.Errorf("record of %s read pull requests, which its response no longer carries: %s", key, statement.SQL)
+			}
 			if !strings.Contains(statement.SQL, "from pod_holds") {
 				continue
 			}
@@ -234,7 +213,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
 	}
 	for _, statement := range trace.since(mark) {
-		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
+		if recordPullRequestRead.MatchString(statement.SQL) || strings.Contains(statement.SQL, "from pod_holds") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
 	}
@@ -256,6 +235,8 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 }
 
 var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+
+var recordPullRequestRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"pull_requests"|pull_requests)(?:[^\w$]|$)`)
 
 type omitRecordIssue struct {
 	record.Store
