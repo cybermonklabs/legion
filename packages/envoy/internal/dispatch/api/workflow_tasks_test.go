@@ -70,6 +70,24 @@ func newTaskWorkflowRig(t *testing.T) taskWorkflowRig {
 	return taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
 }
 
+func (rig taskWorkflowRig) serveTaskPullIdentity(repo string, number int) {
+	repositoryID, pullID := testPullIDs(repo, number)
+	rig.github.answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"id": tourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read", "metadata": "read"}})
+	})
+	rig.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation), func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+	})
+	rig.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
+	})
+	rig.github.answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": number, "base": map[string]any{
+			"repo": map[string]any{"id": repositoryID, "full_name": repo},
+		}})
+	})
+}
+
 func (rig taskWorkflowRig) requestFor(t *testing.T, method, path string, caller tourCaller, body any) *http.Request {
 	t.Helper()
 	return rig.request(t, apiRoute{routeRow: routeRow{Method: method, Pattern: "/api/v2/issues/" + rig.issue.Key + path}}, tourRequest{As: caller, Body: body}, "")
@@ -680,6 +698,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	const pull = 70
+	rig.serveTaskPullIdentity(repo, pull)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 	check := func(id string, targets ...string) map[string]any {
 		return map[string]any{"id": id, "role": "reviewer", "needs": []string{"joined"}, "attests": targets}

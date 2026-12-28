@@ -17,10 +17,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerIssueCloser}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
-		Description: "Close the issue (status done) on Dispatch's verified basis. Send {request_id, expected_revision}, where " +
-			"request_id is a UUID and expected_revision is the issue's last_seq. Only the issue's proven project daemon or a person " +
-			"may call it (403 CLOSE_CALLER_FORBIDDEN). An invalid UUID or missing or negative revision gives 400 CLOSE_INPUT. " +
-			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor or expected_revision " +
+		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
+			"is the issue's last_seq. A person, the issue's proven project daemon or the current managing parent's proven architect " +
+			"may request verified close. Only that architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
+			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
+			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock. " +
@@ -39,9 +40,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"whatever the other checks say, until a later attempt of that check passes or its slot is cancelled. " +
 			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
-			"Dispatch records a verified close and appends issue.closed with close {disposition: verified, request_id, actor} in the " +
-			"same transaction. The close record gives 200 for closed or already_closed, and 409 with error for a verified-close " +
-			"refusal. The reason names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
+			"A reason from the current managing parent permits cancellation when verification finds unfinished work and no child is open. " +
+			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor}. " +
+			"A verified close instead records disposition verified. The event and record commit in one transaction. " +
+			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
+			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
 		Handler: s.closeIssue, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: issueCloseInput{}},
@@ -80,16 +83,12 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var project string
-	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); errors.Is(err, pgx.ErrNoRows) {
+	var parent *string
+	if err := pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !writer.provesProjectDaemon(project) && !writer.credential.IsPerson() {
-		writeError(w, r, apicode.CloseCallerForbidden,
-			"only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis")
 		return
 	}
 	input := v2Body[issueCloseInput](r)
@@ -101,26 +100,43 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 		return
 	}
-	input.RequestID = strings.ToLower(input.RequestID)
-	actor := closeActorOf(writer.actor)
-	if held, found, err := readCloseRecord(ctx, pool, key, input.RequestID); err != nil {
+	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), expected: *input.ExpectedRevision,
+		actor: closeActorOf(writer.actor), sees: closeSight(ctx)}
+	if input.Reason != nil {
+		request.reason = *input.Reason
+		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
+			writeError(w, r, apicode.CloseInput, "reason must contain text without a NUL character")
+			return
+		}
+	}
+	request.parentOnly = request.reason != "" || (!writer.provesProjectDaemon(project) && !writer.credential.IsPerson())
+	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	} else if found {
-		if err := refuseChangedCloseRequest(held, *input.ExpectedRevision, actor); err != nil {
+	}
+	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if found {
+		if err := request.refuseChangedRequest(held); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		s.writeCloseRecord(w, held)
 		return
 	}
-	checks, err := s.readVerifiedCloseChecks(ctx, key)
+	request.checks, err = s.readVerifiedCloseChecks(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, checks: checks,
-		sees: closeSight(ctx)}
+	request.inclusions, err = s.readCloseMergeInclusions(ctx, key, request.expected)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	done := "done"
 	if _, err := s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: key, fields: updateIssueInput{Status: &done},
@@ -130,7 +146,7 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.record == nil {
-		s.writeHandlerError(w, r, errors.New("the verified close wrote no record of its request"))
+		s.writeHandlerError(w, r, errors.New("the close wrote no record of its request"))
 		return
 	}
 	s.writeCloseRecord(w, *request.record)

@@ -309,8 +309,10 @@ func seedJoinedPulls(t *testing.T, database *store.Store, inputIssue string, joi
 		{1359, newHeadCommit, integrationCommit, &inputIssue},
 	} {
 		mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
+		repositoryID, pullID := testPullIDs("acme/widgets", pull.number)
 		row := delivery.PullRequestHead{
 			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main", State: "merged",
+			PullRepositoryID: repositoryID, PullRequestID: pullID,
 			HeadRef: fmt.Sprintf("legion/%s.%d", inputIssue, pull.number), IssueKey: pull.issue,
 			AttributionComplete: true, MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
 		}

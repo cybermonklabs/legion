@@ -306,10 +306,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if input.Labels != nil {
 			replacement = &labels
 		}
-		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
-			return issueWriteResult{}, err
+		if !call.close.needsManagingParent() {
+			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
+				return issueWriteResult{}, err
+			}
 		}
-		if call.close == nil && call.closeRead == nil {
+		if call.close != nil {
+			s.settleIssueBeforeClose(call.outliving, key)
+		} else if call.closeRead == nil {
 			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
 			if err != nil {
 				return issueWriteResult{}, err
@@ -436,7 +440,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights || call.close.needsManagingParent(), named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -464,7 +468,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		s.afterIssueLoad(ctx, key)
 	}
 	if call.close != nil {
-		answered, err := call.close.judge(ctx, tx, before)
+		answered, err := call.close.judge(ctx, tx, before, call.writer)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -577,9 +581,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
-	if err != nil {
-		return issueWriteResult{}, err
+	var statusAuthority statusAuthorization
+	if call.close.needsManagingParent() {
+		statusAuthority.marked = true
+	} else {
+		statusAuthority, err = s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if reopen == reopenAsController && s.deps.ParentStatusRule.holds(before.Project) {
 		statusAuthority.controller = true

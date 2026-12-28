@@ -207,13 +207,14 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 
 Dispatch alone commits an issue's status. The daemon writes `in_progress` when it starts a `todo`
 issue, and when the issue's work is done, or its architect calls `close_root`, it asks Dispatch's
-verified close: Dispatch closes the issue only once its pull requests have merged into their
-protected bases, its checks pass, and no child, defect or ask of it is open, and the daemon leaves
+verified close. Dispatch closes the issue only once its pull requests have merged into their
+protected bases, its checks pass, and no child, defect or ask of it is open. The daemon leaves
 the workflow when Dispatch's close reaches it. Where Dispatch refuses, the architect gets the
-reason. The daemon writes no `testing`, `needs_review` or `retro` and sets no status back: a
-status that a session or you write on a running issue stands, and the run goes on, unless the
-status takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`), which stops
-it. `backlog` or `icebox` is how you stop the work.
+reason. A status that a session or you write on a running issue stands, including while the
+issue is in `verifying`. The run goes on unless the status takes the issue out of the workflow
+(`done`, `backlog`, `icebox` or `triage`). To stop the work, use `backlog` or `icebox`.
+If the controller paused verification with `backlog` or `icebox`, move the issue to `todo` or
+another status in the workflow to resume the same verification with that Dispatch status.
 
 ## What each status means
 

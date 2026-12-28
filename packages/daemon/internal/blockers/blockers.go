@@ -19,6 +19,7 @@ type Row struct {
 	Status             string
 	Blockers           []string
 	Seq                int64
+	CancelledCloseSeq  int64
 	Merge              *record.BlockerMerge
 	Accepted           map[string]string
 	acceptedGeneration uint64
@@ -28,7 +29,7 @@ func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
 		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
-			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
+			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration, CancelledCloseSeq: row.CancelledCloseSeq}
 	}
 	return rows
 }

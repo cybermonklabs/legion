@@ -146,6 +146,11 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	if err := json.Unmarshal(body, &comparison); err != nil {
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
+	switch comparison.Status {
+	case "behind", "identical", "ahead", "diverged":
+	default:
+		return false, fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
+	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
 	if c.repositoryTokens != nil {
 		if id := accesslog.LogID(ctx); id != "" {
@@ -262,6 +267,7 @@ func responseMessage(body []byte) string {
 // RepositoryAnswer is the repository metadata Dispatch reads when it needs GitHub's
 // current default branch, including when a repository was renamed or transferred.
 type RepositoryAnswer struct {
+	ID            int64  `json:"id"`
 	DefaultBranch string `json:"default_branch"`
 	FullName      string `json:"full_name"`
 	Fork          bool   `json:"fork"`

@@ -39,6 +39,10 @@
         "null"
       ]
     },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
     "claim": {
       "anyOf": [
         {

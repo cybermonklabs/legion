@@ -2462,10 +2462,12 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 ## A status change did not stick
 
 Dispatch alone commits an issue's status. A status that a session or a person writes on a running
-issue stands; one that takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`)
-stops the tree. The daemon writes `in_progress` when it starts a `todo` issue and asks Dispatch's
-verified close when the issue's work is done; it writes no `testing`, `needs_review` or `retro` and
-sets no status back.
+issue stands, including a person's `in_progress` or `needs_review` on an issue in `verifying`.
+A move that takes the root out of the workflow (`done`, `backlog`, `icebox` or `triage`) stops the
+tree. The controller can pause an issue in `verifying` with `backlog` or `icebox` and keep its
+checks. To resume verification, move the issue to `todo` or another status in the workflow.
+The daemon writes `in_progress` when it starts a `todo` issue and asks Dispatch's verified close
+when the issue's work is done.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:

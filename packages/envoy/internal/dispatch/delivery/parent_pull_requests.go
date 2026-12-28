@@ -121,12 +121,14 @@ const dueParentPullRequestsQuery = `
 	select repo, number, head_sha, state from pull_request_heads
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
-	    or (state = 'merged' and checked_at is null))
+	    or (state = 'merged' and (checked_at is null
+	        or (attribution_rule < $3 and attribution_complete and issue_key is not null
+	            and (pull_repository_id is null or pull_request_id is null)))))
 	order by checked_at nulls first, repo, number
 	limit $2`
 
 func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore time.Time, limit int) ([]PullRequestHead, error) {
-	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit)
+	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit, AttributionRuleVersion)
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
 	}

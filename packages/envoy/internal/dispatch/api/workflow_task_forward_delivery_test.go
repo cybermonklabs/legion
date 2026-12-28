@@ -30,6 +30,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				map[string]any{"id": "downstream", "role": "implementer", "needs": []string{"join"}})
 			h := mergewindowtest.NewHarness(t, f.database)
 			const repo, pull = mergewindowtest.Repo, 70
+			f.serveTaskPullIdentity(repo, pull)
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			reported := h.Origin.SHA("p11")
 			writeHead(t, f.database, repo, pull, reported, "open", f.issue.Key)
@@ -81,8 +82,10 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", landedHead)
 			merge := h.Origin.Git(t, work, "rev-parse", "HEAD")
 			when := time.Now()
+			repositoryID, pullID := testPullIDs(repo, pull)
 			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
 				Repo: repo, Number: pull, HeadSHA: landedHead, HeadRef: "legion/" + f.issue.Key, BaseRef: tc.mergeBase,
+				PullRepositoryID: repositoryID, PullRequestID: pullID,
 				IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
 				MergedAt: &when, EventAt: &when,
 			}); err != nil {

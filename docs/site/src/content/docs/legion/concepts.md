@@ -1224,12 +1224,15 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
 When merged work awaits verification, the controller can pause verification with `backlog` or
-`icebox`; the pause keeps the agreed checks, and `todo`, or any move to another status of the
-workflow, resumes verification; that other status stands.
-The daemon closes nothing itself and sets no status back: `close_root`, on a root or a child, and
-the issue's own close on its checks ask Dispatch's verified close, which closes the issue only
-when its pull requests have merged into their protected bases, its checks pass, and no child,
-defect or ask of it is open. The daemon leaves the workflow when Dispatch's close reaches it.
+`icebox`. The pause ends the issue's agent sessions and keeps the agreed checks.
+A move to `todo` or another status in the workflow by a person, the controller, or a session
+with no claim in the tree resumes verification and keeps the status Dispatch recorded.
+A session with a claim in the tree can change the Dispatch status within the workflow while
+verification stays paused.
+`close_root`, on a root or a child, and the issue's own close on its checks ask Dispatch's verified
+close. Dispatch closes the issue only when its pull requests have merged into their protected bases,
+its checks pass, and no child, defect or ask of it is open. The daemon leaves the workflow when
+Dispatch's close reaches it.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one

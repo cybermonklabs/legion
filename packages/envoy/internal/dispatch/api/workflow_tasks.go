@@ -285,12 +285,29 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			return nil, err
 		}
 	}
+	if a.LatestLaunch() == nil && placement.Repository != "" && workflowstore.PlanTask(a.Definition).ProducesWork() {
+		if err := write.anchorTaskPlacement(placement); err != nil {
+			return nil, err
+		}
+	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent, Placement: placement}
 	if err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch); err != nil {
 		return nil, taskWriteError(err)
 	}
 	return report.Confirmation{Placement: placement}, nil
+}
+
+func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) error {
+	pull := report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
+	if read := write.pullRead; read != nil {
+		if read.pull != pull || !read.launch {
+			return errReportStale
+		}
+		placement.RepositoryID, placement.PullID = read.id.RepositoryID, read.id.PullID
+		return nil
+	}
+	return &runReportPullRead{pull: pull, launch: true}
 }
 
 func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, input report.Binding) (*report.Placement, error) {

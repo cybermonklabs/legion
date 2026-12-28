@@ -404,6 +404,20 @@ func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
+type issueCloseDisposition struct {
+	Disposition string `json:"disposition"`
+	RequestID   string `json:"request_id"`
+	Reason      string `json:"reason"`
+}
+
+func (e dispatchEvent) cancelledCloseSeq(status string, close issueCloseDisposition) int64 {
+	if e.Type == "issue.closed" && status == record.DoneStatus && close.Disposition == "cancelled" &&
+		close.RequestID != "" && strings.TrimSpace(close.Reason) != "" {
+		return e.Seq
+	}
+	return 0
+}
+
 type dispatchDecoded struct {
 	fact    Fact
 	unread  []string
@@ -463,22 +477,24 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	if IsIssueEvent(event.Type) {
 		var issue struct {
-			Key              string                     `json:"key"`
-			CreatedAt        dispatch.IssueCreationTime `json:"created_at"`
-			Status           string                     `json:"status"`
-			Title            string                     `json:"title"`
-			Parent           *string                    `json:"parent"`
-			Rank             string                     `json:"rank"`
-			RankRevision     *int64                     `json:"rank_revision"`
-			Priority         json.RawMessage            `json:"priority"`
-			ResolvedPriority json.RawMessage            `json:"resolved_priority"`
-			PriorityFrom     *string                    `json:"priority_from"`
-			Changed          []string                   `json:"changed"`
-			Labels           []string                   `json:"labels"`
-			ResolvedRepo     json.RawMessage            `json:"resolved_repo"`
-			BlockedBy        []string                   `json:"blocked_by"`
-			Claim            json.RawMessage            `json:"claim"`
-			ExternalLinks    json.RawMessage            `json:"external_links"`
+			Key               string                     `json:"key"`
+			CreatedAt         dispatch.IssueCreationTime `json:"created_at"`
+			Status            string                     `json:"status"`
+			Title             string                     `json:"title"`
+			Parent            *string                    `json:"parent"`
+			Rank              string                     `json:"rank"`
+			RankRevision      *int64                     `json:"rank_revision"`
+			Priority          json.RawMessage            `json:"priority"`
+			ResolvedPriority  json.RawMessage            `json:"resolved_priority"`
+			PriorityFrom      *string                    `json:"priority_from"`
+			Changed           []string                   `json:"changed"`
+			Labels            []string                   `json:"labels"`
+			ResolvedRepo      json.RawMessage            `json:"resolved_repo"`
+			BlockedBy         []string                   `json:"blocked_by"`
+			Claim             json.RawMessage            `json:"claim"`
+			ExternalLinks     json.RawMessage            `json:"external_links"`
+			Close             issueCloseDisposition      `json:"close"`
+			CancelledCloseSeq int64                      `json:"cancelled_close_seq"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -508,12 +524,16 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
+		cancelled := issue.CancelledCloseSeq
+		if event.Type == "issue.closed" {
+			cancelled = event.cancelledCloseSeq(issue.Status, issue.Close)
+		}
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), CancelledCloseSeq: cancelled}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":

@@ -377,6 +377,20 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 	return task, err == nil, err
 }
 
+// RecordTaskLaunchIdentity adds GitHub IDs to a task launch's placement that recorded none, and keeps
+// every field the launch wrote. pullID is 0 where the IDs are not those of the launch's own pull
+// request. It reports false when the placement already holds an ID, as when another writer recorded
+// one first.
+func RecordTaskLaunchIdentity(ctx context.Context, tx pgx.Tx, issue, attempt string, number, repositoryID, pullID int64) (bool, error) {
+	tag, err := tx.Exec(ctx, `update workflow_run_launches
+		set placement = placement || jsonb_build_object('repository_id', $4::bigint)
+			|| case when $5::bigint > 0 then jsonb_build_object('pull_id', $5::bigint) else '{}'::jsonb end
+		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task' and $4::bigint > 0
+			and coalesce((placement->>'repository_id')::bigint, 0) = 0 and coalesce((placement->>'pull_id')::bigint, 0) = 0`,
+		issue, attempt, number, repositoryID, pullID)
+	return tag.RowsAffected() == 1, err
+}
+
 // TaskLaunchOwner checks the team identity and exact readiness revision of a launch request.
 func (w *TaskWorkflow) TaskLaunchOwner(id, team, project string, revision int64) (*TaskAttempt, error) {
 	a := w.Attempt(id)
