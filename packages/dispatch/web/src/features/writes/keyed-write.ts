@@ -115,13 +115,19 @@ export type Unseen = "elsewhere" | "under-key";
 const unseenBefore = new WeakMap<Error, Unseen>();
 
 function refusedByItsHandler(ending: Error): boolean {
-  return ending instanceof ApiError && !ending.beforeKey && ending.code !== IDEMPOTENCY_KEY_REUSED;
+  return (
+    ending instanceof ApiError &&
+    !ending.beforeKey &&
+    ending.code !== undefined &&
+    ending.code !== IDEMPOTENCY_KEY_REUSED
+  );
 }
 
 /** The one place that says what a write's ending leaves open, which `endedWithoutVerdict` and
  *  `retryNote` read back. A send that went unseen may have been saved, whatever a later answer
  *  says, but for one kind: Dispatch looks a request's key up before its handler runs, and answers a
- *  saved send from there, so a handler's own refusal proves that no send under that key was saved. */
+ *  saved send from there, so a handler's own refusal proves that no send under that key was saved.
+ *  A refusal with no code came with a cut body, so it can be the key's own answer and proves nothing. */
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
   if (unseen === undefined || !(ending instanceof Error)) return ending;
   return unseen === "under-key" && refusedByItsHandler(ending)
