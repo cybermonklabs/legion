@@ -195,15 +195,16 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 		r.drain()
 		r.wantPublications("two intervals in backlog", goalRootA)
 		r.readmit(goalRootA)
-		r.wantPublications("return to todo before the design opens again", goalRootA)
-		r.openDesign(goalRootA)
 		resumedDue := r.clock.Now().Add(goalHour)
-		if g := r.mustOpen(goalRootA, resumedDue); g.Opening == first.Opening {
-			t.Fatal("the reopened design reused the parked opening")
-		}
-		r.advance(goalHour)
+		r.advance(goalHour - time.Microsecond)
 		r.drain()
-		r.wantPublications("one interval after work restarts", goalRootA, resumedDue)
+		r.wantPublications("one microsecond before the first check after the return to todo", goalRootA)
+		r.advance(time.Microsecond)
+		r.drain()
+		r.wantPublications("one interval after the approved root returns to todo", goalRootA, resumedDue)
+		if g := r.mustOpen(goalRootA, resumedDue.Add(goalHour)); g.Opening == first.Opening {
+			t.Fatal("the return to todo reused the parked opening")
+		}
 
 		r.advance(goalHour)
 		r.drainDue()
@@ -325,7 +326,6 @@ func TestTheGoalCheckFollowsTheRootsLifecycle(t *testing.T) {
 					}
 				}
 				r.readmit(goalRootA)
-				r.openDesign(goalRootA)
 				want := r.clock.Now().Add(goalHour)
 				fresh := r.mustOpen(goalRootA, want)
 				if fresh.Opening == old.Opening {
@@ -500,7 +500,6 @@ func TestASuspensionDropsAGoalCheckRowWhoseLeaseLapsed(t *testing.T) {
 			}
 			r.requireEnded(goalRootA)
 			r.readmit(goalRootA)
-			r.openDesign(goalRootA)
 			at := r.clock.Now().Add(goalHour)
 			r.advance(goalHour - time.Microsecond)
 			r.drain()
@@ -723,9 +722,6 @@ func (r *goalTimerRig) readmit(key string) {
 		r.t.Fatalf("a todo after backlog left %s in %s at generation %d with its design opened %t; want re-admitted after generation %d, its design to open again",
 			key, i.Phase, i.Generation, r.designOpened(key), old.Generation)
 	}
-	if g := r.goal(key); g != nil {
-		r.t.Fatalf("re-admission before its design opened again opened %+v", g)
-	}
 }
 
 func (r *goalTimerRig) merge(key string, number int) {
@@ -747,10 +743,12 @@ func (r *goalTimerRig) startNextChange() {
 	r.t.Helper()
 	r.advance(goalHour / 2)
 	before := r.issue(goalRootA)
+	designOpened := r.designOpened(goalRootA)
 	r.move(goalRootA, "issue.updated", "todo")
 	after := r.issue(goalRootA)
-	if before.Phase != phase.Verifying || after.Generation <= before.Generation || !record.OnNextChange(after) || !r.designOpened(goalRootA) {
-		r.t.Fatalf("next change did not take %s from verifying into a new generation with its design still opened: before %s, gen %d; after %+v",
+	if before.Phase != phase.Verifying || after.Generation <= before.Generation || !record.OnNextChange(after) ||
+		r.designOpened(goalRootA) != designOpened {
+		r.t.Fatalf("next change did not take %s from verifying into a new generation with its design gate unchanged: before %s, gen %d; after %+v",
 			goalRootA, before.Phase, before.Generation, after)
 	}
 }

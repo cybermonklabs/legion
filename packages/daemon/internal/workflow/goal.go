@@ -19,6 +19,33 @@ func (e *Engine) designOpened(gates map[record.DesignStep]record.DesignGate) boo
 	return e.gatesStep(record.DesignStepSpec) && record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
 }
 
+func (e *Engine) goalDesignOpened(issue record.Issue, gates map[record.DesignStep]record.DesignGate) bool {
+	return e.designOpened(gates) || e.gatesStep(record.DesignStepSpec) && resumedGoalSpec(issue, gates) != ""
+}
+
+func resumedGoalSpec(issue record.Issue, gates map[record.DesignStep]record.DesignGate) string {
+	if spec, registered := gates[record.DesignStepSpec]; registered && spec.ArtifactID != issue.ResumedGoalSpec {
+		return ""
+	}
+	return issue.ResumedGoalSpec
+}
+
+// GoalSpecOnReturn keeps the goal's approved spec across a backlog return that clears the design gates.
+func (e *Engine) GoalSpecOnReturn(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	if issue.Status != "backlog" || !claim.IsTreeRoot(issue.Key, issue.Tree) || !e.gatesStep(record.DesignStepSpec) {
+		return "", nil
+	}
+	gates, err := e.store.GatesOf(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	spec := gates[record.DesignStepSpec]
+	if e.designOpened(gates) && spec.ApprovedByPerson() != nil {
+		return spec.ArtifactID, nil
+	}
+	return resumedGoalSpec(issue, gates), nil
+}
+
 func openingID(issue record.Issue, openedAt time.Time) string {
 	return fmt.Sprintf("%s:%d:%d", issue.Key, issue.Generation, openedAt.UnixMicro())
 }
@@ -65,7 +92,7 @@ func (r GoalReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	now := e.now().Truncate(time.Microsecond)
 	for _, issue := range roots {
-		if !e.designOpened(gates[issue.Key]) {
+		if !e.goalDesignOpened(issue, gates[issue.Key]) {
 			continue
 		}
 		if _, open := goals[issue.Key]; open {
@@ -121,7 +148,7 @@ func (e *Engine) goalCheckDue(ctx context.Context, tx pgx.Tx, fact intake.GoalCh
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !goalOpen(*issue, e.designOpened(gates)) {
+	if !goalOpen(*issue, e.goalDesignOpened(*issue, gates)) {
 		return intake.Result{}, e.endGoalCheck(ctx, tx, fact.Issue)
 	}
 	pending, err := e.store.GoalCheckNoticePending(ctx, tx, issue.Key, goal.Opening, 0)
