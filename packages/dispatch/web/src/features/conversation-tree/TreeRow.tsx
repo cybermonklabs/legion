@@ -1,4 +1,4 @@
-import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import { Button, InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import type { Actor } from "../../api/types";
@@ -311,28 +311,21 @@ function Editor({
   useLayoutEffect(() => {
     const element = box.current;
     if (element === null) return;
-    element.style.height = "auto";
-    element.style.height = `${element.scrollHeight}px`;
-  });
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (element === null) return;
     element.focus({ preventScroll: true });
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
   return (
-    // biome-ignore lint/plugin/native-control: the design Textarea always draws a border and a visible label; editing in place needs the words' own place, with only a caret
-    <textarea
-      aria-label={TREE_WORDS.editLabel}
-      className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-page-ink outline-none forced-colors:outline-1 forced-colors:outline-solid"
-      data-tree-editor={id}
-      onBlur={() => hands.leave(id)}
-      onChange={(event) => hands.draft(id, event.target.value)}
-      ref={box}
-      rows={1}
-      style={{ fontSize: "inherit", lineHeight: "inherit", minHeight: 0 }}
-      value={draft}
-    />
+    <span className="block text-page-ink forced-colors:outline-1 forced-colors:outline-solid">
+      <InlineTextarea
+        data-tree-editor={id}
+        focusShownBy="container"
+        label={TREE_WORDS.editLabel}
+        onBlur={() => hands.leave(id)}
+        onChange={(event) => hands.draft(id, event.target.value)}
+        ref={box}
+        value={draft}
+      />
+    </span>
   );
 }
 
@@ -402,7 +395,7 @@ function TreeRowView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] has-[textarea:focus]:shadow-[inset_2px_0_0_var(--color-page-ink)] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-state={row.state}
       id={rowDomId(row.id)}
