@@ -1022,7 +1022,7 @@ with none prints `UNKNOWN: no registry file` and exits 1.
 packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 ```
 
-It runs only the named tests in only the named packages, `go test -json -count=1 -timeout 5m
+It runs only the named tests in only the named packages, `go test -json -count=1 -tags testhooks -timeout 5m
 -run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
 `TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`. It exits 1 when no package or no
 test is named, when a package is not a `./` path, when a name is not a Go test name, when a named
@@ -1091,7 +1091,7 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
 hooks, which read that version's own fields, and the last-sequence reads and block helpers that
 `internal/lastseqfault` calls). It then runs
-`go test -tags odatrace -race -v -run '^TestForcedOrder'` with
+`go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in the daemon module) with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`);
@@ -2558,7 +2558,7 @@ captures=$(mktemp -d "$TMPDIR/scalar-captures.XXXXXX")
 bash packages/envoy/scripts/build-released-scalar-client.sh --commit "$release" --with-broker --out "$released"
 BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
   BROKER_TEST_SCALAR_CAPTURE_DIR="$captures" \
-  go -C packages/envoy test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+  go -C packages/envoy test -tags testhooks -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
   -run '^(TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse)$'
 ```
 
@@ -2641,16 +2641,16 @@ PY
 introspect=$root/packages/envoy/internal/cipher/oauth/introspect.go
 wire=$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go
 scalar_api() {
-  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m \
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -tags testhooks -count=1 -v -parallel=1 -timeout=10m \
     ./cmd/cipherd -run '^(TestTheBinaryBoundsScalarValidity|TestTheBinaryRevokesOneOfItsOwnAccessTokens)$'
 }
 boundary() {
-  go -C "$root/packages/envoy" test "$@" -count=1 -v ./internal/cipher/oauth \
+  go -C "$root/packages/envoy" test -tags testhooks "$@" -count=1 -v ./internal/cipher/oauth \
     -run '^TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown$'
 }
 released_live() {
   BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="${released:?}" \
-    go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+    go -C "$root/packages/envoy" test -tags testhooks -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
     -run '^TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer$'
 }
 ```
@@ -2726,7 +2726,7 @@ the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
-`go test -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
+`go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
 
 ```sh
@@ -3136,7 +3136,7 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 
 ```bash
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+  go test -tags testhooks ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
@@ -3168,7 +3168,7 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
+  go test -tags testhooks -run TestStatementTimings -v -count=1 -timeout 90m \
   ./internal/dispatch/refs ./internal/dispatch/sessionanswers
 ```
 
@@ -3190,7 +3190,7 @@ does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+  go test -tags testhooks -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
 ### The write routes
