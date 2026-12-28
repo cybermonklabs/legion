@@ -54,6 +54,16 @@ import {
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
+import {
+  createLauncherClient,
+  type ConversationState,
+  type ConversationWatcher,
+  type LauncherClient,
+  type LauncherDeliveryOutcome,
+  LAUNCHER_SOCKET_VARIABLE,
+  type LauncherRefusal,
+  TurnDelivery,
+} from "@legion/envoy-client/launcher-client"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID } from "@legion/envoy-client/machine"
@@ -482,6 +492,9 @@ interface ChannelSessionOf<Event> {
   observe(event: Event): void
   messageOf(row: string): string | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
+  setLauncherDeliver?(
+    fn: ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">) | undefined,
+  ): void
 }
 
 export type ChannelSession = ChannelSessionOf<ModEvent>
@@ -2027,6 +2040,14 @@ function installRelay(
     return handoff.closing
   }
 
+  // Launcher-first delivery: when set, the relay tries the launcher before the
+  // person turn routing. This is set by the host-abi integration when
+  // ENVOY_LAUNCHER_SOCKET is configured (agent session). The launcher handles
+  // the actual turn start, proof tracking and busy/stop detection.
+  let launcherFirstDeliver:
+    | ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">)
+    | undefined
+
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
@@ -2043,6 +2064,26 @@ function installRelay(
       frame.done()
       return
     }
+
+    // Launcher-first path: when a launcher is wired, try it before the
+    // person turn routing. The launcher owns the turn lifecycle.
+    if (launcherFirstDeliver !== undefined) {
+      const result = await launcherFirstDeliver(frame, claim)
+      if (result === "done") {
+        claim.settle()
+        frame.done()
+        if (identityOf !== undefined) await ledger.recordDeliveredFor(owner.sessionID, identityOf)
+        owner.delivery.persist()
+        return
+      }
+      if (result === "nak") {
+        claim.release()
+        frame.nak("other")
+        return
+      }
+      // "fallthrough" — no launcher available or launcher refused, use normal path
+    }
+
     const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
@@ -3224,6 +3265,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       await vars.stateWriter?.idle()
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
+    setLauncherDeliver(
+      fn: ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">) | undefined,
+    ): void {
+      launcherFirstDeliver = fn
+    },
   }
 }
 
@@ -3453,26 +3499,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   })
   const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
-  // Start host-abi server and write pointer file
-  let hostAbiServer: HostAbiServer | undefined
-  try {
-    hostAbiServer = await startHostAbiServer({
-      hostPid: process.ppid,
-      socketDir: stateDirectory,
-      pointerFile: join(stateDirectory, HOST_ABI_POINTER_FILENAME),
-    })
-    hostAbiServer.register({
-      session: identity.id,
-      major: 1,
-      capabilities: ["turn", "stop", "conversation"],
-    })
-  } catch (error) {
-    serverStderr(
-      `envoy-channel: host-abi server failed to start (${messageFor(error)}); ` +
-        `the Dispatch plugin will not be able to discover this session\n`,
-    )
-  }
-
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: CHANNEL_INSTRUCTIONS,
@@ -3665,6 +3691,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
   }
 
   let connection: ChannelConnection | undefined
+  let hostAbiServer: HostAbiServer | undefined
+  let launcherClient: LauncherClient | undefined
+  let conversationWatcher: ConversationWatcher | undefined
+  let unwatchHostAbiTurns: (() => void) | undefined
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
@@ -3825,6 +3855,319 @@ export async function runEnvoyChannelServer(): Promise<void> {
       })
     }
     runtime = { identity, client, session, clientInstanceID }
+
+    // -----------------------------------------------------------------------
+    // Host-abi server: expose turn/stop/conversation to sibling plugins.
+    // The host-abi handlers let sibling plugins (e.g. claude-code-dispatch)
+    // query and control turn state through the local Unix socket.
+    // -----------------------------------------------------------------------
+    if (session !== undefined && !stopping) {
+      const live = session
+
+      // Track turn state from the channel's turnStop (person sessions).
+      let hostAbiTurnState:
+        | { readonly running: false; readonly lastEnded?: { readonly turn: string; readonly reason: string } }
+        | { readonly running: true; readonly turn: string }
+        = { running: false }
+
+      if (live.turnStop?.watchTurns !== undefined) {
+        unwatchHostAbiTurns = live.turnStop.watchTurns((state) => {
+          if (state === undefined) return
+          hostAbiTurnState = state
+        })
+      }
+
+      // Start host-abi server and write pointer file
+      hostAbiServer = await startHostAbiServer({
+        hostPid: process.ppid,
+        socketDir: stateDirectory,
+        pointerFile: join(stateDirectory, HOST_ABI_POINTER_FILENAME),
+      })
+      hostAbiServer.register({
+        session: identity.id,
+        major: 1,
+        capabilities: ["turn", "stop", "conversation"],
+      })
+
+      // Create launcher client when ENVOY_LAUNCHER_SOCKET is set (agent session)
+      const launcherSocketPath = configuredValue(process.env[LAUNCHER_SOCKET_VARIABLE])
+      if (launcherSocketPath !== undefined) {
+        launcherClient = createLauncherClient({
+          socketPath: launcherSocketPath,
+          signal: booting.signal,
+          onError: (err) => serverStderr(`envoy-channel: launcher client error: ${err.message}\n`),
+          onDisconnected: () => serverStderr("envoy-channel: launcher socket disconnected\n"),
+        })
+
+        // Active TurnDelivery instances for messages in flight. The conversation
+        // watcher calls resume() on each when a turn ends without read proof.
+        // Key is the NATS relay reply subject.
+        const activeTurnDeliveries = new Map<string, TurnDelivery>()
+
+        // Deliveries awaiting a conversation change (other-conversation refusal).
+        // When the conversation watcher reports a new conversation, these get
+        // cancelled and replaced with new TurnDelivery instances for the new
+        // conversation. This avoids falling through to the person turn routing.
+        const otherConvPending = new Map<string, {
+          messageId: string
+          blocks: readonly { type: "text"; text: string }[]
+          resolve: (v: "done" | "nak" | "fallthrough") => void
+          old: TurnDelivery
+        }>()
+
+        // Tracks the latest conversation from the watcher, so new deliveries
+        // created after other-conversation use the current one.
+        let watcherConversation = identity.id
+
+        // The conversation watcher tracks the launcher's view of the turn
+        // state. On every turn end (any reason including stopped), it calls
+        // resume() on each active TurnDelivery that is busy-waiting or stopped.
+        // The launcher server decides whether to start a turn or answer stopped.
+        // No end without read proof is ever treated as "done" by the plugin.
+        conversationWatcher = launcherClient.watchConversation((state: ConversationState) => {
+          if (state.state === "not-open") {
+            hostAbiTurnState = { running: false }
+            return
+          }
+          // Track the conversation for other-conversation reevaluation.
+          const newConv = state.conversation ?? watcherConversation
+          const convChanged = newConv !== watcherConversation
+          watcherConversation = newConv
+
+          if (state.turn !== undefined) {
+            hostAbiTurnState = { running: true, turn: state.turn }
+          } else {
+            hostAbiTurnState = {
+              running: false,
+              ...(state.ended !== undefined
+                ? { lastEnded: { turn: state.ended.turn, reason: state.ended.reason } }
+                : {}),
+            }
+            // v12 contract: after EVERY end without read proof (including stopped),
+            // ask the launcher again. resume() works from both busy-waiting and
+            // stopped states. The launcher answers stopped if it had answered busy
+            // for the message before the stop, otherwise it starts a turn.
+            if (state.ended !== undefined) {
+              for (const d of activeTurnDeliveries.values()) {
+                d.resume()
+              }
+            }
+          }
+
+          // v12 contract: when the conversation changes (other-conversation was
+          // answered), reevaluate pending deliveries with the launcher using the
+          // new conversation. Cancel old TurnDelivery, create new one.
+          if (convChanged && otherConvPending.size > 0) {
+            for (const [key, pending] of otherConvPending) {
+              otherConvPending.delete(key)
+              pending.old.cancel()
+              activeTurnDeliveries.delete(key)
+              // Create a new TurnDelivery with the new conversation
+              const d = new TurnDelivery({
+                socket: launcherClient!.socket,
+                conversation: newConv,
+                messageId: pending.messageId,
+                blocks: pending.blocks,
+                onConfirmed: () => {
+                  activeTurnDeliveries.delete(key)
+                  otherConvPending.delete(key)
+                  pending.resolve("done")
+                },
+                onBusy: () => {},
+                onRefused: (code: LauncherRefusal) => {
+                  if (code === "stopped") return
+                  activeTurnDeliveries.delete(key)
+                  otherConvPending.delete(key)
+                  pending.resolve(code === "closing" ? "nak" : "fallthrough")
+                },
+                onError: (err: Error) => {
+                  activeTurnDeliveries.delete(key)
+                  otherConvPending.delete(key)
+                  serverStderr(`envoy-channel: launcher delivery error (re-eval): ${err.message}\n`)
+                  pending.resolve("fallthrough")
+                },
+                signal: booting.signal,
+              })
+              activeTurnDeliveries.set(key, d)
+              void d.request()
+            }
+          }
+        })
+
+        // Wire the launcher into the inbound relay delivery path.
+        // Only message frames go to the launcher. Non-message frames (shell
+        // commands, Stop, side questions, context injections) fall through
+        // to the person turn routing — they are not turn requests.
+        live.setLauncherDeliver?.(async (frame, _claim) => {
+          const identityOf = deliveryIdentity(frame.data)
+          if (identityOf === undefined) return "fallthrough"
+
+          // Extract the message content. Only actual Dispatch message deliveries
+          // go to the launcher. Shell commands, context injections and other
+          // non-message frames skip the launcher entirely.
+          const rendered = renderInbound(frame.data, identity.id, frame.subject)
+          if (rendered.skip || rendered.delivery === undefined) return "fallthrough"
+
+          const messageId = rendered.delivery.id
+          const blocks: readonly { type: "text"; text: string }[] = [
+            { type: "text" as const, text: rendered.content },
+          ]
+
+          // Use TurnDelivery directly so the conversation watcher can call
+          // resume() on it when a turn ends without read proof.
+          const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
+          const replyKey = frame.reply ?? messageId
+          const delivery = new TurnDelivery({
+            socket: launcherClient!.socket,
+            conversation: identity.id,
+            messageId,
+            blocks,
+            onConfirmed: () => {
+              activeTurnDeliveries.delete(replyKey)
+              resolve("done")
+            },
+            onBusy: () => {
+              // Stay in busy-waiting. The conversation watcher calls resume()
+              // when the turn ends. Do not resolve yet — the TurnDelivery
+              // will be retried by resume() and the next answer resolves.
+            },
+            onRefused: (code: LauncherRefusal) => {
+              if (code === "stopped") {
+                // v12: only a returned stopped refusal defers until a genuine
+                // next turn. The delivery stays in activeTurnDeliveries so the
+                // conversation watcher calls resume() on the next turn end.
+                // Do not resolve — the TurnDelivery stays alive and the next
+                // launcher answer resolves the promise.
+                return
+              }
+              activeTurnDeliveries.delete(replyKey)
+              if (code === "closing") {
+                resolve("nak")
+                return
+              }
+              if (code === "other-conversation") {
+                // v12: the agent has left this conversation. Do NOT fall through
+                // to standalone person turn routing. Instead, wait for the
+                // conversation watcher to report the new conversation, then
+                // create a new TurnDelivery with the updated conversation ID.
+                otherConvPending.set(replyKey, {
+                  messageId,
+                  blocks,
+                  resolve,
+                  old: delivery,
+                })
+                return
+              }
+              // not-open: fall through, the channel will retry
+              resolve("fallthrough")
+            },
+            onError: (err: Error) => {
+              activeTurnDeliveries.delete(replyKey)
+              serverStderr(`envoy-channel: launcher delivery error: ${err.message}\n`)
+              resolve("fallthrough")
+            },
+            signal: booting.signal,
+          })
+          activeTurnDeliveries.set(replyKey, delivery)
+          void delivery.request()
+          return promise
+        })
+      }
+
+      // ---- host-abi method: turn (sibling plugin query) ----
+      // Sibling plugins ask this to deliver a message through the launcher.
+      // When no launcher is available, this reports the state only.
+      hostAbiServer.onMethod("turn", async (_session, params) => {
+        const p = params as {
+          conversation?: string
+          message?: string
+          blocks?: readonly { type: string; text?: string }[]
+          existing?: { turn?: string; row?: string }
+        } | undefined
+        if (p?.message === undefined || p.blocks === undefined) {
+          return { state: "refused", code: "not-open" }
+        }
+
+        // Launcher-first: delegate to the shared launcher client
+        if (launcherClient !== undefined) {
+          const outcome: LauncherDeliveryOutcome = await launcherClient.deliver(
+            p.conversation ?? identity.id,
+            p.message,
+            p.blocks as readonly { type: string; text?: string }[],
+            p.existing,
+          )
+          if (outcome.outcome === "confirmed") {
+            return { state: "started", turn: outcome.turn, proof: outcome.proof }
+          }
+          if (outcome.outcome === "busy") {
+            return { state: "busy", turn: outcome.turn }
+          }
+          if (outcome.outcome === "stopped") {
+            return { state: "refused", code: "stopped" }
+          }
+          if (outcome.outcome === "refused") {
+            return { state: "refused", code: outcome.code }
+          }
+          if (outcome.outcome === "closing") {
+            return { state: "refused", code: "closing" }
+          }
+        }
+
+        // No launcher: report current state. No delivery — the caller must
+        // use the NATS relay for actual message delivery.
+        if (hostAbiTurnState.running) {
+          return { state: "busy", turn: hostAbiTurnState.turn }
+        }
+        return { state: "refused", code: "not-open" }
+      })
+
+      // ---- host-abi method: stop ----
+      // v9 contract: stopped, nothing, not-known
+      hostAbiServer.onMethod("stop", async (_session, params) => {
+        const p = params as { conversation?: string; turn?: string } | undefined
+        if (p?.turn === undefined) {
+          return { state: "nothing" }
+        }
+
+        // Launcher-first stop
+        if (launcherClient !== undefined) {
+          const result = await launcherClient.stop(
+            p.conversation ?? identity.id,
+            p.turn,
+          )
+          return { state: result.state }
+        }
+
+        // Person session fallback: use channel turnStop
+        if (live.turnStop === undefined) {
+          return { state: "nothing" }
+        }
+        if (!hostAbiTurnState.running || hostAbiTurnState.turn !== p.turn) {
+          return { state: "nothing" }
+        }
+        const result = await live.turnStop.stopTurn(p.turn)
+        return { state: result.outcome === "stopped" ? "stopped" : "nothing" }
+      })
+
+      // ---- host-abi method: conversation ----
+      // v9 contract: state, conversation, cwd, turn?, ended?
+      hostAbiServer.onMethod("conversation", async () => {
+        const result: Record<string, unknown> = {
+          state: "open",
+          conversation: identity.id,
+          cwd: directory,
+        }
+        if (hostAbiTurnState.running) {
+          result.turn = hostAbiTurnState.turn
+        } else if ("lastEnded" in hostAbiTurnState && hostAbiTurnState.lastEnded !== undefined) {
+          result.ended = hostAbiTurnState.lastEnded
+        }
+        return result
+      })
+
+      // ---- host-abi method: ping ----
+      hostAbiServer.onMethod("ping", async () => "pong")
+    }
     if (pane !== undefined && daemon !== undefined && !stopping) {
       claim = startLegionClaim({
         pane,
@@ -3853,6 +4196,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
       await closeUnstartedConnection(connection)
     }
     await server.close().catch(() => undefined)
+    conversationWatcher?.stop()
+    launcherClient?.destroy()
+    unwatchHostAbiTurns?.()
     await hostAbiServer?.stop().catch(() => undefined)
   }
 }
