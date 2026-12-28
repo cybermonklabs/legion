@@ -12,12 +12,17 @@ import (
 )
 
 const (
-	readerGrantVersion                   = 20261224052013
-	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
-	readerTaskRunStartsGrantVersion      = 20261226015608
-	readerRunReportsGrantVersion         = 20261227104800
-	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	readerGrantVersion              = 20261224052013
+	readerGrantFile                 = "20261224052013_dispatch_reader_columns.up.sql"
+	readerTaskRunStartsGrantVersion = 20261226015608
+	readerRunReportsGrantVersion    = 20261227104800
 )
+
+// ranBeforeTheReaderGrant are the migrations numbered above readerGrantVersion that production had run without it.
+var ranBeforeTheReaderGrant = []int{
+	20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224180034, 20261224210442,
+	20261225072844, 20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946, 20261226082000,
+}
 
 var dispatchReaderNeverRead = []string{
 	"agent_read_tokens.token_hash",
@@ -266,8 +271,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		{name: "deployed cutover late", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
-				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
-					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
+				return slices.Contains(ranBeforeTheReaderGrant, version)
 			}); err != nil {
 				t.Fatal(err)
 			}
