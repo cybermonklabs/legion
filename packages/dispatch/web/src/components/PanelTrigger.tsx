@@ -1,9 +1,10 @@
-import { type ReactNode, useRef } from "react";
+import { ToolbarButton } from "@legion/design/ui";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
-import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
+import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
@@ -14,14 +15,25 @@ export const PANEL_FRAME =
 export const FIELDS_FRAME =
   "flex max-h-[calc(100dvh-16px)] w-[294px] max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border p-1 shadow-lg";
 
-export type PanelTriggerAppearance =
-  | { readonly kind: "bar"; readonly look: BarLook }
-  | { readonly kind: "class"; readonly className: string };
+export interface BarAppearance {
+  readonly kind: "bar";
+  readonly look: BarLook;
+}
 
-export interface PanelTriggerProps {
+interface ClassAppearance {
+  readonly className: string;
+  readonly kind: "class";
+}
+
+export type PanelTriggerAppearance = BarAppearance | ClassAppearance;
+
+export type PanelTriggerFace =
+  | { readonly appearance?: BarAppearance; readonly label: string }
+  | { readonly appearance?: ClassAppearance };
+
+export interface PanelTriggerOptions {
   readonly actionName?: string;
   readonly align?: "left" | "right";
-  readonly appearance?: PanelTriggerAppearance;
   readonly ariaDisabled?: boolean;
   readonly children: (close: () => void) => ReactNode;
   readonly control?: ControlName;
@@ -43,6 +55,8 @@ export interface PanelTriggerProps {
   readonly title?: string;
   readonly tooltip?: string;
 }
+
+export type PanelTriggerProps = PanelTriggerOptions & PanelTriggerFace;
 
 export function PanelTrigger({
   actionName,
@@ -85,74 +99,60 @@ export function PanelTrigger({
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
   const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
   const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
-  const look = appearance?.kind === "bar" ? appearance.look : undefined;
+  const bar =
+    appearance?.kind === "bar" && typeof label === "string"
+      ? { ...appearance.look, label }
+      : undefined;
   const counted = count !== undefined && count > 0;
-  const glyph = look?.icon;
-  const name =
-    title ??
-    (glyph === undefined || typeof label !== "string"
-      ? undefined
-      : counted
-        ? `${label} · ${count}`
-        : label);
-  let face: ReactNode;
-  if (look === undefined) {
-    face = (
-      <>
-        {label}
-        {count === undefined ? null : ` · ${count}`}
-      </>
-    );
-  } else if (glyph !== undefined) {
-    face = badged(glyph, count);
-  } else {
-    face = (
-      <>
-        {label}
-        {counted ? ` · ${count}` : null}
-      </>
-    );
-  }
-  const tone: BarTone =
-    look?.filled === true ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet";
-  const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
-  const className =
-    look !== undefined
-      ? barButton(size, tone, glyph !== undefined, corners)
-      : appearance?.kind === "class"
-        ? appearance.className
-        : ownTrigger;
+  const shared = {
+    "aria-describedby": describedBy,
+    "aria-disabled": press["aria-disabled"],
+    "aria-expanded": open,
+    "aria-haspopup": "dialog",
+    "aria-label": title,
+    "data-control": control,
+    "data-dd-action-name": actionName,
+    onClick: open ? pressWhileOpen : press.onClick,
+    onKeyDown:
+      openOnArrow && !open
+        ? (event: KeyboardEvent<HTMLButtonElement>) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            if (inputMethodKey(event)) return;
+            event.preventDefault();
+            if (ariaDisabled) return;
+            armHeldControl(event.currentTarget);
+            onOpenChange(true);
+          }
+        : undefined,
+    ref: trigger,
+    role,
+  } as const;
   return (
     <>
-      <button
-        aria-describedby={describedBy}
-        aria-disabled={press["aria-disabled"]}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label={name}
-        className={className}
-        data-control={control}
-        data-dd-action-name={actionName}
-        onClick={open ? pressWhileOpen : press.onClick}
-        onKeyDown={
-          openOnArrow && !open
-            ? (event) => {
-                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-                if (inputMethodKey(event)) return;
-                event.preventDefault();
-                if (ariaDisabled) return;
-                armHeldControl(event.currentTarget);
-                onOpenChange(true);
-              }
-            : undefined
-        }
-        ref={trigger}
-        role={role}
-        title={tooltip ?? name}
-        type="button"
-      >
-        {face}
-      </button>
+      {bar === undefined ? (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own, and for one that passes no look, such as Epic actions; the design package has no part with those looks
+        <button
+          {...shared}
+          className={appearance?.kind === "class" ? appearance.className : ownTrigger}
+          title={tooltip ?? title}
+          type="button"
+        >
+          {label}
+          {count === undefined ? null : ` · ${count}`}
+        </button>
+      ) : (
+        <ToolbarButton
+          {...shared}
+          count={count}
+          glyph={bar.icon ?? bar.lead}
+          glyphOnly={bar.icon !== undefined}
+          joined={bar.joined ? "left" : undefined}
+          label={bar.label}
+          size={size}
+          title={tooltip}
+          tone={bar.filled ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet"}
+        />
+      )}
       {open ? (
         <AnchoredPanel
           align={align}

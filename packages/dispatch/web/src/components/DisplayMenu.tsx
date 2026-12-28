@@ -126,16 +126,23 @@ export function DisplayMenu({
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
   const id = useId();
-  const triggerAppearance: PanelTriggerAppearance | undefined =
-    appearance ??
-    (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
+  const face =
+    appearance?.kind === "bar"
+      ? { appearance, label }
+      : {
+          appearance:
+            appearance ??
+            (triggerClassName === undefined
+              ? undefined
+              : ({ className: triggerClassName, kind: "class" } as const)),
+          label: trigger ?? label,
+        };
   return (
     <PanelTrigger
       align={role === undefined ? "left" : "right"}
-      appearance={triggerAppearance}
+      {...face}
       control={CONTROL.displayMenu}
       handOffOnPress={!closeOnChoice}
-      label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}
       openOnArrow={openOnArrow}
