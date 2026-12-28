@@ -580,11 +580,6 @@ filegroup(
     visibility = ["//:__pkg__"],
 )
 
-exports_files(
-    [".changie.yaml"],
-    visibility = ["//:__pkg__"],
-)
-
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],

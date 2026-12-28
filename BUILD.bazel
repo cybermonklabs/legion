@@ -407,10 +407,8 @@ tool_harness_test(
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         "//bazel/sh:test-lib.sh",
-        "//packages/pi-legion:.changie.yaml",
     ],
     tools = [
-        "changie",
         "git",
         "jq",
         "pyyaml",
