@@ -40,6 +40,8 @@ if $restore; then
   for name in "${fronted[@]}"; do
     rm -rf "skills/$name"
   done
+  # Restore the .gitkeep so the empty skills/ dir survives git
+  [ -f skills/.gitkeep ] || touch skills/.gitkeep
   exit 0
 fi
 
@@ -61,6 +63,8 @@ for name in "${fronted[@]}"; do
   [ -f "$repo_skills/$name/SKILL.md" ] || refuse "skills/$name/SKILL.md is missing; every shipped skill must have a SKILL.md"
   cp -R "$repo_skills/$name" "skills/$name"
 done
+# Remove .gitkeep so it does not appear in the published archive
+rm -f skills/.gitkeep
 
 files_list=$(jq -r '.files | if type == "array" then .[] else empty end' package.json) ||
   refuse "$npm_name's package.json could not be read for its files list"
@@ -79,6 +83,6 @@ while IFS= read -r entry; do
   fi
 done <<< "$files_list"
 
-trap 'for name in "${fronted[@]}"; do rm -rf "skills/$name"; done' EXIT
+trap 'for name in "${fronted[@]}"; do rm -rf "skills/$name"; done; [ -f skills/.gitkeep ] || touch skills/.gitkeep' EXIT
 chmod -R go-w,a+rX -- "${shipped[@]}"
 trap - EXIT

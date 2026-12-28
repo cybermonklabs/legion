@@ -13,10 +13,7 @@ plugin() {
   case "$1" in
   @sjawhar/pi-envoy)
     entry=envoy
-    skills=(
-      agent-secrets asd-ste100 envoy plain-words thermonuclear-code-quality
-      thermonuclear-deep-review
-    )
+    skills=()
     ;;
   @sjawhar/pi-dispatch)
     entry=extension
@@ -40,6 +37,7 @@ plugin() {
     refuse "could not read which skills name ${1#@sjawhar/} in their front matter (scripts/plugin-skills.ts)"
   [ -z "$listed" ] || mapfile -t -O "${#skills[@]}" skills <<<"$listed"
   [ "${#skills[@]}" -eq 0 ] || mapfile -t skills < <(printf '%s\n' "${skills[@]}" | LC_ALL=C sort -u)
+  [ "${#skills[@]}" -gt 0 ] || refuse "$1 ends with 0 skills; every plugin must ship at least one skill (check front matter in skills/*/SKILL.md)"
 }
 
 stage_skills() {
