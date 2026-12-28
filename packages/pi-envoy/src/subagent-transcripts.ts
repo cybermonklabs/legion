@@ -1,23 +1,52 @@
-import { type FileHandle, open } from "node:fs/promises";
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream";
+import { LoopSlice } from "@legion/pi-shared/loop-slice";
+import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import { transcriptHistoryStart } from "./transcript-branch";
 import { fields, keptBranchProjection } from "./transcript-messages";
 
 const KEPT_RECORDS = 4;
-const NEWLINE = 0x0a;
-const decoder = new TextDecoder();
+const WINDOW_BYTES = 8 * 1024 * 1024;
+const IDLE_MS = 60_000;
+
+type Entry = Record<string, unknown>;
+
+const NO_ORIGIN = () => undefined;
+
+async function textFrom(
+  storage: HostSessionStorage,
+  key: string,
+  offset: number,
+  maxBytes: number
+): Promise<{ readonly text: string; readonly size: number }> {
+  if (storage.readTextFrom !== undefined) return storage.readTextFrom(key, offset, maxBytes);
+  const bytes = Buffer.from(await storage.readText(key), "utf8");
+  return {
+    size: bytes.length,
+    text: bytes.toString("utf8", Math.min(offset, bytes.length), offset + maxBytes),
+  };
+}
+
+function leafOf(entry: Entry, id: string): string | null {
+  const { activeLeafId } = entry;
+  if (activeLeafId === undefined) return id;
+  return typeof activeLeafId === "string" ? activeLeafId : null;
+}
 
 class SessionRecord {
-  readonly #file: string;
-  #identity: string | undefined;
+  readonly #key: string;
+  readonly #storage: () => HostSessionStorage | undefined;
   #read = 0;
-  #byId = new Map<string, Record<string, unknown>>();
-  #branch: Record<string, unknown>[] = [];
+  #lastLine = "";
+  #byId = new Map<string, Entry>();
+  #branch: Entry[] = [];
+  #leaf: string | null = null;
+  #lastSelf: string | null = null;
   #projection = keptBranchProjection(() => undefined);
   #reading: Promise<readonly unknown[] | undefined> = Promise.resolve(undefined);
 
-  constructor(file: string) {
-    this.#file = file;
+  constructor(key: string, storage: () => HostSessionStorage | undefined) {
+    this.#key = key;
+    this.#storage = storage;
   }
 
   messages(): Promise<readonly unknown[] | undefined> {
@@ -29,45 +58,67 @@ class SessionRecord {
   }
 
   async #readNew(): Promise<readonly unknown[] | undefined> {
-    let handle: FileHandle;
+    const storage = this.#storage();
+    if (storage === undefined) return undefined;
+    const slice = new LoopSlice();
     try {
-      handle = await open(this.#file, "r");
-    } catch {
-      return undefined;
-    }
-    try {
-      const { dev, ino, size } = await handle.stat();
-      const identity = `${dev}:${ino}`;
-      if (identity !== this.#identity || size < this.#read) this.#restart(identity);
-      if (size > this.#read) {
-        const unread = Buffer.alloc(size - this.#read);
-        const { bytesRead } = await handle.read(unread, 0, unread.length, this.#read);
-        const end = unread.lastIndexOf(NEWLINE, bytesRead - 1);
-        if (end !== -1) {
-          this.#take(decoder.decode(unread.subarray(0, end)));
-          this.#read += end + 1;
+      if (this.#read > 0 && !(await this.#continues(storage))) this.#restart();
+      let window = WINDOW_BYTES;
+      for (;;) {
+        const { text, size } = await textFrom(storage, this.#key, this.#read, window);
+        if (size < this.#read) {
+          this.#restart();
+          continue;
         }
+        const end = text.lastIndexOf("\n");
+        if (end === -1) {
+          if (this.#read + Buffer.byteLength(text) >= size) break;
+          window *= 2;
+          continue;
+        }
+        const complete = text.slice(0, end);
+        await this.#take(complete, slice);
+        this.#read += Buffer.byteLength(complete) + 1;
+        this.#lastLine = complete.slice(complete.lastIndexOf("\n") + 1);
+        window = WINDOW_BYTES;
+        if (this.#read >= size) break;
+        if (slice.spent) await slice.next();
       }
     } catch {
       return undefined;
-    } finally {
-      await handle.close();
     }
     const branch = this.#branch;
-    return this.#projection.messages(branch, transcriptHistoryStart(branch), () => undefined);
+    const start = transcriptHistoryStart(branch);
+    const projection = this.#projection.read(branch, start, NO_ORIGIN);
+    if (!Array.isArray(projection)) {
+      for (const _message of projection) {
+        if (slice.spent) await slice.next();
+      }
+    }
+    return this.#projection.messages(branch, start, NO_ORIGIN);
   }
 
-  #restart(identity: string): void {
-    this.#identity = identity;
+  async #continues(storage: HostSessionStorage): Promise<boolean> {
+    const expected = `${this.#lastLine}\n`;
+    const bytes = Buffer.byteLength(expected);
+    const { text } = await textFrom(storage, this.#key, this.#read - bytes, bytes);
+    return text === expected;
+  }
+
+  #restart(): void {
     this.#read = 0;
+    this.#lastLine = "";
     this.#byId = new Map();
     this.#branch = [];
+    this.#leaf = null;
+    this.#lastSelf = null;
     this.#projection = keptBranchProjection(() => undefined);
   }
 
-  #take(text: string): void {
+  async #take(text: string, slice: LoopSlice): Promise<void> {
     for (const line of text.split("\n")) {
-      let entry: Record<string, unknown> | undefined;
+      if (slice.spent) await slice.next();
+      let entry: Entry | undefined;
       try {
         entry = fields(JSON.parse(line));
       } catch {
@@ -76,21 +127,27 @@ class SessionRecord {
       const id = entry?.id;
       if (entry === undefined || entry.type === "session" || typeof id !== "string") continue;
       this.#byId.set(id, entry);
-      const leaf = this.#branch.at(-1);
-      if ((entry.parentId ?? null) === (leaf?.id ?? null)) this.#branch.push(entry);
-      else this.#branch = this.#branchTo(entry);
+      const named = leafOf(entry, id);
+      if (named === id) this.#lastSelf = id;
+      const leaf = named === null || named === id || this.#byId.has(named) ? named : this.#lastSelf;
+      if (leaf === this.#leaf) continue;
+      if (leaf === id && (entry.parentId ?? null) === this.#leaf) this.#branch.push(entry);
+      else this.#branch = leaf === null ? [] : this.#branchTo(leaf);
+      this.#leaf = leaf;
     }
   }
 
-  #branchTo(leaf: Record<string, unknown>): Record<string, unknown>[] {
-    const branch: Record<string, unknown>[] = [];
-    const walked = new Set<unknown>();
+  #branchTo(leafId: string): Entry[] {
+    const branch: Entry[] = [];
+    const walked = new Set<string>();
     for (
-      let entry: Record<string, unknown> | undefined = leaf;
-      entry !== undefined && !walked.has(entry);
-      entry = typeof entry.parentId === "string" ? this.#byId.get(entry.parentId) : undefined
+      let id: unknown = leafId;
+      typeof id === "string" && !walked.has(id);
+      id = this.#byId.get(id)?.parentId
     ) {
-      walked.add(entry);
+      const entry = this.#byId.get(id);
+      if (entry === undefined) break;
+      walked.add(id);
       branch.push(entry);
     }
     return branch.reverse();
@@ -98,12 +155,17 @@ class SessionRecord {
 }
 
 export class SubagentTranscripts {
-  readonly #records = new Map<string, SessionRecord>();
+  readonly #records = new Map<string, { record: SessionRecord; idle: Timer | undefined }>();
+  readonly #storage: () => HostSessionStorage | undefined;
 
-  source(file: string): AgentStreamHistorySource<unknown> {
+  constructor({ storage }: { readonly storage: () => HostSessionStorage | undefined }) {
+    this.#storage = storage;
+  }
+
+  source(key: string): AgentStreamHistorySource<unknown> {
     return {
       read: async () => {
-        const messages = await this.#record(file).messages();
+        const messages = await this.#record(key).messages();
         return messages === undefined
           ? undefined
           : { messages, withMessageBodies: (use) => use(async (message) => message) };
@@ -111,12 +173,28 @@ export class SubagentTranscripts {
     };
   }
 
-  #record(file: string): SessionRecord {
-    const record = this.#records.get(file) ?? new SessionRecord(file);
-    this.#records.delete(file);
-    this.#records.set(file, record);
-    for (const kept of this.#records.keys()) {
+  kept(): number {
+    return this.#records.size;
+  }
+
+  clear(): void {
+    for (const { idle } of this.#records.values()) clearTimeout(idle);
+    this.#records.clear();
+  }
+
+  #record(key: string): SessionRecord {
+    const held = this.#records.get(key);
+    clearTimeout(held?.idle);
+    const record = held?.record ?? new SessionRecord(key, this.#storage);
+    this.#records.delete(key);
+    const idle = setTimeout(() => {
+      if (this.#records.get(key)?.record === record) this.#records.delete(key);
+    }, IDLE_MS);
+    idle.unref?.();
+    this.#records.set(key, { idle, record });
+    for (const [kept, { idle: timer }] of this.#records) {
       if (this.#records.size <= KEPT_RECORDS) break;
+      clearTimeout(timer);
       this.#records.delete(kept);
     }
     return record;

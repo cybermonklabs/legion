@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -27,20 +26,20 @@ const said = (role: "user" | "assistant", text: string, at: number) => ({
 });
 
 describe("envoy OMP extension", () => {
-  test("a subagent's row carries a cursor whose history request reads the subagent's own session file, and a path reads nothing", async () => {
+  test("a subagent's row carries a cursor whose history request reads the subagent's own record through the session's store, and a path reads nothing", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?agent-stream-children"
     );
     const session = "ses_children";
-    const root = mkdtempSync(path.join(tmpdir(), "envoy-subagent-transcript-"));
-    const parentFile = path.join(root, `2026-12-28T20-00-00-000Z_${session}.jsonl`);
+    const parentFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}.jsonl`;
     const childFile = path.join(parentFile.replace(/\.jsonl$/u, ""), "Scout.jsonl");
-    mkdirSync(path.dirname(childFile));
-    writeFileSync(
+    expect(existsSync(childFile)).toBe(false);
+    const stored = new Map<string, string>();
+    stored.set(
       childFile,
       [
-        { cwd: root, id: "child", timestamp: "2026-12-28T20:00:00.000Z", type: "session" },
+        { cwd: "/work", id: "child", timestamp: "2026-12-28T20:00:00.000Z", type: "session" },
         { id: "c1", message: said("user", "Read the relay", 10), parentId: null, type: "message" },
         { id: "c2", message: said("assistant", "It relays.", 20), parentId: "c1", type: "message" },
       ]
@@ -57,6 +56,13 @@ describe("envoy OMP extension", () => {
         getEntry: () => undefined,
         getLeafId: () => null,
         getSessionFile: () => parentFile,
+        getStorage: () => ({
+          readText: async (key: string) => {
+            const text = stored.get(key);
+            if (text === undefined) throw new Error(`ENOENT: ${key}`);
+            return text;
+          },
+        }),
       },
     };
     const fixture = createPi();
@@ -106,7 +112,6 @@ describe("envoy OMP extension", () => {
       expect(answerOn("inbox-children-made-up")).toBeUndefined();
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
-      rmSync(root, { force: true, recursive: true });
     }
   });
 });

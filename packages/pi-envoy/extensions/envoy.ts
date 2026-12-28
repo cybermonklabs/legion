@@ -5813,7 +5813,9 @@ function installAgentStream(
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const agentStreamChildren = new AgentStreamChildren();
-  const subagentTranscripts = new SubagentTranscripts();
+  const subagentTranscripts = new SubagentTranscripts({
+    storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
+  });
   const agentStreamWork = new SessionWork({
     publish: (plan, subagents) => {
       const session = vars.sessionID;
@@ -5831,6 +5833,10 @@ function installAgentStream(
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
     transcriptCursor: (file) => agentStreamChildren.cursor(file, subagentTranscripts.source(file)),
+    cleared: () => {
+      agentStreamChildren.clear();
+      subagentTranscripts.clear();
+    },
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {

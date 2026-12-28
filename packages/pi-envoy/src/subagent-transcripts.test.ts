@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, jest, test } from "bun:test";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_STREAM_LIMITS,
@@ -9,25 +8,46 @@ import {
   type AgentStreamSubagent,
 } from "@legion/contracts";
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
-import { SessionSubagents } from "./agent-stream-work";
+import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
+import { SessionSubagents, SessionWork } from "./agent-stream-work";
 import { SubagentTranscripts } from "./subagent-transcripts";
 
 const SESSION = "ses_parent";
 const { historyMessages } = AGENT_STREAM_LIMITS;
+const PARENT = "/stored-sessions/2026-12-28T20-00-00-000Z_parent.jsonl";
 
-let root: string;
-let parent: string;
+const childKey = (name: string) => path.join(PARENT.replace(/\.jsonl$/u, ""), `${name}.jsonl`);
 
-beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), "subagent-transcripts-"));
-  parent = path.join(root, "2026-12-28T20-00-00-000Z_parent.jsonl");
-  mkdirSync(parent.replace(/\.jsonl$/u, ""));
-  writeFileSync(parent, "");
-});
+class StoredSessions {
+  readonly #texts = new Map<string, string>();
 
-afterEach(() => rmSync(root, { force: true, recursive: true }));
+  write(key: string, text: string): void {
+    this.#texts.set(key, text);
+  }
 
-const childFile = (name: string) => path.join(parent.replace(/\.jsonl$/u, ""), `${name}.jsonl`);
+  append(key: string, text: string): void {
+    this.#texts.set(key, `${this.#texts.get(key) ?? ""}${text}`);
+  }
+
+  readonly readText = async (key: string): Promise<string> => {
+    const text = this.#texts.get(key);
+    if (text === undefined) throw Object.assign(new Error(`ENOENT: ${key}`), { code: "ENOENT" });
+    return text;
+  };
+
+  readonly readTextFrom = async (key: string, offset: number, maxBytes?: number) => {
+    const bytes = Buffer.from(await this.readText(key), "utf8");
+    const end = maxBytes === undefined ? bytes.length : offset + maxBytes;
+    return {
+      size: bytes.length,
+      text: bytes.toString("utf8", Math.min(offset, bytes.length), end),
+    };
+  };
+
+  wholeTextsOnly(): HostSessionStorage {
+    return { readText: this.readText };
+  }
+}
 
 const header = {
   cwd: "/work",
@@ -36,30 +56,47 @@ const header = {
   type: "session",
 };
 
-function entry(index: number, role: "user" | "assistant", text: string) {
+interface MessageEntry {
+  readonly id: string;
+  readonly message: {
+    readonly content: readonly { readonly text: string; readonly type: "text" }[];
+    readonly role: "user" | "assistant";
+    readonly timestamp: number;
+  };
+  readonly parentId: string | null;
+  readonly timestamp: string;
+  readonly type: "message";
+}
+
+let written = 1_000;
+
+function entry(
+  id: string,
+  parentId: string | null,
+  role: "user" | "assistant",
+  text: string
+): MessageEntry {
+  written += 1;
   return {
-    id: `e${index}`,
-    message: { content: [{ text, type: "text" }], role, timestamp: 1_000 + index },
-    parentId: index === 0 ? null : `e${index - 1}`,
-    timestamp: new Date(1_000 + index).toISOString(),
+    id,
+    message: { content: [{ text, type: "text" }], role, timestamp: written },
+    parentId,
+    timestamp: new Date(written).toISOString(),
     type: "message",
   };
 }
 
-const lines = (entries: readonly unknown[]) =>
-  entries.map((each) => `${JSON.stringify(each)}\n`).join("");
-
-function writeChild(name: string, replies: number): string {
-  const file = childFile(name);
-  const rows = [entry(0, "user", "Read the relay"), ...replyEntries(1, replies)];
-  writeFileSync(file, lines([header, ...rows]));
-  return file;
+function rowsOf(count: number, prefix = "reply"): MessageEntry[] {
+  return [
+    entry("e0", null, "user", "Read the relay"),
+    ...Array.from({ length: count }, (_, index) =>
+      entry(`e${index + 1}`, `e${index}`, "assistant", `${prefix} ${index + 1}`)
+    ),
+  ];
 }
 
-const replyEntries = (from: number, count: number) =>
-  Array.from({ length: count }, (_, offset) =>
-    entry(from + offset, "assistant", `reply ${from + offset}`)
-  );
+const lines = (entries: readonly unknown[]) =>
+  entries.map((each) => `${JSON.stringify(each)}\n`).join("");
 
 const words = (frames: readonly AgentStreamFrame[]) =>
   frames.flatMap((frame) =>
@@ -75,21 +112,30 @@ async function read(children: AgentStreamChildren, before: string | undefined) {
   return page;
 }
 
-function reader() {
-  const transcripts = new SubagentTranscripts();
+function reader(storage: HostSessionStorage | undefined) {
+  const transcripts = new SubagentTranscripts({ storage: () => storage });
   const children = new AgentStreamChildren();
   return {
     children,
-    cursor: (file: string) => children.cursor(file, transcripts.source(file)),
+    cursor: (key: string) => children.cursor(key, transcripts.source(key)),
+    transcripts,
   };
 }
 
-describe("a subagent's session file", () => {
-  test("is read in pages of the child's own rows, newest first, and the earlier cursor reads the rest", async () => {
-    const { children, cursor } = reader();
-    const file = writeChild("Scout", historyMessages + 4);
+function storedChild(name: string, entries: readonly unknown[]) {
+  const sessions = new StoredSessions();
+  const key = childKey(name);
+  sessions.write(key, lines([header, ...entries]));
+  return { key, sessions };
+}
 
-    const newest: AgentStreamHistoryPage = await read(children, cursor(file));
+describe("a subagent's record in the session store", () => {
+  test("is read through the store, whose keys need not be files, in pages of the child's own rows, newest first, and the earlier cursor reads the rest", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(historyMessages + 4));
+    expect(existsSync(key)).toBe(false);
+    const { children, cursor } = reader(sessions);
+
+    const newest: AgentStreamHistoryPage = await read(children, cursor(key));
     expect(newest.session_id).toBe(SESSION);
     expect(words(newest.frames)).toHaveLength(historyMessages);
     expect(words(newest.frames).at(0)).toBe("reply 5");
@@ -106,50 +152,151 @@ describe("a subagent's session file", () => {
     expect(earlier.earlier).toBeUndefined();
   });
 
+  test("a store that reads only whole texts gives the same rows", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(2));
+    const { children, cursor } = reader(sessions.wholeTextsOnly());
+    const before = cursor(key);
+    expect(words((await read(children, before)).frames)).toEqual([
+      "Read the relay",
+      "reply 1",
+      "reply 2",
+    ]);
+    sessions.append(key, lines([entry("e3", "e2", "assistant", "reply 3")]));
+    expect(words((await read(children, before)).frames).at(-1)).toBe("reply 3");
+  });
+
+  test("a row longer than one read of the store is read whole", async () => {
+    const long = "x".repeat(9 * 1024 * 1024);
+    const { key, sessions } = storedChild("Scout", [
+      ...rowsOf(1),
+      entry("e2", "e1", "assistant", long),
+      entry("e3", "e2", "assistant", "after it"),
+    ]);
+    const { children, cursor } = reader(sessions);
+    const shown = words((await read(children, cursor(key))).frames);
+    expect(shown.at(-1)).toBe("after it");
+    expect(shown).toHaveLength(4);
+  });
+
   test("rows the child writes after a read appear on the next read, and a line still being written waits", async () => {
-    const { children, cursor } = reader();
-    const file = writeChild("Scout", 1);
-    const before = cursor(file);
+    const { key, sessions } = storedChild("Scout", rowsOf(1));
+    const { children, cursor } = reader(sessions);
+    const before = cursor(key);
     expect(words((await read(children, before)).frames)).toEqual(["Read the relay", "reply 1"]);
 
-    const [second, third] = replyEntries(2, 2).map((each) => JSON.stringify(each));
-    appendFileSync(file, `${second}\n${third?.slice(0, 20)}`);
+    const [second, third] = [
+      entry("e2", "e1", "assistant", "reply 2"),
+      entry("e3", "e2", "assistant", "reply 3"),
+    ].map((each) => JSON.stringify(each));
+    sessions.append(key, `${second}\n${third?.slice(0, 20)}`);
     expect(words((await read(children, before)).frames)).toEqual([
       "Read the relay",
       "reply 1",
       "reply 2",
     ]);
 
-    appendFileSync(file, `${third?.slice(20)}\n`);
+    sessions.append(key, `${third?.slice(20)}\n`);
     expect(words((await read(children, before)).frames).at(-1)).toBe("reply 3");
   });
 
-  test("a file written anew is read from its start", async () => {
-    const { children, cursor } = reader();
-    const file = writeChild("Scout", 3);
-    const before = cursor(file);
-    expect(words((await read(children, before)).frames)).toHaveLength(4);
-    rmSync(file);
-    writeFileSync(file, lines([header, entry(0, "user", "Start again")]));
-    expect(words((await read(children, before)).frames)).toEqual(["Start again"]);
+  test("a record written anew is read from its start, also when the new one is longer", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(2, "old"));
+    const { children, cursor } = reader(sessions);
+    const before = cursor(key);
+    expect(words((await read(children, before)).frames)).toHaveLength(3);
+    sessions.write(key, lines([header, ...rowsOf(5, "new")]));
+    expect(words((await read(children, before)).frames)).toEqual([
+      "Read the relay",
+      "new 1",
+      "new 2",
+      "new 3",
+      "new 4",
+      "new 5",
+    ]);
   });
 
-  test("a child whose file is missing answers an empty page", async () => {
-    const { children, cursor } = reader();
-    expect(await read(children, cursor(childFile("Never")))).toEqual({
+  test("an entry off the branch at the end, such as a late usage record, keeps the branch's newest rows", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(3));
+    const { children, cursor } = reader(sessions);
+    const before = cursor(key);
+    sessions.append(
+      key,
+      lines([{ activeLeafId: "e3", id: "usage", parentId: "e1", type: "model_usage" }])
+    );
+    expect(words((await read(children, before)).frames)).toEqual([
+      "Read the relay",
+      "reply 1",
+      "reply 2",
+      "reply 3",
+    ]);
+  });
+
+  test("a branch the child moved to replaces the rows past where it left the old one", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(2));
+    const { children, cursor } = reader(sessions);
+    const before = cursor(key);
+    expect(words((await read(children, before)).frames)).toHaveLength(3);
+    sessions.append(key, lines([entry("f2", "e1", "assistant", "another try")]));
+    expect(words((await read(children, before)).frames)).toEqual([
+      "Read the relay",
+      "reply 1",
+      "another try",
+    ]);
+  });
+
+  test("rows before the child's newest reset are left out", async () => {
+    const { key, sessions } = storedChild("Scout", [
+      ...rowsOf(2),
+      { id: "reset", parentId: "e2", type: "reset_boundary" },
+      entry("e3", "reset", "user", "Start over"),
+    ]);
+    const { children, cursor } = reader(sessions);
+    expect(words((await read(children, cursor(key))).frames)).toEqual(["Start over"]);
+  });
+
+  test("a child with no record, or a session with no store, answers an empty page", async () => {
+    const empty: AgentStreamHistoryPage = {
       frames: [],
       kind: "history",
       session_id: SESSION,
       v: 1,
-    });
+    };
+    const stored = reader(new StoredSessions());
+    expect(await read(stored.children, stored.cursor(childKey("Never")))).toEqual(empty);
+    const storeless = reader(undefined);
+    expect(await read(storeless.children, storeless.cursor(childKey("Never")))).toEqual(empty);
   });
 
-  test("a path or a made-up cursor reads no file", async () => {
-    const { children, cursor } = reader();
-    const file = writeChild("Scout", 1);
-    cursor(file);
-    for (const before of [file, "child.AAAAAAAAAAAAAAAAAAAAAA", `child.${file}`]) {
+  test("a path or a made-up cursor reads nothing", async () => {
+    const { key, sessions } = storedChild("Scout", rowsOf(1));
+    const { children, cursor } = reader(sessions);
+    cursor(key);
+    for (const before of [key, "child.AAAAAAAAAAAAAAAAAAAAAA", `child.${key}`]) {
       expect(await children.history(SESSION, before)).toBeUndefined();
+    }
+  });
+
+  test("at most four records stay held, none past a minute of no reads, and a dropped one reads again whole", async () => {
+    const sessions = new StoredSessions();
+    for (const name of ["A", "B", "C", "D", "E"]) {
+      sessions.write(childKey(name), lines([header, ...rowsOf(1)]));
+    }
+    jest.useFakeTimers();
+    try {
+      const { children, cursor, transcripts } = reader(sessions);
+      const cursors = ["A", "B", "C", "D", "E"].map((name) => cursor(childKey(name)));
+      for (const before of cursors) await read(children, before);
+      expect(transcripts.kept()).toBe(4);
+      jest.advanceTimersByTime(59_000);
+      expect(transcripts.kept()).toBe(4);
+      jest.advanceTimersByTime(1_000);
+      expect(transcripts.kept()).toBe(0);
+      expect(words((await read(children, cursors[0])).frames)).toEqual([
+        "Read the relay",
+        "reply 1",
+      ]);
+    } finally {
+      jest.useRealTimers();
     }
   });
 });
@@ -162,22 +309,22 @@ describe("a subagent's row", () => {
     ...(sessionFile !== undefined && { sessionFile }),
   });
 
-  function tracker(sessionFile: () => string | undefined = () => parent) {
+  function tracker(sessionFile: () => string | undefined = () => PARENT) {
+    const { key, sessions } = storedChild("Scout", rowsOf(2));
     const published: AgentStreamSubagent[][] = [];
-    const { children, cursor } = reader();
+    const { children, cursor } = reader(sessions);
     const subagents = new SessionSubagents({
       publish: (rows) => published.push([...rows]),
       sessionFile,
       transcriptCursor: cursor,
     });
     const row = (id: string) => published.at(-1)?.find((each) => each.id === id);
-    return { children, row, subagents };
+    return { children, key, row, subagents };
   }
 
-  test("carries a cursor to the session file it names beside the session's own, from start to end", async () => {
-    const { children, row, subagents } = tracker();
-    const file = writeChild("Scout", 2);
-    subagents.lifecycle(started("Scout", file));
+  test("carries a cursor to the record it names beside the session's own, from start to end", async () => {
+    const { children, key, row, subagents } = tracker();
+    subagents.lifecycle(started("Scout", key));
     const cursor = row("Scout")?.transcriptCursor;
     expect(words((await read(children, cursor)).frames)).toEqual([
       "Read the relay",
@@ -190,27 +337,51 @@ describe("a subagent's row", () => {
   });
 
   test("keeps its cursor when it starts again after a fork moved the session to another file", () => {
-    let sessionFile = parent;
-    const { row, subagents } = tracker(() => sessionFile);
-    const file = writeChild("Scout", 1);
-    subagents.lifecycle(started("Scout", file));
+    let sessionFile = PARENT;
+    const { key, row, subagents } = tracker(() => sessionFile);
+    subagents.lifecycle(started("Scout", key));
     const cursor = row("Scout")?.transcriptCursor;
     expect(cursor).toBeString();
 
-    sessionFile = path.join(root, "2026-12-28T21-00-00-000Z_fork.jsonl");
-    subagents.lifecycle(started("Scout", file));
+    sessionFile = "/stored-sessions/2026-12-28T21-00-00-000Z_fork.jsonl";
+    subagents.lifecycle(started("Scout", key));
     expect(row("Scout")).toMatchObject({ state: "running", transcriptCursor: cursor });
   });
 
-  test("carries no cursor when it names no file, or the session has no file to hold it", () => {
+  test("carries no cursor when it names no record, or the session has no file to hold it", () => {
     const named = tracker();
     named.subagents.lifecycle(started("Quiet"));
     expect(named.row("Quiet")).toMatchObject({ state: "running" });
     expect(named.row("Quiet")?.transcriptCursor).toBeUndefined();
 
     const unsaved = tracker(() => undefined);
-    unsaved.subagents.lifecycle(started("Scout", writeChild("Scout", 1)));
+    unsaved.subagents.lifecycle(started("Scout", unsaved.key));
     expect(unsaved.row("Scout")).toMatchObject({ state: "running" });
     expect(unsaved.row("Scout")?.transcriptCursor).toBeUndefined();
+  });
+
+  test("a cursor answers until the session moves to another session, and a fork keeps it", async () => {
+    for (const reason of ["fork", "new"] as const) {
+      const { key, sessions } = storedChild("Scout", rowsOf(1));
+      const { children, cursor } = reader(sessions);
+      let published: readonly AgentStreamSubagent[] = [];
+      const session = new SessionWork({
+        cleared: () => children.clear(),
+        publish: (_plan, subagents) => {
+          published = subagents;
+        },
+        sessionFile: () => PARENT,
+        transcriptCursor: cursor,
+      });
+      session.restore([], true);
+      session.lifecycle(started("Scout", key));
+      const before = published[0]?.transcriptCursor;
+      if (before === undefined) throw new Error("Expected the subagent's cursor");
+      session.switching(reason);
+      session.restore([], true);
+      const answer = await children.history(SESSION, before);
+      if (reason === "fork") expect(words(answer?.frames ?? [])).toHaveLength(2);
+      else expect(answer).toBeUndefined();
+    }
   });
 });

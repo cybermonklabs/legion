@@ -102,6 +102,7 @@ export interface SessionSubagentsDeps {
   readonly publish: (subagents: readonly AgentStreamSubagent[]) => void;
   readonly sessionFile: () => string | undefined;
   readonly transcriptCursor?: (sessionFile: string) => string | undefined;
+  readonly cleared?: () => void;
 }
 
 export class SessionSubagents {
@@ -206,6 +207,7 @@ export class SessionSubagents {
     this.#rows.clear();
     this.#endedIn.clear();
     this.#accepted.clear();
+    this.#deps.cleared?.();
     this.#publish();
   }
 
@@ -236,6 +238,7 @@ export interface SessionWorkDeps {
   readonly sessionFile: () => string | undefined;
   readonly failed: (action: SessionWorkAction, error: unknown) => void;
   readonly transcriptCursor?: SessionSubagentsDeps["transcriptCursor"];
+  readonly cleared?: SessionSubagentsDeps["cleared"];
 }
 
 export class SessionWork {
@@ -253,6 +256,7 @@ export class SessionWork {
       publish: () => this.publish(),
       sessionFile: deps.sessionFile,
       transcriptCursor: deps.transcriptCursor,
+      cleared: deps.cleared,
     });
   }
 

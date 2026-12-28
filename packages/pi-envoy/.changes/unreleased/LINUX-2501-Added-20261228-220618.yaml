@@ -1,12 +1,14 @@
 kind: Added
 body: |-
   Each subagent an Oh My Pi session lists now carries a transcript cursor in the session's
-  `subagents` frame, when the subagent names its session file and the session has a file of its
-  own. A history request with that cursor is answered with pages of the subagent's own session file,
-  newest first, with the same limits and the same conversion as the session's own history. Each request
-  reads the file again, so a page asked again while the subagent runs holds its newest rows. A subagent whose file cannot be read
+  `subagents` frame, when the subagent names its record and the session keeps a record of its own. A
+  history request with that cursor is answered with pages of the subagent's own record, newest
+  first, with the same limits and the same conversion as the session's own history. The record is
+  read through the session's own storage, so it reads the same from a SQL store as from a file, and
+  a request while the subagent runs shows what it has written so far. A subagent with no record
   answers an empty page. The cursor is a random token, not a path, so a request can name only a
-  subagent this process listed; any other cursor of that form gets no answer.
+  subagent the session lists; any other cursor of that form gets no answer, and a move to another
+  session, but not a fork, forgets every cursor.
 time: 2026-12-28T22:06:18Z
 custom:
   Issue: LINUX-2501
