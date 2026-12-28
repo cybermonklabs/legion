@@ -187,7 +187,7 @@ const settingsKey = ""
 // changes to an issue's phase, generation, tree, slot, wait or stepRole, a role's claim, a step's
 // design-gate answer (designGate), admission, or boot. stepRole names the built-in or plan-defined
 // role that works the issue's current or held step. It can change without a phase change. The
-// intake decodes a designGate change and keeps no row of it (stateChange says why).
+// intake decodes a designGate change and keeps no row because a whole read carries no such field.
 //
 // Each project applies messages and performs whole reads in order on its runner. Until a
 // successful GET /legion/v1/state?view=observed identifies the store (daemon.stateId), it applies

@@ -261,6 +261,7 @@ import {
   renderEnvelopeTypescript,
   renderStatedEnvelopeGo,
 } from "./gen-envelope";
+import { renderDaemonStateGo } from "./gen-go-daemon-state";
 import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
@@ -2136,13 +2137,33 @@ ${definitions.join("\n\n")}
 `;
 }
 
+const checkOnly = process.argv.includes("--check");
+const envoyWebOnly = process.argv.includes("--envoy-web-only");
+if (checkOnly && envoyWebOnly) {
+  throw new Error("gen-go --check checks every output: remove --envoy-web-only");
+}
+
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
 const renderedTools = renderDispatchTools();
 
+const daemonStateOutputs = envoyWebOnly
+  ? []
+  : [
+      {
+        path: resolve(
+          import.meta.dir,
+          "../../envoy/internal/dispatch/legion/state_wire_generated.go"
+        ),
+        rendered: await renderDaemonStateGo(),
+        language: "go" as const,
+      },
+    ];
+
 const outputs = [
+  ...daemonStateOutputs,
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
@@ -2271,8 +2292,6 @@ function formatGo(gofmt: string, files: readonly string[]): void {
   });
   if (formatted.exitCode !== 0) throw new Error("gofmt failed");
 }
-
-const checkOnly = process.argv.includes("--check");
 
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 if (!checkOnly) {

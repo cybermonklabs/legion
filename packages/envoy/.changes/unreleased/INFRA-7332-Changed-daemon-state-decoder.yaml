@@ -1,0 +1,7 @@
+kind: Changed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Generate Dispatch's selected daemon-state transport from the daemon's exported
+  JSON Schemas, and retain observation conversions separately. Strict producer
+  fixture checks detect drift without rejecting additive live state messages.

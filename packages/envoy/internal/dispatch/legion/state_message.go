@@ -1,13 +1,5 @@
 package legion
 
-// state_message.go holds the state message of a daemon's state lane (dispatch://INFRA-3931): the
-// message and the events in it (stateMessage, stateEvent, stateChange), its decoding and the
-// checks that reject a message (decodeStateMessage, decodeEvents, changeObservation), what a
-// message says of the position it is judged on (standsAt, stateMessage.unfollowed, boots,
-// movesSchema), the events above the cursor and the values a transaction leaves (eventsAfter,
-// lastValues, recordEvents), and the parts of a split transaction that are held until its last
-// message arrives (part, heldParts, holdPart).
-
 import (
 	"context"
 	"encoding/json"
@@ -160,30 +152,9 @@ func lastValues(events []stateEvent) []Observation {
 	return values
 }
 
-// stateMessage is one message of a daemon's state lane (packages/contracts' legionStateMessage):
-// the state events of one transaction of the daemon, or of one part of a transaction the daemon
-// split over several (More), which share the transaction's project, run, store and commit time.
-// Every member is read loosely: a member or an event kind a newer daemon adds is ignored, as every
-// consumer of the bus ignores what it does not know.
 type stateMessage struct {
-	// Project is the Dispatch project key the daemon publishes for.
-	Project string `json:"project"`
-	// Run is the run id (a UUID) of the daemon process that wrote the events.
-	Run string `json:"run"`
-	// StateID is the id of the store the events are counted in (the state route's
-	// daemon.stateId).
-	StateID string `json:"stateId"`
-	// FirstSeq and Seq are the first and the last event's state sequence.
-	FirstSeq int64 `json:"firstSeq"`
-	Seq      int64 `json:"seq"`
-	// At is the transaction's commit time on the daemon's clock.
-	At time.Time `json:"at"`
-	// More is a part of a transaction whose next part is still to come.
-	More bool `json:"more"`
-	// RawEvents is the message's events as the daemon sent them, which a held part keeps
-	// (holdPart), and Events the same decoded and observed (decodeEvents).
-	RawEvents json.RawMessage `json:"events"`
-	Events    []stateEvent    `json:"-"`
+	StateMessageWire
+	Events []stateEvent `json:"-"`
 }
 
 // continues reports whether the message is the next part of the transaction whose last part held
@@ -199,35 +170,10 @@ const (
 	eventBoot      = "boot"
 )
 
-// stateEvent is one state event, in the members of its three kinds Dispatch reads: a change names
-// its issue and the fields that moved; an admission event carries the judged admission block
-// without `p0Bound`, of which Dispatch keeps its own members including `p0Holders` (Admission); a
-// boot carries the settings the state route serves and the schema version of the daemon's store
-// once the boot's migrations ran.
 type stateEvent struct {
-	Seq           int64                      `json:"seq"`
-	Kind          string                     `json:"kind"`
-	Issue         string                     `json:"issue"`
-	Changes       []stateChange              `json:"changes"`
-	Admission     *Admission                 `json:"admission"`
-	Settings      map[string]json.RawMessage `json:"settings"`
-	SchemaVersion int64                      `json:"schemaVersion"`
+	StateEventWire
 
-	// observations is what the event observes, each value through its field's one conversion
-	// (state.go's phaseValue and the rest), which decodeEvents fills.
 	observations []Observation
-}
-
-// stateChange is one field of a change event: the field and its new value, the value the state
-// route serves at that issue. A claim names its role. The old value is not read: legion_current
-// holds what Dispatch observed last. A designGate change, one step's design-gate answer, also names
-// its step, and Dispatch observes neither (changeObservation's default): no whole read serves the
-// field, so legion_current could never restate it after a gap, and the store that keeps the lane's
-// history reads it from the bus.
-type stateChange struct {
-	Field string          `json:"field"`
-	Role  string          `json:"role"`
-	New   json.RawMessage `json:"new"`
 }
 
 // The fields a change event names (packages/contracts' legionStateChange).
@@ -338,7 +284,7 @@ func (e *stateEvent) observe() error {
 // it is the value a whole read of the same state records. A `null` is the field the issue carries
 // none of, which a whole read records as `null` too. known is false for a field this build does not
 // observe.
-func changeObservation(issue string, change stateChange) (observation Observation, known bool, err error) {
+func changeObservation(issue string, change StateChangeWire) (observation Observation, known bool, err error) {
 	observation.IssueKey = issue
 	switch change.Field {
 	case changePhase:
