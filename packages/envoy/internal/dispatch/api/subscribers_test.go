@@ -2599,13 +2599,13 @@ func readSubscribersGolden(t *testing.T) map[string]subscriberAnswer {
 	return golden
 }
 
-// The four subscriber lists (v1 and v2, issue and document) and the four removals answer, status
-// and body byte for byte, as the routes answered at the base of their move onto the listener's
-// filtered reads, over one set of listener records served with the filters on
+// The four subscriber lists (v1 and v2, issue and document) and the removals that are refused
+// answer, status and body byte for byte, as the routes answered at the base of their move onto the
+// listener's filtered reads, over one set of listener records served with the filters on
 // (subscriberRecords): a session that follows only every issue of the project is listed by the
 // issue routes and by no document route, an issue whose stored project differs from its key's is
-// read through its stored project's form, and each removal is removed, refused or not found as
-// at the base.
+// read through its stored project's form, and each removal is requested, refused or not found. A
+// requested removal answers 202 with its request's write recipients.
 func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	t.Parallel()
 	records := newSubscriberRecords(t)
@@ -2630,7 +2630,7 @@ func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	golden := readSubscribersGolden(t)
 	for _, read := range records.reads() {
 		if want, answer := golden[read.name], got[read.name]; answer != want {
-			t.Errorf("%s (%s %s) answers %d %q, want %d %q as at the base (%s)",
+			t.Errorf("%s (%s %s) answers %d %q, want %d %q (%s)",
 				read.name, read.method, read.target, answer.Status, answer.Body, want.Status, want.Body, subscribersGolden)
 		}
 	}
@@ -2708,7 +2708,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		}
 		want := golden[subscribers.name]
 		if answer := (subscriberAnswer{Status: response.Code, Body: response.Body.String()}); answer != want {
-			t.Errorf("%s (%s) answers %d %q, want %d %q as at the base (%s)",
+			t.Errorf("%s (%s) answers %d %q, want %d %q (%s)",
 				subscribers.name, subscribers.target, answer.Status, answer.Body, want.Status, want.Body, subscribersGolden)
 		}
 	}
