@@ -9,7 +9,8 @@ mod common;
 use common::Scratch;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// A project of the plug-in `loader-plugin`, which names its load program.
 struct Project {
@@ -35,11 +36,16 @@ impl Project {
         Self { scratch }
     }
 
-    fn engine(&self, extra: &[&str]) -> Output {
+    fn command(&self, extra: &[&str]) -> Command {
         let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
         engine.arg("run").arg("--store").arg(self.scratch.store_dir()).arg("--root").arg(self.scratch.path(""));
         engine.args(["--maker", "loader=1"]).args(extra).env("INCREMENTAL_PROFILE", "1");
-        engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]).output().unwrap()
+        engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
+        engine
+    }
+
+    fn engine(&self, extra: &[&str]) -> Output {
+        self.command(extra).output().unwrap()
     }
 
     fn run(&self) -> Said {
@@ -144,17 +150,38 @@ fn a_file_that_changed_after_the_load_read_it_shows_in_the_look_after_the_run() 
 }
 
 #[test]
-fn a_run_in_which_the_load_ran_leaves_a_set_that_rests_on_what_it_read() {
+fn a_run_leaves_a_set_that_rests_on_what_the_load_read() {
     let project = Project::new(&[("a", "one"), ("b", "two")]);
     project.run();
     assert_eq!(project.if_unchanged(), Some(0));
     project.scratch.write("extra.txt", "edited");
     assert_eq!(project.if_unchanged(), Some(3), "only the load reads it");
-    // The run after that starts the load again, and the one after it keeps the load: its set rests on what it read too.
+    project.scratch.write("extra.txt", "extra");
+    // A run in which the load holds leaves such a set as well. The set before it does not hold: an input of `a` changed.
+    project.scratch.write("in/a.txt", "other");
     project.run();
-    project.run();
-    assert_eq!(project.loads(), 2);
+    assert_eq!(project.loads(), 1);
     assert_eq!(project.if_unchanged(), Some(0));
     project.scratch.write("extra.txt", "again");
     assert_eq!(project.if_unchanged(), Some(3));
+}
+
+/// The engine is killed while it waits for the load program, after it wrote the layers of the run. A layer that rests on
+/// the load has an answer of that run alone, so the next run asks the plug-in anew.
+#[test]
+fn a_layer_made_while_the_load_ran_holds_in_no_later_run() {
+    let project = Project::new(&[("a", "one")]);
+    project.scratch.write("slow.txt", "");
+    let mut engine = project.command(&[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let layers = project.scratch.store_dir().join("layers");
+    let began = Instant::now();
+    while std::fs::read_dir(&layers).map_or(0, Iterator::count) == 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "the run wrote no layers");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    engine.kill().unwrap();
+    engine.wait().unwrap();
+    std::fs::remove_file(project.scratch.path("slow.txt")).unwrap();
+    let again = project.run();
+    assert!(again.counts["questions_to_the_plug_in"].as_u64() > Some(1), "{}", again.errors);
 }

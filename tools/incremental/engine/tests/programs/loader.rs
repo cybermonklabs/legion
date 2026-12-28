@@ -7,8 +7,9 @@
 //! `state/loads.log`, which it leaves out.
 //!
 //! Faults for the tests: where `differ.txt` is there, the load gives another param. Where `printed.txt` is there, it says that
-//! its answers are not all that they rest on. Where `gap.txt` is there, it does something that the recorder cannot see. The
-//! unit `touch` waits until a load has read the project, and then writes `extra.txt` anew.
+//! its answers are not all that they rest on. Where `gap.txt` is there, it does something that the recorder cannot see. Where
+//! `slow.txt` is there, it waits a minute before its first line. The unit `touch` waits until a load has read the project,
+//! and then writes `extra.txt` anew.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -87,6 +88,9 @@ fn load_alone() {
         let _ = std::process::Command::new("/bin/sh").args(["-c", "df . > /dev/null"]).status();
     }
     std::fs::write("state/loaded", "").expect("its state");
+    if Path::new("slow.txt").exists() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
     hello(None);
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
