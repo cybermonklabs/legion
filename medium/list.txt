@@ -1,0 +1,11 @@
+//packages/envoy/internal/testnats/calloutinventory:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/calloutd:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/clickhouserig:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/fixturebuckets:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/hubprocess:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/loopbackhost:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/natsd:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/natsimage/helper:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/natsimage:envoy_gofmt_test
+//packages/envoy/internal/testnats/cmd/refillrig:envoy_gofmt_test
+//packages/envoy/internal/testnats:envoy_gofmt_test
