@@ -112,28 +112,35 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	return rows
 }
 
+type builtIssueItem struct {
+	Key              string   `json:"key"`
+	Status           string   `json:"status"`
+	Parent           *string  `json:"parent"`
+	Route            *string  `json:"route"`
+	RouteStatus      *string  `json:"route_status"`
+	LastEventID      *int64   `json:"last_event_id"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	Advances         []struct {
+		ID        string `json:"id"`
+		Inherited bool   `json:"inherited"`
+	} `json:"advances"`
+	Progress struct {
+		Children *struct {
+			Total int `json:"total"`
+		} `json:"children"`
+	} `json:"progress"`
+}
+
 type builtIssuePage struct {
-	Items []struct {
-		Key              string   `json:"key"`
-		Parent           *string  `json:"parent"`
-		LastEventID      *int64   `json:"last_event_id"`
-		ResolvedPriority *int     `json:"resolved_priority"`
-		PriorityFrom     *string  `json:"priority_from"`
-		BlockedBy        []string `json:"blocked_by"`
-		Needs            []string `json:"needs"`
-		Advances         []struct {
-			ID        string `json:"id"`
-			Inherited bool   `json:"inherited"`
-		} `json:"advances"`
-		Progress struct {
-			Children *struct {
-				Total int `json:"total"`
-			} `json:"children"`
-		} `json:"progress"`
-	} `json:"items"`
-	Total           *int   `json:"total"`
-	ChangedThrough  *int64 `json:"changed_through"`
-	ChangedComplete *bool  `json:"changed_complete"`
+	Items           []builtIssueItem `json:"items"`
+	Total           *int             `json:"total"`
+	Limit           int              `json:"limit"`
+	Offset          int              `json:"offset"`
+	ChangedThrough  *int64           `json:"changed_through"`
+	ChangedComplete *bool            `json:"changed_complete"`
 }
 
 func (p builtIssuePage) keys() []string {
@@ -179,8 +186,6 @@ func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 // writes each changed_after page it reads there, the load client's fixtures. Beside a base build,
 // which DISPATCH_BASE_SERVER names, it reads the base's refusal of each filter as an unknown query
 // key and writes the one of changed_after as base-refused.json.
-//
-// Base verdict: fails at the base commit (each filter is 400 QUERY_KEY_UNKNOWN).
 func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

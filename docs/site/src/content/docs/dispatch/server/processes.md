@@ -592,6 +592,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An older process refuses the read with `400 QUERY_KEY_UNKNOWN` and names the key in the answer's `key`.
   The command then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true` instead, and matches the id, slug or file name itself.
   Only its lookup of deleted documents adds `include_deleted=true`.
+  The token of a continued issue list is not reader-first either: a previous build answers `continuation` and `page_token` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` with `400 QUERY_KEY_UNKNOWN` and writes no row, so during a rolling release a reader whose next page reaches a process of the previous build starts again from its first page.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (`apicode.QueryKeyUnknown`, [API errors](/legion/dispatch/server/api-errors/)).
