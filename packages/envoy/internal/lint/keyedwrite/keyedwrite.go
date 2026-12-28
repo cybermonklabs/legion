@@ -107,6 +107,8 @@ type Exception struct {
 
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
+const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and a transaction at a cut is read-only"
+
 const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
 
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
@@ -115,6 +117,17 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginTx"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginRead"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/versions/pass.go", "Pass"}, Reason: "the version pass's own work, which only its test hook runs inside a request: it repacks each document in a transaction of its own under the document's room lock and deletes the document's owed mark only once the document has no change left, so work a crash cuts short stays owed for a later call of the pass, whatever the request's key answers"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
@@ -123,7 +136,12 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.Exec"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.SendBatch"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginTx"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginRead"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Exec"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Query"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},

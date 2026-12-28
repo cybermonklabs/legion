@@ -1,11 +1,16 @@
 package asof
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
-// no shadow reads another shadow of the same WITH list by its name.
+// no shadow reads another shadow of the same WITH list by its name. Definition writes that
+// literal as it is given, or not at all, since shadowList calls no Definition: it writes each
+// shadow from its template (shadowTemplates), made once from Definition's text.
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
@@ -66,6 +71,40 @@ func ShadowedTables() []string {
 		tables[index] = shadows[index].Table
 	}
 	return tables
+}
+
+const cutSentinel = "\x00cut\x00"
+
+type shadowTemplate struct {
+	parts  []string
+	length int
+}
+
+var shadowTemplates = func() (templates [len(shadows)]shadowTemplate) {
+	for index := range shadows {
+		templates[index] = templateOf(shadows[index])
+	}
+	return templates
+}()
+
+func templateOf(s shadow) shadowTemplate {
+	parts := strings.Split(s.Definition(cutSentinel), cutSentinel)
+	for _, part := range parts {
+		if strings.IndexByte(part, 0) >= 0 {
+			panic("asof: the shadow of " + s.Table + " writes its cut in a form other than the literal it is given")
+		}
+	}
+	first := CutAt(time.Time{}).Literal()
+	if strings.Join(parts, first) != s.Definition(first) {
+		panic("asof: the shadow of " + s.Table + " at " + first + " is not its template at that cut")
+	}
+	parts[0] = s.Table + " as not materialized (" + parts[0]
+	parts[len(parts)-1] += ")"
+	template := shadowTemplate{parts: parts}
+	for _, part := range parts {
+		template.length += len(part)
+	}
+	return template
 }
 
 // createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
@@ -298,7 +337,19 @@ func Shadows(cut Cut, tables ...string) string {
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
 	literal := cut.Literal()
+	length := 0
+	for index := range shadows {
+		if !named[index] {
+			continue
+		}
+		if length > 0 {
+			length += len(",\n")
+		}
+		template := &shadowTemplates[index]
+		length += template.length + (len(template.parts)-1)*len(literal)
+	}
 	var list strings.Builder
+	list.Grow(length)
 	for index := range shadows {
 		if !named[index] {
 			continue
@@ -306,10 +357,12 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		list.WriteString(shadows[index].Table)
-		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
-		list.WriteString(")")
+		parts := shadowTemplates[index].parts
+		list.WriteString(parts[0])
+		for _, part := range parts[1:] {
+			list.WriteString(literal)
+			list.WriteString(part)
+		}
 	}
 	return list.String()
 }
@@ -392,9 +445,9 @@ var CutReadTables = map[string]string{
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
-	"document_block_texts": "Only the rows of the document's version at the cut, " +
-		"for a version that document_indexed_versions holds.",
-	"document_indexed_versions": "Only the rows of the document's version at the cut.",
+	"document_block_texts": "Only the newest text of each block at or before the document's version at the cut, " +
+		"where document_indexed_versions holds that version.",
+	"document_indexed_versions": "Only whether the document's version at the cut is indexed.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
@@ -415,4 +468,9 @@ var CutReadTables = map[string]string{
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
+	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
+		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
+		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
+		"api's replyBlocksAtTheCut).",
 }
