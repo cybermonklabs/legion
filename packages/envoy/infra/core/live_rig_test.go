@@ -394,7 +394,7 @@ func static(t *testing.T, url, name, seed string, opts ...natsgo.Option) *rigCli
 
 // service connects to url as kind's listed service, with user as its CONNECT user where it is not
 // "" (an operator entry's other users), and inbox in place of the entry's inbox where it is not "".
-func service(t *testing.T, url, kind, user, inbox string) (*rigClient, error) {
+func service(t *testing.T, url, kind, user, inbox string, more ...natsgo.Option) (*rigClient, error) {
 	t.Helper()
 	s := rigService(t, kind)
 	if user == "" {
@@ -407,7 +407,7 @@ func service(t *testing.T, url, kind, user, inbox string) (*rigClient, error) {
 	if inbox != "" {
 		opts = append(opts, natsgo.CustomInboxPrefix(inbox))
 	}
-	return rigConnect(t, url, kind+"/"+user, opts...)
+	return rigConnect(t, url, kind+"/"+user, append(opts, more...)...)
 }
 
 // clickHouseClient connects to url as ClickHouse's reader, with a user JWT the callout's

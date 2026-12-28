@@ -47,7 +47,7 @@ func engineSubjects(t *testing.T) []string {
 	var subjects []string
 	for _, bucket := range []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket,
-		native.PresenceBucket, bus.PrivateProjectsBucket,
+		native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket,
 	} {
 		subjects = append(subjects, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
@@ -106,7 +106,13 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 	keys := ".$KV." + native.FanoutBucket + "."
 	projects, err := native.ProjectsKey("owner", "ses_a")
 	require.NoError(t, err)
+	mark, err := native.MarkKey("owner", "ses_a")
+	require.NoError(t, err)
+	const marks = "KV_" + native.MarksBucket
 	refused := append(slices.Clone(roleLeaseKeys),
+		"$KV."+native.MarksBucket+"."+mark,
+		"$JS.API.DIRECT.GET."+marks,
+		"$JS.API.DIRECT.GET."+marks+".$KV."+native.MarksBucket+"."+mark,
 		"$JS.API.DIRECT.GET."+fanout+keys+projects,
 		"$JS.API.DIRECT.GET."+fanout+keys+bus.FanoutReadinessKey,
 		"$JS.API.DIRECT.GET."+fanout+keys+bus.FanoutCheckpointKeyPrefix+"0",
@@ -140,7 +146,7 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 	for _, stream := range []string{
 		leases, mail, bus.Stream, native.MailboxStream, fanout, topology.CIEventsStream,
 		"KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleOutcomesBucket,
-		"KV_" + bus.RoleClaimBucket, "KV_" + native.PresenceBucket, "KV_" + bus.PrivateProjectsBucket,
+		"KV_" + bus.RoleClaimBucket, "KV_" + native.PresenceBucket, "KV_" + native.MarksBucket, "KV_" + bus.PrivateProjectsBucket,
 	} {
 		if stream != leases {
 			refused = append(refused, "$JS.API.CONSUMER.CREATE."+stream+".c", "$JS.API.CONSUMER.CREATE."+stream+".c.>", "$JS.API.CONSUMER.DELETE."+stream+".c")
@@ -150,7 +156,7 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 		}
 		refused = append(refused, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.MSG.NEXT."+stream+".c")
 	}
-	for _, bucket := range []string{bus.RoleClaimBucket, native.PresenceBucket, bus.PrivateProjectsBucket} {
+	for _, bucket := range []string{bus.RoleClaimBucket, native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket} {
 		refused = append(refused, "$KV."+bucket+".k")
 	}
 	for _, subject := range refused {

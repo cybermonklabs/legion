@@ -829,8 +829,8 @@ The role service keeps its stores under an identity of its own. List `role-stora
 for it, with the CONNECT user `role-storage` and `_INBOX_envoy.role-storage.service.roleleases` as
 the inbox prefix, so its account can also hold an entry for another CONNECT user. The grant
 (`natsgrant.RoleStorage`) lets it write the role service's own buckets and the role mailboxes,
-read the records of other programs that the role service asks for, and store its
-notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
+read the records of other programs that the role service asks for, the suspend marks among them, and
+store its notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
 `envoy_fanout`, which holds the projects of each session. Of `envoy_role_groups` it writes the two groups'
 records alone, to put back a spoiled value. Its login lasts at most 10 minutes
 (`natsgrant.MailLoginLife`). Under an account layout its user sits in `ROLE`.

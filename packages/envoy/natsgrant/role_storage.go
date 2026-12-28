@@ -30,7 +30,7 @@ func RoleStorage() Permissions {
 	var publish []string
 	for _, bucket := range []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket,
-		native.PresenceBucket, bus.PrivateProjectsBucket,
+		native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket,
 	} {
 		publish = append(publish, KVRead(bucket)...)
 	}

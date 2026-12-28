@@ -423,6 +423,8 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups.group.*"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
       {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
@@ -838,6 +840,8 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}}
       {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
       {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}}
