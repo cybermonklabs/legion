@@ -98,7 +98,7 @@ export function IssueTitleRow({
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div className="-mx-1 mt-px -mb-px grid min-w-0">
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title's native button handles keyboard activation. */}
       <h1
         aria-hidden={editing ? true : undefined}
