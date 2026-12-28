@@ -200,6 +200,22 @@ func TestAKeyThatAnotherProcessTookIsUnknownUntilTheNextReading(t *testing.T) {
 	require.Equal(t, []string{"ses_a", "ses_b", "ses_new_1", "ses_new_2"}, own.Sessions())
 }
 
+func TestAnOwnerWritesAMarkAgainThatItCannotDecode(t *testing.T) {
+	r := startOwners(t)
+	key, err := native.MarkKey(owner, "ses_a")
+	require.NoError(t, err)
+	_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
+	require.NoError(t, err)
+	side := r.open(t)
+
+	own := readAll(t, side, "ses_a")
+	require.Zero(t, own.Unread)
+	require.Equal(t, marks.Unknown, standingIn(t, own, "ses_a"))
+	_, err = side.Set(testwait.Context(t), own, "ses_a", standsAs(first))
+	require.NoError(t, err)
+	require.Equal(t, marks.Stands, standingIn(t, readAll(t, side, "ses_a"), "ses_a"))
+}
+
 func TestAReaderThatAnotherProcessSetsBackGivesNoReading(t *testing.T) {
 	r := startOwners(t)
 	ctx := testwait.Context(t)
