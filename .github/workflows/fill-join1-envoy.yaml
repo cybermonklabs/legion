@@ -1,6 +1,6 @@
-# Scratch: build and test the part `dispatch` of what `ci` of #join1 builds and tests, so that a later attempt
+# Scratch: build and test the part `envoy` of what `ci` of #join1 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of join1, dispatch
+name: Fill of join1, envoy
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-join1-dispatch-265d3f8e4fe2c5439f898f0404a7f0beb1b884bc
+  group: legion-fill-join1-envoy-265d3f8e4fe2c5439f898f0404a7f0beb1b884bc
   cancel-in-progress: false
 
 jobs:
@@ -157,8 +157,8 @@ jobs:
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
-          [[ $parts == *'"dispatch"'* ]] || parts='[]'
-          [[ $parts == '[]' ]] || parts='["dispatch"]'
+          [[ $parts == *'"envoy"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["envoy"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
