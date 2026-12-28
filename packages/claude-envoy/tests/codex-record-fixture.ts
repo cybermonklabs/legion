@@ -454,6 +454,7 @@ exit "$(cat "$call/exit")"
 
     let server: Bun.Subprocess<"pipe", "ignore", "pipe"> | undefined
     let stderr: Collected | undefined
+    let transcriptPath: string | null = null
     const describe = (): string =>
       `codex queue ran ${queuedRuns()} times; relay answers ${JSON.stringify(hub.published)}; stderr:\n${stderr?.text() ?? ""}`
     const waitUntil = async <T>(what: string, probe: () => T): Promise<Truthy<Awaited<T>>> => {
@@ -531,6 +532,7 @@ exit "$(cat "$call/exit")"
         },
       )
       server = child
+      transcriptPath = transcript.path
       stderr = collected(child.stderr)
       await waitUntil("the session to register, or to say that it takes no mail", () => {
         if (child.exitCode !== null || child.signalCode !== null) {
@@ -661,7 +663,9 @@ exit "$(cat "$call/exit")"
           ...NO_TRANSPILER_CACHE,
           ...env,
         },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread, turn_id: TURN })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ session_id: thread, turn_id: TURN, transcript_path: transcriptPath }),
+        ),
         stdout: "pipe",
         stderr: "inherit",
       })

@@ -2312,6 +2312,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
           JSON.stringify({
             session_id: threadId,
             turn_id: earlierTurn,
+            transcript_path: transcript,
             hook_event_name: "PostToolUse",
             tool_name: "Bash",
           }),
