@@ -1,15 +1,16 @@
--- 20261227211801_outbox_send_fault.up.sql — the fault of the daemon's setup that a queued role message waits for.
+-- 20261227211801_outbox_send_fault.up.sql — what a queued role message waits for, where it is not the role's holder.
 --
--- The role service can refuse a send for a fault of the setup and not of the message. The message
--- then waits, and the outbox keeps the fault here with the role and the time of the first refusal
--- for it (record.Store.SettleSendFault), so that one alert for each fault can say how many roles
--- wait and since when, also after a restart. It is null on every row that waits for no such fault.
+-- The role service can refuse a send for a fault of the daemon's setup and not of the message, and it
+-- can decide nothing about a send or about who holds a role. The message then waits, and the outbox
+-- keeps which of the two it was here, with the role, the last answer that decided nothing, and the
+-- time of the first such outcome (record.Store.SettleSendFault). So one alert for each can say how
+-- many roles wait and since when, also after a restart. It is null on every other row.
 --
 -- A release before this one names each column of outbox that it reads and writes, so it would leave
 -- the column as it finds it. The way back drops it for the ways back of earlier migrations: one
 -- that puts kept rows back into outbox (20261224031758) names each column that outbox has then, and
 -- its kept rows have none of a later migration. No row is deleted: a message that waited for a fault
--- waits on, and after a roll forward its hour until the alert begins at its next refusal.
+-- waits on, and after a roll forward its time until the alert begins at its next refusal.
 --
 -- Run it with every daemon of the database stopped.
 --

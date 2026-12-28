@@ -64,6 +64,13 @@ func SendFault(fault string) Case {
 	}
 }
 
+// SendUndecided is the case of an answer that decides nothing, which role messages have waited 15 minutes past.
+var SendUndecided = Case{
+	Word: "role_send_undecided",
+	Sentence: "messages to the project's roles have waited 15 minutes without a decision, since the role service does not answer, or does not say what became of a message or who holds a role; " +
+		"no message is lost, and a person must look at the role service and at the releases of the listeners",
+}
+
 func controllerUnreachableSentence(bound time.Duration) string {
 	return "the project's controller is out of reach of Envoy and the daemon's one relaunch of it in " + timewords.Words(bound) + " is spent; nobody else holds that role, so a person must start it"
 }

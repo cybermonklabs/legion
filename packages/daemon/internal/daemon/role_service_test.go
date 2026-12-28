@@ -667,7 +667,7 @@ func (a *alertRig) at(after time.Duration) {
 
 func (a *alertRig) opened() []map[string]any {
 	a.t.Helper()
-	return loggedLines(a.t, a.logs.String(), fleetalert.Prefix)
+	return slices.DeleteFunc(loggedLines(a.t, a.logs.String(), fleetalert.Prefix), func(line map[string]any) bool { return line["probe"] != nil })
 }
 
 func (a *alertRig) wantOpened(when string, want int) {
@@ -679,10 +679,11 @@ func (a *alertRig) wantOpened(when string, want int) {
 
 func (a *alertRig) wantClosed(when, fault string) {
 	a.t.Helper()
-	if !a.alerts.Open(fleetalert.SendFault(fault), "") {
+	alert, _ := sendFaultAlert(fault)
+	if !a.alerts.Open(alert, "", "probe", true) {
 		a.t.Fatalf("%s the alert for %s is still open", when, fault)
 	}
-	a.alerts.Close(fleetalert.SendFault(fault), "")
+	a.alerts.Close(alert, "")
 }
 
 func rowNamed(t *testing.T, name string) refusalRow {

@@ -24,7 +24,11 @@ Such a message ends undelivered, as one above the listener's own limit does.
    Then change the entry to `daemon/-/-`, and let the daemon connect again.
    The entry `daemon/-/*` gives none of the three rights.
 
-4. Run every replica of the role service on a release that answers who holds a role, and put the daemon's row into its `ENVOY_ROLE_TRUSTED_SCOPES`.
+4. Run every replica of the role service on a release that answers who holds a role, also for a role that a listener still serves.
+   It asks a listener for such a role, so run the stack's listeners on a release that answers it.
+   Until both are done, the service answers `unavailable` for each role that a listener serves, and the daemon holds back its notices to the controller, its merge-conflict notices and its merge-queue messages.
+
+   Then put the daemon's row into the role service's `ENVOY_ROLE_TRUSTED_SCOPES`.
    The row for the project `ACME` is:
 
    ```json
@@ -35,8 +39,12 @@ Such a message ends undelivered, as one above the listener's own limit does.
    The scope names that token in upper case.
    The daemon states the same scope from its project alone, so nothing else has to be set there.
 
-5. Send the `LEGION FLEET ALERT` lines of the three cases below to a person, since the daemon only writes them to its log.
+5. Send the `LEGION FLEET ALERT` lines of the four cases below to a person, since the daemon only writes them to its log.
    Then set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
+
+   Read the daemon's log after that start.
+   Step 4 is not complete if it says `role service: it answers, and does not say who holds the controller's role; the start goes on`, and then `controller liveness: no answer says who holds the controller role` again and again.
+   Take `role_service` out again in that case.
 
 | Right of the daemon | Subject |
 | --- | --- |
@@ -56,15 +64,18 @@ The daemon asks one question at its start, once it is connected to NATS.
   NATS answers nothing in both cases, so the log cannot say which.
 
 - **Every other answer** lets the start go on, `unavailable` too.
+  Where the answer does not say who holds the controller's role, the log says `role service: it answers, and does not say who holds the controller's role; the start goes on`.
 
-## When the setup goes wrong later
+## When something goes wrong later
 
-No message is lost: each one waits and goes out once the setup is right.
-Once a message has waited an hour, the daemon writes one `LEGION FLEET ALERT` for the fault.
-It names the fault, how many roles wait and the oldest of them, and closes once nothing waits for that fault.
+No message is lost: each one waits, and goes out once the cause is gone.
+The daemon writes one `LEGION FLEET ALERT` for each cause, once a message has waited an hour for a fault of the setup, or 15 minutes for an answer that decides something.
+It names the cause, how many roles wait and the oldest of them, and closes once nothing waits for that cause.
+A message that waits for its role's holder raises none.
 
 | `case` of the alert | What to put right |
 | --- | --- |
+| `role_send_undecided` | The role service, or the releases of the stack's listeners (step 4). `lastAnswer` is what the oldest message last got: `unavailable`, `no_answer`, `unreadable`, or an error such as `error_500` |
 | `role_send_forbidden_caller` | The daemon's row in `ENVOY_ROLE_TRUSTED_SCOPES`, which is missing or states another scope. If the row is right, the releases of the daemon and of the role service do not fit |
 | `role_send_topic_not_in_project` | The releases of the daemon, the role service and the listener, which do not fit. Read the role service's log line `role send` of that message. Leave the row alone: it cannot cause this case, and with a second project in it the role service does not start |
 | `role_send_unreadable_request` | The releases of the daemon, the role service and the listener, which do not fit. Read the role service's log line `role send refused` or `role send` of that message: its reason is `listener_refused` where a listener refused it, and `invalid_request` where the service did |
@@ -72,7 +83,7 @@ It names the fault, how many roles wait and the oldest of them, and closes once 
 ## The way back
 
 Go through the list above from its end.
-Take `role_service` out first, also before the role service goes back to a release that does not answer who holds a role.
+Take `role_service` out first, also before the role service or a listener goes back to a release without its part of the answer who holds a role.
 A daemon sends to the listener again only while the listener serves the Legion roles on the stack.
 Before `scoped_nats_intake` goes off, its consumers have to be empty, with nothing new coming in, or private events and wakes stay unread ([Configuration](configuration.md#configuration)).
 [Rolling back below the release that sends role messages through the role service](../rollbacks/20261227210444_role_epochs.md) has the rest, and says when to delete the epoch of a role.

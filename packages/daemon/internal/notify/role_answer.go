@@ -32,7 +32,8 @@ func (a RoleAnswer) Published(topic string) (Published, error) {
 	case "refused":
 		return Published{}, refusedPublish{a.failed(topic, a.refusal(strings.TrimPrefix(topic, RoleTopicPrefix)))}
 	}
-	return Published{}, &UndecidedError{After: a.RetryAfter, Err: a.failed(topic, errors.New("no session is known to have the message"))}
+	return Published{}, &UndecidedError{Role: strings.TrimPrefix(topic, RoleTopicPrefix), Answer: a.Outcome, After: a.RetryAfter,
+		Err: a.failed(topic, errors.New("no session is known to have the message"))}
 }
 
 func (a RoleAnswer) failed(topic string, err error) error {
@@ -70,5 +71,5 @@ func RoleServiceError(topic string, code int, text string) error {
 	case http.StatusForbidden, http.StatusConflict:
 		return refusedPublish{err}
 	}
-	return &UndecidedError{Err: err}
+	return &UndecidedError{Role: strings.TrimPrefix(topic, RoleTopicPrefix), Answer: fmt.Sprintf("error_%d", code), Err: err}
 }

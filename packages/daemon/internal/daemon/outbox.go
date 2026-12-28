@@ -88,8 +88,8 @@ type outbox struct {
 	gatedSteps              []record.DesignStep
 	engine                  *workflow.Engine
 	log                     *slog.Logger
-	setupAlerts             *fleetalert.Writer
-	setupFaultsDropped      bool
+	sendAlerts              *fleetalert.Writer
+	sendFaultsDropped       bool
 	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	corePoint               func(ctx context.Context, issue string, point record.CorePoint) error
