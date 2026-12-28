@@ -67,6 +67,8 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-unnamed-removal-in-its-second", 3, "unlabeled event at 2026-12-07T17:20:05Z with no label name"},
 		{"label-unrelated-removal-second-before", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
 		{"label-unrelated-removal-second-before-aligned", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
+		{"label-competing-events-insert-after-decision", 3, "#12's held decision at 2026-12-07T00:00:01.7Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"label-competing-events-insert-before-decision", 3, "#12's held decision at 2026-12-07T00:00:01.7Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -872,6 +874,39 @@ func labelEvent(kind string, at time.Time, app int64) issueEvent {
 		ID int64 `json:"id"`
 	}{app}
 	return e
+}
+
+func BenchmarkVerdictTimeLabelPlacement(b *testing.B) {
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	end := day.AddDate(0, 0, 1)
+	for _, n := range []int{256, 1024, 4096} {
+		pull := &dayPull{Number: 12}
+		r := &verdictTimeRecord{}
+		for i := range n {
+			at := day.Add(time.Duration(i) * 5 * time.Second)
+			kind, verdict := "labeled", "held"
+			if i%2 == 1 {
+				kind, verdict = "unlabeled", "free"
+			}
+			decided := at.Add(time.Second)
+			pull.IssueEvents = append(pull.IssueEvents, labelEvent(kind, at, labelWriterAppID))
+			r.Decisions = append(r.Decisions, journalRow{Source: "github", Kind: kind, Number: 12, EventAt: at, DecidedAt: &decided, Verdict: verdict})
+		}
+		b.Run(fmt.Sprintf("placement/%d", n), func(b *testing.B) {
+			for b.Loop() {
+				r.placedLabels(pull, nil, r.Decisions, day, end)
+			}
+		})
+		b.Run(fmt.Sprintf("check/%d", n), func(b *testing.B) {
+			for b.Loop() {
+				var out result
+				r.checkLabelWrites(day, end, map[int]*dayPull{12: pull}, nil, &out)
+				if len(out.failures)+len(out.unknown) > 0 {
+					b.Fatalf("a consistent day reads %v %v", out.failures, out.unknown)
+				}
+			}
+		})
+	}
 }
 
 func TestVerdictIssuePullsReadsEveryPage(t *testing.T) {
