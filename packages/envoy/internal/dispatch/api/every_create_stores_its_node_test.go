@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
-// without its node in the project, or between the parties, the row belongs to
-// (the node a read limited to a project depends on). It calls every POST route whose declaration
-// states a write class (routeDecl.WriteClass) - read from the registry, so the set is the
-// server's own - on a server seeded with one object of each kind, settles every document the
-// calls left owing a settlement, then asks graphcensus.ProjectComplete, the census's completeness
-// read, which names any row left without a node, with no project, or with another than its row's.
-//
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
 // create an issue, a document, an ask or a message gets a body that makes one, which the test
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
@@ -40,14 +32,13 @@ import (
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
-func TestEveryCreateStoresItsNode(t *testing.T) {
-	t.Parallel()
+func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
 	var posts []string
-	for _, route := range routeRegistry {
+	for _, route := range declarationsOf(routes) {
 		if route.Method == http.MethodPost && route.WriteClass != "" {
 			posts = append(posts, route.Method+" "+route.Pattern)
 		}

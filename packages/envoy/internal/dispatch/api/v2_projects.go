@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -525,6 +526,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
+	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
 	body, live, err := s.readPriorities(r.Context(), projects, summary)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -589,7 +591,7 @@ func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 
 type priorityActsV2Query struct {
 	pageQuery
-	Sort querySort `query:"sort" enum:"at" default:"-at"`
+	Sort QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
