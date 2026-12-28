@@ -573,6 +573,10 @@ describe("safe_url", () => {
         `postgres://127.0.0.1:5433/d?password=${encodedPassword}/a&application_name=x@other.example`,
         "postgres://127.0.0.1:5433/d?application_name=x@other.example",
       ],
+      [
+        `postgres://u?name:${encodedPassword}@127.0.0.1:5433/d`,
+        "postgres://u?name@127.0.0.1:5433/d",
+      ],
     ]) {
       const { code, stdout, stderr } = bash(
         `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
@@ -593,7 +597,7 @@ describe("safe_url", () => {
       (secret: string) => `postgres://u:${secret}@localhost:5432@10.1.2.3/db`,
       (secret: string) => `postgresql://u@127.0.0.1:5433/d?sslpassword=${secret}`,
       (secret: string) => `postgresql://u@127.0.0.1:5433/d?%73slpassword=${secret}`,
-      (secret: string) => `postgres://localhost?x:${secret}@evil.example:5432/postgres`,
+      (secret: string) => `postgres://127.0.0.1?user=u&password=${secret}@evil.example/d`,
       (secret: string) =>
         `postgres://127.0.0.1?password=${secret}/a&application_name=x@other.example`,
       (secret: string) =>
@@ -656,6 +660,27 @@ describe("pg_url_run", () => {
       call: existsSync(calls) ? readFileSync(calls, "utf8") : "",
     };
   }
+
+  test("takes a raw ? in the user information, as libpq does, but refuses a query before the @", () => {
+    const secret = fixtureSecret("postgres");
+    const password = `${secret}?x`;
+    const taken = launch(`postgres://u?ser:${password}@127.0.0.1:5433/d?connect_timeout=3`, {});
+    expect(taken.code).toBe(0);
+    expect(taken.call).toBe(
+      `postgres://u?ser@127.0.0.1:5433/d?connect_timeout=3\n${password}\n\n\n`
+    );
+
+    for (const url of [
+      `postgres://127.0.0.1?user=u&password=${secret}@fixture`,
+      `postgres://127.0.0.1?password=${secret}@fixture`,
+      `postgres://127.0.0.1:5433?user=u&password=${secret}@fixture`,
+    ]) {
+      const refused = launch(url, {});
+      expect(refused.code).toBe(2);
+      expect(refused.called).toBe(false);
+      for (const output of [refused.stdout, refused.stderr]) expect(output).not.toContain(secret);
+    }
+  });
 
   test("refuses a URL password with an ambient service before the client runs", () => {
     const secret = fixtureSecret("postgres");

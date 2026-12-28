@@ -59,8 +59,8 @@ pg_url_split_into() {
   location="$rest"
   if [[ "${rest%%/*}" == *@* ]]; then
     credentials="${rest%%@*}"
-    if [[ "${credentials%%:*}" == *\?* ||
-      ( "$credentials" == *\?* && "${credentials#*\?}" == *[\&=]* ) ]]; then
+    if [[ "$credentials" == *\?* &&
+      "${credentials#*\?}" == *[\&=]* ]]; then
       pg_url_refuse "a raw ? before @ makes the user information ambiguous; encode it as %3F"
       return 2
     fi

@@ -8,6 +8,8 @@ A service profile can override `PGPASSWORD`, so extracting a URL password in tha
 `PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
 An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
 The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
+They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
+`lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
 ## e2e-local.sh
 
