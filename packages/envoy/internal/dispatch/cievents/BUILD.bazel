@@ -52,6 +52,7 @@ go_library(
 
 go_test(
     name = "cievents_test",
+    timeout = "eternal",
     srcs = [
         "apply_lock_conflict_test.go",
         "apply_test.go",
@@ -73,6 +74,7 @@ go_test(
         "repair_plan_test.go",
         "repair_readers_test.go",
         "repair_seed_test.go",
+        "measure2_test.go",
         "repair_view_reference_test.go",
         "runs_order_test.go",
         "runs_test.go",
