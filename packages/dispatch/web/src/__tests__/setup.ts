@@ -10,6 +10,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { endPressOnLeaving } from "../components/focus-place";
 import { resetTimestampTick } from "../components/list/age";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
@@ -131,6 +132,7 @@ afterEach(() => {
   madeStores.clear();
 });
 afterEach(resetWriteStorage);
+afterEach(endPressOnLeaving);
 afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetPageGoing);
