@@ -28,7 +28,7 @@ import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
-import { settled, span } from "@legion/test-fixtures/wait";
+import { span } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
 
@@ -457,10 +457,7 @@ const NOTICE_BY_MS = 30_000;
 export function heldUntilNotice(notice: Promise<void>): Promise<void> {
   return Promise.race([
     notice,
-    span(
-      NOTICE_BY_MS,
-      "a notice that never comes must fail the row's count and not its guard"
-    ).catch(() => settled("the notice that releases the held reply", notice)),
+    span(NOTICE_BY_MS, "a notice that never comes must fail the row's count and not its guard"),
   ]);
 }
 
