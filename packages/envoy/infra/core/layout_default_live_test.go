@@ -49,8 +49,8 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	admin := adminIn("")
-	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
+	admin, sender := adminIn(""), heartbeatSender(t, "")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
@@ -61,6 +61,14 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			if entry.kind == natsgrant.KindCatchupStore {
+				storesAPresence(t, store, c.Conn)
+				return
+			}
+			if entry.kind == natsgrant.KindCatchupAnswer {
+				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
+				return
+			}
 			if entry.kind == natsgrant.KindProbe {
 				subject := natsgrant.HoldProbe().Publish[0]
 				sub, err := c.SubscribeSync(subject)

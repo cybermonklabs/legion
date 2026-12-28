@@ -786,9 +786,9 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
-entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`,
+`catchup-store`, `catchup-answer` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
+with the auth callout, none of those entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
@@ -821,8 +821,9 @@ answered with `natsgrant.ClickHouse`. A hub with static users admits the reader 
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
-`service` for the other service entries.
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry,
+`catchup-store` and `catchup-answer` for the two entries of the read service, and `service` for the
+other service entries.
 
 ### Operator grant
 
@@ -859,7 +860,8 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design
   (today Listener, ListenerHost, Dispatch, and Host, which retires) can choose those bytes, by
-  writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
+  writing a key of a bucket they write and direct-getting it with that reply, as CatchupStore can
+  with `_read_service`, the one key of the presence bucket it reads; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
   captures the pull's reply subject. OSSVFind can do the same with a notification its durable
@@ -1072,6 +1074,27 @@ a list of projects at its start, naming the entry. One account is named in one o
 both are asked for by the user `service`, and two entries of one account for that user are
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
+
+### Read service grants
+
+The read service answers the heartbeats of the sessions and stores their presences.
+Its one account, a Kubernetes ServiceAccount, has two entries, `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`, and one token signs in as both: the CONNECT user of each connection, `catchup-store` or `catchup-answer`, selects its entry and its grant.
+So the login that answers the sessions holds no right on a store, and the login that writes publishes on no session's address itself.
+The auth service ends each connection 600 seconds after its sign-in at the latest (`natsgrant.MailLoginLife`), and the same token signs in again.
+
+- `natsgrant.CatchupStore()` publishes the keys of the presence bucket, `$KV.envoy_presence.>`, and the direct get of the one key that the service keeps of itself, `$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service`.
+  It subscribes its own inbox, `_INBOX_envoy._catchup_store.>`, so the storage connection uses that inbox prefix.
+  The server sends the answer to a request to whatever reply address the request names.
+  On a hub with one account that can be a session's address, so this login can have its own record `_read_service` sent there (`released`, above).
+
+- `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` in the queue `envoy-catchup` alone.
+  It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and nothing else, so the service works out the address of each answer itself.
+
+No static user that Envoy itself makes holds either grant.
+
+An auth service from before these kinds refuses to start on either entry.
+To admit the read service, first bring the auth service to a release with these kinds, then add both entries to `BROKER_NATS_SERVICES`.
+To go back, stop the read service and take both entries out before the auth service goes back.
 
 ### Topology provisioning grant
 
