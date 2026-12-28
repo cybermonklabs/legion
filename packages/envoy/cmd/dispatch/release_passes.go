@@ -40,9 +40,9 @@ type releasePassEnv struct {
 const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
-	taskRunStartsReleasePass
 	agentProjectionReleasePass
 	userAgentUnreadReleasePass
+	taskRunStartsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass

@@ -62,6 +62,9 @@ $$;
 -- probe for each. It answers the ids in their order, and an order by would run it to the last session.
 create function public.agent_activity_fill_batch(size integer) returns integer language plpgsql as $$
 declare
+  probe_began timestamptz := clock_timestamp();
+  probe_found timestamptz;
+  probe_counted timestamptz;
   passed text;
   batch text[];
 begin
@@ -109,8 +112,13 @@ begin
     delete from public.agent_activity_fill;
     return 0;
   end if;
+  probe_found := clock_timestamp();
   perform public.agent_activity_refresh(batch);
   update public.agent_activity_fill set session_id = batch[cardinality(batch)];
+  probe_counted := clock_timestamp();
+  raise log 'agent_activity batch % find_ms=% count_ms=% sessions=%',
+    (select ceil(count(*)::numeric / size) from public.agent_activity where session_id <= batch[cardinality(batch)]),
+    round(extract(epoch from probe_found - probe_began) * 1000, 1), round(extract(epoch from probe_counted - probe_found) * 1000, 1), cardinality(batch);
   return cardinality(batch);
 end;
 $$;
