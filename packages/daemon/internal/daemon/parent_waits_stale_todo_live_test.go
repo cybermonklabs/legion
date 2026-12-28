@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -136,6 +135,15 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
+	kept := r.parentWork()
+	if kept.phase != phase.Implementing || kept.slot < 0 || kept.entry == 0 || kept.confirmed == 0 ||
+		kept.deliveryEntry != kept.entry || kept.claimState != supervise.StateWorking {
+		t.Fatalf("the returned parent has no confirmed work for the child's next change to keep: %+v", kept)
+	}
+	var keptMark int64
+	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&keptMark); err != nil {
+		t.Fatal(err)
+	}
 	r.board.trackStatusWrites(r.child, r.seq)
 	priority := 1
 	r.board.prioritize(r.child, liveDispatchPriority{own: &priority, resolved: &priority, from: r.child})
@@ -163,8 +171,7 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 		t.Fatalf("the actual request has no coherent unmatched identity: %+v, source %+v", identity, source)
 	}
 	r.note("native next change started generation 2; actual marked request retained UUID %s at S=%d, read fence %d, unmatched", identity.WriteID, marked.seq, identity.ReadSeq)
-	r.heldOn(r.child, "the open next change holds the parent")
-	r.imp.endTurn()
+	r.parentKeeps(kept, keptMark, "the child's open next change interrupted the parent (R22, the owner's ruling of 2026-12-27 19:24:56Z)")
 	r.showAfterMergeCheck(true)
 	resolved := r.board.retainCue(r.child, "result.recorded", map[string]any{
 		"result_id": "pass-after-change", "check_block_id": "after-merge", "verdict": "pass", "commit_sha": parentWaitsChildMerge,
@@ -175,16 +182,7 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 		return child != nil && child.Phase == phase.Done && child.Status == record.DoneStatus && child.Generation == 2 &&
 			child.NextChange == 0 && child.NextChanges == 1 && child.ClosedOnChecksAt != nil
 	})
-	r.waitForState("the parent returned after the actual change ended and closed", func(state api.State) bool {
-		parent := state.Issues[r.key]
-		return parent.Phase == phase.Implementing && parent.Slot != nil && parent.PhaseEntry == parent.GivenEntry
-	})
-	returned := r.imp.takeTask("")
-	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 || before.entry == 0 || before.confirmed == 0 ||
-		before.deliveryID != returned.DeliveryID || before.deliveryEntry != before.entry || before.claimState != supervise.StateWorking {
-		t.Fatalf("the real change close has no confirmed parent work to preserve: %+v", before)
-	}
+	r.parentKeeps(kept, keptMark, "the end of the child's next change and its checks close interrupted the parent")
 	child, _ := r.childAndMirror(r.child)
 	if child.LastDispatchSeq >= marked.seq || child.DispatchStatus != "testing" || r.board.wrote(r.child, "done") {
 		t.Fatalf("the marked todo was not still unapplied after the real change ended and closed: %+v; writes %+v", child, r.board.writes())
@@ -195,7 +193,7 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 		t.Fatal(err)
 	}
 	r.board.listing()
-	return r, before, mark, marked
+	return r, kept, mark, marked
 }
 
 func (r *parentWaitsCloseLive) showAfterMergeCheck(pass bool) {
