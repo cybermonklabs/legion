@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 // The contract test holds each mirror shape against Dispatch's published contract: the required
@@ -35,7 +35,7 @@ type publishedSchema struct {
 
 func readPublishedSchemas(t *testing.T) map[string]publishedSchema {
 	t.Helper()
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatalf("render the Dispatch contract: %v", err)
 	}

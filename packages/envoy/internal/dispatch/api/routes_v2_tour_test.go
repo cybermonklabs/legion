@@ -163,7 +163,12 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 		t.Parallel()
 		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
-		contract := newTourContract(t)
+		document, err := renderV2OpenAPIDocument(servedAt(apiV2, table))
+		if err != nil {
+			t.Fatalf("render the composed /api/v2 document: %v", err)
+		}
+		contract := tourContractFrom(t, document)
+		answered := map[string]bool{}
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
@@ -173,8 +178,28 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 				contract.hold(t, route, response)
+				answered[route.Method+" "+route.Pattern] = true
 			})
 		}
+		t.Run("coverage", func(t *testing.T) {
+			eligible, recorded := 0, 0
+			for _, route := range table {
+				if route.Version != apiV2 || route.OfINFRA979 || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+					continue
+				}
+				eligible++
+				key := route.Method + " " + route.Pattern
+				if !answered[key] {
+					t.Errorf("no recorded answer for %s", key)
+					continue
+				}
+				recorded++
+			}
+			if eligible == 0 {
+				t.Fatal("the composed table holds no /api/v2 operations subject to the contract check")
+			}
+			t.Logf("mounted operations in scope: %d, operations with recorded answers: %d", eligible, recorded)
+		})
 	})
 
 	t.Run("unknown-keys", func(t *testing.T) {
@@ -738,8 +763,13 @@ type tourContract struct {
 
 func newTourContract(t *testing.T) *tourContract {
 	t.Helper()
+	return tourContractFrom(t, renderOpenAPI(t, apiV2))
+}
+
+func tourContractFrom(t *testing.T, rendered []byte) *tourContract {
+	t.Helper()
 	const location = "https://dispatch.invalid/api/v2/openapi"
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(renderOpenAPI(t, apiV2)))
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(rendered))
 	if err != nil {
 		t.Fatalf("decode the /api/v2 document: %v", err)
 	}

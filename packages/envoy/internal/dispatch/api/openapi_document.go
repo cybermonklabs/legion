@@ -16,11 +16,12 @@ type openAPIEmit struct {
 	emitter *openAPIEmitter
 }
 
-func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
+func openAPIDocuments(hooked, plain []apiRoute) (map[apiVersion]openAPIEmit, error) {
 	documents := map[apiVersion]openAPIEmit{}
 	var failures []string
+	hooks := openAPIHooks(hooked, plain)
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		emitter, spec, err := openAPIDocument(version)
+		emitter, spec, err := emitOpenAPIDocument(version, servedAt(version, hooked), hooks)
 		if err != nil {
 			return nil, fmt.Errorf("emit the /api/v%d OpenAPI document: %w", version, err)
 		}
@@ -56,10 +57,6 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	return documents, nil
 }
 
-func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
-	return openAPIDocumentFor(version, openAPIRoutes(version))
-}
-
 func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
 	if err != nil {
@@ -73,6 +70,12 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 }
 
 func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
+	hooked := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	plain := (&server{}).routes()
+	return emitOpenAPIDocument(version, routes, openAPIHooks(hooked, plain))
+}
+
+func emitOpenAPIDocument(version apiVersion, routes []apiRoute, hooks map[string]bool) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
 	for _, body := range bothDirections {
 		emitter.fail("%s is reflected both as a request body and as a response, and one schema "+
@@ -116,7 +119,6 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 		return nil, nil, err
 	}
 
-	hooks := openAPIHookRoutes(version)
 	paths := map[string]*openapi31.PathItem{}
 	operationIDs := map[string]string{}
 	for _, route := range routes {
@@ -158,17 +160,13 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 	return emitter, spec, nil
 }
 
-func openAPIRoutes(version apiVersion) []apiRoute {
-	return servedAt(version, (&server{deps: Deps{TestHooksEnabled: true}}).routes())
-}
-
-func openAPIHookRoutes(version apiVersion) map[string]bool {
+func openAPIHooks(hooked, plain []apiRoute) map[string]bool {
 	served := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range plain {
 		served[route.Method+" "+route.Pattern] = true
 	}
 	hooks := map[string]bool{}
-	for _, route := range openAPIRoutes(version) {
+	for _, route := range hooked {
 		name := route.Method + " " + route.Pattern
 		if !served[name] {
 			hooks[name] = true

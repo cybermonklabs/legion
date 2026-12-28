@@ -31,7 +31,13 @@ type openAPIOperationForTest struct {
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 }
 
-var renderedOpenAPI = sync.OnceValues(RenderOpenAPI)
+var renderedOpenAPI = sync.OnceValues(renderRegistryOpenAPI)
+
+func renderRegistryOpenAPI() ([]OpenAPIFile, error) {
+	hooked := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	plain := (&server{}).routes()
+	return renderOpenAPIDocuments(hooked, plain)
+}
 
 func renderOpenAPI(t testing.TB, version apiVersion) []byte {
 	t.Helper()
@@ -103,11 +109,11 @@ func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
 // must write identical bytes so a consumer can distinguish a contract change from map order.
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	t.Parallel()
-	first, err := RenderOpenAPI()
+	first, err := renderRegistryOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	second, err := RenderOpenAPI()
+	second, err := renderRegistryOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}

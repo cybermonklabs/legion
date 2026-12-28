@@ -46,14 +46,14 @@ type OpenAPIFile struct {
 	Bytes   []byte
 }
 
-// RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with its test hooks in, two spaces to the level and a
-// newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
-// and every list it writes is the table's own order. Both are rendered in one call because the
-// emitter's own tables serve both, and a row of them is stale only
-// when neither document reads it.
-func RenderOpenAPI() ([]OpenAPIFile, error) {
-	documents, err := openAPIDocuments()
+// RenderOpenAPI writes both documents from the composed routes, with the routes
+// that only appear in hooked marked as test hooks.
+func RenderOpenAPI(hooked, plain []Route) ([]OpenAPIFile, error) {
+	return renderOpenAPIDocuments(composedRoutes(hooked, nil), composedRoutes(plain, nil))
+}
+
+func renderOpenAPIDocuments(hooked, plain []apiRoute) ([]OpenAPIFile, error) {
+	documents, err := openAPIDocuments(hooked, plain)
 	if err != nil {
 		return nil, err
 	}

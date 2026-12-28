@@ -113,3 +113,16 @@ func WriteRouteIndex(w io.Writer, version int) error {
 	}
 	return api.WriteRouteIndexOf(w, version, routesOf(composed))
 }
+
+// RenderOpenAPI writes the documents from the same module list as the server.
+func RenderOpenAPI() ([]api.OpenAPIFile, error) {
+	hooked, faults := Compose(modules, api.Deps{TestHooksEnabled: true})
+	if len(faults) > 0 {
+		return nil, errors.New("the composed routes cannot be served: " + strings.Join(faults, "; "))
+	}
+	plain, faults := Compose(modules, api.Deps{})
+	if len(faults) > 0 {
+		return nil, errors.New("the composed routes cannot be served: " + strings.Join(faults, "; "))
+	}
+	return api.RenderOpenAPI(routesOf(hooked), routesOf(plain))
+}

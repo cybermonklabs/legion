@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 func TestOpenAPICommand(t *testing.T) {
@@ -118,7 +119,7 @@ func runOpenAPICommand(t *testing.T, binary, dir string, status int, args ...str
 	return out.String(), problems.String()
 }
 
-var renderedDispatchOpenAPI = sync.OnceValues(api.RenderOpenAPI)
+var renderedDispatchOpenAPI = sync.OnceValues(app.RenderOpenAPI)
 
 func renderDispatchOpenAPI(t testing.TB) []api.OpenAPIFile {
 	t.Helper()

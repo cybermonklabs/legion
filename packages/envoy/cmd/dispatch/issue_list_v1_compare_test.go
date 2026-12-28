@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1214,7 +1214,7 @@ func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, pro
 
 func issueListQueryKeys(t *testing.T) []string {
 	t.Helper()
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}
@@ -1249,7 +1249,7 @@ func issueListQueryKeys(t *testing.T) []string {
 		}
 		return keys
 	}
-	t.Fatal("api.RenderOpenAPI rendered no /api/v1 document")
+	t.Fatal("app.RenderOpenAPI rendered no /api/v1 document")
 	return nil
 }
 
