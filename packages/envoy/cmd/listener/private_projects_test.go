@@ -517,6 +517,15 @@ func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivate
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
 			requireStatus(t, rig.claimAs(t, token, privIntruder, row.role), http.StatusOK, "the INFRA session's claim while its project is public")
+			// A deregistration naming no process frees no claim (api.go, the unsubscribe route never
+			// forces a release; RoleClaim.HeldByProcess("") is false) but removes the lane topic from
+			// the stored row, so the heartbeat that follows needs no list for its topics and only the
+			// renewal's own predicate decides the claim.
+			requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/unsubscribe",
+				fmt.Sprintf(`{"session_id":%q,"topics":[]}`, privIntruder)), http.StatusOK, "the INFRA session's deregistration")
+			if holder := rig.holder(t, row.role); holder != privIntruder {
+				t.Fatalf("control: the deregistration left the claim of %s naming %q, want %s still holding it", row.role, holder, privIntruder)
+			}
 			if row.private {
 				rig.makePrivate(t, "PRIV")
 			}
