@@ -2226,11 +2226,28 @@ func askedBy(m *Machine, request string, by Asker) error {
 	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
+// operatorClose ends the tree's root as a person's stop does (R62, stops end retries): it writes the stop
+// mark (Claim.StopHolds), so that no start written before the close, a project pause's owed launch among
+// them, starts the closed root again.
 func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
-	return m.end(ctx, closeEnd)
+	var row int64
+	if m.deps.StopRow != nil {
+		read, err := m.deps.StopRow(ctx)
+		if err != nil {
+			return fmt.Errorf("close %s: read the outbox's last row, which the stop mark holds back: %w", m.claim.Token, err)
+		}
+		row = read
+	}
+	kept := m.claim.StoppedStartRow
+	m.claim.StoppedStartRow = stopMarkOf(max(row, m.claim.LastStartRow))
+	if err := m.end(ctx, closeEnd); err != nil {
+		m.claim.StoppedStartRow = kept
+		return err
+	}
+	return nil
 }
 
 func (m *Machine) closeRefusal(ctx context.Context) error {
