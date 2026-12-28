@@ -596,7 +596,7 @@ func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
 					"address": "127.0.0.1", "peer": "127.0.0.1", "user_agent": "curl/8.14.1", "status": "200"}},
 				{e2ePreviousTokenLine, map[string]string{"entry": "2", "user_agent": "curl/8.14.1", "path": "/api/v1/whoami"}},
 			} {
-				lines := server.linesMatching(0, read.message)
+				lines := server.logLines(0, read.message)
 				if len(lines) != 1 {
 					t.Errorf("read %d lines of %q, want the one", len(lines), read.message)
 					continue

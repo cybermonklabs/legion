@@ -361,7 +361,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 		case <-refused.Exited:
 			return readWith(true, refused.Output), true
 		default:
-			if refused.loggedLine(refused.listeningLine()) {
+			if refused.loggedLine(refused.listeningWant()) {
 				t.Fatalf("the protocol-0 build served instead of refusing registration:\n%s", refused.Output.String())
 			}
 			return readWith(false, refused.Output), false
@@ -410,7 +410,7 @@ func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.
 		case <-refused.Exited:
 			return readWith(true, refused.Output), true
 		default:
-			if refused.loggedLine(refused.listeningLine()) {
+			if refused.loggedLine(refused.listeningWant()) {
 				t.Fatalf("this build served beside the protocol-0 build:\n%s", refused.Output.String())
 			}
 			return readWith(false, refused.Output), false

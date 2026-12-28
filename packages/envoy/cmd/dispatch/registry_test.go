@@ -65,7 +65,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
 		}
 	}()
-	process.awaitLoggedLine(t, process.listeningLine())
+	process.awaitLoggedLine(t, process.listeningWant())
 	delayedAtBoot := dials.delayed.Load()
 	undelayedAtBoot := dials.undelayed.Load()
 
