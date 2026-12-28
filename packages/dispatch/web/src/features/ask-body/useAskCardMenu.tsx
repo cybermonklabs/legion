@@ -11,7 +11,12 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
-import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
+import {
+  ASK_APPROVAL_WORDS,
+  ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
+  ASK_MENU_WORDS,
+} from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
@@ -31,6 +36,7 @@ export interface AskCardMenu {
     look?: "card";
     onRefusedPress?: () => void;
     reasonId?: string;
+    replies?: boolean;
   }) => ReactNode;
   readonly openDecline: (() => void) | undefined;
 }
@@ -259,15 +265,19 @@ export function useAskCardMenu({
     look,
     onRefusedPress,
     reasonId,
+    replies = false,
   }: {
     look?: "card";
     onRefusedPress?: () => void;
     reasonId?: string;
+    replies?: boolean;
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        action={actionLabel}
-        actionBusy={actionBusy}
+        action={replies && asksBack ? ASK_APPROVAL_WORDS.reply : actionLabel}
+        actionBusy={
+          replies && asksBack && actionBusy !== undefined ? ASK_APPROVAL_WORDS.replying : actionBusy
+        }
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}

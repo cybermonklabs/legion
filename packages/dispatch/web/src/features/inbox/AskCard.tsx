@@ -72,7 +72,9 @@ export interface AskCardProps {
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
   documentLoading?: boolean;
-  documentReading?: { content: ReactNode };
+  documents?: ReactNode;
+  approvalFoot?: (note: () => string) => ReactNode;
+  holdsFoot?: boolean;
   questionTestId?: string;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -109,7 +111,9 @@ export const AskCard = memo(function AskCard({
   approvalAwaits,
   documentPanel,
   documentLoading = false,
-  documentReading,
+  documents,
+  approvalFoot,
+  holdsFoot = false,
   questionTestId,
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -136,7 +140,7 @@ export const AskCard = memo(function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && documentReading === undefined && !documentLoading,
+    readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -280,7 +284,9 @@ export const AskCard = memo(function AskCard({
       approvalState={approvalState}
       bylineIn={bylineIn}
       documentPanel={documentPanel}
-      documentReading={documentReading}
+      documents={documents}
+      approvalFoot={approvalFoot}
+      holdsFoot={holdsFoot}
       documentLink={documentLink}
       form={form}
       frame={frame}
@@ -354,8 +360,6 @@ export const AskCard = memo(function AskCard({
 
   const content = documentLoading ? (
     documentPanel
-  ) : documentReading !== undefined ? (
-    body
   ) : (
     <>
       {questionReads}

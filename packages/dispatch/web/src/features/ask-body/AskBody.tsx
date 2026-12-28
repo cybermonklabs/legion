@@ -304,7 +304,9 @@ export interface AskBodyProps {
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
   /** An approval reading supplies its own question, conversation, document and controls. */
-  documentReading?: { content: ReactNode };
+  documents?: ReactNode;
+  approvalFoot?: (note: () => string) => ReactNode;
+  holdsFoot?: boolean;
   /** A card head already supplies kind and state. */
   framed?: boolean;
   questionTestId?: string;
@@ -348,7 +350,9 @@ export function AskBody({
   ask,
   bylineIn,
   documentPanel,
-  documentReading,
+  documents,
+  approvalFoot,
+  holdsFoot = false,
 
   documentLink,
   form,
@@ -637,7 +641,7 @@ export function AskBody({
           routeHolder={threadQuery.data?.route_holder ?? null}
           routeStatus={threadQuery.data?.route_status ?? null}
         />
-        {menu.openDecline === undefined ? null : (
+        {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
           <button
             aria-label={ASK_MENU_WORDS.decline}
             className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
@@ -651,12 +655,14 @@ export function AskBody({
             <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {menu.splitButton({
             look: "card",
             onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
             reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
+            replies: approvalFoot !== undefined,
           })}
+          {approvalFoot?.(words.read)}
         </div>
       </div>
     ) : (
@@ -792,22 +798,6 @@ export function AskBody({
         </span>
       </div>
     ) : null;
-  if (documentReading !== undefined) {
-    return (
-      <div
-        className="@container/ask-body"
-        data-ask-answering=""
-        data-ask-body=""
-        ref={setRoot}
-        tabIndex={root !== null && keyRoot === root ? -1 : undefined}
-      >
-        {snoozeLine}
-        {byline}
-        {documentReading.content}
-      </div>
-    );
-  }
-
   if (completed !== null) {
     return (
       <>
@@ -955,7 +945,7 @@ export function AskBody({
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className="mt-3 space-y-3"
+      className={framed && holdsFoot ? "space-y-3" : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       id={formId}
@@ -1026,6 +1016,18 @@ export function AskBody({
       )}
     </form>
   );
+  const heldForm =
+    framed && holdsFoot ? (
+      <div
+        className="sticky bottom-0 z-10 mt-3 py-3 before:absolute before:inset-y-0 before:right-[calc(var(--ask-card-pad,16px)*-1)] before:left-[calc(var(--ask-card-pad,16px)*-1)] before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-['']"
+        data-ask-pinned-answer=""
+        key="answer"
+      >
+        {answerForm}
+      </div>
+    ) : (
+      answerForm
+    );
   const threadBlock =
     thread === undefined ? null : (
       <div
@@ -1040,7 +1042,7 @@ export function AskBody({
     ? `text-sm leading-5 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
     : `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const question =
-    (inBlock || documentPanel !== undefined) && ownWording === undefined ? null : (
+    inBlock && ownWording === undefined ? null : (
       <div
         className={`min-w-0 basis-full ${questionClass}`}
         data-ask-card-words={inBlock ? undefined : ""}
@@ -1143,7 +1145,7 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {options}
+      {approvalFoot === undefined ? options : null}
       {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine
@@ -1163,7 +1165,17 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {answerFirst ? [answerForm, threadBlock] : [threadBlock, answerForm]}
+      {documents !== undefined
+        ? [
+            threadBlock,
+            <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
+              {documents}
+            </div>,
+            heldForm,
+          ]
+        : answerFirst
+          ? [heldForm, threadBlock]
+          : [threadBlock, heldForm]}
       {menu.overlays}
     </>
   );

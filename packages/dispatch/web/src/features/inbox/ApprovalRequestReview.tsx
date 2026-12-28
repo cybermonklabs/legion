@@ -3,6 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { dsControlBox } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -126,6 +127,7 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
   readonly names: string;
+  readonly note: string;
 }
 
 function approvalFailureMessage(error: Error): string {
@@ -166,15 +168,44 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
   }
 }
 
+export function RequestDocumentList({
+  documents,
+}: {
+  documents: readonly RequestDocument[];
+}): ReactNode {
+  return (
+    <ul
+      aria-label={APPROVAL_REQUEST_WORDS.documents}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+    >
+      {documents.map(({ state, document }) => (
+        <li data-request-document={document.artifact_id} key={document.artifact_id}>
+          <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
+          <span className={textMutedOnCanvas}>v{document.version}</span>
+          {state === "pending" || state === "failed" ? null : (
+            <span className={state === "approved" ? successText : textMutedOnCanvas}>
+              {` · ${APPROVAL_REQUEST_WORDS[state]}`}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ApprovalRequestReview({
   artifact,
   ask,
   documents,
+  look,
+  note,
   onAnswered,
 }: {
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
+  look?: "foot";
+  note?: () => string;
   onAnswered: (askId: string) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -195,7 +226,8 @@ export function ApprovalRequestReview({
     drawnFor: approvalSubject(ask.id),
     label: (press) => `Approval of ${press.names}`,
     made: APPROVAL_REQUEST_WORDS.made,
-    request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
+    request: (press) =>
+      answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], press.note)),
     scope: "request-approval",
     subject: (press) => approvalSubject(press.ask.id),
     onError: (error, press) => {
@@ -252,25 +284,10 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      <ul
-        aria-label={APPROVAL_REQUEST_WORDS.documents}
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-      >
-        {documents.map(({ state, document }) => (
-          <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
-            <span className={textMutedOnCanvas}>v{document.version}</span>
-            {state === "pending" || state === "failed" ? null : (
-              <span className={state === "approved" ? successText : textMutedOnCanvas}>
-                {` · ${APPROVAL_REQUEST_WORDS[state]}`}
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
+      {look === "foot" ? null : <RequestDocumentList documents={documents} />}
       {awaitsReview(documents) ? (
         <button
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+          className={`${look === "foot" ? `${dsControlBox} font-semibold` : "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1"} ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
           {...heldPress(pending, () =>
@@ -282,6 +299,7 @@ export function ApprovalRequestReview({
                 ask,
                 at: pressOn(refusalSurface, versions, (node) => button?.contains(node) === true),
                 names: documents.map(({ document }) => document.name).join(" and "),
+                note: note?.().trim() ?? "",
               });
             })
           )}
