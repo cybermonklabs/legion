@@ -59,6 +59,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
+- [`packages/design/ARCHITECTURE.md`](packages/design/ARCHITECTURE.md) covers the shared theme, React components and design checks used by the Dispatch web app.
+
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
 
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
