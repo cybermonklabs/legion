@@ -234,3 +234,57 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("a read of the stream's store went unanswered under the auth service's daemon grant:\n%s", logs.String())
 	}
 }
+
+// A daemon started with its wake trust record opens and runs its project wake reader under the daemon
+// grant the auth service issues. On a stream that carries the private wake lane, the start through
+// the auth service opens legion-go-CAPTURE-wake-project on private.CAPTURE.notifications.legion.capture.wake,
+// the reader takes a private wake published after the record's boundary and acknowledges it, and
+// NATS refuses the daemon nothing. The names are written out here, not read from the code.
+//
+//nolint:paralleltest // like TestTheConsumersRunUnderTheAuthServicesDaemonGrant, its start's reads hold only while each NATS read beats a wall-clock bound the load of tests beside it can cross.
+func TestTheProjectWakeReaderRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	const durable, filter = "legion-go-CAPTURE-wake-project", "private.CAPTURE.notifications.legion.capture.wake"
+	ctx := context.Background()
+	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
+	admin, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatalf("open JetStream as the hub's admin: %v", err)
+	}
+	stream, err := admin.CreateStream(ctx, wakeTestConfig())
+	if err != nil {
+		t.Fatalf("create the notification stream as the hub's admin: %v", err)
+	}
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	boundary := publishWakeTestFact(t, admin, filter, "before-mount")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
+	pool := migratedPool(t)
+	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
+	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, t.Name(),
+		nats.Timeout(10*time.Second), natsauth.LogEvents(spec.Logger))
+	if err != nil {
+		t.Fatalf("connect the daemon through the auth service: %v\nthe auth service's log:\n%s", err, hub.ServiceLog())
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream on the daemon's connection: %v", err)
+	}
+
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers with a wake trust record under the auth service's daemon grant: %v\n%s", err, refusals())
+	}
+	defer consumers.Close()
+	if info := heldInfo(t, stream, durable); info == nil || info.Config.FilterSubject != filter {
+		t.Fatalf("the start under the auth service's daemon grant opened %s as %+v, want it on %s\n%s", durable, info, filter, refusals())
+	}
+	sent := publishWakeTestFact(t, admin, filter, "after-mount")
+	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
+	defer stop()
+	assertAcknowledgedThrough(t, stream, durable, sent)
+	if lines := refusals(); lines != "" {
+		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
+	}
+}

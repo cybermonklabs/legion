@@ -37,6 +37,7 @@ var subjectProjectCensus = map[string][]string{
 	contracts.GithubRateTopicPrefix + ">":                  {contracts.GithubRateTopicPrefix + ">"},
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
+	"private.*.notifications.legion.*.wake":                {"private.*.notifications.legion.*.wake"},
 }
 
 // TestEveryFamilyTheBusCarriesHasASubjectProjectRow holds the census of the families the bus

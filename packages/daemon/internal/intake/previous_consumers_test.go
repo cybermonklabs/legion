@@ -31,10 +31,10 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		spec.Project = "ACME"
 		const earlier = "legion-go-ACME-dispatch-server"
 		const earlierDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server"
-		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-github", "legion-go-ACME-wake",
+		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-github", "legion-go-ACME-wake", "legion-go-ACME-wake-project",
 			"legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch"}
 		openCurrentConsumers(t, js, pool, spec)
-		createConsumers(t, stream, earlier, "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch")
+		createConsumers(t, stream, earlier, "legion-go-ACME-wake-project", "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch")
 		requireConsumers(t, stream, append([]string{earlier}, kept...))
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 		logs.Reset()
@@ -76,7 +76,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			if len(earlier) == 0 {
 				t.Fatalf("previousConsumerNames(%q) lists no name", project)
 			}
-			current := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+			current := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), "legion-go-" + project + "-wake-project"}
 			for _, name := range earlier {
 				if slices.Contains(current, name) {
 					t.Errorf("previousConsumerNames(%q) lists %s, which this release opens: every start would delete a current consumer", project, name)
