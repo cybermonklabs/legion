@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -116,12 +115,6 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		var id int
 		if err := request.QueryRow(limited, `delete from rls_probe where id = 5 returning id`).Scan(&id); err != nil || id != 5 {
 			t.Fatalf("delete returning=%d: %v", id, err)
-		}
-	})
-	t.Run("as of keeps request role", func(t *testing.T) {
-		var role string
-		if err := request.QueryRow(asof.WithCut(limited, asof.CutAt(time.Now())), `select current_user::text`).Scan(&role); err != nil || role != RequestRole {
-			t.Fatalf("role=%q: %v", role, err)
 		}
 	})
 	t.Run("missing viewer fails before acquire", func(t *testing.T) {

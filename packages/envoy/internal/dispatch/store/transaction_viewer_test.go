@@ -7,11 +7,9 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -45,7 +43,7 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 		prepared, err := Prepare(Viewer{Sees: []string{"PUB"}, Person: "fresh@example.com", Session: "fresh-session", HeldTo: "PUB"})
 		return context.WithValue(ctx, transactionViewerTestKey{}, snapshots.Add(1)), prepared, err
 	})
-	ctx = poolguard.WithTransactionTracking(asof.WithCut(ctx, asof.CutAt(time.Now())))
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)

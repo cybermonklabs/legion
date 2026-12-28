@@ -108,17 +108,8 @@ func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
-	for {
-		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
-		case *trackedTx:
-			tx = wrapped.Tx
-		default:
-			batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
-			return tx.SendBatch(ctx, batch).Close()
-		}
-	}
+	batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
+	return unwrapped(tx).SendBatch(ctx, batch).Close()
 }
 
 const (

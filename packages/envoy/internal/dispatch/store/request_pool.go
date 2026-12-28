@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/pgdsn"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type requestPart struct {
@@ -84,10 +83,10 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			return nil, err
 		}
 	}
-	request := &Pool{
+	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
 		request: &requestPart{system: system, form: form},
-	}
+	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
 		return nil, err
@@ -174,7 +173,17 @@ func (p *Pool) refuseOnRequest(what string) error {
 	return fmt.Errorf("%s: %w", what, ErrRequestPoolRefuses)
 }
 
-func (p *Pool) route(ctx context.Context, owner bool) (*Pool, *viewerSettings, error) {
+type ownerStatementKey struct{}
+
+func (p *Pool) routeStatement(ctx context.Context, sql string) (*Pool, *viewerSettings, error) {
+	target, settings, err := p.route(ctx)
+	if err == nil && settings != nil {
+		err = requireStatementRules(ctx, sql)
+	}
+	return target, settings, err
+}
+
+func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	if p.request == nil {
 		return p, nil, nil
 	}
@@ -196,7 +205,7 @@ func (p *Pool) route(ctx context.Context, owner bool) (*Pool, *viewerSettings, e
 		return nil, nil, ErrNoViewer
 	}
 	form := p.request.form
-	if owner && form == asRequestRole {
+	if ctx.Value(ownerStatementKey{}) != nil && form == asRequestRole {
 		form = asOwner
 	}
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
@@ -300,7 +309,16 @@ type txStatement struct {
 func (s txStatement) Query() (pgx.Rows, error)         { return s.tx.Query(s.ctx, s.sql, s.args...) }
 func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx, s.sql, s.args...) }
 
-const statementCommitTimeout = 5 * time.Second
+const (
+	statementCommitTimeout = 5 * time.Second
+	rollbackTimeout        = time.Second
+)
+
+func rollbackBounded(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
@@ -322,15 +340,14 @@ func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql st
 		_ = end(err)
 		return nil, err
 	}
-	return &viewedRows{Rows: rows, end: end, release: poolguard.Hold(ctx)}, nil
+	return &viewedRows{Rows: rows, end: end}, nil
 }
 
 type viewedRows struct {
 	pgx.Rows
-	end     viewedStatementEnd
-	release func()
-	ended   bool
-	err     error
+	end   viewedStatementEnd
+	ended bool
+	err   error
 }
 
 func (r *viewedRows) finish() {
@@ -340,7 +357,6 @@ func (r *viewedRows) finish() {
 	r.ended = true
 	r.Rows.Close()
 	r.err = r.end(r.Rows.Err())
-	r.release()
 }
 func (r *viewedRows) Close() { r.finish() }
 func (r *viewedRows) Next() bool {
