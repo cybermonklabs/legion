@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -159,7 +160,7 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 
 func listAnswerSight(ctx context.Context) string {
 	viewer := viewerFrom(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return ""
 	}
 	digest := sha256.New()

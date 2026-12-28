@@ -11,7 +11,7 @@ import (
 
 func conversationSight(ctx context.Context, q queryer, session string) (*bool, error) {
 	viewer := viewerFrom(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return nil, nil
 	}
 	if viewer.Session == session {

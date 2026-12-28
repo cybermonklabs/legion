@@ -40,6 +40,8 @@ const (
 		"a credential that holds person before E1's layers"
 	decisionBeforeActorCheck = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared): " +
 		"an early check of the rule refuses before the base's actor check"
+	decisionNodeHidden = "decided difference in R1 of dispatch://INFRA-9882/spec: " +
+		"the whole references read and the list of a node's lenses answer a node the caller may not read as one nobody holds"
 	decisionUnkeyed = "decided difference at dispatch://INFRA-7328/comment/9c6bc8d8-141c-4c4c-98ac-8d83f33fb022: " +
 		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
 	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
@@ -71,8 +73,6 @@ var callersUnderAToken = []string{"personal-noscope", "personal-person", "person
 
 var refusedLimitedMember = []callerOutcome{{status: http.StatusForbidden, code: apicode.RestrictedMember}}
 
-// callerRowSecurityChanges lists the answers of the base that row security changes. A limited member is answered as the
-// outsider on each other route that lists what its caller sees.
 var callerRowSecurityChanges = []struct {
 	decision        string
 	mounts, callers []string
@@ -80,9 +80,7 @@ var callerRowSecurityChanges = []struct {
 	answered        []callerOutcome
 	answers         callerOutcome
 }{
-	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
-		mounts: slices.Concat([]string{"GET /api/v1/issues/resolve"}, callerOnBothVersions(http.MethodGet, "/lenses"),
-			callerOnBothVersions(http.MethodGet, "/references")),
+	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"GET /api/v1/issues/resolve"},
 		answered: []callerOutcome{{status: http.StatusOK}}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
 		mounts:   []string{"PUT /api/v1/me/issues/{key}/state", "PATCH /api/v2/me/marks/{kind}/{id}"},
@@ -200,7 +198,7 @@ func (mount callerMount) changedTo(reply callerReply, outcome callerOutcome) cal
 	return changed
 }
 
-func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
+func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
 	for _, change := range callerRowSecurityChanges {
 		if slices.Contains(change.mounts, mount.name()) && slices.Contains(change.callers, kind.id) &&
 			(change.whilePublic || want.Projects == "") && mount.answered(want, change.answered) {
@@ -213,6 +211,13 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		}
 	}
 	rule := mount.rule()
+	if slices.Contains(readsOfANamedNode, mount.name()) && want.Status == http.StatusOK {
+		if issue, ok := backlinks(kind.id); ok && issue.Status == http.StatusNotFound {
+			missing := want.reply().refusedAs(callerReply{status: http.StatusNotFound, code: mount.codeName(apicode.NotFound)})
+			missing.cacheControl = ""
+			return decisionNodeHidden, missing, true
+		}
+	}
 	switch kind.id {
 	case "restricted", "outsider":
 		sight := want.Status == http.StatusNotFound ||
@@ -252,6 +257,10 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	}
 	return "", callerReply{}, false
 }
+
+const backlinksPattern = "/api/v1/issues/{key}/references"
+
+var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}
 
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {
 	reply.status, reply.code, reply.namesKey = refusal.status, refusal.code, false

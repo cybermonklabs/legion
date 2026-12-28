@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -95,7 +96,7 @@ var (
 )
 
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
-	if viewerSeesEveryRow(viewerFrom(ctx)) {
+	if access.SeesEveryRow(viewerFrom(ctx)) {
 		return everyRow
 	}
 	return limited
@@ -116,10 +117,10 @@ func listingSource(namesAdvances bool) issueListingSource {
 }
 
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource, limited bool) string {
-	return orderedIssueListingQuery(issueListFilters, issuePriorityFilterTermsOver(issueListProjectFilter, limited), issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
+	return orderedIssueListingQuery(issueListFilters, issueListProjectFilter, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
 }
 
-func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
+func orderedIssueListingQuery(filters, projectFilter string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
 	param := nextParameters(parameters)
 	pinnedJoin := ""
 	if pinned {
@@ -129,8 +130,8 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	if paged {
 		seed = listingPageSeed
 	}
-	projectFilter, _, _ := strings.Cut(strings.TrimPrefix(filters, "where "), "\n")
-	reads := listingReadsOf(source, seed, strings.TrimSpace(projectFilter), limited)
+	reads := listingReadsOf(source, seed, projectFilter, limited)
+	priorityTerms := issuePriorityFilterTermsOver(projectFilter, limited)
 	if limited {
 		filters = replaceTerm(filters, issueListParentFilter, issueListParentFilterLimited)
 		if pageFilters != "" {
@@ -2051,7 +2052,7 @@ var (
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
 	viewer := viewerFrom(ctx)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return issueRowStatementAt(ctx, progress), []any{key}
 	}
 	_, atCut := asof.CutFrom(ctx)

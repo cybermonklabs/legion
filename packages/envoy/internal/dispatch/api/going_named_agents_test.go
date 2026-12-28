@@ -35,7 +35,11 @@ func TestAnIssueHitNamesOnlyWhatItsReaderSees(t *testing.T) {
 	requireFields := func(when, login, want string) {
 		t.Helper()
 		ctx := rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
-		texts, err := goingItemText(ctx, rig.served.deps.Store.Pool, []going.Hit{hit}, contracts.GoingHitRuneMax)
+		viewer, err := rig.served.requestViewer(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts, _, err := goingItemText(ctx, rig.served.deps.Store.Pool, viewer, []going.Hit{hit}, contracts.GoingHitRuneMax)
 		if err != nil {
 			t.Fatal(err)
 		}

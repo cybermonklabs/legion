@@ -25,7 +25,7 @@ func hiddenApprovalFollower(sessionID string, by model.Actor, hides func(model.A
 }
 
 func (s *server) projectAskThreads(ctx context.Context, viewer model.Viewer, threaded []model.Ask, threads []*askThread) error {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return nil
 	}
 	lists := make([]askFollowerList, len(threads))
@@ -103,7 +103,7 @@ type eventReader struct {
 }
 
 func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return eventReader{everyRow: true, viewer: viewer}, nil
 	}
 	readsReference, err := s.eventReferenceReader(ctx, viewer, count, eventAt)

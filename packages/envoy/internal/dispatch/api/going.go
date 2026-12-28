@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -69,7 +70,7 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		if err != nil {
 			return goingRequest{}, err
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
 			run.Project = ""
 		}
 	}
@@ -349,7 +350,7 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body, counted []string) error {
 	if len(hits) == 0 {
 		return nil
 	}
@@ -366,6 +367,9 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		case refs.ItemMessage:
 			messages = append(messages, hit.ID)
 		}
+	}
+	for _, key := range counted {
+		kinds, ids = append(kinds, "issue"), append(ids, key)
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {

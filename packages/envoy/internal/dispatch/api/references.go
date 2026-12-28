@@ -173,16 +173,11 @@ func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
-	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
+	who, err := s.graphReader(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	if hidden != nil {
-		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
-		return graphReferencesRead{}, false
-	}
-	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -221,24 +216,19 @@ func (s *server) readReferences(
 			return answer, true
 		}
 	} else {
-		if query.Direction == "out" && ref.Kind == "artifact" {
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", query.ID))
-					return graphReferencesRead{}, false
-				}
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-		}
 		var found bool
-		if query.Direction == "in" && ref.Kind == "artifact" {
-			if node, found, err = s.movedDocumentNode(r.Context(), who, query.ID); err != nil {
+		if query.Direction == "out" && ref.Kind == "artifact" {
+			address := query.ID
+			if node, found, err = documentAtAddress(r.Context(), s.deps.Store.Pool, who, address); err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-		}
-		if !found {
+			if !found {
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", address))
+				return graphReferencesRead{}, false
+			}
+			query.ID = node.ID
+		} else {
 			nodeCtx := r.Context()
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
@@ -258,10 +248,16 @@ func (s *server) readReferences(
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-		}
-		if !found {
-			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-			return graphReferencesRead{}, false
+			if !found {
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
+				return graphReferencesRead{}, false
+			}
+			if query.Direction == "in" && ref.Kind == "artifact" {
+				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
+					s.writeHandlerError(w, r, err)
+					return graphReferencesRead{}, false
+				}
+			}
 		}
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
@@ -364,14 +360,6 @@ func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool 
 		}
 	}
 	return true
-}
-
-func missingReferencedDocument(query refs.Query, ref text.Ref) error {
-	address, _ := documentAddressOf(ref)
-	if ref.Kind == "artifact" && query.Direction == "in" {
-		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
-	}
-	return errorf(apicode.NotFound, "no document at %s", address)
 }
 
 const graphNodeText = -1
@@ -929,13 +917,17 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 	return node, nil
 }
 
-func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string) (model.GraphNode, bool, error) {
+func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	reached, moved, err := graphstore.MovedTo(ctx, pool, refKey)
 	if err != nil || !moved {
-		return model.GraphNode{}, false, err
+		return document, err
 	}
-	return refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	lens, found, err := refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	if err != nil || !found {
+		return document, err
+	}
+	return lens, nil
 }
 
 func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
@@ -1273,7 +1265,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
+	reader, err := s.graphReader(r.Context(), who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, reader, artifact.RefKey, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

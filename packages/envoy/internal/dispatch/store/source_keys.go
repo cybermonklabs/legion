@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -35,7 +34,7 @@ func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel
 // later row fails. A caller in a transaction would take these rows after rows that the store's lock order places behind
 // them, so the pool refuses it. The fill runs as the server's own work: where a request's viewer is set, a stamp places
 // a conversation's file by what that viewer sees. An error names no row, since that can be a parent that the source's
-// reader must not learn of.
+// reader must not learn of. A caller takes the cut of a read at a past time off ctx first, since the fill writes.
 func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchProtection) ([]displaymodel.SearchProtection, error) {
 	if len(sources) == 0 {
 		return nil, nil
@@ -43,7 +42,7 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 	if err := checkOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
 		return nil, err
 	}
-	ctx = WithSystemWork(WithoutBeforeCommit(asof.WithoutCut(ctx)))
+	ctx = WithSystemWork(WithoutBeforeCommit(ctx))
 	places := map[string][]int{}
 	named := map[string][]string{}
 	for place, source := range sources {

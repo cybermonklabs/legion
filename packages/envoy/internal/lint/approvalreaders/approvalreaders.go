@@ -85,7 +85,7 @@ var Anchors = []Anchor{
 	{"G13", "envoy/internal/dispatch/outbox/batch_read.go", "json.Unmarshal(payload, &item.event.Payload)"},
 	{"G13", "envoy/internal/dispatch/outbox/publisher.go", "func publishBatch("},
 	{"G14", "envoy/internal/contracts/dispatch_frame_generated.go", "const dispatchFrameSchemaJSON"},
-	{"G14", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
+	{"G14", "envoy/internal/frameprojects/text.go", "contracts.DispatchPayloadIsEvent(payload)"},
 	{"G15", "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go", "Response: model.ArtifactReview{}"},
 	{"G15", "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go", "Response: model.ArtifactReview{}"},
 	{"G15", "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_plan-reviews+post.go", "Response: model.ArtifactReview{}"},
@@ -126,7 +126,7 @@ var Anchors = []Anchor{
 	{"G25", "envoy/internal/dispatch/store/row_security_content.go", "var contentRelations ="},
 	{"G25", "envoy/internal/dispatch/store/row_security_foreign_keys.go", "var rowSecurityOriginalForeignKeys ="},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
-	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
+	{"T12", "envoy/internal/frameprojects/text.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }
 
 var Excluded = map[string]string{

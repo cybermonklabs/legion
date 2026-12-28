@@ -196,7 +196,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
 					return false
 				}
-				if !viewerSeesEveryRow(viewer) {
+				if !access.SeesEveryRow(viewer) {
 					var ids []int64
 					for _, later := range events[index:] {
 						if judgedByItsRow(later.Event.Type) {
@@ -392,7 +392,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	for i, frame := range frames {
 		ids[i] = frame.position
 	}
-	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
+	rows, err := d.server.readEventRows(asServer(d.ctx), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
@@ -435,7 +435,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			if err != nil {
 				return nil, err
 			}
-			if !viewerSeesEveryRow(viewer) {
+			if !access.SeesEveryRow(viewer) {
 				if readable, err = d.readableEvents(viewer, judgedIDs); err != nil {
 					return nil, err
 				}
@@ -549,7 +549,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	missed, err := s.readEventRows(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
+	missed, err := s.readEventRows(asServer(ctx), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4

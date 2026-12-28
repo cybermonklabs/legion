@@ -37,7 +37,6 @@ func rankListingsV1Of(limited bool) [rankScopeOneProject + 1]rankListingTexts {
 
 func rankListingTextsOf(arm, order string, limited bool) rankListingTexts {
 	filters := strings.Replace(issueListFilters, issueListProjectFilter, arm, 1)
-	priorityTerms := issuePriorityFilterTermsOver(arm, limited)
 	build := func(pinned, paged, routed bool, source issueListingSource) string {
 		filters := filters
 		if routed {
@@ -52,7 +51,7 @@ func rankListingTextsOf(arm, order string, limited bool) rankListingTexts {
 			pageFilters = "where " + arm + " and exists (select 1 " +
 				strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
 		}
-		return orderedIssueListingQuery(filters, priorityTerms, issueListFiltersParameters, pinned, paged, true, source, order, pageFilters, limited)
+		return orderedIssueListingQuery(filters, arm, issueListFiltersParameters, pinned, paged, true, source, order, pageFilters, limited)
 	}
 	shapes := func(source issueListingSource, routed bool) listingShapes {
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })

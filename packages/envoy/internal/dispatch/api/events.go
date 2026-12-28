@@ -401,7 +401,7 @@ func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments
 		return "", arguments, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return "", arguments, err
 	}
 	arguments = append(arguments, access.VisibilityArgument(viewer))
@@ -521,7 +521,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer := viewerFrom(ctx); !viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
 		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
 		if err != nil {
 			return nil, err
@@ -728,7 +728,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 }
 
 func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
-	if viewer := viewerFrom(ctx); !viewer.All && viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !viewer.All && access.SeesEveryRow(viewer) {
 		return nil
 	}
 	ids := []int64{}

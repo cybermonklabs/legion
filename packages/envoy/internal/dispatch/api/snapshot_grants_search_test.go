@@ -3,8 +3,11 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -27,6 +30,32 @@ func newSnapshotSearchRig(t *testing.T, hook *afterTheViewerRead, meaning bool) 
 	hook.act = func() { takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject) }
 	awaitQuietDatabase(t, rig.database, false)
 	return rig, seen, taken
+}
+
+func TestASearchWhoseGrantsNeverSettleLeavesOneRecord(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	rig, _, _ := newSnapshotSearchRig(t, hook, false)
+	hook.act = func() {
+		seedExec(t, rig.database, "turn the project's visibility", `update projects set visibility = case visibility when 'private' then 'public' else 'private' end where key = $1`, privateTestProject)
+		hook.armed.Store(true)
+	}
+	hook.armed.Store(true)
+	path := "/api/v2/search-results?" + url.Values{"q": {snapshotSearchWord}}.Encode()
+	response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+	hook.armed.Store(false)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("a search whose caller's grants change in every attempt: %d %s, want 500", response.Code, response.Body)
+	}
+	awaitQuietDatabase(t, rig.database, false)
+	rows, _ := rig.database.Pool.Query(t.Context(), `select http_status from search_records`)
+	statuses, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(statuses, []int{http.StatusInternalServerError}) {
+		t.Errorf("the search left records of the answers %v, want one of its one answer, 500", statuses)
+	}
 }
 
 // A search holds the rows it reads to the grants of the transaction it reads them in

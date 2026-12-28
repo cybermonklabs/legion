@@ -351,7 +351,7 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	if lazy.read.Load() && lazy.err != nil {
 		return unread(lazy.err)
 	}
-	if lazy.read.Load() && viewerSeesEveryRow(lazy.viewer) {
+	if lazy.read.Load() && access.SeesEveryRow(lazy.viewer) {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
 	var viewer model.Viewer
@@ -364,7 +364,7 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 		}
 		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)

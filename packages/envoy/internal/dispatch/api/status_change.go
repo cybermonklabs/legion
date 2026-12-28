@@ -365,7 +365,7 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, &again, nil
 	}
 	viewer := viewerFrom(ctx)
-	hides := !viewerSeesEveryRow(viewer)
+	hides := !access.SeesEveryRow(viewer)
 	var keys []string
 	if callerProject != "" || hides {
 		keys = again.walked()

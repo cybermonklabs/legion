@@ -293,15 +293,9 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
-	// HeldTo is the credential's single project scope, empty when it has none.
-	HeldTo              string
-	SessionTuplesMarked bool `json:"-"`
-}
+	HeldTo          string
 
-// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
-// while every project is public.
-func (v Viewer) SeesEveryRow() bool {
-	return v.All || v.Open && !v.AnyPrivate
+	SessionTuplesMarked bool `json:"-"`
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its

@@ -114,7 +114,7 @@ func (s *server) seenSessions(ctx context.Context, ids []string) (map[string]boo
 	if len(rest) == 0 {
 		return seen, nil
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		ended, err := s.sessionFillEnded(ctx)
 		if err != nil {
 			return nil, err
@@ -161,7 +161,7 @@ func callerMissesProject(ctx context.Context, q store.Queryer) (bool, error) {
 	if !carried {
 		return false, errNoRequestViewer
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return false, nil
 	}
 	every, err := readSeesEveryProject(ctx, q, viewer)

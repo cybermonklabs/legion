@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1350,7 +1351,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 		}
 	}
 	viewer := viewerFrom(ctx)
-	hides := !viewerSeesEveryRow(viewer)
+	hides := !access.SeesEveryRow(viewer)
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -78,7 +79,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if viewer := projectionViewer(r.Context()); !viewerSeesEveryRow(viewer) {
+	if viewer := projectionViewer(r.Context()); !access.SeesEveryRow(viewer) {
 		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, askID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -112,7 +113,7 @@ func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, l
 		return err
 	}
 	actors := map[string]map[string]model.Actor{}
-	if len(approvals) != 0 && !viewerSeesEveryRow(viewer) {
+	if len(approvals) != 0 && !access.SeesEveryRow(viewer) {
 		if err := readFollowerActors(ctx, s.deps.Store.Pool, approvals, actors); err != nil {
 			return fmt.Errorf("load the actors of approval followers: %w", err)
 		}
@@ -143,7 +144,7 @@ func readFollowerActors(ctx context.Context, q queryer, approvals []string, acto
 }
 
 func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, actors map[string]model.Actor, hidesActor func(model.Actor) bool, seen map[string]bool) []model.AskFollower {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return followers
 	}
 	hidden := func(follower model.AskFollower) bool {
@@ -372,7 +373,7 @@ func (s *server) admitFollower(
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	everyRow := viewerSeesEveryRow(viewer)
+	everyRow := access.SeesEveryRow(viewer)
 	if !everyRow && !s.requireFollowerSession(w, r, caller, sessionID, follow, missing, nil) {
 		return model.Actor{}, false
 	}
@@ -412,7 +413,7 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 		return true, nil
 	case !itself && !caller.human && !caller.person:
 		return true, nil
-	case !follow && viewerSeesEveryRow(viewer):
+	case !follow && access.SeesEveryRow(viewer):
 		return true, nil
 	case !follow:
 		seen, err := s.sessionsInList(ctx, []string{sessionID}, viewer)

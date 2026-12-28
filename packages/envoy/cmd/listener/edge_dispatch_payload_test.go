@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 const (
@@ -679,13 +680,13 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										}
 										var verdict frameVerdict
 										if shared {
-											named, unread, frame := privateFrameProjects(storedScope(payloadSession, subject, data))
-											if unread != "" || !slices.Contains(named, "PUB") || frame.event == nil {
-												t.Fatalf("shared follower frame unread: named=%v unread=%s", named, unread)
+											named, text, err := privateFrameProjects(storedScope(payloadSession, subject, data))
+											if err != nil || !slices.Contains(named, "PUB") || text.Event == nil {
+												t.Fatalf("shared follower frame unread: named=%v %v", named, err)
 											}
-											verdict = frame.project(data, func(project string) bool {
+											verdict = cutFrame(text, frameprojects.Reader{Session: payloadSession, Sees: func(project string) bool {
 												return project != "PRIV" || authorized
-											}, nil, nil)
+											}})
 										} else {
 											verdict = edgeFrameVerdict(nil, projects, storedScope(payloadSession, subject, data))
 										}
@@ -697,15 +698,15 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										if err := json.Unmarshal(output, &got); err != nil {
 											t.Fatal(err)
 										}
-										published, delivery, err := dispatchFrameEvent(output)
-										if err != nil {
-											t.Fatal(err)
+										published := frameprojects.Read(output)
+										if published.EventErr != nil {
+											t.Fatal(published.EventErr)
 										}
 										var gotEvent struct {
 											model.Event
 											Payload map[string]json.RawMessage `json:"payload"`
 										}
-										rawEvent, err := json.Marshal(published)
+										rawEvent, err := json.Marshal(published.Event)
 										if err != nil {
 											t.Fatal(err)
 										}

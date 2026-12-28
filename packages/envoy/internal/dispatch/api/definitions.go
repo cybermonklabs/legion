@@ -241,7 +241,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return err
 	}
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
@@ -611,7 +611,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err != nil {
 			return defineSubject{}, err
 		}
-		if !viewerSeesEveryRow(viewer) {
+		if !access.SeesEveryRow(viewer) {
 			found, sees, err := readAskSeen(asof.WithoutCut(ctx), s.deps.Store.Pool, askID, viewer)
 			if err != nil {
 				return defineSubject{}, err

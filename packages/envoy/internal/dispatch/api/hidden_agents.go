@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ type askedAgents struct {
 }
 
 func hiddenAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, named []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	if len(named) == 0 || viewerSeesEveryRow(viewer) {
+	if len(named) == 0 || access.SeesEveryRow(viewer) {
 		return hidesNoAgent, nil
 	}
 	if ctx.Value(sharedAnswerKey{}) != nil {

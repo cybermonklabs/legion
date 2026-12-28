@@ -47,11 +47,12 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 	who := model.Actor{Kind: "user", ID: sightOutsider}
 	resolve := func(viewer *model.Viewer, address string) error {
-		ctx, q := withHeldViewer(context.Background(), *viewer), f.rig.database.Pool
+		ctx, q, reader := withHeldViewer(context.Background(), *viewer), f.rig.database.Pool, who
+		reader.Viewer = viewer
 		if !viewer.All {
 			ctx, q = f.rig.served.requestContext(ctx), f.rig.served.deps.Store.Pool
 		}
-		_, _, err := pointerEnd(ctx, q, who, f.seen.issue, graphstore.TuplePreventedBy, address)
+		_, _, err := pointerEnd(ctx, q, reader, f.seen.issue, graphstore.TuplePreventedBy, address)
 		return err
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}
@@ -68,8 +69,9 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 		t.Fatalf("HIDDEN's check as a far end for the server's own read: %v, want the check", err)
 	}
 	convert := func(viewer *model.Viewer) (map[string]premortemCheck, map[string]error) {
-		ctx := f.rig.served.requestContext(withHeldViewer(context.Background(), *viewer))
-		checks, owed, err := premortemChecks(ctx, f.rig.served.deps.Store.Pool, who, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
+		ctx, reader := f.rig.served.requestContext(withHeldViewer(context.Background(), *viewer)), who
+		reader.Viewer = viewer
+		checks, owed, err := premortemChecks(ctx, f.rig.served.deps.Store.Pool, reader, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
 		if err != nil {
 			t.Fatalf("read a pre-mortem map's checks: %v", err)
 		}

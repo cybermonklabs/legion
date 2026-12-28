@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -45,8 +46,8 @@ func relayFrames(rig *privateRig, private *privateProjects) frameJudge {
 }
 
 func limitedMemberFrames(subject string, data []byte) frameVerdict {
-	_, _, frame := privateFrameProjects(storedScope(payloadSession, subject, data))
-	return frame.project(data, func(string) bool { return true }, func() bool { return false }, func() bool { return false })
+	_, text, _ := privateFrameProjects(storedScope(payloadSession, subject, data))
+	return cutFrame(text, frameprojects.Reader{Session: payloadSession, Sees: func(string) bool { return true }})
 }
 
 func edgeFrames(projects ...string) frameJudge {

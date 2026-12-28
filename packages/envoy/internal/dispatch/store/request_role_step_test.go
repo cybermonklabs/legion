@@ -45,7 +45,7 @@ func asLimitedLogin(t *testing.T, system *Store, request *Pool) *Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &Pool{pool: pool, roles: request.roles, poolSizes: request.poolSizes, request: request.request}
+	return (&Pool{pool: pool, roles: request.roles, poolSizes: request.poolSizes, request: request.request}).under(request.decorators)
 }
 
 func TestARequestIsRefusedWhereItsRoleCannotBeTaken(t *testing.T) {
