@@ -60,7 +60,9 @@ For a whole answer, `write_ms` measures milliseconds from header commitment to t
 The line is written after recovery and final flushing, so a failed final flush appears on that same line.
 The deadline does not reach the next request on a reused connection.
 When a handler leaves all or part of a request body unread, net/http reads and discards the rest as the header goes out; that read ends at the answer's own deadline.
-A request whose handler aborts or panics, or whose answer fails a write, stops that read at once, and its connection closes.
+Where the API's drain before its answer set its own 60 s read deadline and kept it, that read ends at the drain's deadline instead.
+A request whose handler aborts with `http.ErrAbortHandler` or panics after its header, or whose answer fails a write, stops that read at once, and its connection closes.
+A panic recovered to the fixed 500 before its header ends as other answers do: the 500 is an answer with its own deadline.
 A cut request still has one access-log line, its own.
 
 ## Handler panics

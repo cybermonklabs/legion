@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -157,6 +159,7 @@ type writer struct {
 	observation accesslog.AnswerObservation
 	body        requestBody
 	readBounded bool
+	bodyBounded bool
 	kind        Kind
 	status      int
 	due         time.Time
@@ -175,7 +178,7 @@ type requestBody struct {
 
 func (b *requestBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil {
+	if errors.Is(err, io.EOF) {
 		b.ended = true
 	}
 	return n, err
@@ -202,9 +205,20 @@ func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter)
 }
 
 func (w *writer) boundBodyRead(at time.Time) {
-	if w.body.ReadCloser != nil && !w.body.ended {
-		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(at)
+	if w.body.ReadCloser != nil && !w.body.ended && http.NewResponseController(w.ResponseWriter).SetReadDeadline(at) == nil {
+		w.bodyBounded = true
 	}
+}
+
+func (w *writer) boundUnendedBody() {
+	if w.readBounded {
+		return
+	}
+	due := w.due
+	if due.IsZero() {
+		due = w.observation.CommittedAt.Add(w.options.Bounds.Whole)
+	}
+	w.boundBodyRead(due)
 }
 
 // SetReadDeadline passes an inner layer's read deadline on to the connection. Until that layer
@@ -239,7 +253,7 @@ func (w *writer) answerInternal() {
 	w.status, w.heldLen = 0, 0
 	w.setKind(Whole)
 	header := w.Header()
-	closing := asksToClose(header)
+	closing := httpguts.HeaderValuesContainsToken(header.Values("Connection"), "close")
 	clear(header)
 	if closing {
 		header.Set("Connection", "close")
@@ -250,17 +264,6 @@ func (w *writer) answerInternal() {
 	w.WriteHeader(http.StatusInternalServerError)
 	written, _ := io.WriteString(w, internalBody)
 	w.observation.FixedBody = int64(written)
-}
-
-func asksToClose(header http.Header) bool {
-	for _, value := range header.Values("Connection") {
-		for token := range strings.SplitSeq(value, ",") {
-			if strings.EqualFold(strings.TrimSpace(token), "close") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (w *writer) flushLast(head bool) {
@@ -356,6 +359,9 @@ func (w *writer) WriteHeader(status int) {
 		w.observation.CommittedAt = w.options.Clock.Now()
 	}
 	if w.prepare() == nil {
+		if status == http.StatusSwitchingProtocols {
+			w.boundUnendedBody()
+		}
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
@@ -369,9 +375,7 @@ func (w *writer) commit() error {
 	if err := w.prepare(); err != nil {
 		return err
 	}
-	if !w.readBounded {
-		w.boundBodyRead(w.due)
-	}
+	w.boundUnendedBody()
 	w.ResponseWriter.WriteHeader(w.status)
 	if w.heldLen == 0 {
 		return nil
@@ -441,9 +445,6 @@ func (w *writer) write(body []byte) (int, error) {
 		n, err := w.ResponseWriter.Write(part)
 		written += n
 		w.failed(err)
-		if err == nil && w.kind == Download {
-			err = w.clearDeadline()
-		}
 		if err != nil || len(part) == len(body) {
 			return written, err
 		}
@@ -497,6 +498,9 @@ func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
+		if w.bodyBounded {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
 		w.setKind(Upgrade)
 		w.status = http.StatusSwitchingProtocols
 		w.observation.Status = http.StatusSwitchingProtocols

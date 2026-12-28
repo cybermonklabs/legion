@@ -101,7 +101,7 @@ The three share one module, which pins their dependency versions, and one image;
   A download's budget is for each write, with no total duration bound.
   A download is copied through a buffer, so each write's budget starts after its source read, and only a write or flush to the client counts as a cut.
   Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame shares one budget across its writes and flush, with no total stream duration bound.
-  The boundary clears the connection's write deadline once a frame's flush succeeds, and once each write or flush of a download returns, since HTTP/2 does not extend a deadline that has passed, so a pause between frames or in a download's source cuts nothing.
+  The boundary clears the connection's write deadline once a frame's flush or a download's flush succeeds, since HTTP/2 does not extend a deadline that has passed, so a pause between frames cuts nothing; a download write leaves its deadline armed, since net/http's buffers send its bytes later.
   The unpaged issue listing ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
   Upgrades have no HTTP write deadline: each socket keeps its own protocol's per-write bound.

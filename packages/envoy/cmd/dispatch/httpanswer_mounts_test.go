@@ -126,55 +126,80 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 func TestHTTPAnswerBoundsSmallFinalFlush(t *testing.T) {
 	t.Parallel()
 	const bound = 150 * time.Millisecond
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	logged := &logtest.Buffer{}
-	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(entered)
-		<-release
-		_, _ = io.WriteString(w, "a small final response")
-	})
-	loggedHandler := accesslog.HandlerOn("/small", handler, nil, slog.New(slog.NewTextHandler(logged, nil)), nil)
-	_, listener := startAnswerServer(t, loggedHandler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: bound}})
-	client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name   string
+		bounds httpanswer.Bounds
+		answer func(*testing.T, http.ResponseWriter)
+		cut    bool
+	}{
+		{"a whole answer", httpanswer.Bounds{Whole: bound}, func(_ *testing.T, w http.ResponseWriter) {
+			_, _ = io.WriteString(w, "a small final response")
+		}, true},
+		{"a short download", httpanswer.Bounds{Whole: time.Minute, Download: bound}, func(_ *testing.T, w http.ResponseWriter) {
+			httpanswer.Declare(w, httpanswer.Download)
+			_, _ = io.WriteString(w, "a short download")
+		}, true},
+		{"a download that aborts after a successful write", httpanswer.Bounds{Whole: time.Minute, Download: bound}, func(t *testing.T, w http.ResponseWriter) {
+			httpanswer.Declare(w, httpanswer.Download)
+			if _, err := w.Write(bytes.Repeat([]byte("x"), 3<<10)); err != nil {
+				t.Errorf("the download's write before its abort failed: %v", err)
+			}
+			panic(http.ErrAbortHandler)
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			logged := &logtest.Buffer{}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(entered)
+				<-release
+				row.answer(t, w)
+			})
+			loggedHandler := accesslog.HandlerOn("/small", handler, nil, slog.New(slog.NewTextHandler(logged, nil)), nil)
+			_, listener := startAnswerServer(t, loggedHandler, httpanswer.Options{Bounds: row.bounds})
+			client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			_ = client.SetReadBuffer(4096)
+			served := <-listener.accepted
+			_, _ = fmt.Fprint(client, "GET /small HTTP/1.1\r\nHost: localhost\r\n\r\n")
+			<-entered
+			filled := make(chan error, 1)
+			filling := make(chan struct{})
+			go func() {
+				close(filling)
+				_, err := served.Write(bytes.Repeat([]byte("x"), 8<<20))
+				filled <- err
+			}()
+			<-filling
+			pending := <-served.writes
+			if pending.size != 8<<20 {
+				t.Fatalf("socket-fill write = %d bytes", pending.size)
+			}
+			select {
+			case <-pending.finished:
+				t.Fatal("socket-fill write completed before final response")
+			default:
+			}
+			close(release)
+			awaitAnswerCut(t, served, bound)
+			expired := time.NewTimer(time.Second)
+			defer expired.Stop()
+			select {
+			case err := <-filled:
+				if err == nil {
+					t.Fatal("socket-filling write completed despite the nonreading client")
+				}
+			case <-expired.C:
+				t.Fatal("socket-filling write did not end when the final flush cut the connection")
+			}
+			_ = client.SetReadDeadline(time.Now().Add(time.Second))
+			_, _ = bufio.NewReader(client).ReadByte()
+			requireAnswerRow(t, logged, http.StatusOK, row.cut)
+		})
 	}
-	defer func() { _ = client.Close() }()
-	_ = client.SetReadBuffer(4096)
-	served := <-listener.accepted
-	_, _ = fmt.Fprint(client, "GET /small HTTP/1.1\r\nHost: localhost\r\n\r\n")
-	<-entered
-	filled := make(chan error, 1)
-	filling := make(chan struct{})
-	go func() {
-		close(filling)
-		_, err := served.Write(bytes.Repeat([]byte("x"), 8<<20))
-		filled <- err
-	}()
-	<-filling
-	pending := <-served.writes
-	if pending.size != 8<<20 {
-		t.Fatalf("socket-fill write = %d bytes", pending.size)
-	}
-	select {
-	case <-pending.finished:
-		t.Fatal("socket-fill write completed before final response")
-	default:
-	}
-	close(release)
-	awaitAnswerCut(t, served, bound)
-	expired := time.NewTimer(time.Second)
-	defer expired.Stop()
-	select {
-	case err := <-filled:
-		if err == nil {
-			t.Fatal("socket-filling write completed despite the nonreading client")
-		}
-	case <-expired.C:
-		t.Fatal("socket-filling write did not end when the final flush cut the connection")
-	}
-	_ = client.SetReadDeadline(time.Now().Add(time.Second))
-	_, _ = bufio.NewReader(client).ReadByte()
-	requireAnswerRow(t, logged, http.StatusOK, true)
 }

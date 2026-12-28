@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -369,6 +370,7 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 		{"body partly read by an inner layer", strings.NewReader("abcde"), nil, 2, false, deadline},
 		{"every byte read and its end not yet seen", strings.NewReader("abcde"), nil, 5, false, deadline},
 		{"body read to its end", strings.NewReader("abcde"), nil, 0, true, nil},
+		{"body whose end comes with its last bytes", iotest.DataErrReader(strings.NewReader("abcde")), nil, 5, false, nil},
 		{"body partly read under an inner layer's own read deadline", strings.NewReader("abcde"), []time.Time{inner}, 2, false, []time.Time{inner}},
 		{"body partly read after an inner layer lifted its read deadline", strings.NewReader("abcde"), []time.Time{inner, {}}, 2, false, []time.Time{inner, {}, start.Add(time.Minute)}},
 	} {
@@ -394,17 +396,113 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 	}
 }
 
+type timingOutBody struct{ timedOut bool }
+
+func (b *timingOutBody) Read(p []byte) (int, error) {
+	if !b.timedOut {
+		b.timedOut = true
+		return 0, os.ErrDeadlineExceeded
+	}
+	return copy(p, "abcde"), nil
+}
+
+func TestABodyWhoseReadTimedOutIsBoundedOnceTheInnerLayerLiftsItsDeadline(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	inner := start.Add(2 * time.Minute)
+	for _, row := range []struct {
+		name   string
+		end    func(http.ResponseWriter)
+		aborts bool
+		want   []time.Time
+	}{
+		{"at commitment", func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }, false, []time.Time{inner, {}, start.Add(time.Minute)}},
+		{"at an abort", func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, true, []time.Time{inner, {}, start}},
+	} {
+		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			controller := http.NewResponseController(w)
+			if err := controller.SetReadDeadline(inner); err != nil {
+				t.Errorf("%s: set the inner layer's read deadline: %v", row.name, err)
+			}
+			if _, err := r.Body.Read(make([]byte, 5)); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("%s: the inner layer's read = %v, want its timeout", row.name, err)
+			}
+			if err := controller.SetReadDeadline(time.Time{}); err != nil {
+				t.Errorf("%s: lift the inner layer's read deadline: %v", row.name, err)
+			}
+			row.end(w)
+		}), Options{Clock: clocktest.New(start), Bounds: Bounds{Whole: time.Minute}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		func() {
+			defer func() {
+				if recovered := recover(); (recovered == http.ErrAbortHandler) != row.aborts || (recovered != nil && recovered != http.ErrAbortHandler) {
+					t.Errorf("%s: the panic reaching net/http = %v", row.name, recovered)
+				}
+			}()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/answer", &timingOutBody{}))
+		}()
+		if !slices.EqualFunc(recorder.readDeadlines, row.want, time.Time.Equal) {
+			t.Errorf("%s: read deadlines = %v, want %v: a timeout is not the body's end", row.name, recorder.readDeadlines, row.want)
+		}
+	}
+}
+
+func TestA101BoundsTheReadOfABodyUntilAHijackTakesTheConnection(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	bound := start.Add(time.Minute)
+	for _, row := range []struct {
+		name   string
+		writer func(*deadlineRecorder) http.ResponseWriter
+		handle func(http.ResponseWriter)
+		want   []time.Time
+	}{
+		{"a 101 that no hijack follows", nil, func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusSwitchingProtocols)
+		}, []time.Time{bound}},
+		{"a declared upgrade's 101 that no hijack follows", nil, func(w http.ResponseWriter) {
+			Declare(w, Upgrade)
+			w.WriteHeader(http.StatusSwitchingProtocols)
+		}, []time.Time{bound}},
+		{"a 101 that a hijack follows", func(r *deadlineRecorder) http.ResponseWriter { return hijackingRecorder{r} }, func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
+				t.Errorf("hijack: %v", err)
+			}
+		}, []time.Time{bound, {}}},
+	} {
+		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		var w http.ResponseWriter = recorder
+		if row.writer != nil {
+			w = row.writer(recorder)
+		}
+		handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { row.handle(w) }), Options{Clock: clocktest.New(start), Bounds: Bounds{Whole: time.Minute}})
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/upgrade", strings.NewReader("abcde")))
+		if !slices.EqualFunc(recorder.readDeadlines, row.want, time.Time.Equal) {
+			t.Errorf("%s: read deadlines = %v, want %v", row.name, recorder.readDeadlines, row.want)
+		}
+	}
+}
+
 type failingWrites struct{ *deadlineRecorder }
 
 func (failingWrites) Write([]byte) (int, error) { return 0, errors.New("the client went away") }
 
 type hijackingRecorder struct{ *deadlineRecorder }
 
-func (hijackingRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+func (r hijackingRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	server, client := net.Pipe()
 	_ = client.Close()
-	return server, bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server)), nil
+	conn := deadlineConn{Conn: server, recorder: r.deadlineRecorder}
+	return conn, bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn)), nil
 }
+
+type deadlineConn struct {
+	net.Conn
+	recorder *deadlineRecorder
+}
+
+func (c deadlineConn) SetReadDeadline(at time.Time) error { return c.recorder.SetReadDeadline(at) }
 
 func TestAnAbortSetsAReadDeadlineOfNowOnABodyNotReadToItsEnd(t *testing.T) {
 	t.Parallel()
@@ -483,10 +581,11 @@ func TestAnAbortBeforeItsHeaderEndsTheDiscardOfABodyHeldBack(t *testing.T) {
 	awaitClosed(t, served, time.Second, "an abort before its header, with the last byte of its body held back")
 }
 
-func TestADownloadClearsItsWriteDeadlineOnceEachWriteReturns(t *testing.T) {
+func TestADownloadKeepsItsWriteDeadlineUntilAFlushSucceeds(t *testing.T) {
 	t.Parallel()
 	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 	var afterWrites [][]time.Time
+	var afterFlush []time.Time
 	handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		Declare(w, Download)
 		chunk := bytes.Repeat([]byte("x"), accesslog.BufferBeforeChunkingSize+1)
@@ -496,12 +595,19 @@ func TestADownloadClearsItsWriteDeadlineOnceEachWriteReturns(t *testing.T) {
 			}
 			afterWrites = append(afterWrites, slices.Clone(recorder.deadlines))
 		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush the download: %v", err)
+		}
+		afterFlush = slices.Clone(recorder.deadlines)
 	}), Options{Bounds: Bounds{Download: time.Minute}})
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/download", nil))
 	for index, deadlines := range afterWrites {
-		if len(deadlines) < 2 || deadlines[len(deadlines)-2].IsZero() || !deadlines[len(deadlines)-1].IsZero() {
-			t.Errorf("the write deadlines through write %d of the download = %v, want the write's deadline, then none", index+1, deadlines)
+		if len(deadlines) == 0 || deadlines[len(deadlines)-1].IsZero() {
+			t.Errorf("the write deadlines through write %d of the download = %v, want the write's own still armed: net/http's buffers send its bytes later", index+1, deadlines)
 		}
+	}
+	if len(afterFlush) == 0 || !afterFlush[len(afterFlush)-1].IsZero() {
+		t.Errorf("the write deadlines through the download's flush = %v, want none once the flush succeeded", afterFlush)
 	}
 }
 
