@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -142,7 +143,7 @@ func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	s := cfg.mixReplay
 	p := &population{name: populationBaseline, mix: cfg.mix, routes: cfg.routes, requests: s.totalPerSecond(),
 		eventStream: eventStream, requestStream: requestStream, sessions: make([]session, s.sessions)}
-	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}, ids: s.sessionIDs()}
+	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}}
 }
 
 func (st *step) prepareMix(ctx context.Context) error {
@@ -188,6 +189,85 @@ func (st *step) prepareMix(ctx context.Context) error {
 		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
 		len(pools.handoffIssues), handoffsOf)
 	return nil
+}
+
+const (
+	mixSessionsStream = 0x73657373696f6e
+	mixPeopleStream   = 0x70656f706c65
+)
+
+func (st *step) prepareMixCallers(ctx context.Context) error {
+	s := st.mix.setup
+	live := s.copy.Census.LiveSessions
+	if live == nil || live.Copy.To.IsZero() {
+		return errors.New("mix: copy.json's census.live_sessions.copy names no window, so the run has no copy's sessions to act as")
+	}
+	from, to := live.Copy.From, live.Copy.To
+	originals, err := readMixSessions(ctx, st.cfg.ep.pg, from, to, s.copy.Multiple)
+	if err != nil {
+		return err
+	}
+	if len(originals) == 0 {
+		return fmt.Errorf("mix: the copy holds no session that wrote an event from %s to %s (copy.json census.live_sessions.copy)",
+			from.Format(time.RFC3339), to.Format(time.RFC3339))
+	}
+	var asPerson []string
+	for _, e := range s.entries {
+		if s.drawn(e) && slices.Contains(e.kinds, mixPersonKind) {
+			asPerson = append(asPerson, e.Name)
+		}
+	}
+	if len(asPerson) > 0 && len(s.pools.people) == 0 {
+		return fmt.Errorf("mix: the run sends %s as a person, and the copy holds no login with an inbox (public.user_threads)", strings.Join(asPerson, ", "))
+	}
+	replicated := make([]string, 0, len(originals)*s.copy.Multiple)
+	for _, id := range originals {
+		replicated = append(replicated, id)
+		for k := 1; k < s.copy.Multiple; k++ {
+			replicated = append(replicated, id+"-r"+strconv.Itoa(k))
+		}
+	}
+	rand.New(rand.NewPCG(s.opt.rngSeed, mixSessionsStream)).Shuffle(len(replicated), func(i, j int) {
+		replicated[i], replicated[j] = replicated[j], replicated[i]
+	})
+	st.ids = make([]string, s.sessions)
+	for i := range st.ids {
+		st.ids[i] = replicated[i%len(replicated)]
+	}
+	s.callers = &mixCallers{Sessions: mixSessionsDrawn{From: from, To: to, PerReplica: len(originals), Replicas: s.copy.Multiple, RunSessions: s.sessions},
+		People: mixPeopleDrawn{Logins: len(s.pools.people)}}
+	st.lg.Printf("mix: the run's %d sessions cycle the copy's %d sessions that wrote an event from %s to %s at each of %d replicas; its people are %d logins with an inbox",
+		s.sessions, len(originals), from.Format(time.RFC3339), to.Format(time.RFC3339), s.copy.Multiple, len(s.pools.people))
+	return nil
+}
+
+func readMixSessions(ctx context.Context, pgURL string, from, to time.Time, multiple int) ([]string, error) {
+	conn, err := pgx.Connect(ctx, pgURL)
+	if err != nil {
+		return nil, fmt.Errorf("mix sessions: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	rows, err := conn.Query(ctx, `select distinct actor->>'id' from public.events
+		where actor->>'kind' = 'session' and actor->>'id' is not null and created_at >= $1 and created_at < $2 order by 1`, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("mix sessions: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("mix sessions: %w", err)
+	}
+	held := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		held[id] = true
+	}
+	return slices.DeleteFunc(ids, func(id string) bool {
+		i := strings.LastIndex(id, "-r")
+		if i < 0 {
+			return false
+		}
+		k, err := strconv.Atoi(id[i+2:])
+		return err == nil && strconv.Itoa(k) == id[i+2:] && k >= 1 && k < multiple && held[id[:i]]
+	}), nil
 }
 
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
@@ -808,9 +888,27 @@ type mixRecord struct {
 	Frames            mixFrames          `json:"frames"`
 	Schedule          *mixScheduleRecord `json:"schedule,omitempty"`
 	Documents         []mixDocReport     `json:"documents,omitempty"`
+	Callers           *mixCallers        `json:"callers,omitempty"`
 
 	TargetRecordFailures int64  `json:"target_record_failures,omitempty"`
 	TargetRecordError    string `json:"target_record_error,omitempty"`
+}
+
+type mixCallers struct {
+	Sessions mixSessionsDrawn `json:"sessions"`
+	People   mixPeopleDrawn   `json:"people"`
+}
+
+type mixSessionsDrawn struct {
+	From        time.Time `json:"from"`
+	To          time.Time `json:"to"`
+	PerReplica  int       `json:"per_replica"`
+	Replicas    int       `json:"replicas"`
+	RunSessions int       `json:"run_sessions"`
+}
+
+type mixPeopleDrawn struct {
+	Logins int `json:"logins"`
 }
 
 type mixFrames struct {
@@ -883,7 +981,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
-	out.Documents = s.docReports(mr.docCouplings)
+	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	mr.targetRecordMu.Lock()
 	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
 	mr.targetRecordMu.Unlock()

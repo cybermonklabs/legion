@@ -451,6 +451,53 @@ func TestTheReportSaysHowListProjectsAreDrawn(t *testing.T) {
 	}
 }
 
+// TestTheMixLineNamesWhoTheRunActsAs: REPORT.md's mix line names the run's sessions' source (the
+// copy's sessions that wrote an event in census.live_sessions' copy window, how many at each
+// replica, how many replicas and the run's sessions they were cycled to) and its people's source
+// (the copy's logins with an inbox, how many and how a route's person requests are spread over
+// them), and report.json's run holds the same; a summary that records neither names neither.
+func TestTheMixLineNamesWhoTheRunActsAs(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 12, 1, 4, 37, 0, 0, time.UTC)
+	callers := &mixCallers{Sessions: mixSessionsDrawn{From: from, To: from.Add(24 * time.Hour), PerReplica: 1234, Replicas: 10, RunSessions: 22890},
+		People: mixPeopleDrawn{Logins: 412}}
+	judged := func(callers *mixCallers) (judgedStep, string) {
+		dir := judgeInputFixture(t)
+		b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum summary
+		if err := json.Unmarshal(b, &sum); err != nil {
+			t.Fatal(err)
+		}
+		sum.Mix.MixMode, sum.Mix.Callers = mixModeOriginal, callers
+		writeJudgeStepJSON(t, dir, summaryFileName, sum)
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		for l := range strings.SplitSeq(md, "\n") {
+			if strings.HasPrefix(l, "Mix mode ") {
+				return rep, l
+			}
+		}
+		t.Fatalf("REPORT.md has no mix line:\n%s", md)
+		return rep, ""
+	}
+	rep, line := judged(callers)
+	if !reflect.DeepEqual(rep.Run.Callers, callers) {
+		t.Errorf("report.json's run names the callers %+v, want %+v", rep.Run.Callers, callers)
+	}
+	for _, want := range []string{"1234 sessions", "2026-12-01T04:37:00Z", "2026-12-02T04:37:00Z", "10 replicas", "12340 ids cycled to the run's 22890",
+		"412 logins with an inbox", "peers.caller_kinds.user.callers"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("REPORT.md's mix line does not say %q: %s", want, line)
+		}
+	}
+	if rep, line := judged(nil); rep.Run.Callers != nil || strings.Contains(line, "sessions") || strings.Contains(line, "logins") {
+		t.Errorf("a summary that records no callers gives report.json's %+v and the mix line %q, want neither naming them", rep.Run.Callers, line)
+	}
+}
+
 // TestTheReportGivesEachMixChangeOnALine: REPORT.md gives each change of report.json's
 // run.mix_changes on a line of its own, in order, with the same numbers; each entry gives its
 // record's numbers: a move's or an add's share and callers, a redraw's N and whether it was given or

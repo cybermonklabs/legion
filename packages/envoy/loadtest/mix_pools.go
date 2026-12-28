@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -54,6 +55,7 @@ type mixPools struct {
 	visibleIssues map[string]bool
 	openSources   map[string][]string
 	personalOwner string
+	people        []string
 	dry           bool
 	read          bool
 }
@@ -109,6 +111,9 @@ func dryMixPools(n int) mixPools {
 	}
 	for i := range 64 {
 		p.words = append(p.words, fmt.Sprintf("word%d", i+1))
+	}
+	for i := range n {
+		p.people = append(p.people, fmt.Sprintf("person-%d", i))
 	}
 	p.uploadSizes = []int{1 << 10, 64 << 10, 1 << 20}
 	return p
@@ -179,6 +184,10 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return p, fmt.Errorf("mix pools: the issues' titles: %w", err)
 	}
 	p.words = mixWords(titles)
+	if p.people, err = strs(`select distinct login from public.user_threads order by login`); err != nil {
+		return p, fmt.Errorf("mix pools: the logins with an inbox: %w", err)
+	}
+	rand.New(rand.NewPCG(s.opt.rngSeed, mixPeopleStream)).Shuffle(len(p.people), func(i, j int) { p.people[i], p.people[j] = p.people[j], p.people[i] })
 	var keys []string
 	if h := s.issueRead; h != nil {
 		keys = append(slices.Clone(h.top), h.rest...)

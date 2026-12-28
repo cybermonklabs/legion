@@ -253,7 +253,7 @@ func (s *mixSetup) measureRedraws(ctx context.Context, a *api, lg *log.Logger) e
 			continue
 		}
 		project := s.redrawProject()
-		req := e.drawCaller(rand.New(rand.NewPCG(s.opt.rngSeed, mixRedrawStream)), nil)
+		req := e.drawCaller(rand.New(rand.NewPCG(s.opt.rngSeed, mixRedrawStream)), nil, s.pools.people)
 		query := strings.ReplaceAll(mixReadQueries[mount].Query, string(drawProject), url.QueryEscape(project))
 		if e.Query != "" {
 			query = e.Query + "&" + query

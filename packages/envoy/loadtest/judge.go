@@ -858,6 +858,13 @@ func renderReportMarkdown(r report) string {
 			}
 			fmt.Fprint(&b, ".")
 		}
+		if c := r.Run.Callers; c != nil {
+			fmt.Fprintf(&b, " The run acts as the copy's %d sessions that wrote an event from %s to %s (copy.json census.live_sessions.copy) at each of %d replicas, %d ids cycled to the run's %d sessions,",
+				c.Sessions.PerReplica, c.Sessions.From.Format(time.RFC3339), c.Sessions.To.Format(time.RFC3339), c.Sessions.Replicas,
+				c.Sessions.PerReplica*c.Sessions.Replicas, c.Sessions.RunSessions)
+			fmt.Fprintf(&b, " and as the copy's %d logins with an inbox (public.user_threads), in the run's seeded order: a route's person requests go evenly to the first of them, as many as its line's peers.caller_kinds.user.callers counts, since the mix records how many people call a route and not each one's share.",
+				c.People.Logins)
+		}
 		fmt.Fprintln(&b)
 		for _, project := range sortedKeys(r.Run.CreatesByProject) {
 			fmt.Fprintf(&b, "\nCreates sent to `%s`: %d.\n", project, r.Run.CreatesByProject[project])

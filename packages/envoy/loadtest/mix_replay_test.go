@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -1829,5 +1830,218 @@ func TestTheRunReadsTheOffsetOfPostgresClock(t *testing.T) {
 	failed := readPGClockOffset(ctx, missingPostgresForProbe(t))
 	if failed.Error == "" || failed.AheadS != nil || failed.BoundS != nil {
 		t.Errorf("a Postgres that does not answer gives the offset %+v, want no offset or bound and the error", failed)
+	}
+}
+
+type callersEvent struct {
+	kind, id string
+	at       time.Time
+}
+
+func callersCopy(t *testing.T, events []callersEvent, logins []string) string {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for i, e := range events {
+		if _, err := database.Pool.Exec(ctx, `insert into events (seq, type, actor, payload, notify, created_at)
+			values ($1, 'loadtest.fixture', jsonb_build_object('kind', $2::text, 'id', $3::text), '{}'::jsonb, false, $4)`, i+1, e.kind, e.id, e.at); err != nil {
+			t.Fatalf("write the event of %s: %v", e.id, err)
+		}
+	}
+	for _, login := range logins {
+		if _, err := database.Pool.Exec(ctx, `insert into user_threads (login, thread_id, kind, project_key, read_through)
+			values ($1, gen_random_uuid(), 'comment', 'ACME', now())`, login); err != nil {
+			t.Fatalf("write a thread of %s: %v", login, err)
+		}
+	}
+	return isolatedTestDatabaseURL(t, ctx, database)
+}
+
+func callersStep(t *testing.T, url string, routes []mixRoute, peak float64, rec copyRecord) (*step, error) {
+	t.Helper()
+	ctx := context.Background()
+	for i := range routes {
+		if routes[i].CallerKinds[accesslog.KindSession] > 0 {
+			routes[i].Peers.Credentials = map[string]mixCount{accesslog.KindSharedToken: {Requests: routes[i].CallerKinds[accesslog.KindSession]}}
+		}
+	}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: routes}
+	doc.Sessions.Day = mixSessionStat{Peak: peak, AnswersPollsPerSecond: 1}
+	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", mixPools{})
+	if err != nil {
+		t.Fatalf("the run's first plan refuses: %v", err)
+	}
+	first.credentials = mixCredentials{accesslog.KindSharedToken: nil}
+	st := newMixStep(runConfig{mixReplay: first}, newLogger("test", io.Discard), 7159)
+	st.cfg.ep.pg = url
+	if err := st.prepareMix(ctx); err != nil {
+		t.Fatalf("the step's prepare refuses: %v", err)
+	}
+	t.Cleanup(st.mix.setup.edits.close)
+	return st, st.prepareMixCallers(ctx)
+}
+
+func callersRecord(multiple int, from, to time.Time) copyRecord {
+	return copyRecord{Multiple: multiple, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 1}},
+		Census: copyCensus{LiveSessions: &copyLiveSessions{Copy: copyLiveSessionCount{From: from, To: to}}}}
+}
+
+func inboxRoute(callers int) mixRoute {
+	inbox := readRoute(http.MethodGet, "/api/v1/inbox", 86400)
+	inbox.CallerKinds = map[string]float64{mixPersonKind: 86400}
+	inbox.Peers.CallerKinds = map[string]mixCount{mixPersonKind: {Requests: 86400, Callers: callers}}
+	return inbox
+}
+
+// TestTheReplayActsAsTheCopysSessionsAndPeople: on a copy of multiple 3 whose window (copy.json's
+// census.live_sessions.copy) holds events of sessions ses-a and ses-b and whose ses-c wrote only
+// before it, the run's 9 sessions are ses-a, ses-b and their replicas' ids, -r1 and -r2, each once
+// in the run's seeded order and then again from the first: the answers poll, a {session_id} route,
+// the listener's registrations and the messages to sessions name those six alone. That holds
+// whether the copy's replica events name the original session or the replica's own id. A person's
+// read acts as one of the copy's logins with an inbox, over as many of them as production's line
+// counts distinct people on the route, and never as a made-up person-N; the mix's record names
+// both sources with their counts.
+func TestTheReplayActsAsTheCopysSessionsAndPeople(t *testing.T) {
+	t.Parallel()
+	want := []string{"ses-a", "ses-a-r1", "ses-a-r2", "ses-b", "ses-b-r1", "ses-b-r2"}
+	logins := []string{"alice", "bob", "carol"}
+	for _, c := range []struct {
+		name    string
+		renamed bool
+	}{
+		{"the replicas' events name the original session", false},
+		{"the replicas' events name the replica's session", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			to := time.Now().UTC().Truncate(time.Second)
+			from := to.Add(-24 * time.Hour)
+			var events []callersEvent
+			for replica := range 3 {
+				for _, e := range []callersEvent{{"session", "ses-a", to.Add(-time.Hour)}, {"session", "ses-b", to.Add(-2 * time.Hour)},
+					{"session", "ses-b", to.Add(-3 * time.Hour)}, {"session", "ses-c", from.Add(-time.Hour)}, {"user", "dave", to.Add(-time.Hour)}} {
+					if c.renamed && e.kind == "session" && replica > 0 {
+						e.id += "-r" + strconv.Itoa(replica)
+					}
+					events = append(events, e)
+				}
+			}
+			url := callersCopy(t, events, append(logins, "alice"))
+			routes := []mixRoute{readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400),
+				readRoute(http.MethodGet, "/api/v2/agents/{session_id}/messages", 86400), inboxRoute(2)}
+			st, err := callersStep(t, url, routes, 9, callersRecord(3, from, to))
+			if err != nil {
+				t.Fatalf("the run does not act as the copy's sessions and people: %v", err)
+			}
+			if len(st.ids) != 9 || !slices.Equal(slices.Sorted(slices.Values(st.ids[:6])), want) || !slices.Equal(st.ids[6:], st.ids[:3]) {
+				t.Fatalf("the run's sessions are %q, want %q in some order and then its first three again", st.ids, want)
+			}
+			d := newMixDrawer(st.mix.setup, st.ids, 1, func() int64 { return 1 })
+			r := rand.New(rand.NewPCG(5, 11))
+			polled, named, people := map[string]int{}, map[string]int{}, map[string]int{}
+			for range 3000 {
+				req, ok := d.draw(r)
+				if !ok {
+					t.Fatalf("%s was not drawn", req.entry.Name)
+				}
+				segments := strings.Split(req.path, "/")
+				switch req.entry.Route {
+				case "/api/v1/agents/{session_id}/answers":
+					polled[segments[4]]++
+				case "/api/v2/agents/{session_id}/messages":
+					named[segments[4]]++
+				case "/api/v1/inbox":
+					people[req.who.person]++
+				}
+			}
+			for what, drawn := range map[string]map[string]int{"the answers poll": polled, "GET /api/v2/agents/{session_id}/messages": named} {
+				if got := slices.Sorted(maps.Keys(drawn)); !slices.Equal(got, want) {
+					t.Errorf("%s named the sessions %q, want %q", what, got, want)
+				}
+			}
+			got := slices.Sorted(maps.Keys(people))
+			if len(got) != 2 || !slices.Contains(logins, got[0]) || !slices.Contains(logins, got[1]) {
+				t.Errorf("GET /api/v1/inbox read as %q, want two of the copy's logins %q, as production's line counts two people", got, logins)
+			}
+			for _, login := range got {
+				if strings.HasPrefix(login, "person-") {
+					t.Errorf("GET /api/v1/inbox read as the made-up %s", login)
+				}
+			}
+			for _, id := range mixMessageSessions(st.ids) {
+				if !slices.Contains(want, id) {
+					t.Errorf("the run messages session %s, which is none of %q", id, want)
+				}
+			}
+			var mu sync.Mutex
+			var registered []string
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					SessionID string `json:"session_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				registered = append(registered, body.SessionID)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			t.Cleanup(listener.Close)
+			st.cfg.ep.listener = listener.URL
+			st.registerSessions(ctx, &natsSessions{relay: newRelaySessions(len(st.ids), 1, false)})
+			if slices.Sort(registered); !slices.Equal(registered, slices.Sorted(slices.Values(st.ids))) {
+				t.Errorf("the listener registered %q, want the run's sessions %q", registered, st.ids)
+			}
+			wantCallers := &mixCallers{Sessions: mixSessionsDrawn{From: from, To: to, PerReplica: 2, Replicas: 3, RunSessions: 9}, People: mixPeopleDrawn{Logins: 3}}
+			if rec := st.mix.record(nil, nil, nil, mixSocketCounts{}); !reflect.DeepEqual(rec.Callers, wantCallers) {
+				t.Errorf("summary.json's mix names the callers %+v, want %+v", rec.Callers, wantCallers)
+			}
+		})
+	}
+}
+
+// TestTheReplayRefusesACopyWithNoOneToActAs: a run refuses to start, naming why, on a copy whose
+// copy.json counts no live sessions, on a copy that holds no session that wrote an event in the
+// census's window, and, for a mix that sends a person's requests, on a copy that holds no login
+// with an inbox.
+func TestTheReplayRefusesACopyWithNoOneToActAs(t *testing.T) {
+	t.Parallel()
+	to := time.Now().UTC().Truncate(time.Second)
+	from := to.Add(-24 * time.Hour)
+	inWindow := []callersEvent{{"session", "ses-a", to.Add(-time.Hour)}}
+	poll := readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400)
+	noCensus := callersRecord(1, from, to)
+	noCensus.Census.LiveSessions = nil
+	for _, c := range []struct {
+		name   string
+		events []callersEvent
+		logins []string
+		routes []mixRoute
+		rec    copyRecord
+		want   []string
+	}{
+		{"no census", inWindow, []string{"alice"}, []mixRoute{poll}, noCensus, []string{"census.live_sessions"}},
+		{"no session in the window", []callersEvent{{"session", "ses-c", from.Add(-time.Hour)}, {"user", "alice", to.Add(-time.Hour)}}, []string{"alice"},
+			[]mixRoute{poll}, callersRecord(1, from, to), []string{"no session", from.Format(time.RFC3339), to.Format(time.RFC3339)}},
+		{"no login with an inbox", inWindow, nil, []mixRoute{poll, inboxRoute(2)}, callersRecord(1, from, to), []string{"GET /api/v1/inbox", "no login"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			url := callersCopy(t, c.events, c.logins)
+			_, err := callersStep(t, url, slices.Clone(c.routes), 4, c.rec)
+			for _, want := range c.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the run started with %v, want a refusal naming %q", err, want)
+				}
+			}
+		})
+	}
+	url := callersCopy(t, inWindow, nil)
+	if _, err := callersStep(t, url, []mixRoute{poll}, 4, callersRecord(1, from, to)); err != nil {
+		t.Errorf("a mix that sends no person's request refused a copy with no login with an inbox: %v", err)
 	}
 }

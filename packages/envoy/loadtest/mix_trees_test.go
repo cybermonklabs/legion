@@ -436,6 +436,10 @@ func TestTheReplaysCredentialReadsNameTheApprover(t *testing.T) {
 		route.Kind = kindRead
 		routes = append(routes, route)
 	}
+	if _, err := database.Pool.Exec(ctx, `insert into user_threads (login, thread_id, kind, project_key, read_through)
+		values ('alice', gen_random_uuid(), 'comment', 'ACME', now())`); err != nil {
+		t.Fatal(err)
+	}
 	mr, d := changedDrawer(t, isolatedTestDatabaseURL(t, ctx, database), mixDocument{Schema: mixSchema, Routes: routes}, copyRecord{Multiple: 1})
 	a := newAPI(server.URL, mixAgentToken, 1)
 	r := rand.New(rand.NewPCG(7159, 3))
