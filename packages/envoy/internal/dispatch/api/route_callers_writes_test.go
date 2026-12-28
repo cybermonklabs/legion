@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type callerWrite func(t *testing.T, tour *routeTour) callerSend
@@ -68,6 +69,12 @@ func callerWrites() map[string]callerRequest {
 			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], tourSession, bound, err)
 		}
 		return callerSend{target: callerFilled(t, strings.TrimPrefix(reportMount, "PUT "), made.Path, nil), body: made.Body}
+	})
+	add("POST /api/v2/issues/{key}/notice-comments", func(t *testing.T, tour *routeTour) callerSend {
+		made := tour.issue(t)
+		return callerSend{target: "/api/v2/issues/" + made.Key + "/notice-comments", body: map[string]any{
+			"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: legionDaemonSessionOf(made.Key)},
+		}}
 	})
 	add("POST /api/v1/comments/{id}/resolve", byID("/api/v1/comments/", "/resolve", comment, nil))
 	add("POST /api/v1/comments/{id}/reopen", byID("/api/v1/comments/", "/reopen", func(t *testing.T, tour *routeTour) string {
