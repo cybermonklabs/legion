@@ -40,18 +40,24 @@ var (
 	}
 )
 
+type leanParserRecord struct {
+	with        bool
+	groups      int
+	fieldColumn int
+}
+
 type leanParserScope struct {
 	knowsLean   bool
 	opened      []string
 	opening     string
 	quoted      int
-	records     []bool
+	records     []leanParserRecord
 	inAttribute bool
 }
 
-func (s *leanParserScope) refers(token, last leanToken, inGrammar bool) bool {
+func (s *leanParserScope) refers(token, last leanToken, rest []byte, inGrammar bool) bool {
 	name := bytes.TrimLeft(token.text, "`")
-	inRecord := len(s.records) > 0 && s.records[len(s.records)-1]
+	inRecord := len(s.records) > 0 && s.records[len(s.records)-1].with
 	if width, _ := leanNameWidth(name); token.kind != leanName && (token.kind != leanOther || width == 0 || width != len(name)) {
 		s.opening = ""
 		s.bracket(token, last)
@@ -73,7 +79,7 @@ func (s *leanParserScope) refers(token, last leanToken, inGrammar bool) bool {
 			return false
 		case "with":
 			if len(s.records) > 0 {
-				s.records[len(s.records)-1] = true
+				s.records[len(s.records)-1].with = true
 			}
 			return false
 		case "type_of":
@@ -81,7 +87,7 @@ func (s *leanParserScope) refers(token, last leanToken, inGrammar bool) bool {
 		}
 	}
 	name = leanPlainName(name)
-	if leanNamesAParser(name) || inRecord && token.kind == leanName && string(leanLastPart(name)) == "fn" {
+	if leanNamesAParser(name) || s.assignsParserField(token, last, name, rest) {
 		return true
 	}
 	ticked, isKind := token.text[0] == '`', s.quoted > 0 && string(last.text) == ":"
@@ -105,10 +111,45 @@ func (s *leanParserScope) refers(token, last leanToken, inGrammar bool) bool {
 	return false
 }
 
+func (s *leanParserScope) assignsParserField(token, last leanToken, name, rest []byte) bool {
+	if token.kind != leanName || len(s.records) == 0 {
+		return false
+	}
+	record := &s.records[len(s.records)-1]
+	if !record.with || record.groups != 0 {
+		return false
+	}
+	switch string(last.text) {
+	case "with":
+		record.fieldColumn = token.column
+	case ",":
+	default:
+		if !token.beginsLine || token.column != record.fieldColumn {
+			return false
+		}
+	}
+	if !bytes.Equal(leanLastPart(name), []byte("fn")) {
+		return false
+	}
+	lexer := leanLexer{rest: rest}
+	next, _, _ := lexer.word()
+	return next == ":="
+}
+
 func (s *leanParserScope) bracket(token, last leanToken) {
-	switch string(token.text) {
+	word := string(token.text)
+	if len(s.records) > 0 {
+		record := &s.records[len(s.records)-1]
+		switch word {
+		case "(", "[", "@[", "⟨", "⦃", "⟦":
+			record.groups++
+		case ")", "]", "⟩", "⦄", "⟧":
+			record.groups = max(record.groups-1, 0)
+		}
+	}
+	switch word {
 	case "{":
-		s.records = append(s.records, false)
+		s.records = append(s.records, leanParserRecord{fieldColumn: -1})
 	case "}":
 		s.records = s.records[:max(0, len(s.records)-1)]
 	case "(":

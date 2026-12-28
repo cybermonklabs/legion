@@ -45,7 +45,7 @@ func (g *leanGrammar) read(token leanToken, rest []byte) {
 		g.declare(g.command == "syntax")
 	}
 	switch {
-	case g.parsers.refers(token, g.last, g.command != "") || token.kind == leanRaw:
+	case g.parsers.refers(token, g.last, rest, g.command != "") || token.kind == leanRaw:
 		g.raw = g.raw || !atQuotationStart || !g.parserQuotationCategory(token, rest)
 	case (token.kind == leanGrammarCommand || token.kind == leanAttributeRegistration) && !token.inAttribute:
 		starts := token.beginsLine && g.last.kind != leanBar || leanCommandAttach[string(g.last.text)]

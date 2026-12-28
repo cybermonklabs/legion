@@ -19,7 +19,7 @@
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
 # (lean*.go and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
-# audit d699a571ce0607d10a46f3d38987605964ec6a13ec261f7b43237b29ce01e67a
+# audit aa8ca96ad25011de6c675ea60b96d5c9568528b0d855e91c5eb915dd1643a9d5
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw

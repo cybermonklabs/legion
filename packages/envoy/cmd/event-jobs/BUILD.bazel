@@ -74,6 +74,7 @@ go_test(
         "gitfacts_test.go",
         "main_test.go",
         "quotation_categories_test.go",
+        "record_update_test.go",
         "rocq_test.go",
     ],
     args = [
