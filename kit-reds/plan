@@ -1,0 +1,7 @@
+default-unread platform/routing TestTheClientShapeComparisonSeesWhatAClientReads
+keys-sorted api TestAMovedEntryOfV1KeepsItsBytes
+bytes-unheld app/humadoc TestAnEntryOfV1KeepsItsBytes
+places-in-v1 app/humadoc TestAnEntryOfV1KeepsItsBytes
+reach-unread app/humadoc TestTheComparisonNamesEachPlantedChange
+stated-held-to-the-emitter api TestAMemberThatItsTypeStatesIsHeldToTheBase
+exit-zero ../../cmd/dispatch TestTheComparisonWithABaseDocumentExitsAsItFound

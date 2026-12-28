@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/client_shape.go b/packages/envoy/internal/dispatch/platform/routing/client_shape.go
+index a54a377..b25f1da 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/client_shape.go
++++ b/packages/envoy/internal/dispatch/platform/routing/client_shape.go
+@@ -10,7 +10,7 @@ import (
+ 
+ // clientValues are the keywords a client reads as one value each.
+ var clientValues = []string{
+-	"$ref", "const", "default", "dependentRequired", "description", "exclusiveMaximum",
++	"$ref", "const", "description", "exclusiveMaximum",
+ 	"exclusiveMinimum", "format", "maxItems", "maxLength", "maxProperties", "maximum", "minItems",
+ 	"minLength", "minProperties", "minimum", "multipleOf", "pattern", "x-discriminator",
+ }

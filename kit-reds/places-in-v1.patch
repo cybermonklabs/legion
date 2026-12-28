@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/app/humadoc/against.go b/packages/envoy/internal/dispatch/app/humadoc/against.go
+index d8eb62e..2432478 100644
+--- a/packages/envoy/internal/dispatch/app/humadoc/against.go
++++ b/packages/envoy/internal/dispatch/app/humadoc/against.go
+@@ -43,9 +43,6 @@ func Against(base, head []byte, places []string) ([]string, error) {
+ 		return nil, fmt.Errorf("the base document states version %s of the API, and the head document version %s", was.Info.Version, is.Info.Version)
+ 	}
+ 	keepsBytes := was.Info.Version == "1"
+-	if keepsBytes {
+-		places = nil
+-	}
+ 
+ 	var differences []string
+ 	compare := func(name string, before, after json.RawMessage, diff func(before, after []byte) []string) {

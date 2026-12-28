@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/app/humadoc/humadoc.go b/packages/envoy/internal/dispatch/app/humadoc/humadoc.go
+index 7cd7c34..b673754 100644
+--- a/packages/envoy/internal/dispatch/app/humadoc/humadoc.go
++++ b/packages/envoy/internal/dispatch/app/humadoc/humadoc.go
+@@ -206,7 +206,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
+ 		}
+ 	}
+ 	stated["responses"] = responses
+-	return encodeEntry("", stated)
++	return encode(stated)
+ }
+ 
+ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, error) {
