@@ -338,7 +338,8 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 	return resolved, nil
 }
 
-// ErrIssueRepoTooDeep marks a repository walk that exceeds IssueDepthCap or loops.
+// ErrIssueRepoTooDeep is what the repository reads wrap for an issue whose parent chain passes
+// IssueDepthCap or loops. A later read answers the same until the chain changes.
 var ErrIssueRepoTooDeep = fmt.Errorf("its parent chain is deeper than %d links or loops", IssueDepthCap)
 
 func errIssueRepoTooDeep(key string) error {
