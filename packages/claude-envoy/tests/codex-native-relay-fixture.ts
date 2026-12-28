@@ -641,7 +641,7 @@ async function checkManagedLifecycle(
       'exec 3<&0; "$@" <&3 >/dev/null & child=$!; printf "%s\n" "$child"; wait "$child"',
       "codex-exec-fixture", process.execPath, ...(preload ? ["--preload", preload] : []),
       channelEntry, "--host", "codex",
-    ], { cwd: state, env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+    ], { cwd: state, env: { ...environment, PLANTED_COUNTED_FAILURE: priorConnects > 0 ? "1" : "0" }, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     const stdout = collected(parent.stdout)
     const stderr = collected(parent.stderr)
     const envoy = {

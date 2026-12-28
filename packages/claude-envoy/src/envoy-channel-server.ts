@@ -1957,7 +1957,12 @@ function installRelay(
     return handoff.closing
   }
 
+  let planted = process.env["PLANTED_COUNTED_FAILURE"] === "1"
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
+    if (planted) {
+      planted = false
+      throw new Error("planted: a failure that counts")
+    }
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
       return
