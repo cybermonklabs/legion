@@ -1976,8 +1976,8 @@ The broker evaluates every name
   approvers) ends nothing, and a request signed for another broker address that no such ask
   reaches waits for its expiry.
   The broker's answer names the approver the record names and the request's page on the broker
-  (`approve_url`), and `agent-secrets` prints both, so the agent can tell that person where to
-  approve it; while the [model judge](#the-model-judge) decides a request, its answer carries
+  (`approve_url`), and `agent-secrets` prints both, so the agent knows who decides it and where;
+  while the [model judge](#the-model-judge) decides a request, its answer carries
   `judge_deciding: true` in place of a page. The record
   fixes its approver when the request is made, and the request stays in that
   person's Inbox after the secret's tags change, though they may then be unable to approve it
@@ -2048,11 +2048,17 @@ one it came from.
 
 Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
-paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
-session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
+paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling person
+(`consented:<login>:<credential>`, which the person's own principal takes), or a
+`BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
+refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+`broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
-pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
-is a person's sign-in admitted under its machine account's name (below).
+pair or declared handover admits it, it proves the key the holder enrolled under the name, the
+trading person's own principal takes it from their own Dispatch sign-in, or it is a person's
+sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
@@ -2130,13 +2136,15 @@ enrollment, or `broker: the token exchange took a session name from the account 
 own`, naming the session, `from` and `to`.
 
 `BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
-exact holder to a pod account's principal, through one registrar
+exact holder to a pod account's principal, through one registrar, or to a person, through none
 ([Operate](/legion/broker/operate/#what-to-run)).
-The exchange first proves the pod's existing registration and key, then matches the destination,
-registrar and exact holder read under the name's row lock.
+For a pod account, the exchange first proves the pod's existing registration and key, then matches
+the destination, registrar and exact holder read under the name's row lock. For a person, any claim
+by exactly that person, an enrollment or a token trade, matches the exact holder the same way.
 It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
 or withheld names.
-The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+The declaration gives an enrollment consent only when it names the enrolling person, and does not
+widen the grant adoption rules above.
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
@@ -2770,12 +2778,12 @@ hosts, a request carrying one of those placeholders can use another installation
 bound App**, never a different App or a stored token. The proxy binds a REST call to an
 account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
 its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
-body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
-its repository header and by its document and the variables that document uses. It reads a
-`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
-GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
-is cached for the token that read it, for up to one hour. A legacy repository node ID can name
-its repository; legacy issue and pull request IDs do not contain one.
+body's `resource_url`, as the Event Streams paragraph below says; and a `POST` to `/graphql` on
+the GitHub API host by its repository header and by its document and the variables that document
+uses. It reads that `POST`'s body once, up to 1 MiB. It resolves numeric repository IDs and
+repository-scoped GraphQL node IDs using only the bound App's granted installation tokens. A
+successful ID lookup is cached for the token that read it, for up to one hour. A legacy repository
+node ID can name its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the

@@ -9,6 +9,8 @@ It reads shell through `tools/shelltree`, which takes a JSON array of scripts an
 Of the library's positions, the tree keeps each node's `Pos` offset and line and its `End` offset.
 A source is therefore a command in any command position: after `;`, `&&` or `||`, in a branch, a loop, a block or a function, in a substitution or a test, behind `builtin` or `command`, and in the text of a trap.
 Text inside quotes or a heredoc is no command.
+A script whose text begins with `#!` runs in a shell of its own, and any other is a library, whatever its mode: Bazel's remote execution gives every input the executable bit.
+So a library begins with `# shellcheck shell=bash` and no `#!`.
 The scan walks the scripts in the order the shell runs them and carries what each variable, each argument of the running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, so a source is read through what the shell holds at that line, and not through an assignment below it or in a subshell.
 The header of `lib/source-scan.ts` lists each rule.
 `lib/source-scan.test.ts` holds each one on scripts planted in a tree of its own, laid out as the checkout is, and its "known limits" rows show what the scan does not follow.

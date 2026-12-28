@@ -6261,7 +6261,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		if !strings.Contains(mention.subject, ":session:"+resumeSession.SessionID+":") {
 			t.Fatalf("the send after the direct message's is %s %s, want the mention's: the 5 s call window no longer ends a held call, so no retry of one comes first", mention.route, mention.subject)
 		}
-		var created struct {
+		var broadcast struct {
 			Recipients []struct {
 				Message struct {
 					ID string `json:"id"`
@@ -6271,10 +6271,9 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		answer := pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
 			`{"body":"A broadcast","delivery":"steer","session_ids":[%q]}`,
 			resumeSession.SessionID), http.StatusCreated)
-		if err := json.Unmarshal(answer, &created); err != nil || len(created.Recipients) != 1 || created.Recipients[0].Message.ID == "" {
-			t.Fatalf("decode the broadcast response: %v: %s", err, answer)
+		if err := json.Unmarshal(answer, &broadcast); err != nil || len(broadcast.Recipients) != 1 || broadcast.Recipients[0].Message.ID == "" {
+			t.Fatalf("read the broadcast's one recipient: %v: %s", err, answer)
 		}
-		broadcast := model.MessageIdempotencyKey(created.Recipients[0].Message.ID, "steer")
 
 		holder.kill(t)
 		requireAbandoned(t, direct, mention)
@@ -6282,7 +6281,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
 			mentionDelivery("the mention", mention.subject),
-			messageDelivery("the broadcast recipient's message", broadcast),
+			messageDelivery("the broadcast recipient's message", broadcast.Recipients[0].Message.ID+":steer"),
 		)
 	})
 
