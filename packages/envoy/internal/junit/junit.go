@@ -207,7 +207,7 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 		return err
 	}
 	for _, attr := range element.Attr {
-		if !junitAttribute(element.Name, attr.Name) {
+		if namespaceDeclaration(attr.Name) {
 			continue
 		}
 		field := localName(attr.Name)
@@ -258,7 +258,8 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	for _, attr := range start.Attr {
 		field := localName(attr.Name)
 		if !junitAttribute(start.Name, attr.Name) {
-			if namespaceDeclaration(attr.Name) || outcomeAttributes[field] == unsupportedOutcomeAttribute {
+			_, knownOutcome := outcomeAttributes[field]
+			if namespaceDeclaration(attr.Name) || !knownOutcome {
 				continue
 			}
 		}
@@ -294,8 +295,13 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		case xml.StartElement:
 			if depth == 1 {
 				kind := classifyElement(element.Name, start.Name.Space)
-				if kind == unknownElement && localName(element.Name) == "failure" {
-					kind = failedElement
+				if kind == unknownElement {
+					switch localName(element.Name) {
+					case "failure", "error":
+						kind = failedElement
+					case "skipped", "disabled":
+						kind = skippedElement
+					}
 				}
 				switch kind {
 				case caseElement:

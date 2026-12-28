@@ -91,13 +91,14 @@ var RefusalKinds = func() []string {
 }()
 
 type MergeLayer struct {
-	Number      int       `json:"number"`
-	Head        string    `json:"head"`
-	Commit      string    `json:"commit"`
-	DirectReply string    `json:"direct_reply,omitempty"`
-	Parent      string    `json:"parent,omitempty"`
-	Tree        string    `json:"tree,omitempty"`
-	LandedAt    time.Time `json:"landed_at,omitzero"`
+	Number        int       `json:"number"`
+	Head          string    `json:"head"`
+	Commit        string    `json:"commit"`
+	DirectReply   string    `json:"direct_reply,omitempty"`
+	DirectPending bool      `json:"direct_pending,omitempty"`
+	Parent        string    `json:"parent,omitempty"`
+	Tree          string    `json:"tree,omitempty"`
+	LandedAt      time.Time `json:"landed_at,omitzero"`
 }
 
 type MergeAction struct {
@@ -129,6 +130,7 @@ type LandStore interface {
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, reason string) error
 	PostedSuccess(ctx context.Context, id int64) error
+	SetDirectMergePending(ctx context.Context, id int64, pending bool) error
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error

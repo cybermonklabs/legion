@@ -1049,6 +1049,38 @@ func TestMergeBotBuildServiceLostCreateRejectsTheSameGeneratedJob(t *testing.T) 
 	}
 }
 
+func TestMergeBotBuildServiceLostCreateWithForeignJobAtExactGeneratedName(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.mgr.noAnswer = true
+	r.read()
+	plans := r.jobsOf(BuildRolePlan)
+	if len(plans) != 1 || len(r.mgr.creates) != 1 {
+		t.Fatalf("lost create left %v plan intents and %v Job names, want one of each", plans, r.mgr.creates)
+	}
+	plan, name := plans[0], r.mgr.creates[0]
+	sent, exists, err := r.mgr.GetJob(t.Context(), name)
+	if err != nil || !exists || sent.UID == "" || sent.Labels[rigLabel] != r.token(plan) {
+		t.Fatalf("could not identify the Job whose create reply was lost: %+v exists=%t err=%v", sent, exists, err)
+	}
+	foreign := sent
+	foreign.UID = "uid-other-sender"
+	r.mgr.put(foreign)
+	wantNoResult(t, r.read(), "outcome is unknown")
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if len(r.mgr.deletes) != 0 || len(r.jr.kinds(BuildJobCreated)) != 0 || len(stagings.pushes) != 1 {
+		t.Fatalf("foreign Job at the generated name: deletes=%v receipts=%v retries=%v", r.mgr.deletes, r.jr.kinds(BuildJobCreated), stagings.pushes)
+	}
+	r.mgr.noAnswer = false
+	r.push = stagings.pushes[0]
+	r.read()
+	again := r.jobsOf(BuildRolePlan)
+	if len(again) != 1 || len(r.mgr.creates) != 2 || r.mgr.creates[1] == name || r.token(again[0]) == r.token(plan) || len(r.mgr.deletes) != 0 {
+		t.Fatalf("retry plans=%v created=%v deleted=%v; want a new Job name and token without deleting the foreign Job", again, r.mgr.creates, r.mgr.deletes)
+	}
+}
+
 func TestMergeBotBuildServiceTester(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)

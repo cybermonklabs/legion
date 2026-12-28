@@ -701,7 +701,10 @@ each unit not merged yet it:
    If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
    returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
    `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by`, may share
-   the footer. [A merge found done](#a-merge-found-done) can have no Train trailers.
+   the footer. The bot journals a direct attempt before it sends the request. If the reply is
+   unavailable on retry, the pending attempt still requires the exact trailers.
+   [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds
+   no unresolved direct attempt or recorded direct reply for that tested head in the staging.
    A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing
    as `stack_not_proven` before posting success on its heads. Rollback posts failure on them.
 
@@ -807,7 +810,7 @@ head by anyone who can merge, auto-merge included; [a merge found done](#a-merge
 counts it as the bot's own or stops the landing.
 
 The journal is written by
-[IntendMerge, IntendRefusedMerge, PostedSuccess, RecordDirectMerge, RecordStackMerge, ConfirmMerge, RefuseMerge, PostedFailure and JournalDrained](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
+[IntendMerge, IntendRefusedMerge, PostedSuccess, SetDirectMergePending, RecordDirectMerge, RecordStackMerge, ConfirmMerge, RefuseMerge, PostedFailure and JournalDrained](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
 and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
 
 ## Stored records and reports

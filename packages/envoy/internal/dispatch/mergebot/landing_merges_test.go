@@ -105,6 +105,72 @@ func TestMergeBotLandsDirectRequiresTrailersOutsideFoundMergeRecovery(t *testing
 	})
 }
 
+func TestMergeBotRecoveryWhenTheDirectReplyWasNotSaved(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.onMerge = func() {
+		if g.main == "squash-1-of-1" {
+			squash := g.commits[g.main]
+			squash.Message = "Squash with no footer"
+			g.commits[g.main] = squash
+		}
+	}
+	ctx := t.Context()
+	if _, err := r.p.Exec(ctx, `create function reject_direct_reply() returns trigger language plpgsql as $$
+		begin
+			if coalesce(new.layers->0->>'direct_reply','')<>'' then
+				raise exception 'planted direct reply write error';
+			end if;
+			return new;
+		end $$;
+		create trigger reject_direct_reply before update of layers on merge_bot_merges
+			for each row execute function reject_direct_reply()`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	id := r.first(t).ID
+	rows, err := r.s.Merges(ctx, stagingRepo, id)
+	if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeSuccessPosted ||
+		len(rows[0].Layers) != 1 || rows[0].Layers[0].DirectReply != "" || !rows[0].ConfirmedAt.IsZero() ||
+		!rows[0].Layers[0].DirectPending || g.pulls[1].mergeCommit == "" || !strings.Contains(r.logs.String(), "planted direct reply write error") {
+		t.Fatalf("fixture did not lose a returned direct reply at the journal: rows=%+v err=%v calls=%v logs=%s", rows, err, g.calls, r.logs.String())
+	}
+	if _, err := r.p.Exec(ctx, `drop trigger reject_direct_reply on merge_bot_merges`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	rows, err = r.s.Merges(ctx, stagingRepo, id)
+	if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
+		!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
+		t.Fatalf("the unsaved direct reply let a footerless squash count on retry: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+	}
+}
+
+func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.fail[1] = true
+	r.step(t)
+	id := r.first(t).ID
+	rows, err := r.s.Merges(t.Context(), stagingRepo, id)
+	if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeFailurePosted ||
+		len(rows[0].Layers) != 1 || !rows[0].Layers[0].DirectPending || g.pulls[1].merged {
+		t.Fatalf("fixture did not settle an unanswered direct attempt while GitHub reported it unmerged: rows=%+v err=%v calls=%v", rows, err, g.calls)
+	}
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == "head-1" && post.Conclusion == "success" && !g.pulls[1].merged {
+			sha := g.apply(1)
+			squash := g.commits[sha]
+			squash.Message = "Squash from the unanswered first request"
+			g.commits[sha] = squash
+		}
+	}
+	r.step(t)
+	rows, err = r.s.Merges(t.Context(), stagingRepo, id)
+	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedMergedOutside ||
+		!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1", "merge #1 head-1"}) {
+		t.Fatalf("refusing the later request erased the earlier unanswered attempt: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+	}
+}
+
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
 	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
 		t.Run(tc, func(t *testing.T) {

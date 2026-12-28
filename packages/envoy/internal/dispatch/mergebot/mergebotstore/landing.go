@@ -92,11 +92,21 @@ func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
+func (s *Store) SetDirectMergePending(ctx context.Context, id int64, pending bool) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set layers=case
+		when $2 then jsonb_set(layers,'{0,direct_pending}','true'::jsonb)
+		else layers #- '{0,direct_pending}' end
+		where id=$1 and action='success_posted' and confirmed_at is null and refused_reason=''
+		  and stack_request='' and jsonb_array_length(layers)=1
+		  and coalesce(layers->0->>'direct_reply','')=''`, id, pending)
+	return oneRow(tag, err, fmt.Sprintf("merge %d cannot update the pending direct merge", id))
+}
+
 func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) error {
 	if commit == "" {
 		return errors.New("a direct merge reply needs its commit")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set layers=jsonb_set(layers,'{0,direct_reply}',to_jsonb($2::text))
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set layers=jsonb_set(layers #- '{0,direct_pending}','{0,direct_reply}',to_jsonb($2::text))
 		where id=$1 and action='success_posted' and confirmed_at is null and refused_reason=''
 		  and stack_request='' and jsonb_array_length(layers)=1
 		  and coalesce(layers->0->>'direct_reply',$2)=$2`, id, commit)

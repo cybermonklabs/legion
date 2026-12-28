@@ -202,7 +202,8 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 			}
 		}
 	}
-	reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits)
+	directTrailers := action.requiresDirectTrailers(merges)
+	reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, directTrailers)
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
@@ -212,7 +213,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 			if err := l.store.IntendRefusedMerge(ctx, l.s.Repo, l.s.ID, unit, parent, "unconfirmed merge: "+reason); err != nil {
 				return unitOpen, "", nil, err
 			}
-		case action.directReply() != "" && !action.settled() && action.Refused == "":
+		case directTrailers && !action.settled() && action.Refused == "":
 			if err := l.store.RefuseMerge(ctx, action.ID, RefusedMergedOutside, "unconfirmed merge: "+reason); err != nil {
 				return unitOpen, "", nil, err
 			}
@@ -240,12 +241,31 @@ func (a MergeAction) directReply() string {
 	return ""
 }
 
-func recoveredLandTrailers(ctx context.Context, s Staging, action MergeAction, layers []MergeLayer, commits []Commit) (string, error) {
+func (a MergeAction) directPending() bool {
+	return len(a.Layers) == 1 && a.Layers[0].DirectPending
+}
+
+func (a MergeAction) requiresDirectTrailers(history []MergeAction) bool {
+	if a.directReply() != "" || a.directPending() {
+		return true
+	}
+	if len(a.Layers) != 1 {
+		return false
+	}
+	layer := a.Layers[0]
+	return slices.ContainsFunc(history, func(other MergeAction) bool {
+		return other.Staging == a.Staging && other.ConfirmedAt.IsZero() && len(other.Layers) == 1 &&
+			other.Layers[0].Number == layer.Number && other.Layers[0].Head == layer.Head &&
+			(other.directReply() != "" || other.directPending())
+	})
+}
+
+func recoveredLandTrailers(ctx context.Context, s Staging, action MergeAction, layers []MergeLayer, commits []Commit, directTrailers bool) (string, error) {
 	reply := action.directReply()
 	if reply != "" && layers[0].Commit != reply {
 		return fmt.Sprintf("#%d's observed squash %s does not match the direct merge reply %s", layers[0].Number, layers[0].Commit, reply), nil
 	}
-	return invalidLandTrailers(ctx, s, layers, commits, action.ID != 0 && reply == "")
+	return invalidLandTrailers(ctx, s, layers, commits, action.ID != 0 && !directTrailers)
 }
 
 func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
@@ -443,6 +463,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
+	if err := l.store.SetDirectMergePending(ctx, id, true); err != nil {
+		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before sending the direct squash", err)
+	}
 	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
@@ -604,6 +627,12 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	if readErr != nil {
 		return false, "", readErr
 	}
+	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.ID == id && a.directPending() }); i >= 0 {
+		if err := l.store.SetDirectMergePending(ctx, id, false); err != nil {
+			return false, "", err
+		}
+		merges[i].Layers[0].DirectPending = false
+	}
 	switch state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt); {
 	case landErr != nil:
 		return false, "", landErr
@@ -740,7 +769,15 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 					reason = fmt.Sprintf("the staging %s for the merge's trailers is missing", a.Staging)
 				} else {
 					bindLayerCommits(layers, commits)
-					reason, err = recoveredLandTrailers(ctx, staging, a, layers, commits)
+					directTrailers := a.requiresDirectTrailers(merges)
+					if !directTrailers && len(layers) == 1 {
+						history, err := store.Merges(ctx, repo, a.Staging)
+						if err != nil {
+							return settlement{}, err
+						}
+						directTrailers = a.requiresDirectTrailers(history)
+					}
+					reason, err = recoveredLandTrailers(ctx, staging, a, layers, commits, directTrailers)
 					if err != nil {
 						trailerErr = errors.Join(trailerErr, err)
 						continue
@@ -951,7 +988,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err != nil || reason != "" || commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
 		}
-		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits)
+		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, action.requiresDirectTrailers(merges))
 		if err != nil {
 			return false, err
 		}
