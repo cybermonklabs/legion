@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -253,16 +254,25 @@ func TestResultGrantSendsTheRunsTokenToNoPlainHTTPBrokerOffLoopback(t *testing.T
 	for _, c := range []struct {
 		address string
 		exit    int
-	}{{"http://broker.example.test", exitUsageError}, {broker.URL, 0}} {
+	}{{"http://broker.example.test", exitUsageError}, {" http://broker.example.test\n", exitUsageError}, {broker.URL, 0}} {
 		var reached []string
 		network := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reached = append(reached, r.Method+" "+r.URL.String())
 			http.Error(w, "refused", http.StatusBadGateway)
 		}))
-		stdout, stderr, exit := runResultGrant(t, broker, "AGENT_SECRETS_URL="+c.address, "HTTP_PROXY="+network.URL)
+		var minted atomic.Int64
+		runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			minted.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"value": "the-runs-oidc-token"})
+		}))
+		stdout, stderr, exit := runResultGrant(t, broker, "AGENT_SECRETS_URL="+c.address, "HTTP_PROXY="+network.URL, "ACTIONS_ID_TOKEN_REQUEST_URL="+runner.URL)
 		network.Close()
+		runner.Close()
+		if (minted.Load() != 0) != (c.exit == 0) {
+			t.Errorf("result-grant with AGENT_SECRETS_URL=%q read the run's token %d times, want it read only for a broker it takes", c.address, minted.Load())
+		}
 		if exit != c.exit || len(reached) != 0 || (exit != 0 && (stdout != "" || !strings.Contains(stderr, "must be https"))) {
-			t.Errorf("result-grant with AGENT_SECRETS_URL=%s = exit %d, stdout %q, stderr %q, and the network received %q; want exit %d and nothing received", c.address, exit, stdout, stderr, reached, c.exit)
+			t.Errorf("result-grant with AGENT_SECRETS_URL=%q = exit %d, stdout %q, stderr %q, and the network received %q; want exit %d and nothing received", c.address, exit, stdout, stderr, reached, c.exit)
 		}
 	}
 }

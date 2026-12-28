@@ -219,7 +219,7 @@ func launchConfOracle(ctx context.Context, request oracleRequest, frame []byte, 
 		pid = command.Process.Pid
 		syscall.Kill(-pid, syscall.SIGKILL)
 	}
-	if ctx.Err() != nil && stderr.Len() != 0 {
+	if errors.Is(ctx.Err(), context.Canceled) && stderr.Len() != 0 {
 		return pid, fmt.Errorf("oracle ended before it answered and wrote stderr: %s", stderr.Bytes())
 	}
 	if ctx.Err() != nil {

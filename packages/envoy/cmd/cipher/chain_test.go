@@ -639,6 +639,49 @@ func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 	})
 }
 
+func TestNoFormSendsToTheProxyThatASpellingOfLocalhostNames(t *testing.T) {
+	t.Parallel()
+	binary := chainBinary(t)
+	named := map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "metadata", "AGENT_SECRETS_MACHINE_AUDIENCE": "forced-audience"}
+	unnamed := func(*testing.T, *chainRig) {}
+	namedIdentity := func(_ *testing.T, r *chainRig) { maps.Copy(r.env, named) }
+	keyDirectory := func(t *testing.T, r *chainRig) { copyKeyDir(t, newKeyDir(t), r.keyDir()) }
+	for _, row := range []struct {
+		name, address string
+		source        func(*testing.T, *chainRig)
+		proxied       bool
+	}{
+		{"no source named, LOCALHOST", "http://LOCALHOST:8443", unnamed, false},
+		{"a named identity, LOCALHOST", "http://LOCALHOST:8443", namedIdentity, false},
+		{"a named identity, localhost with its root's dot", " http://localhost.:8443", namedIdentity, false},
+		{"a key directory, LOCALHOST", "http://LOCALHOST:8443", keyDirectory, false},
+		{"control: a named identity, a host on the network", "http://broker.example.test", namedIdentity, true},
+		{"control: a key directory, a host on the network", "http://broker.example.test", keyDirectory, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+			r := newChainRig(t, binary, broker)
+			metadata := r.withMetadata()
+			row.source(t, r)
+			r.env["AGENT_SECRETS_URL"], r.env["HTTP_PROXY"] = row.address, broker.URL()
+
+			code, stdout, stderr := r.use()
+			if row.proxied {
+				if broker.callCount() == 0 {
+					t.Fatalf("exit %d, stderr %q, and the proxy received nothing; the rows above need a form that calls the broker", code, stderr)
+				}
+				return
+			}
+			if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
+				t.Errorf("the metadata server saw %d requests and the proxy %d calls, want none", n, calls)
+			}
+			if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "AGENT_SECRETS_URL") || !strings.Contains(stderr, "HTTP_PROXY") {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, naming the setting and the proxy", code, stdout, stderr, exitUsageError)
+			}
+		})
+	}
+}
+
 func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -1033,22 +1076,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 						if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "must be https") {
 							t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing a plain-http broker off loopback", code, stdout, stderr, exitUsageError)
-						}
-						if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
-							t.Fatalf("the metadata server saw %d requests and the broker %d calls; the refusal comes before the settings are read", n, calls)
-						}
-					},
-				},
-				{
-					name: "a plain-http broker whose localhost is in capitals, which HTTP_PROXY takes",
-					setup: func(t *testing.T, r *chainRig, broker *chainBroker) *gcptest.MetadataServer {
-						r.env["AGENT_SECRETS_URL"] = "http://LOCALHOST:8443"
-						r.env["HTTP_PROXY"] = broker.URL()
-						return r.withMetadata()
-					},
-					check: func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
-						if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "must be https") {
-							t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing a plain-http broker that HTTP_PROXY would be asked for", code, stdout, stderr, exitUsageError)
 						}
 						if n, calls := metadata.TotalRequests(), broker.callCount(); n != 0 || calls != 0 {
 							t.Fatalf("the metadata server saw %d requests and the broker %d calls; the refusal comes before the settings are read", n, calls)

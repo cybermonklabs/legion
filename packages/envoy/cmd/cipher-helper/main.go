@@ -52,6 +52,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		Person:       strings.TrimSpace(getenv(cipherclient.PersonVar)),
 		Session:      cipherclient.TradeSession(getenv, ""),
 	}
+	if cipherclient.ProxiedLocalhost(cfg.URL.Raw()) {
+		return config{}, fmt.Errorf("%s %w", cipherclient.BrokerURLVar, cipherclient.ErrProxiedLocalhost)
+	}
 	cfg.SignIns = cipherclient.SignIns(getenv)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {

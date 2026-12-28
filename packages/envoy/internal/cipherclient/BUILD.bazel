@@ -83,6 +83,7 @@ go_test(
         "printed_test.go",
         "projected_test.go",
         "projects_test.go",
+        "proxiedlocalhost_test.go",
         "refusal_test.go",
         "registration_test.go",
         "renewal_test.go",

@@ -149,7 +149,7 @@ func requireTrustedBrokerURL(base cipheraddr.Address) error {
 	if u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
 		return nil
 	}
-	return usageErr{fmt.Errorf("AGENT_SECRETS_URL %q must be https, or http only when the broker's host is loopback (127.0.0.1, [::1] or localhost): this client acts on the broker's settings (the store a secret form writes, the audience of the identity token this machine mints), so a plain-http broker on the network is refused", base)}
+	return usageErr{fmt.Errorf("AGENT_SECRETS_URL %q must be https, or http only when the broker's host is loopback (127.0.0.1, [::1] or localhost): this command acts on the broker's settings (the store a secret form writes, the audience of the identity token this machine mints) or sends it a workflow run's token, so a plain-http broker on the network is refused", base)}
 }
 
 func isLoopbackHost(host string) bool {

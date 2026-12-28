@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   Envoy's Go programs refuse `http://LOCALHOST` where a credential goes only to this machine. Go sends plain `http` directly to `localhost` in lower case and to a loopback IP address. It sends each other spelling, `localhost.` included, to `HTTP_PROXY`, and the credential went with it. Write `localhost`. This holds for:
-  - `AGENT_SECRETS_URL`, and GitHub Actions' token URL
+  - `AGENT_SECRETS_URL` in `agent-secrets` (each form exits 2), `agent-secrets-helper`, `agent-secrets-devrelay` and each other client that trades an identity at the broker, and GitHub Actions' token URL
+  - the listener's `ENVOY_AGENT_SECRETS_URL` and Dispatch's `DISPATCH_AGENT_SECRETS_URL`: the program does not start
   - Dispatch's broker address and its `github.com` API base
   - with `DISPATCH_DEV_SIGNIN=1`, `DISPATCH_GITHUB_API_BASE`, the broker's address and the Envoy listener's address
   - the `_ENDPOINT` of each model group
@@ -9,7 +10,9 @@ body: |-
   - `envoy-infra`'s broker URL
   - the `token_url` and the `url` source of the census's credentials file, which the census called past the proxy before
 
-  `agent-secrets result-grant` refuses a broker over plain `http` that is not on this machine, with exit 2. It sent the workflow run's token there.
+  A broker over plain `http` at another host is taken as before, save by `agent-secrets result-grant`, which refuses it with exit 2. It sent the workflow run's token there.
+
+  `agent-secrets` ignores spaces and newlines around `AGENT_SECRETS_URL`. An address with one passed its check for `https` before.
 time: 2026-12-28T04:50:00Z
 custom:
   Issue: INFRA-9626
