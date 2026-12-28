@@ -428,6 +428,10 @@ func replayNamedSubtests(t *testing.T) {
 		testnats.CreateStream(t, b.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 		r.pull.showHead(r.head)
 		b.boot(nil)
+		// The link read takes the stream's last sequence as its recording point, and an empty stream has
+		// none. Main's rig published the Dispatch link notice into the new stream first; the retained read
+		// publishes nothing, so this message gives the recording its point in the new epoch.
+		b.publish("notifications.u1.epoch.filler", "github", r.key+"/filler-remade", "{}")
 		r.triggerRead("link read")()
 		r.settle()
 		if fresh := b.streamPoint(); !fresh.Created.After(old.Created) || fresh.Seq >= old.Seq {
