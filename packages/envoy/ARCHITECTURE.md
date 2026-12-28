@@ -436,6 +436,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  Dispatch's NATS user may read the records and write none.
+  `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.
+  A session's heartbeat to the read service, its answer, and that service's record of itself are contracts of `listenerwire/native` too.
+  For a session whose presence the read service writes, the age that `SessionPresence.StateAt` judges by is not enough: a missing or old presence says that the session is away only while the service's own record was stored at most 90 seconds from the reader's clock, before or after it, and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
+  Otherwise the presence is unknown, since the service may have been away itself.
 
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Its own tests play a third of them on a sample client.
@@ -481,7 +486,10 @@ The three share one module, which pins their dependency versions, and one image;
 - No message reaches two service imports of one account, but those of a listed disjoint pair.
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
 
-- The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
+- The read service signs in with one token as `catchup-store`, whose grant writes the sessions' presences, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
+  The two logins do their work only on a hub with one account.
+  With a layout step, `CATCHUP_STORE` imports neither the presence bucket's keys nor the direct get of its key `_read_service`, and `SERVING` exports none of the addresses at which `catchup-answer` answers the sessions.
+  The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
   The verifier judges those rows against the family table but reads only the captures the code declares.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
@@ -501,6 +509,9 @@ The three share one module, which pins their dependency versions, and one image;
 - ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
+
+- The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
+  No consumer call on it crosses there, since the create of a consumer under a free name could change fan-out's reader of the bucket, so `presence` lists the sessions with no consumer.
 
 - The mark stores `envoy_session_marks` and `envoy_session_ends` sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their API, acknowledgement, flow-control or key routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
