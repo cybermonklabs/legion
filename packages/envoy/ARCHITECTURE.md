@@ -318,7 +318,9 @@ The three share one module, which pins their dependency versions, and one image;
   Until then the context is the whole record.
   A recovered Define run and a background Rewrite run first check the requesting person's access again.
 
-- Every request's SQL, that of a read at a past time included, runs through the request pool as `dispatch_app` or `dispatch_open` (each `NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
+- Every request's SQL, that of a read at a past time included, runs through the request pool inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`).
+  While something can be hidden from somebody, or the row security switch is on, it gets `dispatch_app`. While nothing can, a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`. Both roles are `NOBYPASSRLS`, non-owner and `NOLOGIN`.
+  The server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
   The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
   Each transaction asks the database, after its viewer settings, for the name of the request role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`), so that a release which takes a right from `dispatch_app` or puts a policy on another table can have the servers of an earlier step work as the tables' owner while it rolls out; that release raises the step and replaces the function.
   A release that changes a right or a policy of `dispatch_app` on a table which the release before it uses takes the next step number, and brings its text of the function in a migration numbered below the first such change.
