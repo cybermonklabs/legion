@@ -79,6 +79,7 @@ export interface ChoiceView {
   readonly held: boolean;
   readonly failed: readonly PageRead[];
   readonly nextError?: unknown;
+  readonly retryNext?: () => void;
   readonly olderBuild: boolean;
 }
 
@@ -89,6 +90,7 @@ interface RouteRead {
   readonly read: PageRead;
   readonly refreshing: boolean;
   readonly hasNext: boolean;
+  readonly nextFailed: boolean;
   readonly next: () => Promise<unknown>;
 }
 
@@ -106,6 +108,7 @@ function useRouteRead<P extends ThreadPage>(
     id,
     key,
     next,
+    nextFailed: query.isFetchNextPageError,
     pages: read.kind === "refused" ? undefined : query.data?.pages,
     read: {
       ...read,
@@ -196,14 +199,31 @@ function useMergedChoice({
         : (before?.whole ?? false);
     lastDrawn.current = { drawn: now, identity, whole };
   });
+  const left = now?.left ?? 0;
+  const pageFailures = wanted.filter((route) => route.nextFailed && route.read.kind === "old");
+  const retryNext = drawn && left > 0 && pageFailures.length > 0;
   return {
-    busy: on && waiting && !blocked,
+    busy: on && waiting && (!blocked || wanted.some((route) => route.refreshing)),
     failed: on
-      ? failedReads(routes.map((route) => route.read)).filter((read) => !isNotOfferedYet(read.error))
+      ? failedReads(
+          routes
+            .filter((route) => !retryNext || !pageFailures.includes(route))
+            .map((route) => route.read)
+        ).filter((read) => !isNotOfferedYet(read.error))
       : [],
-    held: drawn && blocked,
-    left: now?.left ?? 0,
-    nextError: errorOf(wanted.map((route) => route.read)),
+    held:
+      drawn &&
+      blocked &&
+      (!retryNext || wanted.some((route) => !route.nextFailed && route.read.kind === "old")),
+    left,
+    nextError: errorOf(pageFailures.map((route) => route.read)),
+    ...(retryNext
+      ? {
+          retryNext: () => {
+            for (const route of pageFailures) void route.next();
+          },
+        }
+      : {}),
     olderBuild: on && routes.some((route) => isNotOfferedYet(route.read.error)),
     rows: now?.rows,
   };
@@ -507,7 +527,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     showNext,
     view: {
       ...on,
-      failed: [...failedReads(markReads), ...on.failed],
+      failed: [...markReads.filter((read) => read.replaced), ...on.failed],
       rows: marks === undefined ? undefined : on.rows,
     },
   };
@@ -575,16 +595,17 @@ export function ThreadList({
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
       {view.failed.length > 0 ? (
-        <QueryError
-          error={errorOf(view.failed)}
-          key={choice}
-          message={ANSWER_LINES.threads_unreadable}
-          onRetry={() => {
-            for (const read of view.failed) void read.refetch({ cancelRefetch: false });
-          }}
-          reads={view.failed}
-          retryRef={retry}
-        />
+        <div data-failed-read="" key={choice}>
+          <QueryError
+            error={errorOf(view.failed)}
+            message={ANSWER_LINES.threads_unreadable}
+            onRetry={() => {
+              for (const read of view.failed) void read.refetch({ cancelRefetch: false });
+            }}
+            reads={view.failed}
+            retryRef={retry}
+          />
+        </div>
       ) : null}
       {view.olderBuild ? (
         <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
@@ -614,12 +635,15 @@ export function ThreadList({
           ))}
         </ol>
       )}
+      {view.retryNext === undefined ? null : (
+        <p role="status">{THREADS_WORDS.threads_page_failed}</p>
+      )}
       <ShowNext
         busy={view.busy}
         error={view.nextError}
         held={view.held}
         left={view.left}
-        onShow={showNext}
+        onShow={view.retryNext ?? showNext}
       />
       <button
         className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}

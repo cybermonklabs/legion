@@ -234,6 +234,8 @@ export function OpenedRecord({
         resolution={
           record.kind === "comment" &&
           record.root.id === post.id &&
+          record.root.reply_to === null &&
+          record.root.ask_id === null &&
           record.root.suggestion === null &&
           deleted === null &&
           !editing ? (

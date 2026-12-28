@@ -3,6 +3,7 @@ import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-q
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { apiErrorMessage } from "../../../api/client";
 import { type PageRead, usePageRead } from "../../../api/page-error";
 import { handoffHistoryQuery } from "../../../api/queries";
 import type { HandoffSummary } from "../../../api/types";
@@ -189,14 +190,16 @@ function HandoffsUnread({
 }): ReactNode {
   const control = useErrorControl([read]);
   return read.replaced ? (
-    <QueryError
-      error={read.error}
-      message={message}
-      onRetry={() => void read.refetch()}
-      reads={[read]}
-      retryLabel={THREADS_WORDS.handoffs_retry}
-      retryRef={control}
-    />
+    <div data-failed-read="">
+      <QueryError
+        error={read.error}
+        message={read.kind === "refused" ? apiErrorMessage(read.error, message) : message}
+        onRetry={() => void read.refetch()}
+        reads={[read]}
+        retryLabel={THREADS_WORDS.handoffs_retry}
+        retryRef={control}
+      />
+    </div>
   ) : (
     <p role="status">{THREADS_WORDS.handoffs_loading}</p>
   );

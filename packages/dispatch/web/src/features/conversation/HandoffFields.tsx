@@ -1,7 +1,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api, ApiError } from "../../api/client";
+import { api, ApiError, apiErrorMessage, isReadRefusal } from "../../api/client";
+import { useReadState } from "../../api/page-error";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -24,41 +25,46 @@ export const handoffQuery = (handoffId: string) =>
       try {
         return await api.getHandoff(handoffId);
       } catch (error) {
-        // Replace the cached body on refusal. A transient failure can keep the last response.
-        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+        if (error instanceof ApiError && error.status === 404) return null;
         throw error;
       }
     },
-    staleTime: (query) => (query.state.data === null ? 0 : Number.POSITIVE_INFINITY),
+    staleTime: (query) =>
+      query.state.data === null || isReadRefusal(query.state.error) ? 0 : Number.POSITIVE_INFINITY,
   });
 
 export function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
-  const handoff = useQuery(handoffQuery(handoffId));
+  const options = handoffQuery(handoffId);
+  const handoff = useQuery(options);
+  const read = useReadState(options.queryKey);
+  const data = read.replaced ? undefined : handoff.data;
   const fields = useMemo(
-    () => (handoff.data == null ? undefined : handoffFields(handoff.data.body)),
-    [handoff.data]
+    () => (data == null ? undefined : handoffFields(data.body)),
+    [data]
   );
-  if (handoff.isPending) {
+  if (read.kind === "loading") {
     return (
       <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
         Loading handoff…
       </p>
     );
   }
-  if (handoff.data == null) {
+  if (data == null) {
     return (
       <p className={`mt-2 text-sm ${dangerText}`} id={id}>
-        Could not load the handoff.
+        {read.kind === "refused"
+          ? apiErrorMessage(read.error, "Could not load the handoff.")
+          : "Could not load the handoff."}
       </p>
     );
   }
-  const trees = handoff.data.field_trees;
+  const trees = data.field_trees;
   if (fields === undefined) {
     return (
       <div className="mt-2 text-sm" data-handoff-raw id={id}>
         <MarkdownBody
           taskComments={WHOLE_TEXT}
-          markdown={handoff.data.body}
+          markdown={data.body}
           surface="conversation-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
           wholeText
