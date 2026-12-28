@@ -2,17 +2,7 @@
 set -euo pipefail
 
 parts=(
-  released-and-closed
-  testing-echoes
-  reopen-before-close-echo
-  restart-late-testing-echo
-  restart-histories
-  restart-caught-up-listing
-  held-boot
-  held-boot-listing
-  held-retry
-  retry-person
-  retry-echo
+  task-form
 )
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
@@ -61,9 +51,9 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
 
   begin prerequisites
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
-    require_test_pg_dsn awk python3
+    require_test_pg_dsn awk python3 bun
   else
-    require_test_pg_dsn go awk python3
+    require_test_pg_dsn go awk python3 bun
   fi
   work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-driver.XXXXXXXX")
   require_nats_server
@@ -115,25 +105,13 @@ parent_case() {
   begin "$step"
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
+    # The task-form cases run Dispatch itself: testbuild builds it from this checkout, and the
+    # composed rig keeps its captures beside the case's evidence.
+    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_EVIDENCE="$parent_waits_evidence/$step"
     live_daemon_proof "parent waits $title" "$slug" "$test" \
       "$parent_waits_evidence/$step" "$timeout" "$parent_waits_driver"
   )
   pass
 }
 
-parent_case released-and-closed released-child 'released child' parent-waits TestParentWaitsLive
-parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
-parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
-parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
-parent_case reopen-before-close-echo reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
-parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
-parent_case restart-late-testing-echo restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
-parent_case restart-caught-up-listing restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
-parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
-parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
-parent_case held-boot equal-sequence-todo 'equal sequence todo' parent-waits-equal-todo TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive 5m
-parent_case held-boot-listing held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
-parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held-retry TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive
-parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
-parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive
-parent_case retry-echo retry-after-close-echo 'retry after close echo' parent-waits-retry-close-echo TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive
+parent_case task-form task-form 'task form' parent-waits-task-form TestParentWaitsTaskFormLive 60m

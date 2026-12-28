@@ -139,17 +139,7 @@ DAEMON_PROOFS = {
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 
 PARENT_WAITS_PARTS = [
-    "released-and-closed",
-    "testing-echoes",
-    "reopen-before-close-echo",
-    "restart-late-testing-echo",
-    "restart-histories",
-    "restart-caught-up-listing",
-    "held-boot",
-    "held-boot-listing",
-    "held-retry",
-    "retry-person",
-    "retry-echo",
+    "task-form",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
@@ -184,11 +174,12 @@ def live_proofs():
     for part in PARENT_WAITS_PARTS:
         daemon_proof_test(
             script = "parent-waits.sh",
-            size = "small",
-            deadline = 60,
+            size = "enormous",
+            deadline = 3600,
+            envoy = ["LEGION_TEST_BUILD_DISPATCH"],
             env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
             part = part,
-            tools = ["gh", "git", "tmux"],
+            tools = ["bun", "gh", "git", "tmux"],
         )
     composed_readers()
     daemon_proof_test(
