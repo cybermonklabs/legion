@@ -257,6 +257,7 @@ func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, 
 type DispatchPoolSetting struct {
 	Setting string
 	Set     func(*DispatchPoolSizesArgs, *int)
+	Get     func(*DispatchPoolSizesArgs) *int
 }
 
 func DispatchPoolSettings() []DispatchPoolSetting {
@@ -266,6 +267,7 @@ func DispatchPoolSettings() []DispatchPoolSetting {
 			settings = append(settings, DispatchPoolSetting{
 				Setting: row.setting,
 				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
+				Get:     func(sizes *DispatchPoolSizesArgs) *int { return *row.field(sizes) },
 			})
 		}
 	}

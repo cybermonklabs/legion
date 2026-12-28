@@ -175,6 +175,15 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_log_line_fixtures",
+    srcs = glob(["fixtures/dispatch-log-lines/*.txt"]),
+    visibility = [
+        "//packages/envoy/infra/aws:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
+filegroup(
     name = "reads_claude_envoy",
     srcs = [
         "fixtures/codex-phase/hook-context.json",

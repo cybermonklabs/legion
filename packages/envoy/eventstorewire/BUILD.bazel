@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# keep
+exports_files(
+    ["reader/redpanda-connect.yaml"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+go_library(
+    name = "eventstorewire",
+    srcs = [
+        "eventstorewire.go",
+        "reader.go",
+    ],
+    embedsrcs = ["reader/redpanda-connect.yaml"],
+    importpath = "github.com/sjawhar/envoy/eventstorewire",
+    visibility = ["//visibility:public"],
+)

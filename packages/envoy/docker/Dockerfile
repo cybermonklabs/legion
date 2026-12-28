@@ -127,7 +127,7 @@ COPY --from=build /out/event-jobs /usr/local/bin/event-jobs
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
-COPY packages/envoy/internal/dispatch/telemetry/reader/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
+COPY packages/envoy/eventstorewire/reader/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
 
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}

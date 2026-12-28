@@ -237,9 +237,9 @@ The three share one module, which pins their dependency versions, and one image;
   It runs before the service, the backup and the restore change, so a failed upgrade that left the server below PostgreSQL 17 stops the update while each task still fits that server.
 
 - `infra/eventstore` renders Legion's event store with no cloud's types: the ClickHouse server's files, its logins, the Keeper ensemble's file of a store of several replicas, the backup job's script and login, and the bus reader's configuration and environment.
-  Each cloud's component turns them into that cloud's resources, so every cloud's store runs the same files, and the reader runs the configuration Legion's store tests run (`internal/dispatch/telemetry`).
+  Each cloud's component turns them into that cloud's resources, so every cloud's store runs the same files, and the reader runs the configuration Legion's store tests run (`eventstorewire`, which holds the store's role names, grants and reader configuration for Dispatch and the infrastructure module alike).
 
-- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's; the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
+- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from its own copy of the server's role words and pool table, which a test holds equal to what the server's connections program prints (`connections -json`); the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 

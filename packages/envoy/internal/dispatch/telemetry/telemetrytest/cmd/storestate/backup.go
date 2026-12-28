@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/eventstorewire"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -339,7 +340,7 @@ func identifier(name string) string {
 
 func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error) {
 	var boot startup
-	roles := []string{telemetry.RoleReader, telemetry.RoleDispatchReader, telemetry.RoleBusWriter}
+	roles := []string{eventstorewire.RoleReader, eventstorewire.RoleDispatchReader, eventstorewire.RoleBusWriter}
 	for _, role := range roles {
 		definition, err := queryLines(ctx, admin, "SHOW CREATE ROLE "+role)
 		if err != nil {

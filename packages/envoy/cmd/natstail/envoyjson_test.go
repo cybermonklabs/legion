@@ -176,11 +176,16 @@ func TestNATSURLSOverridesTheFile(t *testing.T) {
 // case), and the refusal's text quotes none of it.
 func TestNATSServersRefuseMalformedJSONWithoutQuotingIt(t *testing.T) {
 	t.Parallel()
+	cases := envoyjsontest.Cases(t)
+	i := slices.IndexFunc(cases, func(c envoyjsontest.Case) bool { return c.Name == "malformed-json" })
+	if i < 0 {
+		t.Fatal("the envoy.json fixture set holds no malformed-json case")
+	}
 	home := t.TempDir()
 	path := userFile(home)
-	writeFile(t, path, "{\n  \"envoy\": {\"token\": hunter2secret}\n}")
+	writeFile(t, path, string(cases[i].File))
 	_, err := natsServers(environment(nil), home, statDevice)
-	if want := "invalid config " + path + ": : invalid JSON at line 2, column 22"; err == nil || err.Error() != want {
+	if want := "invalid config " + path + ": " + strings.Join(cases[i].Issues, "; "); err == nil || err.Error() != want {
 		t.Fatalf("natsServers: %v, want %q", err, want)
 	}
 }

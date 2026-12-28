@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -30,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
@@ -144,10 +139,10 @@ func startLiveDispatch(t *testing.T, binary string, grant core.Permissions) live
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
 		Environment: testnats.SeedOnly(seeds.listener),
 	})
-	databaseURL := dispatchDatabase(t)
 	github := newDispatchGitHub(t)
-	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
+	process, port := startDispatch(t, binary, testpg.URL(t), uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
+	putDeliverySettings(t, port)
 	t.Logf("Dispatch fixture reached /healthz in %s", time.Since(began).Round(time.Millisecond))
 	conn, errs := connect(t, uri, seeds.client)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -200,31 +195,15 @@ func testClientPermissions() core.Permissions {
 	return client
 }
 
-func dispatchDatabase(t *testing.T) string {
+// The settings scope is a person's: the shared agent token holds no scope, so a signed-in person
+// saves the settings.
+func putDeliverySettings(t *testing.T, port int) {
 	t.Helper()
-	var database *store.Store
-	var databaseURL string
-	if os.Getenv(storetest.DatabaseURLEnv) != "" {
-		database = storetest.Open(t)
-		databaseURL = database.Pool.Config().ConnString()
-	} else {
-		databaseURL = testpg.URL(t)
-		var err error
-		database, err = store.Open(t.Context(), databaseURL)
-		require.NoError(t, err)
-		storetest.WithTestDeadline(t, database)
-		defer database.Pool.Close()
-		require.NoError(t, database.Migrate(t.Context()))
-	}
-	_, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/widgets",
-		DeployWorkflowPath:   ".github/workflows/deploy.yml",
-		ProductionJobNames:   []string{"release"},
-		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "dispatch-permissions-test"})
-	require.NoError(t, err)
-	return databaseURL
+	request := dispatchJSONRequest(t, http.MethodPut, port, "/api/v1/settings/delivery", `{"deploy_repo":"acme/widgets",`+
+		`"deploy_workflow_path":".github/workflows/deploy.yml","production_job_names":["release"],`+
+		`"pr_checks_workflow_path":".github/workflows/pr-checks.yml","population_authors":["octocat"]}`)
+	request.Header.Set("Origin", dispatchURL(port, ""))
+	dispatchAnswer(t, &http.Client{Jar: signInDispatchPerson(t, port)}, request, http.StatusOK)
 }
 
 func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL string) (*cmdtest.Process, int) {
@@ -387,9 +366,7 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	var payload map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(envelope.Payload), &payload))
 	require.Contains(t, payload, "actor", "the comment frame names no actor: %s", envelope.Payload)
-	var wrote model.Actor
-	require.NoError(t, json.Unmarshal(payload["actor"], &wrote))
-	require.Equal(t, model.Actor{Kind: "session", ID: dispatchSessionID}, wrote)
+	require.JSONEq(t, `{"kind":"session","id":"`+dispatchSessionID+`"}`, string(payload["actor"]))
 	require.Contains(t, payload, "quiet", "the comment frame carries no quiet field: %s", envelope.Payload)
 	var quiet bool
 	require.NoError(t, json.Unmarshal(payload["quiet"], &quiet))
@@ -485,11 +462,22 @@ func requireWebhookRedeliveryBucket(t *testing.T, client *bus.Client, process *c
 
 func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, dispatchURL(port, path), strings.NewReader(body))
+	request := dispatchJSONRequest(t, http.MethodPost, port, path, body)
+	request.Header.Set("Authorization", "Bearer "+dispatchToken)
+	return dispatchAnswer(t, http.DefaultClient, request, http.StatusCreated)
+}
+
+func dispatchJSONRequest(t *testing.T, method string, port int, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, dispatchURL(port, path), strings.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+dispatchToken)
-	response, err := http.DefaultClient.Do(request)
+	return request
+}
+
+func dispatchAnswer(t *testing.T, client *http.Client, request *http.Request, status int) []byte {
+	t.Helper()
+	response, err := client.Do(request)
 	require.NoError(t, err)
 	defer func() {
 		if err := response.Body.Close(); err != nil {
@@ -498,7 +486,7 @@ func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	}()
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusCreated, response.StatusCode, "POST %s: %s", path, answer)
+	require.Equal(t, status, response.StatusCode, "%s %s: %s", request.Method, request.URL.Path, answer)
 	return answer
 }
 
@@ -529,7 +517,9 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 			case path == "GET /app/installations":
 				_, _ = fmt.Fprint(w, `[{"id":1,"app_slug":"example","account":{"login":"example"},"permissions":{"actions":"read","pull_requests":"read"}}]`)
 			case path == "GET /repos/acme/widgets/installation":
-				_, _ = fmt.Fprint(w, `{"id":1,"app_slug":"example","permissions":{"actions":"read","pull_requests":"read"}}`)
+				_, _ = fmt.Fprint(w, `{"id":1,"app_slug":"example","permissions":{"actions":"read","contents":"read","pull_requests":"read"}}`)
+			case path == "GET /repos/acme/widgets":
+				_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets"}`)
 			case path == "POST /app/installations/1/access_tokens":
 				w.WriteHeader(http.StatusCreated)
 				_, _ = fmt.Fprintf(w, `{"token":"example-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
@@ -547,6 +537,8 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 				_, _ = fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
 			case path == "GET /rate_limit":
 				_, _ = fmt.Fprintf(w, `{"resources":{"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":%d}}}`, time.Now().Add(time.Hour).Unix())
+			case strings.HasPrefix(path, "GET /repos/acme/widgets/actions/workflows/") && !strings.Contains(strings.TrimPrefix(request.URL.EscapedPath(), "/repos/acme/widgets/actions/workflows/"), "/"):
+				_, _ = fmt.Fprintf(w, `{"path":%q}`, strings.TrimPrefix(request.URL.Path, "/repos/acme/widgets/actions/workflows/"))
 			case strings.HasPrefix(path, "GET /repos/acme/widgets/actions/workflows/"):
 				_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 			case path == "GET /app/hook/deliveries":

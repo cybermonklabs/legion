@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -37,8 +39,17 @@ func run() error {
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives the fixture backup")
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
-	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
+	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture, or of the one -migrate migrates")
+	migrateOnly := flag.Bool("migrate", false, "migrate the server at -url as -user and print the versions applied, as a JSON array")
+	user := flag.String("user", "", "the ClickHouse user -migrate signs in as")
+	password := flag.String("password", "", "that user's password")
 	flag.Parse()
+	if *migrateOnly {
+		if *endpoint == "" || *user == "" {
+			return errors.New("-url and -user are required with -migrate")
+		}
+		return migrateStore(context.Background(), os.Stdout, *endpoint, telemetry.Login{User: *user, Password: *password})
+	}
 	if *restore != "" {
 		if *endpoint == "" {
 			return errors.New("-url is required with -restore")
@@ -142,6 +153,17 @@ func run() error {
 	}
 	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
 	return serve(*launcher, restart, log, url, func(ended <-chan error) error { return settle(ctx, admin, ended) })
+}
+
+func migrateStore(ctx context.Context, out io.Writer, endpoint string, login telemetry.Login) error {
+	applied, err := telemetry.Migrate(ctx, telemetry.NewClient(endpoint, login), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	if err != nil {
+		return err
+	}
+	if applied == nil {
+		applied = []int{}
+	}
+	return json.NewEncoder(out).Encode(applied)
 }
 
 func fillStore(ctx context.Context, admin *telemetry.Client, path string) error {

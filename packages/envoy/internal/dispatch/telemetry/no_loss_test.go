@@ -18,8 +18,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/eventstorewire"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -657,7 +657,7 @@ func dropFallbackReaderConfig(t *testing.T) []byte {
 func readerConfig(t *testing.T) map[string]any {
 	t.Helper()
 	var config map[string]any
-	if err := yaml.Unmarshal(telemetry.ReaderConfig, &config); err != nil {
+	if err := yaml.Unmarshal(eventstorewire.ReaderConfig, &config); err != nil {
 		t.Fatalf("read the shipped reader's configuration: %v", err)
 	}
 	return config

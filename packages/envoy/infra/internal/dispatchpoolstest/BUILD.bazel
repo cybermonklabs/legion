@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "dispatchpoolstest",
+    testonly = True,
+    srcs = ["dispatchpoolstest.go"],
+    importpath = "github.com/sjawhar/envoy/infra/internal/dispatchpoolstest",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/testcheckout",
+    ],
+)

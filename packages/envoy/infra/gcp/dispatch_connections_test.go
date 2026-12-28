@@ -13,43 +13,61 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/infra/internal/dispatchpoolstest"
 )
 
 func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
+	server := dispatchpoolstest.Read(t)
+	require.Equal(t, server.ConnectionsPerProcess, dispatchConnectionsPerPod,
 		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
-	server := store.PoolTable()
-	require.Len(t, dispatchPoolTable, len(server))
+	require.Len(t, dispatchPoolTable, len(server.Pools))
 	for i, row := range &dispatchPoolTable {
-		want := server[i]
+		want := server.Pools[i]
 		require.Equal(t, want.Name, row.name, "pool row %d", i)
-		require.Equal(t, want.Roles, row.roles, row.name)
+		require.Equal(t, want.Roles, row.roles.String(), row.name)
 		require.Equal(t, want.Configurable, row.configurable, row.name)
 		require.Equal(t, want.Setting, row.setting, row.name)
 		require.Equal(t, want.Default, row.defaultSize, row.name)
 		require.Equal(t, want.Floor, row.floor, row.name)
 	}
 
-	for _, word := range []string{"api", "rooms", "worker", "api,rooms", "api,worker", "rooms,worker", "all"} {
-		mask, err := roles.Parse(word)
+	type sized struct {
+		word, setting string
+		sizes         DispatchPoolSizesArgs
+	}
+	words := []string{"api", "rooms", "worker", "api,rooms", "api,worker", "rooms,worker", "all"}
+	var queries []dispatchpoolstest.Query
+	var overrides []sized
+	for _, word := range words {
+		queries = append(queries, dispatchpoolstest.Query{Roles: word})
+	}
+	for _, word := range words {
+		mask, _, err := parseRoleWords(strings.Split(word, ","))
 		require.NoError(t, err)
-		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
-		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
-		t.Run(word, func(t *testing.T) {
-			for i, row := range &dispatchPoolTable {
-				if !row.configurable || mask&row.roles == 0 {
-					continue
-				}
-				t.Run(row.setting, func(t *testing.T) {
-					size := server[i].DefaultFor(mask) + 1
-					var sizes DispatchPoolSizesArgs
-					*row.field(&sizes) = &size
-					require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes(sizes)), dispatchRoleDemand(mask, &sizes))
-				})
+		for i, row := range &dispatchPoolTable {
+			if !row.configurable || mask&row.roles == 0 {
+				continue
 			}
+			size := server.Pools[i].Defaults[word] + 1
+			o := sized{word: word, setting: row.setting}
+			*row.field(&o.sizes) = &size
+			overrides = append(overrides, o)
+			queries = append(queries, dispatchpoolstest.Query{Roles: word, Sizes: map[string]int{row.setting: size}})
+		}
+	}
+	demand := dispatchpoolstest.Read(t, queries...).Connections
+	for i, word := range words {
+		mask, _, err := parseRoleWords(strings.Split(word, ","))
+		require.NoError(t, err)
+		require.Equal(t, server.LeaseCallers[word], leaseCallersFor(mask), word)
+		require.Equal(t, demand[i], dispatchRoleDemand(mask, nil), word)
+	}
+	for i, o := range overrides {
+		t.Run(o.word+"/"+o.setting, func(t *testing.T) {
+			mask, _, err := parseRoleWords(strings.Split(o.word, ","))
+			require.NoError(t, err)
+			require.Equal(t, demand[len(words)+i], dispatchRoleDemand(mask, &o.sizes))
 		})
 	}
 }
@@ -132,7 +150,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 		want int
 	}{
 		{"off", false, 0},
-		{"on", true, store.ConnectionsPerProcess},
+		{"on", true, dispatchpoolstest.Read(t).ConnectionsPerProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

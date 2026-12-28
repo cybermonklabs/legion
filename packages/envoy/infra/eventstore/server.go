@@ -7,7 +7,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstorewire"
 )
 
 var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
@@ -175,10 +175,10 @@ func UsersXML(passwords Passwords) string {
 		Grants       []string
 	}
 	logins := []login{
-		{SchemaUser, PasswordDigest(passwords.Schema), grantQueries(telemetry.SchemaGrants)},
-		{BusWriterUser, PasswordDigest(passwords.BusWriter), grantQueries(telemetry.BusWriterGrants)},
-		{ReaderUser, PasswordDigest(passwords.Reader), []string{"GRANT " + telemetry.RoleReader}},
-		{DispatchReaderUser, PasswordDigest(passwords.DispatchReader), []string{"GRANT " + telemetry.RoleDispatchReader}},
+		{SchemaUser, PasswordDigest(passwords.Schema), grantQueries(eventstorewire.SchemaGrants)},
+		{BusWriterUser, PasswordDigest(passwords.BusWriter), grantQueries(eventstorewire.BusWriterGrants)},
+		{ReaderUser, PasswordDigest(passwords.Reader), []string{"GRANT " + eventstorewire.RoleReader}},
+		{DispatchReaderUser, PasswordDigest(passwords.DispatchReader), []string{"GRANT " + eventstorewire.RoleDispatchReader}},
 	}
 	var out bytes.Buffer
 	if err := usersXML.Execute(&out, logins); err != nil {
@@ -187,7 +187,7 @@ func UsersXML(passwords Passwords) string {
 	return out.String()
 }
 
-func grantQueries(grants []telemetry.Grant) []string {
+func grantQueries(grants []eventstorewire.Grant) []string {
 	queries := make([]string, len(grants))
 	for i, grant := range grants {
 		query := fmt.Sprintf("GRANT %s ON %s", grant.Privileges, grant.On)

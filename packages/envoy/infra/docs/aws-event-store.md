@@ -8,7 +8,7 @@ the files `gcp:EventStore` runs, which the cloud-neutral `eventstore` package re
 Keeper inside the server, the `events` database with the Replicated engine, access entities in
 replicated storage, and the four logins, so the store meets "What a deployment must provide" in
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The bus reader is Redpanda Connect on
-Legion's own configuration (`telemetry.ReaderNkeyConfig`), signing in to NATS with an nkey seed.
+Legion's own configuration (`eventstorewire.ReaderNkeyConfig`), signing in to NATS with an nkey seed.
 It needs an `aws` and a `random` provider in its `providers` option.
 
 An instance and a volume, rather than a Fargate task: ClickHouse keeps its parts on a block

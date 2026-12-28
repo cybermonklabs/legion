@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventstorewire"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,8 +30,8 @@ var (
 )
 
 func schemaGrants() []string {
-	statements := make([]string, 0, len(telemetry.SchemaGrants))
-	for _, grant := range telemetry.SchemaGrants {
+	statements := make([]string, 0, len(eventstorewire.SchemaGrants))
+	for _, grant := range eventstorewire.SchemaGrants {
 		statement := "GRANT " + grant.Privileges + " ON " + grant.On + " TO " + Schema.User
 		if grant.GrantOption {
 			statement += " WITH GRANT OPTION"

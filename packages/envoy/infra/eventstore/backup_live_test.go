@@ -23,8 +23,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/eventstorewire"
 	"github.com/sjawhar/envoy/infra/eventstore"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -172,7 +173,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		delete(counts, "events.legion_schema_versions")
 		require.Equal(t, held, counts, "replica %s holds every row the store held and every row stored since", r.name)
 		roles := strings.Fields(r.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
-		require.Equal(t, []string{telemetry.RoleBusWriter, telemetry.RoleDispatchReader, telemetry.RoleReader}, roles, r.name)
+		require.Equal(t, []string{eventstorewire.RoleBusWriter, eventstorewire.RoleDispatchReader, eventstorewire.RoleReader}, roles, r.name)
 		r.exec(t, "default", "", "SYSTEM RELOAD USERS")
 		require.Equal(t, fmt.Sprint(len(applied)),
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
@@ -181,12 +182,19 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
 
+// infra imports no package of Dispatch, so Dispatch's migrations run in a process of their own:
+// storestate's -migrate mode, which prints the versions it applied.
 func migrateBackupStore(t *testing.T, s *server, password string) []int {
 	t.Helper()
+	storestate := cmdtest.BuildCommand(t, cmdtest.Command{Name: "storestate", Dir: filepath.Join("..", "..", "internal", "dispatch", "telemetry", "telemetrytest", "cmd", "storestate")})
 	started := time.Now()
-	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: eventstore.SchemaUser, Password: password}),
-		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-	require.NoError(t, err)
+	var stderr strings.Builder
+	cmd := exec.CommandContext(t.Context(), storestate, "-migrate", "-url", s.url, "-user", eventstore.SchemaUser, "-password", password)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, "storestate -migrate: %s", stderr.String())
+	var applied []int
+	require.NoError(t, json.Unmarshal(out, &applied), "storestate -migrate printed %q", out)
 	t.Logf("migrating %s took %s", s.name, time.Since(started))
 	return applied
 }

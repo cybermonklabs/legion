@@ -43,7 +43,7 @@ but for its StorageClass, which is the cluster's, and the Google objects of `bac
 | NetworkPolicy `<n>` | An Ingress policy on the server pods: TCP 8123 and 9000 from every pod of each `clientNamespaces` namespace, TCP 9000 from the reader's pod and, with `backup`, from the backup job's, and above one replica TCP 9009, the interserver port, from the server pods. Every other port, Keeper's among them, is admitted to nobody. |
 | StatefulSet `<n>` | The servers, `replicas` pods `<n>-0` and up, protected (see [Its disk and the protected StatefulSet](#its-disk-and-the-protected-statefulset)). It waits on the StorageClass, both ConfigMaps, the Secret and, as there are, the Keeper ensemble, the ServiceAccount and the Google grants. |
 | PodDisruptionBudget `<n>` (only with `replicas` above 1) | `maxUnavailable: 1` over the server pods, so a drain or an upgrade leaves a server up. |
-| ConfigMap `<n>-reader` | `redpanda-connect.yaml`, Legion's reader configuration in its nkey form (`telemetry.ReaderNkeyConfig`), which Legion's store tests run too. |
+| ConfigMap `<n>-reader` | `redpanda-connect.yaml`, Legion's reader configuration in its nkey form (`eventstorewire.ReaderNkeyConfig`), which Legion's store tests run too. |
 | Secret `<n>-reader` | `legion_connect`'s password, under the key `clickhouse-password`. |
 | Deployment `<n>-reader` | One reader pod, `Recreate`, since a second reader would bind the same durables (see [The reader](#the-reader)). It waits on its ConfigMap and its Secret. |
 | NetworkPolicy `<n>-reader` | An Ingress policy on the reader's pod that admits nothing: nothing calls the reader. |
@@ -65,7 +65,7 @@ the image puts there applies:
   in replicated storage, Keeper's, ahead of `users.xml`. Logs go to the container's output alone.
 - `users.d/users.xml` limits the image's `default` user, which has no password, to loopback
   (`127.0.0.1`, `::1`), with access management: it is the pod's administrator, reached only from
-  inside the pod. It holds `legion_schema` with `telemetry.SchemaGrants`: SELECT and INSERT with the
+  inside the pod. It holds `legion_schema` with `eventstorewire.SchemaGrants`: SELECT and INSERT with the
   grant option and every CREATE, ALTER and DROP of tables and views on `events.*`, CREATE ROLE, ALTER
   ROLE on `legion_reader` and on `legion_dispatch_reader`, and CLUSTER; `legion_connect` with INSERT and SELECT on `events.bus_in` granted directly, the grants of
   the role `legion_bus_writer`; `legion_read` with the role `legion_reader`; and `legion_dispatch`

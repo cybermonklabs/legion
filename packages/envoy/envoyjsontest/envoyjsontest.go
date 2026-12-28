@@ -57,7 +57,10 @@ func Cases(t testing.TB) []Case {
 			t.Fatalf("case %s: want.json: %v", c.Name, err)
 		}
 		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-			t.Fatalf("case %s: want.json holds more than one JSON value", c.Name)
+			if err != nil {
+				t.Fatalf("case %s: want.json holds something after its one JSON value: %v", c.Name, err)
+			}
+			t.Fatalf("case %s: want.json holds something after its one JSON value", c.Name)
 		}
 		cases = append(cases, c)
 	}

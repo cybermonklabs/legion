@@ -2,12 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 exports_files(
-    ["reader/redpanda-connect.yaml"],
-    visibility = ["//packages/envoy:__pkg__"],
-)
-
-# keep
-exports_files(
     ["testdata/ci-wait-volume/fill.sql"],
     visibility = ["//bazel/clickhouse:__pkg__"],
 )
@@ -30,11 +24,10 @@ go_library(
     srcs = [
         "client.go",
         "migrate.go",
-        "reader.go",
         "reads.go",
         "run.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    embedsrcs = glob(["schema/*.up.sql"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -554,6 +547,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventstorewire",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",

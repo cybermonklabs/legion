@@ -1,0 +1,1 @@
+time=fixture level=ERROR msg="dispatch: second pooled connection requested while one is held" error="this caller already holds a connection of the pool: a second one would deadlock it" stack=fixture

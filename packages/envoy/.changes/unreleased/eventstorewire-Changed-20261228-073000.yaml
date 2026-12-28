@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The event store's role names, grants and reader configuration are exported by the new package
+  `github.com/sjawhar/envoy/eventstorewire` in place of Dispatch's telemetry package, and the envoy
+  image ships the same reader configuration at the same path. The infrastructure module imports no
+  Dispatch package but the three that the shared maps still rewrite.
+time: 2026-12-28T07:30:00Z

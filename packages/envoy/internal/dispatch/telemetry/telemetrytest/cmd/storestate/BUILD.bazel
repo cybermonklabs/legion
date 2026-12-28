@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/eventstorewire",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
     ],
@@ -17,7 +18,10 @@ go_library(
 go_binary(
     name = "storestate",
     embed = [":storestate_lib"],
-    visibility = ["//bazel/clickhouse:__pkg__"],
+    visibility = [
+        "//bazel/clickhouse:__pkg__",
+        "//packages/envoy/infra/eventstore:__pkg__",
+    ],
 )
 
 go_test(
@@ -25,6 +29,7 @@ go_test(
     size = "small",
     srcs = [
         "backup_test.go",
+        "migrate_test.go",
         "wait_test.go",
     ],
     embed = [":storestate_lib"],

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "connections_lib",
@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/testlimits",
     ],
@@ -17,5 +18,16 @@ go_binary(
     visibility = [
         "//packages/envoy:__subpackages__",
         "//packages/pi-legion:__pkg__",
+    ],
+)
+
+go_test(
+    name = "connections_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":connections_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/store",
     ],
 )

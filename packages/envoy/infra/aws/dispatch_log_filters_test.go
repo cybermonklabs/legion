@@ -3,7 +3,8 @@ package aws_test
 import (
 	"bytes"
 	"encoding/json"
-	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,9 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/render"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // cloudWatchMatches reports whether CloudWatch Logs' filter pattern counts line, for the two
@@ -73,20 +72,18 @@ func dispatchFilter(t *testing.T, children map[string]pulumitest.Registration, n
 	return r.Inputs["pattern"].StringValue()
 }
 
-//nolint:paralleltest // The pool guard logs through the process-wide default logger.
+// The nested-pool-acquire line is the fixture that internal/dispatch/store's
+// TestTheNestedAcquireLineIsTheOneAWSCounts holds the pool's own line equal to.
 func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
+	t.Parallel()
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)
 
-	var logs logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
-	ctx, release := poolguard.HoldsConnection(t.Context())
-	defer release()
-	_, err = store.NewPool(nil).Begin(ctx)
-	require.ErrorIs(t, err, poolguard.ErrNestedAcquire)
+	logs, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/contracts/fixtures/dispatch-log-lines/nested-pool-acquire.txt"))
+	require.NoError(t, err)
 
 	const poolMessage = "dispatch: second pooled connection requested while one is held"
-	poolLines := strings.Split(strings.TrimRight(logs.String(), "\n"), "\n")
+	poolLines := strings.Split(strings.TrimRight(string(logs), "\n"), "\n")
 	var written, counted []string
 	poolPattern := dispatchFilter(t, children, "nested-pool-acquire-filter")
 	for _, line := range poolLines {
@@ -97,7 +94,7 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 			counted = append(counted, line)
 		}
 	}
-	require.Len(t, written, 1, "Dispatch writes one %q line:\n%s", poolMessage, logs.String())
+	require.Len(t, written, 1, "Dispatch writes one %q line:\n%s", poolMessage, logs)
 	require.Equal(t, written, counted, "the filter counts just that line")
 	requireDispatchFilterControls(t, poolPattern, written[0], "ERROR", poolMessage)
 

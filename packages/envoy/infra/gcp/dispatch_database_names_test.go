@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -38,7 +38,7 @@ type databaseConnection struct {
 
 func dispatchDatabaseConfig(t *testing.T, m *pulumitest.Mocks) databaseConnection {
 	t.Helper()
-	config, err := store.PoolConfig(databaseURL(t, m))
+	config, err := pgxpool.ParseConfig(databaseURL(t, m))
 	require.NoError(t, err)
 	c := config.ConnConfig
 	return databaseConnection{user: c.User, password: c.Password, host: c.Host, database: c.Database, port: c.Port, tls: c.TLSConfig != nil}

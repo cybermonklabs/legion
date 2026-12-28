@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstorewire"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,7 +45,7 @@ type runningReader struct {
 
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
-	s.StartReaderOn(t, append([]byte("metrics:\n  json_api: {}\n"), telemetry.ReaderConfig...))
+	s.StartReaderOn(t, append([]byte("metrics:\n  json_api: {}\n"), eventstorewire.ReaderConfig...))
 }
 
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
@@ -54,7 +55,7 @@ func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 
 func (s *Store) StartReaderAt(t testing.TB, name string) {
 	t.Helper()
-	s.startReader(t, telemetry.ReaderConfig, s.server(t, name).Native)
+	s.startReader(t, eventstorewire.ReaderConfig, s.server(t, name).Native)
 }
 
 func (s *Store) grantWriter(t testing.TB) {

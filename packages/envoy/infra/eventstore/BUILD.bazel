@@ -15,9 +15,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/eventstore",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/eventstorewire",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/telemetry",
     ],
 )
 
@@ -29,14 +29,16 @@ go_test(
         "bucket_live_test.go",
         "ensemble_test.go",
         "eventstore_test.go",
+        "main_live_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
     package_test_files = False,  # keep
     deps = [
         ":eventstore",
+        "//packages/envoy/eventstorewire",
         "//packages/envoy/infra/core",
-        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -56,9 +58,17 @@ go_tagged_test(
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate",
     ],
     deadline = 180,
     env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate)",
+            }],
+            "command": "storestate",
+        }),
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },

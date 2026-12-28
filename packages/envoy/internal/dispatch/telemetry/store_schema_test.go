@@ -124,7 +124,7 @@ func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 
 // ciReadDeadline bounds the wait for the reader to read a CI stream that appeared after it started.
 // The reader's CI input fails its connect while the durable clickhouse-ci does not exist, and tries
-// again at a pause that doubles from 100 ms to at most 1 s (reader/redpanda-connect.yaml's header:
+// again at a pause that doubles from 100 ms to at most 1 s (eventstorewire/reader/redpanda-connect.yaml's header:
 // benthos v4.86.0 internal/component/input/async_reader.go lines 50-53), so three minutes is a
 // reader that does not try again.
 const ciReadDeadline = 3 * time.Minute

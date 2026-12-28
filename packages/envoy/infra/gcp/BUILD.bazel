@@ -23,6 +23,7 @@ go_library(
         "dispatch_kube.go",
         "dispatch_listener.go",
         "dispatch_merge_window.go",
+        "dispatch_role_words.go",
         "dispatch_roles.go",
         "eventstore.go",
         "eventstore_backup.go",
@@ -51,7 +52,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
@@ -90,6 +90,14 @@ go_library(
         "@org_golang_x_net//idna",
     ],
 )
+
+_DISPATCH_CONNECTIONS = {
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/dispatch/store/cmd/connections)",
+    }],
+    "command": "connections",
+}
 
 go_test(
     name = "gcp_test",
@@ -195,13 +203,16 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
+        "//packages/envoy/internal/dispatch/store/cmd/connections",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
+    env = {"ENVOY_TEST_BINARIES": json.encode(_DISPATCH_CONNECTIONS)},  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
+        "//packages/envoy/infra/internal/dispatchpoolstest",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
@@ -217,8 +228,6 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -229,6 +238,7 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//conf",
@@ -294,24 +304,28 @@ go_tagged_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_identity_armed",
+        "//packages/envoy/internal/dispatch/store/cmd/connections",
     ],
     deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [
-            {
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            },
-            {
-                "flags": [
-                    "-ldflags",
-                    "-X main.identityGiveUpBuild=none",
-                ],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-            },
-        ],
-        "command": "envoy-listener",
-    })},
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.identityGiveUpBuild=none",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                },
+            ],
+            "command": "envoy-listener",
+        },
+        _DISPATCH_CONNECTIONS,
+    ])},
     tag = "natslive",
     tags = ["no-test-services"],
     tools = ["clustered_hub"],

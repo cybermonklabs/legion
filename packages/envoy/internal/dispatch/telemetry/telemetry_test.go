@@ -23,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventstorewire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -451,7 +452,7 @@ var readerVariables = map[string][]string{
 // deployment sets for that form.
 func TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn(t *testing.T) {
 	t.Parallel()
-	for name, config := range map[string][]byte{"ReaderConfig": ReaderConfig, "ReaderNkeyConfig": ReaderNkeyConfig} {
+	for name, config := range map[string][]byte{"ReaderConfig": eventstorewire.ReaderConfig, "ReaderNkeyConfig": eventstorewire.ReaderNkeyConfig} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var file readerFile
@@ -509,7 +510,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 		"ReaderNkeyConfig": {"nkey_file": "${LEGION_READER_NATS_NKEY_FILE}"},
 	}
 	rest := map[string]map[string]any{}
-	for name, config := range map[string][]byte{"ReaderConfig": ReaderConfig, "ReaderNkeyConfig": ReaderNkeyConfig} {
+	for name, config := range map[string][]byte{"ReaderConfig": eventstorewire.ReaderConfig, "ReaderNkeyConfig": eventstorewire.ReaderNkeyConfig} {
 		var file map[string]any
 		if err := yaml.Unmarshal(config, &file); err != nil {
 			t.Fatalf("%s is not YAML: %v", name, err)
@@ -531,7 +532,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 		t.Errorf("ReaderNkeyConfig differs from ReaderConfig outside the inputs' auth blocks:\nReaderConfig:     %v\nReaderNkeyConfig: %v", rest["ReaderConfig"], rest["ReaderNkeyConfig"])
 	}
 	for _, variable := range []string{"LEGION_READER_NATS_USER", "LEGION_READER_NATS_PASSWORD"} {
-		if strings.Contains(string(ReaderNkeyConfig), variable) {
+		if strings.Contains(string(eventstorewire.ReaderNkeyConfig), variable) {
 			t.Errorf("ReaderNkeyConfig names %s, which it does not read", variable)
 		}
 	}
@@ -553,15 +554,15 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events ADD SETTINGS\b`)
 	grant := regexp.MustCompile(`^GRANT ON CLUSTER events (.+?) ON (\S+) TO (.+?)( WITH GRANT OPTION)?$`)
 	namesRole := regexp.MustCompile(`\bROLE\b`)
-	namesBusWriter := regexp.MustCompile(`\b` + RoleBusWriter + `\b`)
+	namesBusWriter := regexp.MustCompile(`\b` + eventstorewire.RoleBusWriter + `\b`)
 	var alterable []string
-	for _, g := range SchemaGrants {
+	for _, g := range eventstorewire.SchemaGrants {
 		if g.Privileges == "ALTER ROLE" {
 			alterable = append(alterable, g.On)
 		}
 	}
 	var made []string
-	var busWriter []Grant
+	var busWriter []eventstorewire.Grant
 	for index, migration := range migrations {
 		statements, err := Statements(migration.SQL)
 		if err != nil {
@@ -591,18 +592,18 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 				continue
 			}
 			match := grant.FindStringSubmatch(code)
-			if match == nil || !slices.Contains(strings.Split(match[3], ", "), RoleBusWriter) {
-				t.Errorf("%s names %s in a statement that is no grant to it this test reads: %s", migration.Name, RoleBusWriter, code)
+			if match == nil || !slices.Contains(strings.Split(match[3], ", "), eventstorewire.RoleBusWriter) {
+				t.Errorf("%s names %s in a statement that is no grant to it this test reads: %s", migration.Name, eventstorewire.RoleBusWriter, code)
 				continue
 			}
-			busWriter = append(busWriter, Grant{Privileges: match[1], On: match[2], GrantOption: match[4] != ""})
+			busWriter = append(busWriter, eventstorewire.Grant{Privileges: match[1], On: match[2], GrantOption: match[4] != ""})
 		}
 	}
-	if want := []string{RoleReader, RoleDispatchReader, RoleBusWriter}; !slices.Equal(made, want) {
+	if want := []string{eventstorewire.RoleReader, eventstorewire.RoleDispatchReader, eventstorewire.RoleBusWriter}; !slices.Equal(made, want) {
 		t.Errorf("the migrations make the roles %v, want %v", made, want)
 	}
-	if !slices.Equal(busWriter, BusWriterGrants) {
-		t.Errorf("the migrations grant %s %+v, want BusWriterGrants %+v", RoleBusWriter, busWriter, BusWriterGrants)
+	if !slices.Equal(busWriter, eventstorewire.BusWriterGrants) {
+		t.Errorf("the migrations grant %s %+v, want BusWriterGrants %+v", eventstorewire.RoleBusWriter, busWriter, eventstorewire.BusWriterGrants)
 	}
 }
 

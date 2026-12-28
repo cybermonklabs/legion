@@ -120,6 +120,7 @@ go_test(
         "webhooklistener_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:dispatch_log_line_fixtures",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/infra:go.mod",  # keep
     ],
@@ -134,12 +135,10 @@ go_test(
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/render",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",

@@ -9,8 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/infra/internal/dispatchpoolstest"
 )
 
 const perPod = gcp.DispatchConnectionsPerPod
@@ -170,22 +169,22 @@ func TestDispatchPreviewCountsTheMigrateJobAtTheAPIEntrysDemand(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		roles []string
-		mask  roles.Set
+		word  string
 		sizes *gcp.DispatchPoolSizesArgs
 		above bool
 		short bool
 	}{
-		{"demand above perPod fits exactly", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, false},
-		{"demand above perPod one short", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, true},
-		{"demand below perPod fits exactly", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, false},
-		{"demand below perPod one short", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, true},
+		{"demand above perPod fits exactly", []string{"all"}, "all", &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, false},
+		{"demand above perPod one short", []string{"all"}, "all", &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, true},
+		{"demand below perPod fits exactly", []string{"rooms", "api"}, "api,rooms", nil, false, false},
+		{"demand below perPod one short", []string{"rooms", "api"}, "api,rooms", nil, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var sizes store.PoolSizes
+			query := dispatchpoolstest.Query{Roles: row.word}
 			if row.sizes != nil {
-				sizes.Shared = row.sizes.Shared
+				query.Sizes = map[string]int{"DISPATCH_POOL_SIZE_SHARED": *row.sizes.Shared}
 			}
-			demand := store.ConnectionsFor(row.mask, sizes)
+			demand := dispatchpoolstest.Read(t, query).Connections[0]
 			require.Equal(t, row.above, demand > perPod, "the api entry's demand %d against perPod %d", demand, perPod)
 			args := dispatchRoleArgs()
 			args.MigrateStep = true
