@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -617,7 +617,7 @@
+ 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+ 		}
+ 		if cfg.NATS.HoldRead {
+-			holdPool, err := openPool(login.Pool, "the hold read", cfg.NATS.HoldPoolSize)
++			holdPool, err := openPool(st.Pool, "the hold read", cfg.NATS.HoldPoolSize)
+ 			fatal(err)
+ 			defer holdPool.Close()
+ 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

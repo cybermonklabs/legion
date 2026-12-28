@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -620,7 +620,11 @@
+ 			holdPool, err := openPool(login.Pool, "the hold read", cfg.NATS.HoldPoolSize)
+ 			fatal(err)
+ 			defer holdPool.Close()
+-			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
++			var counts *natscallout.Metrics
++			if login.label.Load() != nil {
++				counts = deps.Metrics
++			}
++			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, counts)
+ 		}
+ 		service, err := natscallout.Start(ctx, natscallout.Settings{
+ 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,

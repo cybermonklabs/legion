@@ -4,7 +4,11 @@ import { connect, ErrorCode, Events, type NatsConnection, NatsError, type Status
 import { z } from "zod";
 import { importDpopKey } from "../../packages/cipher-client/src/dpop";
 import { projectedToken } from "../../packages/cipher-client/src/projected-token";
-import { type BrokerToken, BrokerTokenClient } from "../../packages/cipher-client/src/token-client";
+import {
+  type BrokerToken,
+  BrokerTokenClient,
+  sleep,
+} from "../../packages/cipher-client/src/token-client";
 import {
   brokerRedialDelays,
   connectNats,
@@ -26,6 +30,7 @@ const configSchema = z.object({
   keyFile: z.string(),
   identityFile: z.string(),
   nativeSubject: z.string(),
+  clockRate: z.number(),
   keepsRefusedToken: z.boolean(),
 });
 
@@ -60,23 +65,29 @@ async function publishes(connection: NatsConnection, subject: string): Promise<b
 const file = process.argv[2];
 if (file === undefined) throw new Error("usage: session-path-host.ts <config file>");
 const config = configSchema.parse(JSON.parse(await readFile(file, "utf8")));
+const started = Date.now();
+const clientTime = (): number => started + (Date.now() - started) * config.clockRate;
+const realTime = (at: number): number => started + (at - started) / config.clockRate;
 const client = new BrokerTokenClient({
   brokerUrl: config.broker,
   key: await importDpopKey(await readFile(config.keyFile, "utf8"), "the session's key"),
   subject: projectedToken(config.identityFile, "identityFile"),
   session: config.session,
   paths: ["legacy", "native"],
+  now: clientTime,
+  sleep: (ms, signal, holdsProcess) => sleep(ms / config.clockRate, signal, holdsProcess),
 });
 const trades = new Map<string, Presented>();
 const given = (token: BrokerToken): NatsToken => {
   if (!trades.has(token.accessToken)) {
     trades.set(token.accessToken, { path: token.path, trade: trades.size + 1 });
   }
+  const renewsAt = client.renewalOf(token);
   return {
-    token,
+    token: { ...token, expiresAt: new Date(realTime(token.expiresAt.getTime())) },
     key: client.key,
     session: config.session,
-    renewsAt: client.renewalOf(token),
+    renewsAt: renewsAt === undefined ? undefined : realTime(renewsAt),
   };
 };
 const tokens: NatsTokenFunctions = {

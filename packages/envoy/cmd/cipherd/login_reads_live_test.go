@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -29,7 +32,7 @@ func (s *pathStand) reads(t *testing.T) map[string]float64 {
 	return counts
 }
 
-func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[string]float64) {
+func (s *pathStand) countedSince(t *testing.T, before map[string]float64) map[string]float64 {
 	t.Helper()
 	rose := map[string]float64{}
 	for pair, count := range s.reads(t) {
@@ -37,7 +40,12 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 			rose[pair] = more
 		}
 	}
-	if !maps.Equal(rose, want) {
+	return rose
+}
+
+func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[string]float64) {
+	t.Helper()
+	if rose := s.countedSince(t, before); !maps.Equal(rose, want) {
 		t.Errorf("%s raised the count of reads by %v, want %v", what, rose, want)
 	}
 }
@@ -62,6 +70,92 @@ func (p pathSession) awaitAdmitted(t *testing.T, token string) {
 			return err.Error(), false
 		}
 		conn.Close()
+		return "", true
+	})
+}
+
+func (p pathSession) tokenRequest(ctx context.Context, t *testing.T, broker *brokerProcess) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+broker.Addr+"/v1/oauth/token", strings.NewReader(p.form(t).Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", formContentType)
+	return request
+}
+
+func (p pathSession) askForAToken(request *http.Request) (told, problem string, err error) {
+	response, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(p.proof, brokerTransport)}).Do(request)
+	if err != nil {
+		return "", "", err
+	}
+	defer response.Body.Close()
+	var answer struct {
+		Token   string `json:"access_token"`
+		Path    string `json:"envoy_path"`
+		Problem string `json:"envoy_path_problem"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		return "", "", err
+	}
+	if response.StatusCode != http.StatusOK || answer.Token == "" {
+		return "", "", fmt.Errorf("the token request was answered %d with an access token %t", response.StatusCode, answer.Token != "")
+	}
+	return answer.Path, answer.Problem, nil
+}
+
+func (p pathSession) requireTokenWithoutAPath(t *testing.T, callerLeavesAfter time.Duration) {
+	t.Helper()
+	const tries = 3
+	counted := p.reads(t)
+	for try := 1; ; try++ {
+		ctx, leave := context.WithTimeout(t.Context(), callerLeavesAfter)
+		told, problem, err := p.askForAToken(p.tokenRequest(ctx, t, p.brokers[0]))
+		leave()
+		if err != nil && try < tries {
+			continue
+		}
+		if err != nil {
+			t.Errorf("a caller that hangs up after %s got no token in %d tries: %v", callerLeavesAfter, tries, err)
+			return
+		}
+		if told != "" || problem != "try_again" {
+			t.Errorf("during the outage a token names the path %q and the problem %q, want none and try_again", told, problem)
+		}
+		rose := p.countedSince(t, counted)
+		if unread := rose["path no_answer"]; len(rose) != 1 || unread < 1 || unread > float64(try) {
+			t.Errorf("%d token requests raised the count of reads by %v, want path no_answer alone, once for each that was answered", try, rose)
+		}
+		return
+	}
+}
+
+const (
+	hubPathLimit   = 200 * time.Millisecond
+	tokenPathLimit = time.Second
+)
+
+func (p pathSession) requireCountOfAnsweredReads(t *testing.T, token string, want map[string]float64) {
+	t.Helper()
+	testwait.UntilPolling(t, pathAskEvery, "a sign-in and a token request whose reads are in time", func() (string, bool) {
+		counted, began := p.reads(t), time.Now()
+		conn, err := p.signIn(token)
+		if took := time.Since(began); err != nil && took < hubPathLimit {
+			t.Fatalf("the sign-in of %s ended after %s with %v, want a login", p.name, took, err)
+		}
+		if err != nil {
+			return "the sign-in took too long: " + err.Error(), false
+		}
+		conn.Close()
+		began = time.Now()
+		_, told, problem := p.token(t, p.brokers[0])
+		if took := time.Since(began); told == "" && took < tokenPathLimit {
+			t.Fatalf("a token request of %s was answered after %s without a path (%s)", p.name, took, problem)
+		}
+		if told == "" {
+			return "the token request took too long", false
+		}
+		p.requireCounted(t, "a sign-in and a token request", counted, want)
 		return "", true
 	})
 }
@@ -108,22 +202,15 @@ func TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads(t *testing.T) {
 			counted := s.reads(t)
 			p.refused(t, token, "during the outage")
 			s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token ok": 1, row.signIn: 1})
-			counted = s.reads(t)
-			if _, told, problem := p.token(t, s.brokers[0]); told != "" || problem != "try_again" {
-				t.Errorf("during the outage a token names the path %q and the problem %q, want none and try_again", told, problem)
-			}
-			s.requireCounted(t, "the token request", counted, map[string]float64{"path no_answer": 1})
+			p.requireTokenWithoutAPath(t, 2*time.Second)
 
 			through.route(database)
 			p.awaitAdmitted(t, token)
-			counted = s.reads(t)
-			p.admitted(t, token, "native").Close()
 			after := map[string]float64{"token ok": 1, "path ok": 2}
 			if row.readsStops {
 				after["stop_record ok"] = 1
 			}
-			p.token(t, s.brokers[0])
-			s.requireCounted(t, "a sign-in and a token request after the outage", counted, after)
+			p.requireCountOfAnsweredReads(t, token, after)
 		})
 	}
 }
@@ -227,15 +314,60 @@ func TestOneSlowReadCountsBesideThoseThatAreAnswered(t *testing.T) {
 		p.admitted(t, tokens[p.name], "native").Close()
 	}
 	s.moved(t, moved.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
-	locked := connectTo(t, s.databaseURL)
+	locked, watch := connectTo(t, s.databaseURL), connectTo(t, s.databaseURL)
 	if _, err := locked.Exec(t.Context(), `begin; select from session_paths where session = 'ses_slow' for update`); err != nil {
 		t.Fatal(err)
 	}
+	waits := func() bool { return len(storetest.LockWaitersBehind(t, watch, locked.PgConn().PID())) > 0 }
+	testwait.UntilPolling(t, pathAskEvery, "two sign-ins that are answered while the path of a third one is read", func() (string, bool) {
+		testwait.Until(t, "the read of the round before to end", func() (bool, bool) { return true, !waits() })
+		counted, unread := s.reads(t), s.unreadPaths(t)
+		signing := slow.signInMeanwhile(tokens[slow.name])
+		over := testwait.UntilPolling(t, time.Millisecond, "the slow read to wait, or its sign-in to end", func() (*signedIn, bool) {
+			select {
+			case in := <-signing:
+				return &in, true
+			default:
+				return nil, waits()
+			}
+		})
+		if over != nil {
+			slow.requireRefused(t, *over, "while its path takes longer than the read may")
+			return "the slow read was over before it was seen", false
+		}
+		refusing, admitting := moved.signInMeanwhile(tokens[moved.name]), other.signInMeanwhile(tokens[other.name])
+		refused := testwait.Receive(t, "the hub's answer to the session that moved", refusing)
+		admitted := testwait.Receive(t, "the hub's answer to the other session", admitting)
+		together := waits()
+		slow.requireRefused(t, testwait.Receive(t, "the end of the slow sign-in", signing), "while its path takes longer than the read may")
+		moved.requireRefused(t, refused, "with a token from before its move")
+		if admitted.err == nil {
+			admitted.conn.Close()
+		}
+		switch more := s.unreadPaths(t) - unread; {
+		case !together:
+			return "the slow read was over before the others were answered", false
+		case more != 1:
+			return fmt.Sprintf("%v sign-ins could not read their path", more), false
+		case admitted.err != nil:
+			t.Fatalf("the other session was refused beside the slow read: %v", admitted.err)
+		}
+		s.requireCounted(t, "one slow read beside two answered ones", counted, map[string]float64{"token ok": 3, "path no_answer": 1, "path ok": 2})
+		return "", true
+	})
+}
+
+func TestABrokerWithoutAHubCountsThePathsThatItReadsForTokens(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+	s.brokers = []*brokerProcess{startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, []string{offersNative, startsOnNative, "BROKER_NATS_URLS="})})}
+	p := s.session(t, "ses_on_native")
+	s.requireNoFailedRead(t, "before a token")
 	counted := s.reads(t)
-	slow.refused(t, tokens[slow.name], "while its path takes longer than the read may")
-	moved.refused(t, tokens[moved.name], "with a token from before its move")
-	other.admitted(t, tokens[other.name], "native").Close()
-	s.requireCounted(t, "one slow read beside two answered ones", counted, map[string]float64{"token ok": 3, "path no_answer": 1, "path ok": 2})
+	if _, told, problem := p.token(t, s.brokers[0]); told != "native" {
+		t.Fatalf("a token names the path %q and the problem %q, want native", told, problem)
+	}
+	s.requireCounted(t, "the token request", counted, map[string]float64{"path ok": 1})
 }
 
 func TestACallerThatHangsUpDuringAReadRaisesNoCount(t *testing.T) {
@@ -248,40 +380,30 @@ func TestACallerThatHangsUpDuringAReadRaisesNoCount(t *testing.T) {
 	if _, err := locked.Exec(t.Context(), `begin; lock table session_paths in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	waiting := func() (int, error) {
-		var count int
-		err := watch.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like '%session_paths%'`).Scan(&count)
-		return count, err
-	}
+	waiting := func() int { return len(storetest.LockWaitersBehind(t, watch, locked.PgConn().PID())) }
 	counted := s.reads(t)
 	ctx, hangUp := context.WithCancel(t.Context())
 	defer hangUp()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.brokers[0].Addr+"/v1/oauth/token", strings.NewReader(p.form(t).Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request := p.tokenRequest(ctx, t, s.brokers[0])
 	ended := make(chan error, 1)
 	go func() {
-		response, err := newLiveBroker(s.brokers[0].Addr, p.proof).dpop.Do(request)
+		told, problem, err := p.askForAToken(request)
 		if err == nil {
-			_ = response.Body.Close()
-			err = fmt.Errorf("the token request was answered %d", response.StatusCode)
+			err = fmt.Errorf("the token request was answered with the path %q and the problem %q", told, problem)
 		}
 		ended <- err
 	}()
 	testwait.Until(t, "the read of the path to wait", func() (int, bool) {
-		count, err := waiting()
-		return count, err == nil && count == 1
+		count := waiting()
+		return count, count == 1
 	})
 	hangUp()
 	if err := testwait.Receive(t, "the caller's end", ended); ctx.Err() == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Fatalf("the caller's request ended with %v, want its own end", err)
 	}
 	testwait.Until(t, "the read of the path to end", func() (int, bool) {
-		count, err := waiting()
-		return count, err == nil && count == 0
+		count := waiting()
+		return count, count == 0
 	})
 	if _, err := locked.Exec(t.Context(), `rollback`); err != nil {
 		t.Fatal(err)

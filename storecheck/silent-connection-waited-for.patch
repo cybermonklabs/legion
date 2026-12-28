@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/login_database.go
++++ b/packages/envoy/cmd/cipherd/login_database.go
+@@ -21,7 +21,7 @@
+ 	loginDatabaseWait      = 5 * time.Second
+ 	loginDatabasePause     = 2 * time.Second
+ 	loginDatabaseDial      = 5 * time.Second
+-	loginDatabaseRead      = 5 * time.Second
++	loginDatabaseRead      = time.Hour
+ 	loginDatabaseMigration = 2 * pgmigrate.MigrationStatementTimeout
+ )
+ 

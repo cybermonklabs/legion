@@ -1,0 +1,14 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -257,7 +257,10 @@
+ 	fatal(err)
+ 	fatal(st.Migrate(ctx))
+ 	registry := metrics.New()
+-	natsMetrics := natscallout.NewMetrics(registry)
++	var natsMetrics *natscallout.Metrics
++	if cfg.NATS.Enabled() {
++		natsMetrics = natscallout.NewMetrics(registry)
++	}
+ 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
+ 	fatal(err)
+ 	defer login.close()
