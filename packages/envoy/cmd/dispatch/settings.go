@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -32,6 +33,13 @@ type setting struct {
 	File        bool
 	Required    string
 	Description string
+	Integer     *integerRule
+}
+
+type integerRule struct {
+	Min, Max    int64
+	Expected    string
+	RefuseBlank bool
 }
 
 type settingGroup struct {
@@ -220,6 +228,35 @@ func fileSetting(env settingValues, name string) (string, *settingFileError) {
 	return strings.TrimSpace(env.get(name)), nil
 }
 
+func integerSetting(env settingValues, name string) (int64, bool, error) {
+	rule := integerRuleOf(name)
+	raw, set := env.lookup(name)
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		if set && rule.RefuseBlank {
+			return 0, false, fmt.Errorf("%s is set but empty", name)
+		}
+		return 0, false, nil
+	}
+	if n, ok := text.Digits(value); ok && n >= rule.Min && n <= rule.Max {
+		return n, true, nil
+	}
+	return 0, false, fmt.Errorf("%s=%q (expected %s)", name, value, rule.Expected)
+}
+
+func integerRuleOf(name string) *integerRule {
+	for _, row := range settings() {
+		if row.Name != name {
+			continue
+		}
+		if row.Integer != nil {
+			return row.Integer
+		}
+		break
+	}
+	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings_*.go) does not list as an integer row", name))
+}
+
 type settingEntry struct {
 	Name        string  `json:"name"`
 	File        *string `json:"file"`
@@ -348,7 +385,11 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 }
 
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, err
+	}
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
@@ -356,7 +397,11 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 }
 
 func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return err
+	}
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return nil

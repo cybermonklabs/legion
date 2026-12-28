@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 )
 
 var accessLogPage = filepath.Join("..", "..", "..", "..", "..", "docs", "site", "src", "content", "docs", "dispatch", "server", "access-log.md")
@@ -41,15 +39,51 @@ func lacking(have, want []string) []string {
 	return lacks
 }
 
+func pageFieldKeys(t *testing.T, page string) []string {
+	t.Helper()
+	var blocks [][]string
+	inFence := false
+	var current []string
+	for _, raw := range strings.Split(page, "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "```") {
+			if inFence {
+				blocks = append(blocks, current)
+				current = nil
+				inFence = false
+			} else {
+				inFence = true
+			}
+			continue
+		}
+		if inFence && trimmed != "" {
+			current = append(current, strings.Fields(trimmed)...)
+		}
+	}
+	if inFence {
+		t.Fatalf("%s has an unclosed fenced block", accessLogPage)
+	}
+	if len(blocks) != 1 || len(blocks[0]) == 0 {
+		t.Fatalf("%s has %d fenced key blocks, want one non-empty key list", accessLogPage, len(blocks))
+	}
+	return blocks[0]
+}
+
+func attributesAfterMessage(t *testing.T, keys []string) []string {
+	t.Helper()
+	header := []string{"time", "level", "msg"}
+	if len(keys) < len(header) || !slices.Equal(keys[:len(header)], header) {
+		t.Fatalf("access-log line keys %q do not begin with %q", keys, header)
+	}
+	return keys[len(header):]
+}
+
 func TestThePageSampleLineHasTheFieldsAnAccessLineCarries(t *testing.T) {
 	page, err := os.ReadFile(accessLogPage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	samples := accesslogtest.Lines(string(page))
-	if len(samples) != 1 {
-		t.Fatalf("%s shows %d access lines, want one sample:\n%s", accessLogPage, len(samples), strings.Join(samples, "\n"))
-	}
+	shown := pageFieldKeys(t, string(page))
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", strings.NewReader("{}"))
 	request.Host = "a.example.test"
@@ -60,10 +94,11 @@ func TestThePageSampleLineHasTheFieldsAnAccessLineCarries(t *testing.T) {
 		Note(r.Context(), KindSession, "session-0123456789abcdef")
 		w.WriteHeader(http.StatusCreated)
 	}), nil).ServeHTTP(httptest.NewRecorder(), request)
-	written := fieldKeys(t, line(t, logged))
-	shown := fieldKeys(t, samples[0])
-	if !slices.Equal(shown, written) {
-		t.Fatalf("the sample line of %s has the keys\n\t%s\nwant those of the line write emits, in its order:\n\t%s\nthe sample lacks %q and shows %q, which the line does not carry",
-			accessLogPage, strings.Join(shown, " "), strings.Join(written, " "), lacking(shown, written), lacking(written, shown))
+	written := attributesAfterMessage(t, fieldKeys(t, line(t, logged)))
+	want := append(slices.Clone(shown), fieldCredential)
+	if !slices.Equal(want, written) {
+		required := slices.DeleteFunc(slices.Clone(written), func(key string) bool { return key == fieldCredential })
+		t.Fatalf("the key list of %s has\n\t%s\nwant the attributes write emits after its message (with optional %q for this request), in its order:\n\t%s\nthe page lacks %q and lists %q, which the line does not carry",
+			accessLogPage, strings.Join(shown, " "), fieldCredential, strings.Join(written, " "), lacking(shown, required), lacking(required, shown))
 	}
 }

@@ -277,7 +277,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":         {"1h1ns", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":        {"invalid-secret", nil},
-	"DISPATCH_TEST_GOING_FROZEN_SEARCH":          {"invalid-secret", nil},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE":     {"invalid-secret", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 

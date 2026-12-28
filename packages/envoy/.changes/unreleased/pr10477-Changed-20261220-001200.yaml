@@ -1,0 +1,33 @@
+kind: Changed
+body: |-
+  Dispatch reads these numbers in decimal digits alone, with whitespace at either end trimmed: those
+  inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` and `DISPATCH_MERGE_BOT_GROUP_SIZES`, and the App ids
+  `DISPATCH_APP_ID` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`. A number with a plus sign (`+5`),
+  which each of the four took, now refuses startup. A refused App id reads
+  `NAME="<value>" (expected …)`, and an empty one is unset. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`
+  is a setting of its own, from 1 to 2147483647, where the refusal named both approval check
+  settings. `DISPATCH_APP_ID` takes 1 or more. It is read only where `DISPATCH_APP_CLIENT_ID` is
+  set, as before: where `app.json` names the App, a value left in `DISPATCH_APP_ID` is not read and
+  refuses no start.
+
+  A fault of `envoy.json` is still refused naming its key as the file writes it, and several
+  unrecognized keys of one section are now listed in the file's order. Its invalid-JSON error names
+  a bad escape in a string (`"\x"`, `"\u12"`) at its backslash, where it named the escape's last
+  byte, and a non-ASCII byte outside a string (a UTF-8 byte order mark, or `é` as a value) at
+  its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
+  `column 3`.
+
+  `githubrate` no longer holds the receipt reader `ReadNativeCost` with its manifest and membership
+  types: they are those of the public package `githubreceipts`, which `github-native-cost` now
+  calls, so the Go `legion`, which writes receipts through `githubrate`, links no log reader.
+  The access-log documentation check compares its ordered key list with the emitted request
+  attributes, treating the credential field as optional instead of requiring a text-form sample.
+  The tests' `horizontest.Field` reads each form of a stall warning's line, where it read slog's text
+  alone.
+  The public package `listenfd` has `InspectFD` and `CheckAgainstNumber`, for a caller that has read
+  the descriptor or the port as a number.
+
+  To go back, revert the later parts of this change first, then this one.
+time: 2026-12-20T00:12:00Z
+custom:
+    Issue: pr10477
