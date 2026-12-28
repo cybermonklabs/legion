@@ -94,11 +94,11 @@ type Stop struct {
 	Reason string
 }
 
-// Writers are the writers of search_items the rule must see write: the worker's batch, which takes
-// the lock itself, and the upsert that it calls under it. If a rename or a refactor hid them from
-// the rule, it would pass by seeing nothing.
+// Writers are the writers of search_items the rule must see write: the write of the rows that a
+// worker's batch took, whose callers take the lock, and the upsert that it calls. If a rename or a
+// refactor hid them from the rule, it would pass by seeing nothing.
 var Writers = []Function{
-	{"internal/dispatch/store/search_items_worker.go", "DrainSearchItemsQueueIn"},
+	{"internal/dispatch/store/search_items_worker.go", "writeTakenSearchItems"},
 	{"internal/dispatch/store/search_items.go", "upsertSearchItems"},
 }
 

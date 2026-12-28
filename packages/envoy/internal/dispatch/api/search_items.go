@@ -29,8 +29,8 @@ const (
 // 20261222175301_search_items_queue_notify), as every commit that appends an event does, and
 // events.LogWaker signals it with no notification for as long as the queue holds a row. So the
 // worker also wakes on events that queued nothing: before each batch a pass reads the queue
-// (store.SearchItemsQueued), which takes no lock, and ends where it holds no row. Between passes it
-// sends no statement. The boot registers
+// (store.SearchItemsQueued), which takes no lock, and ends where it holds no row that the pass may
+// take. Between passes it sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
 // process while the hub had no connection are drained then. Every process whose roles include
@@ -38,12 +38,13 @@ const (
 //
 // A pass drains again at once while a batch takes every row it asked for, which the time of the one
 // before decides (store.SearchItemsQueueBatchTarget), or while the statement_timeout ends a batch of
-// several rows, which goes on with fewer. It drains once more after its first batch that took rows
-// and was not full, where the queue holds a row by then. Rows that a person commits
+// several items, which goes on with fewer rows. It drains once more after its first batch that took
+// rows and was not full, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next
-// pass. It is one and no more: each batch costs its statements however few rows it takes, and a pass
-// that drained on while any batch took a row would not end under a steady stream of writes.
+// pass. It is one and no more, but for one after each try of a listed item (below): each batch costs
+// its statements however few rows it takes, and a pass that drained on while any batch took a row
+// would not end under a steady stream of writes.
 //
 // It takes no lease of the lease pool. Each batch tries for a lease of its own transaction, and a
 // pass that finds another process's batch holding it ends without waiting. No notification says that
@@ -55,14 +56,21 @@ const (
 // counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
 // the worker of a release before the lease during a roll.
 //
-// The item of a row that the statement_timeout ends alone goes on a list of this process, and the pass
-// goes on with the rows of other items. The list has one wait, which starts at searchItemsWorkerRetry
-// and doubles up to searchItemsWorkerRetryMax, since each try of such a row holds the search items lock
-// for the whole time limit. Until the wait ends, no batch takes a row of a listed item, one that a new
-// write queued included. The pass after it takes the items off the list one at a time, the one listed
-// first before the others, each after the batches of the rows before it, up to the first row that is
-// ended alone again: that item goes back to the list's end, and the next wait starts. The rows of
-// other items wait for none of this.
+// An item that the statement_timeout ends alone (store.SearchItemEndedAloneError) goes on a list of
+// this process, and the pass goes on with the rows of other items. The list has one wait, and until it
+// ends no batch takes a row of a listed item, one that a new write queued included. The wait starts
+// again where the limit ends an item after the last one was over, whether the item was on the list or
+// joins it. Each is twice as long as the one before, from searchItemsWorkerRetry up to
+// searchItemsWorkerRetryMax, until the list is empty.
+//
+// The pass after the wait retries the list: one retry holds the search items lock for one time limit
+// at most. It tries the items one at a time, the one listed first before the others, and stops at the
+// first that the limit ends again, which goes to the list's end. Each try is a batch of every queue row
+// of its item and of no other item's (store.RetrySearchItem): a batch of several items that the limit
+// ends is followed by one of fewer rows, which the limit can end as well. An item leaves the list only
+// once its try has ended, so an item whose try another process's batch refuses is tried alone in the
+// next pass too. The batch after each try writes the rows of other items that joined the queue
+// meanwhile.
 //
 // After any other failure of a read or a batch, which is logged, the queue rows stay, since they go
 // only with a batch's commit, and the worker tries again after a wait of its own that grows the same
@@ -128,7 +136,7 @@ func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
 }
 
 func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
-	due := !p.clock.Now().Before(p.listedUntil)
+	due, retry := !p.clock.Now().Before(p.listedUntil), false
 	for followedUp := false; ctx.Err() == nil; {
 		queue, err := p.database.SearchItemsQueued(ctx, p.listed...)
 		if err != nil {
@@ -136,31 +144,41 @@ func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 		}
 		var taken int
 		var more bool
-		if queue.Rows > 0 {
-			var held bool
+		held := true
+		switch {
+		case retry:
+			held, err = p.database.RetrySearchItem(ctx, versions.HeadForm, p.listed[0])
+		case queue.Rows > 0:
 			taken, more, held, err = p.database.TryDrainSearchItemsQueue(ctx, versions.HeadForm, p.listed...)
-			var alone *store.SearchItemEndedAloneError
-			if errors.As(err, &alone) {
-				slog.Error("dispatch: the time limit ended a search item's row alone; the row waits for the retry of such rows", "error", err)
-				p.listed, due = append(slices.Clip(p.listed), alone.Item), false
-				if now := p.clock.Now(); !now.Before(p.listedUntil) {
-					p.listedUntil = now.Add(p.listedRetry.Next())
-				}
-				continue
+		}
+		var alone *store.SearchItemEndedAloneError
+		ended := errors.As(err, &alone)
+		if err != nil && !ended {
+			return p.failed(ctx, err, queue)
+		}
+		if !held {
+			return searchItemsHeldElsewhere
+		}
+		if retry {
+			p.listed = p.listed[1:]
+		}
+		if ended {
+			slog.Error("dispatch: the time limit ended a search item alone; its rows wait for the retry of such items", "error", err)
+			p.listed, due = append(slices.Clip(p.listed), alone.Item), false
+			if now := p.clock.Now(); !now.Before(p.listedUntil) {
+				p.listedUntil = now.Add(p.listedRetry.Next())
 			}
-			if err != nil {
-				return p.failed(ctx, err, queue)
-			}
-			if !held {
-				return searchItemsHeldElsewhere
-			}
+		}
+		if ended || retry {
+			retry = false
+			continue
 		}
 		switch {
 		case more:
 		case taken > 0 && !followedUp:
 			followedUp = true
 		case due && len(p.listed) > 0:
-			p.listed, followedUp = p.listed[1:], false
+			retry = true
 		default:
 			if len(p.listed) == 0 {
 				p.listedUntil = time.Time{}

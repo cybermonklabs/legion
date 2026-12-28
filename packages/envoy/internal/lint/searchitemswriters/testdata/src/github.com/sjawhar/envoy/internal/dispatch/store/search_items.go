@@ -21,12 +21,17 @@ type Store struct {
 }
 
 // DrainSearchItemsQueueIn takes the lock through lockSearchItems, then writes through
-// upsertSearchItems and deletes the rows of the items gone: the worker's batch, which a search's
-// drain runs past its stop.
+// writeTakenSearchItems: the worker's batch, which a search's drain runs past its stop.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx) error {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return err
 	}
+	return writeTakenSearchItems(ctx, tx)
+}
+
+// writeTakenSearchItems writes through upsertSearchItems and deletes the rows of the items gone, for
+// its callers, each of which takes the lock first.
+func writeTakenSearchItems(ctx context.Context, tx pgx.Tx) error {
 	if err := upsertSearchItems(ctx, tx); err != nil {
 		return err
 	}
