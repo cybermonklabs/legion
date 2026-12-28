@@ -740,8 +740,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
-		fillCoverageCounts(t, held.database)
-		fillCoverageCounts(t, absent.database)
 		for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
 			if refused := dispatchRequest(t, held.handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
 				!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
@@ -1008,7 +1006,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table people in access exclusive mode"); err != nil {
 		t.Fatalf("lock people: %v", err)
 	}
-	writer := context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
+	writer := context.WithValue(t.Context(), admittedCallerKey{}, resolvedCaller{actor: model.BrowserActor("alice"), human: true})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
@@ -1034,8 +1032,8 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 }
 
 // TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace: the issue arm's walk
-// takes labelled vectors of the projects its caller may read, and the vectors the label fill has
-// not reached are read through their issue before a limit of their own (meaning_issue_unlabelled),
+// takes labelled vectors of the projects its caller may read, and the vectors that name no project
+// are read through their issue before a limit of their own (meaning_issue_unlabelled),
 // so 101 issues of VAULT whose vectors are nearer the query than OPEN's issue and carry no label
 // push nothing out of bob's answer: bob reads the same items and the same total with them
 // unlabelled as with them labelled, OPEN-1 among them, in a generic plan and in a custom one.
