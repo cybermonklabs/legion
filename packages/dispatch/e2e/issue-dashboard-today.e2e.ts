@@ -62,7 +62,7 @@ import {
   nextFive,
   olderOf,
   phaseLink,
-  ROLE_WORDS,
+  roleWordsOf,
   STEP_ROWS,
   STEPS,
   type Step,
@@ -84,7 +84,6 @@ const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Spec",
   "Verification",
   "Plan",
-  "Steps",
   "Conversation",
   /^Threads( \d+)?$/,
   "Children",
@@ -683,6 +682,16 @@ test("the agents at work are the roles that hold a claim, in the role words", as
   expect(roles.map((role) => role.state).sort()).toEqual(
     EVERY_CLAIM_STATE.map((role) => role.state).sort()
   );
+  expect(
+    roles
+      .filter((role) => role.in_turn)
+      .map((role) => role.role)
+      .sort()
+  ).toEqual(
+    EVERY_CLAIM_STATE.filter((role) => role.inTurn === true || role.state === "working")
+      .map((role) => role.role)
+      .sort()
+  );
   const listed = roles.filter((role) => role.state !== "retired");
 
   const panel = await openDashboard(page, key);
@@ -690,11 +699,7 @@ test("the agents at work are the roles that hold a claim, in the role words", as
   await expect(agents, "Dashboard draws no agents at work").toBeVisible();
   await expect(agents.getByRole("listitem")).toHaveText(
     listed.map(
-      (role) =>
-        new RegExp(
-          `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
-          "i"
-        )
+      (role) => new RegExp(`^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf(role)}$`, "i")
     )
   );
 });
@@ -724,6 +729,11 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
+  const openAsks = `/api/v1/issues/${seed.key}/asks?state=open`;
+  expect(
+    dashboards.filter(({ method, path }) => method === "GET" && path === openAsks),
+    "Dashboard reads its open asks once"
+  ).toHaveLength(1);
   expect(
     dashboards
       .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))

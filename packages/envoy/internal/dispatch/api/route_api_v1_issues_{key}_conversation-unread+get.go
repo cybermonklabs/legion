@@ -12,7 +12,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/conversation-unread",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
 	Description: "Count comment and question threads with activity at or after since. A comment's resolution or decided suggestion closes its thread. All question states other than open are closed. Filter is all, open, or closed. The answer is one number, without the threads.",
 	Handler:     (*server).getConversationUnread,
@@ -54,7 +54,7 @@ select
 
 func (s *server) getConversationUnread(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	query := r.URL.Query()

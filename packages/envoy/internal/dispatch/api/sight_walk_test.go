@@ -377,6 +377,11 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
 //     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
 //     their caller sees. The restricted member is refused there, and that refusal is checked;
+//   - on a row where a person at a browser meets its caller rule's own refusal whatever row its
+//     path names (answersEveryBrowserItsRule), both are answered that refusal: by the caller gate
+//     in front of the sight gate, or by its late part behind a sight gate that passes a browser
+//     on; on a sightPath row that answer is its answer at the values of rows nobody holds, byte
+//     for byte once each value is a placeholder;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
 //     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
 //     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
@@ -391,12 +396,24 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	var seenChild string
+	var seenChild, reportIssue string
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
 		seedHiddenReads(t, tour, f)
 		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
+		reportIssue = createdIssue(t, "file HIDDEN's issue for the report walk", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightHidden, "title": "Private report for the sight walk", "force": true})).Key
 	})
+	const privateReportText = "private-report-body-for-the-sight-walk"
+	privateReport := seedStepReportRead(t, f.rig, reportIssue, sightControl, `{"summary":"`+privateReportText+`"}`)
+	reportPaths := privateReport.paths()
+	for name := range reportPaths {
+		f.walkValues[name+" {key}"] = privateReport.Issue
+		f.walkValues[name+" {run}"] = privateReport.Run
+	}
+	f.walkValues[receiptReportReadRow+" {receipt}"] = privateReport.ID
+	otherWorker := newReportReadWorker(t, f.rig, sightSeen, sightOutsider)
+	reportMarkers := []string{sightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
 	f.empty = seedEmptyProject(t, f.rig)
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
@@ -429,6 +446,25 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		read := route.Method == http.MethodGet
 		for _, call := range f.calls(route, f.hidden) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
+				if answersEveryBrowserItsRule(route) {
+					response := f.serve(route, call, login)
+					if !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.target, login,
+							response.Code, response.Body.String(), route.Caller.refusalCode())
+					}
+					if route.Sight != sightPath || call.short {
+						checkLeaks(route, call, login, response)
+						continue
+					}
+					missingCall := f.missingCall(route, call)
+					missing := f.serve(route, missingCall, login)
+					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) {
+						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both",
+							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
+					}
+					continue
+				}
 				refused := sightWalkWant(route, login, true)
 				if !read && !refused {
 					continue
@@ -472,8 +508,38 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			continue
 		}
 		seen := false
+		reportPath, signed := reportPaths[name]
+		if signed {
+			delete(reportPaths, name)
+		}
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
+			if signed {
+				if call.target != reportPath {
+					t.Fatalf("%s: the sight walk sent %s, want the seeded report at %s", name, call.target, reportPath)
+				}
+				worker := privateReport.worker
+				privateReport.requireReceipt(t, call.target, f.rig.serve(worker.Broker.presenting(t, route.Method, call.target, worker.Token, nil)))
+				seen = true
+
+				missingCall := f.missingCall(route, call)
+				if missingCall.target == call.target {
+					t.Fatalf("%s: the missing issue control still names the seeded report at %s", name, call.target)
+				}
+				send := func(path string) *httptest.ResponseRecorder {
+					return f.rig.serve(otherWorker.Broker.presenting(t, route.Method, path, otherWorker.Token, nil))
+				}
+				hidden, missing := send(call.target), send(missingCall.target)
+				if !refusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+					!sightSameHeaders(hidden.Header(), sightCall{}, missing.Header(), sightCall{}) {
+					t.Errorf("%s as a signed worker of %s: private report %d %v %s, missing issue %d %v %s; want identical 404 issue refusals",
+						name, sightSeen, hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
+				}
+				if fields := leakedFields(hidden.Body.String(), reportMarkers, sightCall{}); len(fields) != 0 {
+					t.Errorf("%s discloses private report fields %v to a signed worker of %s: %s", name, fields, sightSeen, hidden.Body)
+				}
+				continue
+			}
 			response := f.serve(route, call, sightControl)
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
@@ -514,6 +580,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 			}
 		}
+	}
+	if len(reportPaths) != 0 {
+		t.Errorf("the sight walk missed report routes %v", reportPaths)
 	}
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)

@@ -3308,7 +3308,7 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
 for (const location of ["root", "reply"] as const) {
   for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
-    test(`${control} hands the focus on once its write lands`, async () => {
+    test(`${control} on the ${location} hands the focus on once its write lands`, async () => {
       const user = userEvent.setup();
       const stopFocusFixup = emulateChromiumFocusFixup();
       const id = location === "root" ? "delivery-root" : "delivery-reply";

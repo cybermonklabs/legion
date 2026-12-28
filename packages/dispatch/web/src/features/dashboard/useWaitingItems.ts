@@ -212,7 +212,15 @@ export interface WaitingView {
   readonly loaded: boolean;
 }
 
-export function useWaitingItems(issueKey: string, fullIssue = false): WaitingView {
+export interface WaitingOptions {
+  readonly fullIssue?: boolean;
+  readonly trees?: boolean;
+}
+
+export function useWaitingItems(
+  issueKey: string,
+  { fullIssue = false, trees = false }: WaitingOptions = {}
+): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
@@ -229,7 +237,7 @@ export function useWaitingItems(issueKey: string, fullIssue = false): WaitingVie
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...issueUnreadRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&
