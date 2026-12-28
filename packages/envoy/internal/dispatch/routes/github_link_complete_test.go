@@ -53,6 +53,10 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-g.release
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if form.Get("grant_type") == "refresh_token" {
+			_, _ = io.WriteString(w, `{"error":"bad_refresh_token"}`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":"ghr_linkrows_refresh_not_a_secret",`+
 			`"refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`, linkGitHubAccess)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
@@ -85,16 +89,17 @@ type linkCompletionRig struct {
 	handler     http.Handler
 	cookies     []*http.Cookie
 	sessions    *memorySessionStore
+	database    *store.Store
 	connections *store.GitHubConnections
 	github      *linkGitHub
 }
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	t.Helper()
-	return newLinkCompletionRigOn(t, github, nil)
+	return newLinkCompletionRigOn(t, github, nil, nil)
 }
 
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config)) linkCompletionRig {
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), principalErr error) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
@@ -109,7 +114,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		People:     newMemoryPeople(),
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
+			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal, err: principalErr}},
 		ServerURL:     linkOrigin,
 		ServedOrigins: []string{linkServedOrigin},
 		GitHubLink:    GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
@@ -126,6 +131,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		handler:     handler,
 		cookies:     signedInAt(t, linkGeneration),
 		sessions:    sessions,
+		database:    database,
 		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
 		github:      github,
 	}
@@ -342,7 +348,7 @@ func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	github := &linkGitHub{}
 	rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-	})
+	}, nil)
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
 	fault.Arm(commitfaulttest.Cut, "insert into github_connections")
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)

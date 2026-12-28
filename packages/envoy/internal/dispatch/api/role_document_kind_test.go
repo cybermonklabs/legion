@@ -32,7 +32,6 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			api := "/api/" + version
-			// (refuseUploadBeforeItsObject), and with none by the upload's transaction
 			t.Run("a file or an image under a role's name is refused, with a file store", func(t *testing.T) {
 				refuseFilesUnderRoleNames(t, api, filestest.NewMemory())
 			})
