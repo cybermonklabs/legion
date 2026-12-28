@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"text/tabwriter"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -197,6 +198,8 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	ctx := t.Context()
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
+	mark := func(name string) { t.Logf("phase %s time=%s", name, time.Now().UTC().Format(time.RFC3339Nano)) }
+	mark("world")
 	// Every text is drawn before the first write, in the order the writes were once sent one by
 	// one, so the corpus holds the same texts in every run; the writes of one phase then go at
 	// once, each post's in its order.
@@ -231,11 +234,14 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		}
 	}
 	t.Logf("the corpus's %d drawn texts hash to %x", texts, drawn.Sum(nil))
+	mark("draw")
 	owners := phraseBoundOwners(t, w)
+	mark("owners")
 	phraseBoundAtOnce(t, len(filler), func(index int) error {
 		_, err := phraseBoundComment(t, w, owners[index%len(owners)], filler[index])
 		return err
 	})
+	mark("filler")
 	posts := make([]string, len(holdings))
 	phraseBoundAtOnce(t, len(posts), func(index int) error {
 		id, err := phraseBoundComment(t, w, owners[index%len(owners)], before[index][0])
@@ -251,8 +257,10 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	for index, id := range posts {
 		needles[id] = holdings[index] == phraseBoundTogether
 	}
+	mark("posts")
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
+	mark("cut")
 	phraseBoundAtOnce(t, len(posts), func(index int) error {
 		for _, body := range after[index] {
 			if err := phraseBoundEdit(t, w, posts[index], body); err != nil {
@@ -263,14 +271,20 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	})
 	// No request reads the database while its keyword table fills, so the rest the serving fill
 	// takes after each batch would protect no reader (textversions.FillToHorizonUnpaced).
+	mark("edits")
 	w.settle(t)
+	mark("settle")
 	fillOfflineTextVersionsPast(t, w.database, cut)
+	mark("fill")
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
+	mark("vacuum")
 	settleKeywordTable(t, w.database)
+	mark("settleKeywordTable")
 	phraseBoundCorpus(t, w.database, cut)
 
+	mark("corpus")
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + keywords(phrase).Encode()
 	atTheCut, err := asof.Bind(searchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
@@ -278,14 +292,18 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
 	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
+	mark("sent")
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	mark("then")
 	present := explaintest.Statement{
 		SQL:  searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
 		Args: sent.Args[:searchSeenParam+3],
 	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
+	mark("presentLegs")
 	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)
+	mark("cutLegs")
 	var presentSum, cutSum float64
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
