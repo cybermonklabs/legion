@@ -2,7 +2,6 @@
 """Run inside the builds Job and write only CRF1 frames to the container log.
 
 The Job restores the export with corpus-copy.sh as the evaluation account.
-A seeded Job that does not call a model service runs as build-no-identity.
 
 Guarded frames carry public measurements and positional build names. The
 saved_run lines carry private query IDs, request measurements, and ranked item
@@ -82,6 +81,13 @@ TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/script
 TABLES = tuple(fields[0] for fields in TABLE_LINES)
 
 OPTIONAL_TABLES = frozenset(fields[0] for fields in TABLE_LINES if fields[1:] == ["optional"])
+MIGRATIONS_DIR = Path("packages/envoy/internal/dispatch/store/migrations")
+MIGRATION_FILE = re.compile(r"([0-9]+)_.+\.up\.sql")
+COVERAGE_COUNTS_MIGRATION = 20261124011834
+RETIRED_FILL_CREATORS = (
+    20261101182501, 20261109120100, 20261117100016, 20261124011834, 20261201082431,
+    20261203101734, 20261204124952, 20261205103102, 20261206010102, 20261206095644,
+)
 REWRITE_SQL = r"""
 BEGIN;
 SET LOCAL session_replication_role = replica;
@@ -387,6 +393,26 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
             if score is not None and (type(score) not in (int, float) or not math.isfinite(score)):
                 raise OutputRefused("invalid saved item score")
     return quality_run.SavedRun(header, saved.lines)
+
+
+def build_migration_versions(tree):
+    directory = Path(tree) / MIGRATIONS_DIR
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        raise JobError(f"Cannot read Dispatch migrations in {tree}") from None
+    versions = frozenset(
+        int(match[1]) for entry in entries
+        if entry.is_file() and (match := MIGRATION_FILE.fullmatch(entry.name)) is not None
+    )
+    if not versions:
+        raise JobError(f"No Dispatch migrations found in {tree}")
+    return versions
+
+
+def missing_retired_fill_creators(build_versions, seed_versions):
+    return tuple(version for version in RETIRED_FILL_CREATORS
+                 if version in build_versions and version not in seed_versions)
 
 
 def installed_versions(plan):
@@ -1106,7 +1132,7 @@ class CopyJob:
         args = ["bash", self.tool_tree / "packages/envoy/scripts/corpus-copy.sh",
                 "--source", source, "--pg-data", data, "--port", str(port), "--pg-bin", PG_BIN,
                 "--dispatch-migrate", migrate, "--migrations-dir",
-                main / "packages/envoy/internal/dispatch/store/migrations", "--report", report]
+                main / MIGRATIONS_DIR, "--report", report]
         if not self.seeded:
             args += ["--account", profile["google_account"]]
             if self.source.get("night"):
@@ -1180,6 +1206,31 @@ class CopyJob:
         if self.public:
             phase = choice(phase, ("booted", "restored"), "migration phase")
         self.emit("schema_migrations", phase=phase, versions=[int(n) for n in versions.splitlines()], **fields)
+
+    def read_schema_migrations(self):
+        raw = self.psql("SELECT version FROM public.schema_migrations ORDER BY version;")
+        versions = []
+        for line in raw.splitlines():
+            if not re.fullmatch(r"[1-9][0-9]*", line):
+                raise JobError("Cannot read a valid schema_migrations ledger from the seeded database")
+            versions.append(int(line))
+        if not versions:
+            raise JobError("Seeded database returned an empty schema_migrations ledger")
+        return frozenset(versions)
+
+    def check_seeded_migrations(self, builds):
+        if not builds:
+            return
+        seed_versions = self.read_schema_migrations()
+        for build in builds:
+            commit = build["commit"]
+            missing = missing_retired_fill_creators(build_migration_versions(self.trees[commit]), seed_versions)
+            if missing:
+                versions = ", ".join(str(version) for version in missing)
+                raise JobError(
+                    f"{build['name']}: seeded database lacks retired-fill creating migration(s) {versions} "
+                    f"held by build {commit}; omit source.seed_commit or use head, main or a commit that holds them"
+                )
 
     def inventory(self, phase):
         with self.stage(f"bucket-{phase}"):
@@ -1298,7 +1349,9 @@ class CopyJob:
                 raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})",
                                public_message=detail)
 
-    def coverage(self, build, url, phase):
+    def coverage(self, build, url, log, phase):
+        tree = self.trees[build["commit"]]
+        counted = (lambda: copy_coverage.counts_ended(log)) if COVERAGE_COUNTS_MIGRATION in build_migration_versions(tree) else None
         identity = build["identity"]
         wire_phase = choice(phase, ("before", "after"), "coverage phase") if self.public else phase
         with self.stage(f"coverage-{phase}", build=build["name"]):
@@ -1308,7 +1361,7 @@ class CopyJob:
                     identity, self.server.poll,
                     lambda row: self.emit("coverage", build=build["name"], phase=wire_phase, at=time.time(),
                                           **(public_coverage(row, identity) if self.public else row)),
-                    self.deadline, clock=RunClock(self))
+                    self.deadline, counted=counted, clock=RunClock(self))
             except copy_coverage.CoverageError as error:
                 raise JobError(str(error)) from None
             self.check()
@@ -1450,6 +1503,8 @@ class CopyJob:
     def serve(self, index, build, set_path, *, runs=None, last=False, prepare_only=False):
         name, commit = build["name"], build["commit"]
         tree, binary = self.trees[commit], self.binaries[(commit, "dispatch")]
+        if self.seeded:
+            self.check_seeded_migrations([build])
         if self.public:
             index = build["slot"]
         directory = self.work / ("prepare" if prepare_only else f"build-{index}")
@@ -1458,10 +1513,12 @@ class CopyJob:
                     else nullcontext(directory / "server.log"))
         boot_at = time.monotonic()
         with log_file as log:
+            # A path of the unlinked log opens it with a read position of its own.
+            counts_log = Path(f"/proc/self/fd/{log.fileno()}") if self.public else log
             try:
                 with self.stage("boot", build=name):
                     url = self.boot(build, directory, tree, binary, log)
-                self.coverage(build, url, "before")
+                self.coverage(build, url, counts_log, "before")
                 seconds = time.monotonic() - boot_at
                 self.healthz(build, url)
                 with self.stage("embedding-timestamp", build=name):
@@ -1470,7 +1527,7 @@ class CopyJob:
                         newest = public_timestamp(newest)
                 self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
                 if not prepare_only:
-                    self.answer(build, directory, tree, binary, url, set_path, runs, last)
+                    self.answer(build, directory, tree, binary, url, counts_log, set_path, runs, last)
             except BaseException:
                 if self.server is not None:
                     step = public_step(self.failed_step) if self.public else self.failed_step
@@ -1490,7 +1547,7 @@ class CopyJob:
                 counts = public_counts(counts, ("query_upstream", "query_hits", "document_requests"))
             self.emit("cache", build=name, **counts)
 
-    def answer(self, build, directory, tree, binary, url, set_path, runs, last):
+    def answer(self, build, directory, tree, binary, url, counts_log, set_path, runs, last):
         name = build["name"]
         if "round_trip" in self.source:
             with self.stage("schema-migrations", build=name):
@@ -1505,7 +1562,7 @@ class CopyJob:
             path = fingerprint(script["path"], "script path") if self.public else script["path"]
             with self.stage("script", build=name, path=path):
                 self.run_script(script, build, directory, tree, binary, url)
-        self.coverage(build, url, "after")
+        self.coverage(build, url, counts_log, "after")
         if last and self.seeded and set_path is not None:
             with self.stage("seeded-items", build=name):
                 self.seeded_items(set_path, runs, url)
@@ -1533,6 +1590,7 @@ class CopyJob:
         if self.seeded:
             seed = self.build(self.source.get("seed_commit", tool), "dispatch-seed")
             self.seed(seed, migrate)
+            self.check_seeded_migrations(builds)
         else:
             profile = self.plan["profile"]
             self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)
