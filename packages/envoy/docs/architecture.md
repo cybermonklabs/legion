@@ -1243,7 +1243,6 @@ A gap for a resume point below the stream's first sequence is told once for each
 To a client that confirms, the point counts as told only where the record keeps that notice (`sessionRelays.frontTold`): where the notice could not be kept, the answer tells no gap, and the next one does.
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
 A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
-The gap is told once for each position, and the notice of the program says that more can be lost until the session's next message.
 A heartbeat that the listener answers on its unchanged path reads no stream (`registerUnchanged`).
 Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations and never on the unchanged path.
 The unchanged path compares the resume point plus 1 with that held first sequence and tells the gap once for each resume point, as the full path does, recording the told point in its one write of the session's entry (`heldResumeGap`).
@@ -1277,7 +1276,8 @@ The listener counts the pair once, through a mark it keeps by session, set befor
 | frame told | a 200 with no gap, after an unchanged pass whose write another write won, or whose fence failed, withdrew its gap | +1, the frame's notice | none |
 | none | a frame with `Envoy-Gap`, or the edge's repository mark | +1 | none |
 
-The listener pairs the answer and the next frame once, whatever their order, and writes no log line for a gap.
+The listener pairs the answer and the next frame once, whatever their order.
+This count writes no log line; a new notice has the one line that "Gap notices" names.
 An answered mark records the revision returned by the registration's own entry write.
 A pass that finds the session not this listener's to relay retires that mark only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
 For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot retire a mark of a later write.

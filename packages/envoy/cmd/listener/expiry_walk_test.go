@@ -975,7 +975,7 @@ func TestAMessageWithManyFollowersIsRecordedForMoreOfThemEachCycle(t *testing.T)
 		before := recorded
 		recorded = 0
 		for i := range followers {
-			if record, held := rig.deps.known.Get(name(i)); held && record.Expiry.Holds(session.ExpiryKey{StreamID: rig.streamID(t), Sequence: message}) {
+			if record, held := rig.deps.known.Get(name(i)); held && record.Expiry.Owes(session.ExpiryKey{StreamID: rig.streamID(t), Sequence: message}) {
 				recorded++
 			}
 		}

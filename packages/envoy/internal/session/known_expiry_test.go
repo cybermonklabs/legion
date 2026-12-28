@@ -347,7 +347,7 @@ func TestARegistrationStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) {
 				if readErr != nil || !found {
 					t.Fatalf("read the record: found %t, %v", found, readErr)
 				}
-				if row.lands && (!reflect.DeepEqual(stored.Topics, record.Topics) || !stored.Expiry.Holds(owed.Key())) {
+				if row.lands && (!reflect.DeepEqual(stored.Topics, record.Topics) || !stored.Expiry.Owes(owed.Key())) {
 					t.Errorf("the record holds the topics %v and the evidence %+v, want the registration's topics and the walk's %+v", stored.Topics, stored.Expiry, owed)
 				}
 			})
@@ -396,7 +396,7 @@ func TestARegistrationOfAKeyStandsOnARecordOnlyTheExpiryWalkMoved(t *testing.T) 
 			if err := known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
 				t.Fatalf("the registration over the walk's write ended %v, want it to land", err)
 			}
-			if stored, found, err := known.Read(ctx, sessionID); err != nil || !found || !stored.Expiry.Holds(owed.Key()) {
+			if stored, found, err := known.Read(ctx, sessionID); err != nil || !found || !stored.Expiry.Owes(owed.Key()) {
 				t.Errorf("the record holds the evidence %+v (found %t, %v), want the walk's %+v", stored.Expiry, found, err, owed)
 			}
 		})

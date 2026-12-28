@@ -250,12 +250,6 @@ func (e *KnownExpiry) Followed(streamID, topic string, sequence uint64) bool {
 	return sequence > e.RegisteredAfter
 }
 
-// Holds reports whether the message under key is owed or lost.
-func (e *KnownExpiry) Holds(key ExpiryKey) bool {
-	named := func(c ExpiryCandidate) bool { return c.Key() == key }
-	return e != nil && (slices.ContainsFunc(e.Owed, named) || slices.ContainsFunc(e.Lost, named))
-}
-
 // Owe keeps the oldest owed message of each set of access facts.
 func (e *KnownExpiry) Owe(next ExpiryCandidate) {
 	for i, held := range e.Owed {
