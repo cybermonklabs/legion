@@ -1,0 +1,258 @@
+//go:build ignore
+
+package main
+
+import (
+	"cmp"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func run(program func(input []byte, rows []row, shared, local string) ([]byte, []string), inputName string) {
+	local := flag.String("local", "", "the module path prefix whose imports form the last import group")
+	flag.Parse()
+	if flag.NArg() != 2 {
+		fail("usage: go run " + command + ".go common.go -local <module path prefix> <table> <shared path>")
+	}
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fail("read " + inputName + ": " + err.Error())
+	}
+	rows, problems := readTable(flag.Arg(0))
+	out, more := program(data, rows, flag.Arg(1), *local)
+	if problems = append(problems, more...); len(problems) > 0 {
+		fail(problems...)
+	}
+	if _, err := os.Stdout.Write(out); err != nil {
+		fail("write the " + command + ": " + err.Error())
+	}
+}
+
+type row struct {
+	line        int
+	part, start string
+}
+
+func readTable(file string) ([]row, []string) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, []string{"read the table: " + err.Error()}
+	}
+	var rows []row
+	var problems []string
+	for i, text := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(text)
+		switch {
+		case len(fields) == 0 || strings.HasPrefix(fields[0], "#"):
+		case len(fields) != 2:
+			problems = append(problems, fmt.Sprintf("table line %d: %q is not <part file name> <start declaration>", i+1, text))
+		default:
+			rows = append(rows, row{line: i + 1, part: fields[0], start: fields[1]})
+		}
+	}
+	return rows, problems
+}
+
+type unit struct {
+	node  ast.Node
+	block *ast.GenDecl
+}
+
+func isBlock(d ast.Decl) bool {
+	g, ok := d.(*ast.GenDecl)
+	return ok && g.Lparen.IsValid() && (g.Tok == token.VAR || g.Tok == token.CONST) && len(g.Specs) > 0
+}
+
+func unitsByName(file *ast.File) map[string][]unit {
+	out := map[string][]unit{}
+	for _, d := range file.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			name := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				name = receiver(d.Recv.List[0].Type) + "." + name
+			}
+			out[name] = append(out[name], unit{node: d})
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.TypeSpec:
+					out[s.Name.Name] = append(out[s.Name.Name], unit{node: d})
+				case *ast.ValueSpec:
+					if isBlock(d) {
+						out[s.Names[0].Name] = append(out[s.Names[0].Name], unit{node: s, block: d})
+						continue
+					}
+					for _, n := range s.Names {
+						out[n.Name] = append(out[n.Name], unit{node: d})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func receiver(e ast.Expr) string {
+	for {
+		switch t := e.(type) {
+		case *ast.StarExpr:
+			e = t.X
+		case *ast.ParenExpr:
+			e = t.X
+		case *ast.IndexExpr:
+			e = t.X
+		case *ast.IndexListExpr:
+			e = t.X
+		case *ast.Ident:
+			return t.Name
+		default:
+			return ""
+		}
+	}
+}
+
+func firstPos(n ast.Node) token.Pos {
+	var doc *ast.CommentGroup
+	switch n := n.(type) {
+	case *ast.FuncDecl:
+		doc = n.Doc
+	case *ast.GenDecl:
+		doc = n.Doc
+	case *ast.ValueSpec:
+		doc = n.Doc
+	}
+	if doc != nil {
+		return doc.Pos()
+	}
+	return n.Pos()
+}
+
+func lineIndex(fset *token.FileSet, p token.Pos) int {
+	return fset.PositionFor(p, false).Line - 1
+}
+
+type spec struct {
+	path, name, text string
+}
+
+func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
+	var out []spec
+	for _, s := range file.Imports {
+		p, _ := strconv.Unquote(s.Path.Value)
+		end := s.End()
+		if s.Comment != nil {
+			end = s.Comment.End()
+		}
+		name := ""
+		if s.Name != nil {
+			name = s.Name.Name
+		}
+		out = append(out, spec{path: p, name: name, text: string(src[fset.Position(s.Pos()).Offset:fset.Position(end).Offset])})
+	}
+	return out
+}
+
+func importRegion(specs []spec, local string) string {
+	if block := importBlock(specs, local); block != "" {
+		return "\n" + block
+	}
+	return ""
+}
+
+func importBlock(specs []spec, local string) string {
+	var groups [3][]spec
+	seen := map[string]bool{}
+	for _, s := range specs {
+		if seen[s.text] {
+			continue
+		}
+		seen[s.text] = true
+		first, _, _ := strings.Cut(s.path, "/")
+		switch {
+		case local != "" && (s.path == local || strings.HasPrefix(s.path, local+"/")):
+			groups[2] = append(groups[2], s)
+		case !strings.Contains(first, "."):
+			groups[0] = append(groups[0], s)
+		default:
+			groups[1] = append(groups[1], s)
+		}
+	}
+	var b strings.Builder
+	for _, g := range groups {
+		if len(g) == 0 {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		slices.SortFunc(g, func(x, y spec) int {
+			return cmp.Or(strings.Compare(x.path, y.path), strings.Compare(x.name, y.name), strings.Compare(x.text, y.text))
+		})
+		for _, s := range g {
+			b.WriteString("\t" + s.text + "\n")
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "import (\n" + b.String() + ")\n"
+}
+
+func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {
+	pkg = lineIndex(fset, file.Name.End()) + 1
+	end = pkg
+	for _, d := range file.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
+			end = lineIndex(fset, g.End()) + 1
+		}
+	}
+	return pkg, end
+}
+
+func importDifference(region []string, first int, want string) string {
+	wanted := splitLines(want)
+	for i := range max(len(region), len(wanted)) {
+		switch {
+		case i >= len(region):
+			return fmt.Sprintf("the import declaration ends before line %d, and the canonical form goes on with %q", first+i, strings.TrimSuffix(wanted[i], "\n"))
+		case i >= len(wanted):
+			return fmt.Sprintf("line %d holds %q, and the canonical form ends before it", first+i, strings.TrimSuffix(region[i], "\n"))
+		case region[i] != wanted[i]:
+			return fmt.Sprintf("line %d holds %q, and the canonical form holds %q there", first+i, strings.TrimSuffix(region[i], "\n"), strings.TrimSuffix(wanted[i], "\n"))
+		}
+	}
+	return ""
+}
+
+func splitLines(s string) []string {
+	lines := strings.SplitAfter(s, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func isBlank(line string) bool { return strings.TrimSpace(line) == "" }
+
+func trimBlank(lines []string) (content, trailing string) {
+	n := len(lines)
+	for n > 0 && isBlank(lines[n-1]) {
+		n--
+	}
+	return strings.Join(lines[:n], ""), strings.Join(lines[n:], "")
+}
+
+func fail(problems ...string) {
+	for _, p := range problems {
+		fmt.Fprintln(os.Stderr, command+": "+p)
+	}
+	os.Exit(1)
+}

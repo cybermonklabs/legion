@@ -152,6 +152,15 @@ func (p *Peer) writeFrame(kind uint64, body func(*encoding.Encoder)) error {
 	return p.connection.WriteMessage(gws.BinaryMessage, frame)
 }
 
+// SetWriteDeadline sets the deadline of the peer's later writes, as net.Conn's does. A write the
+// deadline ends leaves the connection unwritable: gorilla keeps that error and returns it from
+// every later write.
+func (p *Peer) SetWriteDeadline(deadline time.Time) error {
+	p.writes.Lock()
+	defer p.writes.Unlock()
+	return p.connection.SetWriteDeadline(deadline)
+}
+
 func (p *Peer) Send(change func(*crdt.Transaction)) ([]byte, error) {
 	update := Transact(p.Doc, change)
 	if update == nil {
