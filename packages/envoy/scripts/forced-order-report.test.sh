@@ -6,7 +6,7 @@ work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/forced-order-report
 rm -rf "$work"
 root=$work/src/_main
 mkdir -p "$root/packages/envoy/scripts" "$root/packages/envoy/pkg" "$root/module/pkg" "$root/bin" "$work/tmp"
-cp "$scripts"/{forced-order.sh,forced-order-run.sh,go-test-report.sh} "$root/packages/envoy/scripts/"
+install -m 755 "$scripts"/{forced-order.sh,forced-order-run.sh,go-test-report.sh} "$root/packages/envoy/scripts/"
 failed=0
 
 cat > "$root/bin/pkg.test" <<'EOF'
