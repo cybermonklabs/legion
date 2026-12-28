@@ -12,11 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
-	"github.com/sjawhar/envoy/infra/layoutstep"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/natsversion"
-	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -60,11 +58,12 @@ func requestRefusal(req Request) *Reason {
 }
 
 type safety struct {
-	layout  layoutstep.Observation
 	hold    holdObservation
+	hub     hubServers
 	started time.Time
-	gated   map[string]corev1.Pod
 }
+
+type hubServers struct{ first, count int32 }
 
 var (
 	errReadBound = errors.New("census read reached its fifteen-minute bound")
@@ -74,9 +73,6 @@ var (
 func start(ctx context.Context, req Request, deps dependencies) (Result, error) {
 	if deps.mint == nil {
 		deps.mint = mint
-	}
-	if deps.http == nil {
-		deps.http = &http.Client{}
 	}
 	deps.http = redirects.Refused(deps.http)
 	bounded, cancel := deps.clock.WithTimeoutCause(ctx, readBound, errReadBound)
@@ -144,9 +140,9 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 		job.Spec.BackoffLimit = &zero
 		job.Spec.ActiveDeadlineSeconds = &limit
 		job.Spec.TTLSecondsAfterFinished = nil
-		before, reason := observeSafety(ctx, req, deps)
-		if reason != nil {
-			return Result{NoReading: reason}, nil
+		before, reason, err := observeSafety(ctx, req, deps)
+		if reason != nil || err != nil {
+			return Result{NoReading: reason}, err
 		}
 		created, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).Create(ctx, job, metav1.CreateOptions{})
 		if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
@@ -192,39 +188,44 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 	}
 }
 
-func observeSafety(ctx context.Context, req Request, deps dependencies) (safety, *Reason) {
+func observeSafety(ctx context.Context, req Request, deps dependencies) (safety, *Reason, error) {
 	observation := safety{started: deps.clock.Now()}
-	layout, err := layoutstep.Observe(ctx, deps.kube, req.HubNamespace)
-	if err != nil || !layout.Exists {
-		return observation, &Reason{Code: ReasonLayoutUnreadable, Message: "layout ConfigMap is absent, malformed or unreadable"}
+	var reason *Reason
+	if observation.hold, reason = readHold(ctx, req, deps); reason != nil {
+		return observation, reason, nil
 	}
-	if layout.ResourceVersion == "" {
-		return observation, &Reason{Code: ReasonLayoutUnreadable, Message: "layout ConfigMap has no resourceVersion"}
-	}
-	if err := layoutstep.MatchHold(layout.Hold, req.HoldID); err != nil {
-		return observation, &Reason{Code: ReasonLayoutHold, Message: "layout ConfigMap names another hold"}
-	}
-	if !layout.ReleasedAt.IsZero() && deps.clock.Now().Sub(layout.ReleasedAt) < time.Minute {
-		return observation, &Reason{Code: ReasonLayoutRecentRelease, Message: "layout was released less than one minute before its read"}
-	}
-	observation.layout = layout
-	hold, reason := readHold(ctx, req, deps)
-	if reason != nil {
-		return observation, reason
-	}
-	observation.hold = hold
-	if req.HoldID != "" && layout.Hold == req.HoldID && len(layout.Gated) > 0 {
-		pods, err := deps.kube.CoreV1().Pods(req.HubNamespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return observation, &Reason{Code: ReasonReadFailed, Message: "cannot list the hub pods for the own-hold gate"}
-		}
-		observation.gated = make(map[string]corev1.Pod, len(pods.Items))
-		for _, pod := range pods.Items {
-			observation.gated[pod.Name] = pod
-		}
-	}
-	return observation, nil
+	var err error
+	observation.hub, reason, err = readHubServers(ctx, req, deps)
+	return observation, reason, err
 }
+
+func readHubServers(ctx context.Context, req Request, deps dependencies) (hubServers, *Reason, error) {
+	refuse := func(message string) (hubServers, *Reason, error) {
+		return hubServers{}, &Reason{Code: ReasonServerMissing, Message: message}, nil
+	}
+	statefulSet, err := deps.kube.AppsV1().StatefulSets(req.HubNamespace).Get(ctx, req.StatefulSetName, metav1.GetOptions{})
+	if err != nil {
+		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
+	}
+	servers := hubServers{count: 1}
+	if statefulSet.Spec.Replicas != nil {
+		servers.count = *statefulSet.Spec.Replicas
+	}
+	if statefulSet.Spec.Ordinals != nil {
+		servers.first = statefulSet.Spec.Ordinals.Start
+	}
+	if servers.count <= 0 {
+		return refuse("declared StatefulSet has no servers")
+	}
+	if statefulSet.Status.ObservedGeneration != statefulSet.Generation {
+		return refuse("the hub StatefulSet's controller has not observed its last change")
+	}
+	if statefulSet.Status.Replicas != servers.count {
+		return refuse(fmt.Sprintf("the hub StatefulSet declares %d servers and still counts %d pods", servers.count, statefulSet.Status.Replicas))
+	}
+	return servers, nil, nil
+}
+
 func finish(ctx context.Context, req Request, deps dependencies, before safety, created *batchv1.Job) (Result, error) {
 	ended, endedAt, reason, err := awaitOwnJob(ctx, req, deps, created)
 	if reason != nil || err != nil {
@@ -240,23 +241,18 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 			return Refused(ReasonJobFailed, "census Job failed"), nil
 		}
 	}
-	after, reason := observeSafety(ctx, req, deps)
-	if reason != nil {
+	after, reason, err := observeSafety(ctx, req, deps)
+	if reason != nil || err != nil {
 		_ = cleanup()
-		return Result{NoReading: reason}, nil
-	}
-	if before.layout.ResourceVersion != after.layout.ResourceVersion {
-		_ = cleanup()
-		return Refused(ReasonLayoutChanged, "layout ConfigMap resourceVersion changed during census"), nil
+		return Result{NoReading: reason}, err
 	}
 	if before.hold != after.hold {
 		_ = cleanup()
-		return Refused(ReasonHoldChanged, "broker hold generation changed during census"), nil
+		return Refused(ReasonHoldChanged, "broker hold changed during census"), nil
 	}
-	statefulSet, err := deps.kube.AppsV1().StatefulSets(req.HubNamespace).Get(ctx, req.StatefulSetName, metav1.GetOptions{})
-	if err != nil {
+	if before.hub != after.hub {
 		_ = cleanup()
-		return operationFailure(ctx, "cannot read declared hub StatefulSet")
+		return Refused(ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"), nil
 	}
 	pod, reason, err := claimedPod(ctx, req, deps, created)
 	if reason != nil || err != nil {
@@ -281,10 +277,9 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		return result, nil
 	}
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
-	running, allExempt, reason := judgeDeclaredServers(req, statefulSet, reading, before, after)
+	reason = judgeInventory(req.StatefulSetName, after.hub, reading)
 	if reason == nil {
-		reading.Servers = running
-		reason = evaluateServers(reading, req.DropKinds, req.DropUsers, deps.rule, allExempt)
+		reason = evaluate(reading, req.DropKinds, req.DropUsers, deps.rule)
 	}
 	if reason != nil {
 		return Result{NoReading: reason, Health: health}, nil
@@ -369,58 +364,21 @@ func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Po
 	return nil, nil
 }
 
-func judgeDeclaredServers(req Request, statefulSet *appsv1.StatefulSet, reading Reading, before, after safety) ([]ServerReading, bool, *Reason) {
-	refuse := func(code ReasonCode, message string) ([]ServerReading, bool, *Reason) {
-		return nil, false, &Reason{Code: code, Message: message}
+func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
+	declared := make(map[string]bool, hub.count)
+	for i := range hub.count {
+		declared[fmt.Sprintf("%s-%d", statefulSet, hub.first+i)] = true
 	}
-	count := int32(1)
-	if statefulSet.Spec.Replicas != nil {
-		count = *statefulSet.Spec.Replicas
-	}
-	ordinal := int32(0)
-	if statefulSet.Spec.Ordinals != nil {
-		ordinal = statefulSet.Spec.Ordinals.Start
-	}
-	if count <= 0 {
-		return refuse(ReasonServerMissing, "declared StatefulSet has no servers")
-	}
-	declared := make(map[string]bool, count)
-	for i := int32(0); i < count; i++ {
-		declared[fmt.Sprintf("%s-%d", statefulSet.Name, ordinal+i)] = true
-	}
-	observed := make(map[string]bool, len(reading.Servers))
-	running := make([]ServerReading, 0, len(reading.Servers))
-	exempt := 0
 	for _, server := range reading.Servers {
-		if !declared[server.Name] || observed[server.Name] {
-			return refuse(ReasonServerMissing, "census server inventory differs from the declared StatefulSet")
+		if !declared[server.Name] {
+			return &Reason{Code: ReasonServerMissing, Message: "census server inventory differs from the declared StatefulSet"}
 		}
-		observed[server.Name] = true
-		if server.VarzBefore != nil && server.VarzAfter != nil {
-			running = append(running, server)
-			continue
-		}
-		ownGate := server.VarzBefore == nil && server.VarzAfter == nil && req.HoldID != "" && before.layout.Hold == req.HoldID && contains(before.layout.Gated, server.Name)
-		if !ownGate || !gateHeld(before.gated[server.Name]) {
-			return refuse(ReasonServerMissing, "declared server "+server.Name+" has missing varz and no stable own-hold init gate")
-		}
-		if !gateUnchanged(before.gated[server.Name], after.gated[server.Name]) {
-			return refuse(ReasonGateChanged, "own-hold gated server "+server.Name+" passed, restarted or was replaced between the two pod lists")
-		}
-		exempt++
+		delete(declared, server.Name)
 	}
-	if len(observed) != len(declared) {
-		return refuse(ReasonServerMissing, "census omitted a declared StatefulSet server")
+	if len(declared) != 0 {
+		return &Reason{Code: ReasonServerMissing, Message: "census omitted a declared StatefulSet server"}
 	}
-	return running, exempt == len(declared), nil
-}
-func contains(values []string, value string) bool {
-	for _, candidate := range values {
-		if value == candidate {
-			return true
-		}
-	}
-	return false
+	return nil
 }
 func terminal(job *batchv1.Job) (bool, time.Time) {
 	for _, condition := range job.Status.Conditions {
@@ -452,27 +410,4 @@ func operationError(ctx context.Context, message string) error {
 		return errCancelled
 	}
 	return errors.New(message)
-}
-func gateHeld(pod corev1.Pod) bool {
-	plain := false
-	for _, container := range pod.Spec.InitContainers {
-		if container.Name == "start-gate" && container.RestartPolicy == nil {
-			plain = true
-		}
-	}
-	init, nats := containerStatus(pod.Status.InitContainerStatuses, "start-gate"), containerStatus(pod.Status.ContainerStatuses, "nats")
-	return pod.UID != "" && plain && init != nil && init.State.Running != nil && nats != nil && nats.State.Waiting != nil && nats.State.Waiting.Reason == "PodInitializing"
-}
-func gateUnchanged(before, after corev1.Pod) bool {
-	return after.UID == before.UID && gateHeld(after) &&
-		containerStatus(before.Status.InitContainerStatuses, "start-gate").RestartCount == containerStatus(after.Status.InitContainerStatuses, "start-gate").RestartCount &&
-		containerStatus(before.Status.ContainerStatuses, "nats").RestartCount == containerStatus(after.Status.ContainerStatuses, "nats").RestartCount
-}
-func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.ContainerStatus {
-	for i := range statuses {
-		if statuses[i].Name == name {
-			return &statuses[i]
-		}
-	}
-	return nil
 }

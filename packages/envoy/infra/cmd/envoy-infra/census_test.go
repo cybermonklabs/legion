@@ -8,10 +8,13 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,8 +162,8 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	}{
 		{"failed job", "job_failed", func(fixture *censusfixturetest.Fixture) { fixture.SetJobFailure("BackoffLimitExceeded") }},
 		{"job bound", "job_deadline", func(fixture *censusfixturetest.Fixture) { fixture.SetJobFailure("DeadlineExceeded") }},
-		{"forbidden layout", "layout_unreadable", func(fixture *censusfixturetest.Fixture) {
-			fixture.SetKubernetesReadStatus("configmap", http.StatusForbidden)
+		{"forbidden hub StatefulSet", "read_failed", func(fixture *censusfixturetest.Fixture) {
+			fixture.SetKubernetesReadStatus("statefulset", http.StatusForbidden)
 		}},
 		{"refused broker", "hold_unreadable", func(fixture *censusfixturetest.Fixture) {
 			fixture.SetHoldResponse(http.StatusForbidden, json.RawMessage(`{"error":"forbidden"}`))
@@ -204,4 +207,120 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 		require.Contains(t, strings.ToLower(stderr.String()), "broken pipe")
 		require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, piped.Effects())
 	})
+}
+
+func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
+	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	for _, row := range []struct {
+		name, want string
+		source     func(origin, program string) map[string]any
+	}{
+		{"no credentials file", "invalid_input", nil},
+		{"a credentials file that names the ambient AWS credential", "token_mint", func(origin, _ string) map[string]any {
+			return map[string]any{"environment_id": "aws1", "region_url": origin + "/region", "url": origin + "/security-credentials",
+				"regional_cred_verification_url": origin + "/aws-sts?Action=GetCallerIdentity&Version=2011-06-15"}
+		}},
+		{"a credentials file that runs a program", "token_mint", func(_, program string) map[string]any {
+			return map[string]any{"executable": map[string]any{"command": program, "timeout_millis": 5000}}
+		}},
+		{"a credentials file that is absent", "token_mint", func(string, string) map[string]any { return nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture, err := censusfixturetest.New(t.TempDir())
+			require.NoError(t, err)
+			defer fixture.Close()
+			dir := t.TempDir()
+			program, ran, credentials := filepath.Join(dir, "program"), filepath.Join(dir, "program-ran"), filepath.Join(dir, "credentials.json")
+			require.NoError(t, os.WriteFile(program, []byte("#!/bin/sh\n: > "+ran+"\n"), 0o700))
+			args := censusReadArgs(fixture)
+			index := slices.Index(args, "--credentials-file")
+			if row.source == nil {
+				args = slices.Delete(args, index, index+2)
+			} else {
+				args[index+1] = credentials
+				if source := row.source(fixture.BrokerURL, program); source != nil {
+					subjectType := "urn:ietf:params:oauth:token-type:jwt"
+					if source["environment_id"] != nil {
+						subjectType = "urn:ietf:params:aws:token-type:aws4_request"
+					}
+					body, err := json.Marshal(map[string]any{"type": "external_account", "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/example/providers/example",
+						"subject_token_type": subjectType, "token_url": fixture.BrokerURL + "/sts/token", "credential_source": source})
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(credentials, body, 0o600))
+				}
+			}
+			command := exec.CommandContext(t.Context(), binary, args...)
+			command.Env = censusProcessEnv(fixture.Env(), []string{
+				"GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount,
+				"GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1", "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE", "AWS_SECRET_ACCESS_KEY=census-ambient-secret", "AWS_REGION=us-east-1",
+			})
+			var stdout, stderr bytes.Buffer
+			command.Stdout, command.Stderr = &stdout, &stderr
+			require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
+			envelope := censusProcessEnvelope(t, stdout.Bytes())
+			require.Equal(t, "null", string(envelope["reading"]))
+			var reason struct{ Code string }
+			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
+			require.Equal(t, row.want, reason.Code)
+			require.NoFileExists(t, ran, "the command ran the credentials file's program")
+			require.Equal(t, censusfixturetest.Effects{}, fixture.Effects())
+			for _, request := range fixture.Trace() {
+				require.True(t, row.source != nil && strings.HasPrefix(request.Path, "/api"), "the command used a credential of its environment: %s %s", request.Method, request.Path)
+			}
+		})
+	}
+}
+
+func TestCensusCommandRefusesALocalhostThatHTTPProxyWouldGet(t *testing.T) {
+	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	for field, code := range map[string]string{"broker-url": "invalid_input", "token_url": "token_mint", "credential_source.url": "token_mint"} {
+		t.Run(field, func(t *testing.T) {
+			fixture, err := censusfixturetest.New(t.TempDir())
+			require.NoError(t, err)
+			defer fixture.Close()
+			var mu sync.Mutex
+			var proxied []string
+			proxy := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				proxied = append(proxied, r.Method+" "+r.URL.String())
+				http.Error(out, "the recording proxy forwards nothing", http.StatusBadGateway)
+			}))
+			defer proxy.Close()
+			subject := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(out, "fixture-workload-subject")
+			}))
+			defer subject.Close()
+			named := func(origin string) string { return strings.Replace(origin, "127.0.0.1", "LOCALHOST", 1) }
+
+			args := censusReadArgs(fixture)
+			raw, err := os.ReadFile(fixture.CredentialsFile)
+			require.NoError(t, err)
+			var credentials map[string]any
+			require.NoError(t, json.Unmarshal(raw, &credentials))
+			switch field {
+			case "broker-url":
+				args[slices.Index(args, "--broker-url")+1] = named(fixture.BrokerURL)
+			case "token_url":
+				credentials["token_url"] = named(fixture.BrokerURL) + "/sts/token"
+			case "credential_source.url":
+				credentials["credential_source"] = map[string]any{"url": named(subject.URL)}
+			}
+			raw, err = json.Marshal(credentials)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(fixture.CredentialsFile, raw, 0o600))
+
+			command := exec.CommandContext(t.Context(), binary, args...)
+			command.Env = censusProcessEnv(fixture.Env(), []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL})
+			var stdout, stderr bytes.Buffer
+			command.Stdout, command.Stderr = &stdout, &stderr
+			require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
+			envelope := censusProcessEnvelope(t, stdout.Bytes())
+			mu.Lock()
+			defer mu.Unlock()
+			require.Empty(t, proxied, "the environment's proxy receives nothing meant for a loopback host")
+			require.Contains(t, string(envelope["reason"]), `"code":"`+code+`"`)
+			require.Equal(t, censusfixturetest.Effects{}, fixture.Effects())
+		})
+	}
 }

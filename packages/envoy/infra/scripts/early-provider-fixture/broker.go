@@ -145,8 +145,8 @@ func runBroker(ctx context.Context, image, postgresImage, work, out string, obs 
 		return evidence, fmt.Errorf("start envoy-broker: %w", err)
 	}
 	defer func() {
-		logs, _ := docker(context.WithoutCancel(ctx), "logs", broker)
-		_ = os.WriteFile(filepath.Join(out, "broker.log"), []byte(logs), 0o600)
+		stdout, stderr, _, _ := execSplit(context.WithoutCancel(ctx), "", nil, "docker", "logs", broker)
+		_ = os.WriteFile(filepath.Join(out, "broker.log"), append(stdout, stderr...), 0o600)
 	}()
 
 	client := &http.Client{Timeout: 10 * time.Second}
