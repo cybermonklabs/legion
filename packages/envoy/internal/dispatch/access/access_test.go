@@ -497,7 +497,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	}
 }
 
-func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
+func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 	database := storetest.Open(t)
 	for _, role := range []string{
 		"legion-priv-architect", "legion-priv-planner-2", "legion-pub-x", "legion-infra-infra-12-architect",
@@ -507,14 +507,14 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 	} {
 		want := contracts.RoleProject(role)
 		var got *string
-		if err := database.Pool.QueryRow(context.Background(), `select `+roleProjectSQL("$1::text"), role).Scan(&got); err != nil {
-			t.Fatalf("roleProjectSQL(%q): %v", role, err)
+		if err := database.Pool.QueryRow(context.Background(), `select `+roleProjectsSQL("$1::text")+`[2]`, role).Scan(&got); err != nil {
+			t.Fatalf("roleProjectsSQL(%q)[2]: %v", role, err)
 		}
 		switch {
 		case want == contracts.NoProject && got != nil:
-			t.Errorf("roleProjectSQL(%q) = %q, want null: RoleProject reads it as no project", role, *got)
+			t.Errorf("roleProjectsSQL(%q)[2] = %q, want null: RoleProject reads it as no project", role, *got)
 		case want != contracts.NoProject && (got == nil || *got != want):
-			t.Errorf("roleProjectSQL(%q) = %v, want %q as RoleProject reads it", role, got, want)
+			t.Errorf("roleProjectsSQL(%q)[2] = %v, want %q as RoleProject reads it", role, got, want)
 		}
 	}
 }
