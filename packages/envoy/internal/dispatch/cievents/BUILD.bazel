@@ -4,6 +4,7 @@ go_library(
     name = "cievents",
     srcs = [
         "apply.go",
+        "copy_shape.go",
         "copy_token.go",
         "dispatch_checks.go",
         "doc.go",
@@ -31,6 +32,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/cichecks",

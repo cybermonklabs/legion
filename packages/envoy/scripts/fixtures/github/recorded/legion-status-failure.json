@@ -12,12 +12,12 @@
     "node_id": "SCRUBBED_NODE_ID_1",
     "commit": {
       "author": {
-        "name": "scrubbed-login-4 Jawhar",
+        "name": "scrubbed-name-1",
         "email": "scrubbed-login-4@example.invalid",
         "date": "2026-12-24T03:08:00Z"
       },
       "committer": {
-        "name": "scrubbed-login-4 Jawhar",
+        "name": "scrubbed-name-1",
         "email": "scrubbed-login-4@example.invalid",
         "date": "2026-12-24T03:10:05Z"
       },

@@ -109,11 +109,11 @@
       "message": "Merge main into the GitHub field projection branch\n\nKeep the landed merge-window implementation and main’s comment deletions. Limit the branch to the projection, omission markers, and their tests and documentation.\n\nOmp-Session: 01a24cfd-7085-73c2-b58f-2786bd5df23f",
       "timestamp": "2026-12-24T03:10:05Z",
       "author": {
-        "name": "scrubbed-login-3 Jawhar",
+        "name": "scrubbed-name-1",
         "email": "scrubbed-login-3@example.invalid"
       },
       "committer": {
-        "name": "scrubbed-login-3 Jawhar",
+        "name": "scrubbed-name-1",
         "email": "scrubbed-login-3@example.invalid"
       }
     },
