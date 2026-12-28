@@ -382,9 +382,11 @@ func keptLaneView(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 // index rests on, it reads a copy the index names at its sequence, an open stretch before it and the
 // lane past the index's end with NextKeptMessage, and passes over a stretch the index shows holds no
 // copy. It asks who leads after those reads, so a leader that changed during them is seen. Under
-// another leader, or with no index, it reads the lane from after with NextKeptMessage, however old
-// after is, so the order of the lane's copies stays, and a copy the index names keeps its place
-// once a read at its sequence with its store time shows the stream still holds it.
+// another leader, or with no index, it reads a copy the index names right after after at its
+// sequence, and else the lane from after with NextKeptMessage, however old after is, so the order of
+// the lane's copies stays; a copy the index names keeps its place once a read at its sequence with
+// its store time shows the stream still holds it. Where that read finds nothing and nothing shows
+// that the copy left, the drain waits at it (readNamedKeptCopy).
 func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (keptNext, bus.KeptSearch, error) {
 	stream, first, last, err := cfg.client.StreamPosition(ctx)
 	if err != nil {
@@ -431,23 +433,77 @@ func nextKeptCopyIn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 	if len(named) == 0 {
 		return drainLaneRead(ctx, cfg, stream, lane, swept, max(after, index.through)+1, nil, searched)
 	}
-	stored, stands, err := cfg.client.KeptMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named[0].position())
-	switch {
-	case err != nil:
-		return keptNext{}, searched, err
-	case !stands:
-		return keptNext{}, searched, &keptGap{stream: stream, start: named[0].seq, to: named[0].seq, reason: bus.KeptGivenUpMissing, cover: swept}
-	case stored.Subject != lane.subject():
-		return keptNext{}, searched, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, named[0].seq, stored.Subject)
-	}
-	return keptNext{stream: stream, stored: stored, cover: swept}, searched, nil
+	next, err := readNamedKeptCopy(ctx, cfg, stream, lane, named[0], swept)
+	return next, searched, err
 }
 
-// drainLaneRead reads the lane from start with NextKeptMessage. A first sequence read after it past
-// start gives the stretch the stream no longer holds up (below_base). Where the read answers past
-// the first copy in later, or answers none, that copy is the next one when a read at its sequence
-// with its store time shows the stream still holds it, and is given up as missing when not.
+// keptCopyUnread is a copy the sweep named that the stream's leader answers it holds nothing at,
+// with nothing to show that the copy left. The drain waits at it with its cursor before it: a leader
+// passes over a message that is damaged on its own disk, and another leader can still read it.
+type keptCopyUnread struct {
+	role string
+	seq  uint64
+}
+
+func (e *keptCopyUnread) Error() string {
+	return fmt.Sprintf("the stream's leader holds nothing at role %s's kept copy at %d, which the sweep named, and nothing shows that the copy left", e.role, e.seq)
+}
+
+// readNamedKeptCopy reads the copy the sweep named at its sequence alone (StoredMessageAt), so the
+// leader loads the one block that holds it; a read by subject from there walks, where the copy has
+// left, every block to the next kept message under the stream's lock. The message read is the copy
+// only where its store time is the one the sweep read. The copy is given up as missing only on
+// evidence that it left: another message holds its sequence, its keep time is over, or the stream's
+// first sequence lies past it. A leader that answers it holds nothing there shows none of these: the
+// stream answers the same for a message damaged on that leader's disk as for one that left. Then the
+// copy is unread (keptCopyUnread), and the drain waits at it until a leader reads it or it ends.
+func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, named walkedKeptCopy, cover keptCover) (keptNext, error) {
+	stored, err := cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named.seq)
+	missing := &keptGap{stream: stream, start: named.seq, to: named.seq, reason: bus.KeptGivenUpMissing, cover: cover}
+	switch {
+	case err == nil && !named.position().Is(stored):
+		return keptNext{}, missing
+	case err == nil && stored.Subject != lane.subject():
+		return keptNext{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, named.seq, stored.Subject)
+	case err == nil:
+		return keptNext{stream: stream, stored: stored, cover: cover}, nil
+	case !errors.Is(err, nats.ErrMsgNotFound):
+		return keptNext{}, err
+	}
+	window := named.window
+	if window <= 0 {
+		window = maxRoleKeepWindow
+	}
+	now := time.Now()
+	if cfg.now != nil {
+		now = cfg.now()
+	}
+	if now.After(named.stored.Add(window)) {
+		return keptNext{}, missing
+	}
+	in, first, _, err := cfg.client.StreamPosition(ctx)
+	switch {
+	case err != nil:
+		return keptNext{}, fmt.Errorf("read the stream's first sequence after a read of role %s's kept copy at %d found nothing: %w", lane.role, named.seq, err)
+	case in != stream:
+		return keptNext{}, fmt.Errorf("read role %s's kept copy at %d: the stream is %q, not %q, which the read began in", lane.role, named.seq, in, stream)
+	case first > named.seq:
+		return keptNext{}, missing
+	}
+	return keptNext{}, &keptCopyUnread{role: lane.role, seq: named.seq}
+}
+
+// drainLaneRead reads the lane from start. Where start is the sequence of the first copy in later,
+// it reads that copy at its sequence alone (readNamedKeptCopy) and searches nothing. Else it reads
+// the lane with NextKeptMessage. A first sequence read after it past start gives the stretch the
+// stream no longer holds up (below_base). Where the read answers past the first copy in later, or
+// answers none, that copy is the next one when a read at its sequence with its store time shows the
+// stream still holds it (readNamedKeptCopy).
 func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, cover keptCover, start uint64, later []walkedKeptCopy, searched bus.KeptSearch) (keptNext, bus.KeptSearch, error) {
+	if len(later) != 0 && later[0].seq == start {
+		next, err := readNamedKeptCopy(ctx, cfg, stream, lane, later[0], cover)
+		return next, searched, err
+	}
 	stored, searched, _, err := readKeptLane(ctx, cfg, lane, start, searched, keptReadSiteDrain)
 	drained := errors.Is(err, nats.ErrMsgNotFound)
 	if err != nil && !drained {
@@ -462,18 +518,8 @@ func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, strea
 	case first > start:
 		return keptNext{}, searched, &keptGap{stream: stream, start: start, to: first - 1, reason: bus.KeptGivenUpBelowBase, cover: cover}
 	case len(later) != 0 && (drained || stored.Sequence > later[0].seq):
-		named := later[0]
-		before := cover.reaching(start, named.seq-1)
-		held, stands, err := cfg.client.KeptMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named.position())
-		switch {
-		case err != nil:
-			return keptNext{}, searched, err
-		case !stands:
-			return keptNext{}, searched, &keptGap{stream: stream, start: named.seq, to: named.seq, reason: bus.KeptGivenUpMissing, cover: before}
-		case held.Subject != lane.subject():
-			return keptNext{}, searched, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, named.seq, held.Subject)
-		}
-		return keptNext{stream: stream, stored: held, cover: before}, searched, nil
+		next, err := readNamedKeptCopy(ctx, cfg, stream, lane, later[0], cover.reaching(start, later[0].seq-1))
+		return next, searched, err
 	case drained:
 		return keptNext{}, searched, err
 	}

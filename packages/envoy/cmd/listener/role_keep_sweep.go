@@ -51,6 +51,11 @@ type keptRoleSweep struct {
 	recorded   []byte
 	recordedAt time.Time
 	leader     bus.StreamLeader
+	// carried holds the copies another leader's reads named, from the state a leader change
+	// dropped, until a pass under the new leader completes and holds what is left of them. The new
+	// leader's reads can pass over a copy that is damaged on its disk alone, and the index the pass
+	// publishes names the copy, so a drain waits at it in place of reading past it.
+	carried keptCopyWalk
 }
 
 type keptOpenRange struct {
@@ -81,11 +86,13 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return
 	}
 	if sweep.through != 0 && !leader.Is(sweep.leader) {
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's state rests on the reads of another leader of the stream, so it lists the kept lanes again: a leader passes over a message that is damaged on its own disk",
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's state rests on the reads of another leader of the stream, so it lists the kept lanes again and keeps naming the copies those reads named: a leader passes over a message that is damaged on its own disk",
 			slog.Uint64("through", sweep.through),
 			slog.String("leader", leader.Name),
 			slog.String("former_leader", sweep.leader.Name))
+		carried := sweep.carried.before(keptCopyWalk{lanes: sweep.held.lanes})
 		sweep.reset()
+		sweep.carried = carried
 	}
 	sweep.leader = leader
 	if sweep.through == 0 {
@@ -151,7 +158,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	case end >= through:
 		through, throughAt = end, endAt
 	}
-	walk := sweep.held.before(fresh)
+	walk := sweep.carried.before(sweep.held.before(fresh))
 	budget := keptReadBudget{left: cfg.keptPassReadBound(), pacer: cfg.keptReads}
 	if walked {
 		if floorRead {
@@ -301,9 +308,9 @@ func handOverSweptRoleOnce(ctx context.Context, cfg listenerDeliveryHandlerConfi
 
 func (s *keptRoleSweep) unstage() {
 	if s.adopted {
-		stream := s.stream
+		stream, carried := s.stream, s.carried
 		s.reset()
-		s.stream = stream
+		s.stream, s.carried = stream, carried
 	}
 }
 
@@ -846,7 +853,7 @@ func readCursorOfEmptyLane(ctx context.Context, client *bus.Client, lane keptLan
 
 func (s *keptRoleSweep) reset() {
 	s.from, s.base, s.through, s.throughAt, s.held, s.adopted = 0, 0, 0, time.Time{}, keptCopyWalk{}, false
-	s.recorded, s.recordedAt = nil, time.Time{}
+	s.recorded, s.recordedAt, s.carried = nil, time.Time{}, keptCopyWalk{}
 }
 
 func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (last uint64, ok, unreadable bool) {
@@ -898,10 +905,11 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 func (s *keptRoleSweep) adopt(ctx context.Context, cfg listenerDeliveryHandlerConfig, last uint64, leader bus.StreamLeader) bool {
 	state, found, err := recordedSweep(ctx, cfg.client, s.stream, last)
 	if err == nil && found && !state.leader.Is(leader) {
-		cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep found the recorded state of another leader's reads, so it lists the kept lanes again",
+		cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep found the recorded state of another leader's reads, so it lists the kept lanes again and keeps naming the copies those reads named",
 			slog.Uint64("through", state.through),
 			slog.String("leader", leader.Name),
 			slog.String("recorded_leader", state.leader.Name))
+		s.carried = s.carried.before(keptCopyWalk{lanes: state.held.lanes})
 		found = false
 	}
 	if err == nil && found && state.relist {
@@ -954,7 +962,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walked int, h
 			held.openLane(lane.lane, lane.open)
 		}
 	}
-	s.held, s.base, s.through, s.throughAt = held, base, through, throughAt
+	s.held, s.base, s.through, s.throughAt, s.carried = held, base, through, throughAt, keptCopyWalk{}
 	s.from = held.oldest(through+1, first)
 	var age time.Duration
 	if hold.kept.seq != 0 {
@@ -1108,6 +1116,8 @@ func (w keptCopyWalk) sweepLanes() []bus.KeptSweepLane {
 	return lanes
 }
 
+// before merges walk into w. Each lane's copies are kept in order of sequence, each once: a pass that
+// lists the lanes again reads copies another leader's reads named as well.
 func (w keptCopyWalk) before(walk keptCopyWalk) keptCopyWalk {
 	if len(w.lanes) == 0 && len(w.open) == 0 {
 		return walk
@@ -1115,6 +1125,12 @@ func (w keptCopyWalk) before(walk keptCopyWalk) keptCopyWalk {
 	merged := keptCopyWalk{copies: walk.copies}
 	w.each(merged.add)
 	walk.each(merged.add)
+	for _, lanes := range merged.lanes {
+		for keepFor, copies := range lanes {
+			slices.SortFunc(copies, func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+			lanes[keepFor] = slices.CompactFunc(copies, func(a, b walkedKeptCopy) bool { return a.seq == b.seq })
+		}
+	}
 	for _, open := range [...]map[keptLane]keptOpenRange{w.open, walk.open} {
 		for lane, stretch := range open {
 			merged.openLane(lane, stretch)
