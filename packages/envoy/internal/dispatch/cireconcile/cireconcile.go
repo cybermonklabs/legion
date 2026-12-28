@@ -97,23 +97,6 @@
 // repositories projects default to with the App's installations, and names at WARN each one the
 // App is missing from (checkApp).
 //
-// After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
-// repository a project defaults to, it lists the runs of the two CI-results workflows
-// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
-// which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
-// each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
-// fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
-// re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
-// sweep from where it stopped. A run GitHub has held queued for more than a day with no job
-// (CIResultsQueueLimit, abandonedRun) counts as finished, so it holds neither the watermark nor a
-// sweep. The pass reads each completed run whose latest attempt no read is recorded of with the
-// reader of CI-results runs (delivery.CIResults), at most CIResultsReadsPerPass of them, under the
-// same bound, pace and limits. Ahead of any sweep, a process's first listing of each workflow lists
-// the runs of its recent window (Reconciler.recentSince and recentUntil, readRecentRuns), and moves
-// neither a watermark nor a sweep's position. The heads leave the runs a fifth of the pass's bound
-// (CIResultsShare), and the heads they left are taken up in what the runs leave of it, so heads
-// that outlast a bound never keep the runs from being read.
-//
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, asks GitHub for the heads' CI
 // rollups and logs what they say, and takes up first the heads whose CI concluded, the heads with
@@ -139,13 +122,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -195,31 +176,27 @@ type Reconciler struct {
 	GitHubReads  githubreads.Recorder
 	VerifyLeases duty.Leases
 	VerifyEvery  time.Duration
-	CIResults    *delivery.CIResults
 	now          func() time.Time
 	passClock    clock.Clock
 	hooks        *passHooks
 	recordAge    recordAge
 
-	verifyFailed             map[string]verifyFailure
-	readFailed               map[string]verifyFailure
-	verifyCurrentness        map[verifyCurrentnessKey]verifyCurrentness
-	headWaits                map[headKey]headWait
-	markedAt                 time.Time
-	markCursor               cistore.MarksCursor
-	servedAt                 time.Time
-	servingSince             time.Time
-	givenUp                  map[headKey]time.Time
-	githubNames              map[string]string
-	appCheckedAt             time.Time
-	startRead                bool
-	carriedRepairs           map[headKey]time.Time
-	deferredRollups          map[headKey]time.Time
-	held                     heldHeads
-	ciRuns                   map[ciRunsKey]ciRunsListing
-	queuedJobs               map[specresults.RunKey]jobsAnswer
-	recentSince, recentUntil time.Time
-	readsListedAt            time.Time
+	verifyFailed      map[string]verifyFailure
+	readFailed        map[string]verifyFailure
+	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
+	headWaits         map[headKey]headWait
+	markedAt          time.Time
+	markCursor        cistore.MarksCursor
+	servedAt          time.Time
+	servingSince      time.Time
+	givenUp           map[headKey]time.Time
+	githubNames       map[string]string
+	appCheckedAt      time.Time
+	startRead         bool
+	carriedRepairs    map[headKey]time.Time
+	deferredRollups   map[headKey]time.Time
+	held              heldHeads
+	readsListedAt     time.Time
 
 	readRequestsRead atomic.Int64
 	readRequestCalls atomic.Int64

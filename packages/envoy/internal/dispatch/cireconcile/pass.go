@@ -444,20 +444,13 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	c := counts{paced: true, marks: r.besideMarks(r.clock())}
 	r.recordAge = recordAge{}
 	r.serve(r.clock())
-	if r.recentSince.IsZero() {
-		r.recentSince = r.clock().Add(-r.period() - CIResultsRecentReach)
-	}
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
-	var headsUntil time.Time
 	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
 		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
 		defer done()
 		ctx = bounded
-		if r.CIResults != nil && r.PassTimeout > 0 {
-			headsUntil = r.deadlineClock().Now().Add(r.PassTimeout - r.PassTimeout/CIResultsShare)
-		}
 	}
 	var at *stop
 	record := r.beginPass()
@@ -487,16 +480,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		hooks.expiryChecked()
 	}
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
-	var rest []unreadHead
 	var where string
 	windowHeld := map[int64]bool{}
-	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired, windowHeld)
-	if at == nil {
-		at, where = r.readCIResultsRuns(ctx, &c)
-	}
-	if at == nil && len(rest) > 0 {
-		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired, windowHeld)
-	}
+	at, where = r.takeUp(ctx, writer, heads, &c, expired, windowHeld)
 	for _, head := range expired {
 		r.leftUnstamped(ctx, writer, head, false)
 	}
@@ -555,13 +541,10 @@ func (r *Reconciler) forgetRepairs(now time.Time, shared []heldKey) {
 	}
 }
 
-func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, until time.Time, expired map[headKey]unreadHead, windowHeld map[int64]bool) (rest []unreadHead, at *stop, where string) {
-	for i, head := range heads {
+func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, expired map[headKey]unreadHead, windowHeld map[int64]bool) (at *stop, where string) {
+	for _, head := range heads {
 		if r.cutShort(ctx, c) {
-			return nil, nil, ""
-		}
-		if !until.IsZero() && !r.deadlineClock().Now().Before(until) {
-			return heads[i:], nil, ""
+			return nil, ""
 		}
 		c.unread++
 		delete(expired, head.key())
@@ -572,10 +555,10 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 					"rate_limit_scope", at.scope, "rate_limit_until", at.until.UTC().Format(time.RFC3339))
 				continue
 			}
-			return nil, at, head.repo + "#" + strconv.Itoa(head.number)
+			return at, head.repo + "#" + strconv.Itoa(head.number)
 		}
 	}
-	return nil, nil, ""
+	return nil, ""
 }
 
 const installationLeftLine = "ci reconcile takes up no more heads of an installation this pass: a hold on one of its windows stopped a head"
