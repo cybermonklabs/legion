@@ -563,11 +563,13 @@ The direct child relay writes quota receipts for GitHub's actual responses, not 
 keyed-write answers. `msg: "legion_gh_quota_response"` carries
 `source: "response"`, `resource`, `status` and `observed_timestamp_seconds`, with the measured
 `used`, `remaining`, `limit` and `reset_timestamp_seconds` together. A refusal uses
-`msg: "github_quota_refusal"` instead, adds `class` (`primary` or `secondary`) and may carry
+`msg: "github_quota_refusal"` instead, adds `class` (`primary`, `secondary` or `unclassified`) and may carry
 GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
-An ordinary permission denial is not a rate-limit refusal. For an HTTP 200 GraphQL response,
-the relay checks the top-level `errors` array for GitHub's `RATE_LIMITED` type or its explicit
-secondary-limit wording. A served reply does not count as a refusal even when GitHub sends
+The relay reads each answer by the refusal rule that Dispatch, the broker and the airlock use: a
+401, 403, 422 or 429, and an HTTP 200 GraphQL response whose top-level `errors` name a rate limit
+(GitHub's `RATE_LIMITED` type or a documented rate-limit message). A refusal of no rate, such as
+an ordinary permission denial, is not a rate-limit refusal, and the relay writes no record of it.
+A served reply does not count as a refusal even when GitHub sends
 `Retry-After` or reports no remaining points. The relay checks the response as it is read,
 without a second request or a replay copy, and passes identity and gzip bodies on unchanged.
 The free `/rate_limit` endpoint supplies no budget tuple. Neither GitHub's 304 nor the cached

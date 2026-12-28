@@ -1,7 +1,8 @@
 kind: Added
 body: |-
-  GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker and the
-  airlock. GitHub's non-rate messages come first: a 403 or a 422 whose top-level message is one of
+  GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker, the
+  airlock and the old Legion daemon's `legion gh` relay. GitHub's non-rate messages come first:
+  a 403 or a 422 whose top-level message is one of
   them ("Resource not accessible by integration" or "by personal access token", "Must have admin
   rights", "Resource protected by organization SAML enforcement", an IP allow list's "Although you
   appear to have the correct authorization credentials", "This installation has been suspended")
@@ -69,7 +70,9 @@ body: |-
   or `non_rate_refusal`, and the moment GitHub's answer to it arrived
   (`observed_timestamp_seconds`), as a carried call's line does. The airlock starts its check of a
   scope's token, a call to GitHub, when the rule reads a 401 as unauthorized, so a 401 from a bound
-  host whose answers the rule does not read starts none.
+  host whose answers the rule does not read starts none. The `legion gh` relay writes its
+  `github_quota_refusal` and `legion_gh_quota_gap` receipts by the rule too, and it writes no
+  record of a refusal of no rate.
 time: 2026-12-24T22:48:02Z
 custom:
   Issue: INFRA-3663
