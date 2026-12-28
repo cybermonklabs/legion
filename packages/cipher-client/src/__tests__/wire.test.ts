@@ -318,7 +318,6 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
       (name === "scope" || name === "envoy_path" || name === "envoy_path_problem") &&
       value === ""
     ) {
-      continue;
     } else if (name === "approve_request") {
       const request = token.approveRequest;
       if (request === null) continue;
