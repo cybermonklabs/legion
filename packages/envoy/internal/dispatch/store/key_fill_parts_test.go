@@ -226,7 +226,7 @@ func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 		committed: func(reached blockPlace) { place = reached; committed++ },
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
 			batches++
-			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*0.3, first, past)
+			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*0.23, first, past)
 			return 0, err
 		},
 	})

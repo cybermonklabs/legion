@@ -20,7 +20,7 @@ Only an overrun between two statements reaches `transaction_timeout`, which clos
 The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
 When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
-After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
+After a completed block, the step grows toward 64 blocks only when the transaction used less than a third of its time limit.
 When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
 A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
