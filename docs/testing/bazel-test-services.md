@@ -75,6 +75,8 @@ Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay t
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
 Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full.
+The room has to hold the largest block that the test inserts too: ClickHouse reserves a block's size in memory before it writes the block, and refuses the insert (`Cannot reserve ..., not enough space`) where less is free.
+`clickhouse_volume_timeline` has the largest room, 256 MiB, and also serves the two tests that fill `events.github_deliveries` with one insert of about 200 MiB.
 A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPACE`) or 75 (`No space left on device`), and so does its test.
 Where less than 4 MiB of `/dev/shm` is free at a server's end, the launcher's line in the test's log says so, with what that server used of its room.
 These files are memory, so the target's `resources:memory` tag has to cover the room beside the server's own limit.
