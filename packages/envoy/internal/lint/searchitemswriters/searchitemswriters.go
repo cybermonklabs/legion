@@ -337,13 +337,7 @@ func takesTheLock(info *types.Info, statement ast.Stmt, wait *types.Func, lock t
 }
 
 func calledFunction(info *types.Info, c *ast.CallExpr) *types.Func {
-	fun := ast.Unparen(c.Fun)
-	switch generic := fun.(type) {
-	case *ast.IndexExpr:
-		fun = ast.Unparen(generic.X)
-	case *ast.IndexListExpr:
-		fun = ast.Unparen(generic.X)
-	}
+	fun := astread.WithoutInstance(c.Fun)
 	var object types.Object
 	switch named := fun.(type) {
 	case *ast.Ident:

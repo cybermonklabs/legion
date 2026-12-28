@@ -11,9 +11,9 @@
 //
 // It knows each of those four types by its package path and name, so it sees a literal through an
 // import alias, a dot import, a type alias, and a pointer element whose literal leaves out its
-// type. It takes a call's status from the argument at the callee's first parameter of a built-in
-// integer type, so it finds the status at any position, through a method call, a method
-// expression or an instantiated generic function.
+// type. It reads a call's status at each parameter whose type is an integer, a defined integer type
+// too, so it finds the status at any position, through a method call, a method expression or an
+// instantiated generic function.
 //
 // A status that is not a constant at the call, such as one computed at run time or held in a
 // variable, is not followed.
@@ -57,6 +57,8 @@ var writingPackages = []string{
 	refusalPackage,
 }
 
+var codeTypes = []string{codePackage + ".Code", codePackage + ".Condition"}
+
 var bodyTypes = []string{refusalPackage + ".ErrorBody", "github.com/sjawhar/envoy/dispatchwire.Problem"}
 
 var jsonWrites = []string{"WriteJSON", "Encode", "Marshal", "MarshalIndent"}
@@ -97,11 +99,11 @@ func run(pass *analysis.Pass) (any, error) {
 				if !ok {
 					return true
 				}
-				path, name := typeName(pass.TypesInfo.TypeOf(literal))
-				if path == codePackage && (name == "Code" || name == "Condition") {
-					report.Reportf(pass, literal.Pos(), "an apicode.%s literal outside package apicode: name a code through its constant, since the writers answer the zero Code 500 INTERNAL", name)
+				qualified := typeName(pass.TypesInfo.TypeOf(literal))
+				if slices.Contains(codeTypes, qualified) {
+					report.Reportf(pass, literal.Pos(), "an apicode.%s literal outside package apicode: name a code through its constant, since the writers answer the zero Code 500 INTERNAL", strings.TrimPrefix(qualified, codePackage+"."))
 				}
-				if !slices.Contains(bodyTypes, path+"."+name) || schemaMarker(pass, literal, stack) {
+				if !slices.Contains(bodyTypes, qualified) || schemaMarker(pass, literal, stack) {
 					return true
 				}
 				if inWriter {
@@ -124,29 +126,22 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func typeName(typ types.Type) (path, name string) {
+func typeName(typ types.Type) string {
 	if typ == nil {
-		return "", ""
+		return ""
 	}
 	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
 		typ = pointer.Elem()
 	}
 	named, ok := types.Unalias(typ).(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
-		return "", ""
+		return ""
 	}
-	return named.Obj().Pkg().Path(), named.Obj().Name()
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
 }
 
 func calleeName(call *ast.CallExpr) string {
-	callee := ast.Unparen(call.Fun)
-	switch generic := callee.(type) {
-	case *ast.IndexExpr:
-		callee = ast.Unparen(generic.X)
-	case *ast.IndexListExpr:
-		callee = ast.Unparen(generic.X)
-	}
-	return astread.CalledName(callee)
+	return astread.CalledName(astread.WithoutInstance(call.Fun))
 }
 
 func errorStatus(pass *analysis.Pass, name string, call *ast.CallExpr) (int64, bool) {
@@ -161,17 +156,24 @@ func errorStatus(pass *analysis.Pass, name string, call *ast.CallExpr) (int64, b
 	if !ok {
 		return 0, false
 	}
-	for index := range min(signature.Params().Len(), len(call.Args)) {
-		basic, ok := types.Unalias(signature.Params().At(index).Type()).(*types.Basic)
+	first := 0
+	if selector, ok := astread.WithoutInstance(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := pass.TypesInfo.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
+			first = 1
+		}
+	}
+	for index := first; index < min(signature.Params().Len(), len(call.Args)); index++ {
+		basic, ok := signature.Params().At(index).Type().Underlying().(*types.Basic)
 		if !ok || basic.Info()&types.IsInteger == 0 {
 			continue
 		}
 		value := pass.TypesInfo.Types[call.Args[index]].Value
 		if value == nil || value.Kind() != constant.Int {
-			return 0, false
+			continue
 		}
-		status, exact := constant.Int64Val(value)
-		return status, exact && status >= 400
+		if status, exact := constant.Int64Val(value); exact && status >= 400 {
+			return status, true
+		}
 	}
 	return 0, false
 }
@@ -192,8 +194,7 @@ func schemaMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.No
 	if !ok {
 		return false
 	}
-	typ, ok := types.Unalias(pass.TypesInfo.TypeOf(answer)).(*types.Named)
-	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "routeAnswer" {
+	if typeName(pass.TypesInfo.TypeOf(answer)) != pass.Pkg.Path()+".routeAnswer" {
 		return false
 	}
 	for _, node := range stack[:len(stack)-2] {

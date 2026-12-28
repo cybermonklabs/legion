@@ -62,9 +62,11 @@ type routeAnswer struct {
 	Body   any
 }
 
-func declareRow(answers []routeAnswer) bool { return true }
+func declareRow(answers any) bool { return true }
 
 var _ = declareRow([]routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}})
+
+var _ = declareRow([]*routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}})
 
 var outsideARow = []routeAnswer{{Status: http.StatusConflict, Body: errorBody{}}} // want "a refusal body built outside apirefusal's newBody"
 
