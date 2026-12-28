@@ -1303,15 +1303,12 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 	playOrders(t, scope, floor, 0, 1)
 }
 
-// An orderSplit deals the orders of one scope to its tests, for a scope that one test cannot play
-// in its time on a slow machine.
 type orderSplit struct {
 	tests []func(*testing.T)
 	scope orderScope
 	floor int
 }
 
-// checkOrderPart plays the part of a scope that orderSplits deals to the calling test.
 func checkOrderPart(t *testing.T) {
 	t.Helper()
 	var split orderSplit
@@ -1329,9 +1326,6 @@ func checkOrderPart(t *testing.T) {
 	playOrders(t, split.scope, split.floor, place, len(split.tests))
 }
 
-// playOrders lists every order of the scope and plays each block of orderRunLength of them whose
-// index is place modulo parts. The walk lists a scope's orders in one sequence, so the parts play
-// each order once between them; the digest that a part logs shows that it listed the same sequence.
 func playOrders(t *testing.T, scope orderScope, floor, place, parts int) {
 	t.Helper()
 	workers := min(runtime.GOMAXPROCS(0), orderWorkers)
