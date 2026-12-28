@@ -417,6 +417,27 @@ select coalesce(string_agg(g, ', ' order by g), '') from (
    where x.grantee = 'dispatch_reader'::regrole
 ) wide`
 
+func TestTheReadRoleReadsIssueListTimesAgainAfterItsDownFileAndAMigrate(t *testing.T) {
+	t.Parallel()
+	st := openTestStore(t)
+	if err := runDownScript(t, st, "20261220171500_issue_list_times", psqlStops); err != nil {
+		t.Fatal(err)
+	}
+	if _, left := readColumnCensus(t, st.Pool)["issue_list_times.key"]; left {
+		t.Fatal("control: the down file left issue_list_times in place")
+	}
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	columns := readColumnCensus(t, st.Pool)
+	if _, made := columns["issue_list_times.key"]; !made {
+		t.Fatal("the migrate after the down file did not make issue_list_times again")
+	}
+	if unread := unreadColumns(columns); len(unread) > 0 {
+		t.Errorf("after the down file of issue_list_times and a migrate, reader cannot read %v", unread)
+	}
+}
+
 func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
