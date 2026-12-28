@@ -159,9 +159,9 @@ mean. A database the series name and that snapshot does not hold is excluded, as
 catalog snapshot. With -seed-sizes and no -catalog-snapshots, a dry run's, the databases are those
 the series and the seed sizes name. A database's work is its Query Insights execution - I/O - lock
 time.
-Stored and live series assign each increment to the minute holding its interval's midpoint.
-Query Insights' 60-second increments ending at :38 are assigned at :08 to the minute holding
-38 of their 60 seconds; the increment still includes 22 seconds of the preceding minute.
+Stored and live series split each increment over the clock minutes that its interval covers, by the
+seconds in each: a Query Insights increment of the 60 seconds to :38 gives 38 parts of 60 to that
+minute and 22 to the one before.
 A database is idle in the hour when its tuples_processed_count of INSERT, UPDATE and DELETE sums
 to 0 and its statements_executed_count sums to at most `+fmt.Sprint(neighbourIdleStatementRatio)+` times `+neighbourIdleBaseline+`'s over the hour;
 series that hold no statement of `+neighbourIdleBaseline+` in the hour are refused. An idle database carries no

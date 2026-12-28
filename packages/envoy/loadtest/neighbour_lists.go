@@ -87,6 +87,7 @@ func (s *neighbourDrivenStatement) fitLists(ctx context.Context, conn *pgx.Conn,
 	switch {
 	case errors.As(err, &pgErr):
 		s.run.FirstError = truncText(err.Error(), 300)
+		got.list = max(got.list, s.s.ListValues)
 	case err != nil:
 		return fmt.Errorf("probe the blocks of statement %s: %w", s.s.Hash, err)
 	}
@@ -105,16 +106,17 @@ type listProbe struct {
 }
 
 // fitListLength probes lengths of a list from start on, up to most, and answers the probe nearest to
-// production's blocks. A row returned costs time and few blocks, so where the rows grow with the list,
-// a probe within 10% of production's rows goes before each that returns more. Each length comes from
-// the line through the last two probes, since a part of a call's blocks can be the same at any length.
+// production's blocks, beside the error that ended them. A row returned costs time and few blocks, so
+// where the rows grow with the list, a probe of up to 1.2 times production's rows goes before each that
+// returns more. Each length comes from the line through the last two probes, since a part of a call's
+// blocks can be the same at any length.
 func fitListLength(start, most int, blocks, rows float64, probe func(list int) (listProbe, error)) (listProbe, error) {
 	var probes []listProbe
 	var grow bool
 	for next := start; len(probes) < neighbourListFits; {
 		p, err := probe(next)
 		if err != nil {
-			return listProbe{list: start}, err
+			return nearestProbe(probes, listProbe{list: start}, blocks, rows, grow), err
 		}
 		probes = append(probes, p)
 		ofBlocks, ofRows := func(p listProbe) float64 { return p.blocks }, func(p listProbe) float64 { return p.rows }
@@ -130,15 +132,22 @@ func fitListLength(start, most int, blocks, rows float64, probe func(list int) (
 			break
 		}
 	}
+	return nearestProbe(probes, listProbe{list: start}, blocks, rows, grow), nil
+}
+
+func nearestProbe(probes []listProbe, none listProbe, blocks, rows float64, grow bool) listProbe {
+	if len(probes) == 0 {
+		return none
+	}
 	over := func(p listProbe) float64 {
 		if !grow || rows < 1 {
 			return 0
 		}
-		return max(0, p.rows/rows-1.1)
+		return max(0, p.rows/rows-1.2)
 	}
 	return slices.MinFunc(probes, func(a, b listProbe) int {
 		return cmp.Or(cmp.Compare(over(a), over(b)), cmp.Compare(math.Abs(a.blocks-blocks), math.Abs(b.blocks-blocks)))
-	}), nil
+	})
 }
 
 func nextListLength(probes []listProbe, target float64, of func(p listProbe) float64) int {

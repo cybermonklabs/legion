@@ -395,14 +395,14 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 			trialReading(t, f, "legion_infra").CallBlocks = &neighbourCallBlocks{Calls: 400, Run: 100 * of, Production: 100, OfProduction: of, Within: math.Abs(of-1) <= neighbourBlockTolerance}
 		}
 	}
-	calls := func(minute int, sent, failed float64) func(f *neighbourCPUFile) {
+	calls := func(minute int, sent float64) func(f *neighbourCPUFile) {
 		return func(f *neighbourCPUFile) {
 			for i := range f.Databases {
 				f.Databases[i].CallsScheduled, f.Databases[i].CallsSent = everyNeighbourMinute(1000), everyNeighbourMinute(1000)
 			}
 			broker := trialReading(t, f, "broker")
 			broker.CallsScheduled, broker.CallsSent = everyNeighbourMinute(10), everyNeighbourMinute(10)
-			broker.CallsSent[minute], broker.CallsFailed[minute] = sent, failed
+			broker.CallsSent[minute] = sent
 		}
 	}
 	for _, c := range []struct {
@@ -417,10 +417,9 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 		{"blocks at the band's edge", blocks(1.25), nil, 3},
 		{"blocks just past it", blocks(1.26), []string{"legion_infra", "1.260"}, 3},
 		{"blocks under it", blocks(0.74), []string{"legion_infra", "0.740"}, 3},
-		{"a cold minute not sent whole", calls(2, 5, 0), nil, 3},
-		{"a minute of the factors' at half the calls of one small database", calls(6, 5, 0), []string{"broker", "0.929", "0.95"}, 3},
-		{"one with half its calls failed", calls(6, 10, 5), []string{"broker", "0.929", "0.95"}, 3},
-		{"a minute of theirs at nine tenths", calls(6, 9, 0), nil, 3},
+		{"a cold minute not sent whole", calls(2, 5), nil, 3},
+		{"a minute of the factors' at half the calls of one small database", calls(6, 5), []string{"broker", "0.929", "0.95"}, 3},
+		{"a minute of theirs at nine tenths", calls(6, 9), nil, 3},
 		{"work of too little CPU", func(f *neighbourCPUFile) {
 			for i := range f.Databases {
 				f.Databases[i].CPU = f.Databases[i].CPU.scaled(0.95)

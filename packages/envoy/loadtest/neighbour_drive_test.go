@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"math"
@@ -23,7 +24,7 @@ import (
 // list reads the whole table once and touches 500 blocks at any length. Each value returns a row, so
 // where production's calls return a quarter as many, the list is a quarter as long. Where they return
 // more, or a count returns its one row at any length, the blocks alone set it. A length that a trial
-// ran is not fitted again.
+// ran is not fitted again, and stands where its probe fails.
 func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, shapeTestAdmin(t))
@@ -49,13 +50,13 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 		returned     string
 		rows, values float64
 		trials       int
-	}{{"note", 0, 1000, 0}, {"note", 250, 250, 0}, {"note", 4000, 1000, 0}, {"count(note)", 1, 1000, 0}, {"note", 250, 400, 400}} {
+	}{{"note", 0, 1000, 0}, {"note", 250, 250, 0}, {"note", 4000, 1000, 0}, {"count(note)", 1, 1000, 0}, {"note", 250, 400, 400}, {"1/(id-id)", 250, 400, 400}} {
 		s := &neighbourDrivenStatement{
 			s: neighbourStatement{Hash: "list", Text: "select " + c.returned + " from entries where id = any($1)", MeanBlocks: 1000, MeanRows: c.rows, ListValues: c.trials},
 			draw: neighbourDraw{list: neighbourArrayValues, pools: map[string]neighbourPool{"entries": ids},
 				params: []neighbourParam{{N: 1, Kind: paramColumn, Table: "entries", Column: "id", Array: true, oid: pgtype.Int8ArrayOID}}},
 		}
-		if err := s.fitLists(ctx, conn, mrand.New(mrand.NewPCG(1, 1))); err != nil || s.run.FirstError != "" {
+		if err := s.fitLists(ctx, conn, mrand.New(mrand.NewPCG(1, 1))); err != nil || (s.run.FirstError != "") != (c.returned == "1/(id-id)") {
 			t.Fatal(err, s.run.FirstError)
 		}
 		if math.Abs(float64(s.draw.list)-c.values) > 0.2*c.values || c.values == 1000 && math.Abs(s.run.ProbedBlocks-1000) > 100 {
@@ -64,9 +65,12 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	}
 }
 
+var errNeighbourTestProbe = errors.New("the probe failed")
+
 // TestAListsLengthIsFitted: a call with a fixed cost and a list a tenth of the length that its first
 // probe hints at both reach production's blocks; rows that grow with the list hold it to production's,
-// and rows that do not leave it to the blocks; where no length has them all, the nearest probed stands.
+// and rows that do not leave it to the blocks; where no length has them all, or a probe fails, the
+// nearest probed stands.
 func TestAListsLengthIsFitted(t *testing.T) {
 	type cost func(call, list int) (blocks, rows float64)
 	for _, c := range []struct {
@@ -92,14 +96,29 @@ func TestAListsLengthIsFitted(t *testing.T) {
 			}
 			return 2 * float64(n), 0
 		}, 200, 400},
+		{"a last probe just over production's rows", 8000, 1100, func(call, n int) (float64, float64) {
+			if call == 3 {
+				return 6 * float64(n), 1.105 * 1100
+			}
+			return 6 * float64(n), 1.7 * float64(n)
+		}, 580, 715},
+		{"an error after good probes", 1000, 0, func(call, n int) (float64, float64) {
+			if call == 3 {
+				return -1, 0
+			}
+			return 2 * float64(n), 0
+		}, 192, 192},
 	} {
 		call := 0
 		got, err := fitListLength(neighbourArrayValues, neighbourPoolRows, c.blocks, c.rows, func(n int) (listProbe, error) {
 			blocks, rows := c.of(call, n)
 			call++
+			if blocks < 0 {
+				return listProbe{}, errNeighbourTestProbe
+			}
 			return listProbe{list: n, blocks: blocks, rows: rows}, nil
 		})
-		if err != nil || got.list < c.least || got.list > c.most {
+		if err != nil && !errors.Is(err, errNeighbourTestProbe) || got.list < c.least || got.list > c.most {
 			t.Errorf("%s: production's calls touch %g blocks and return %g rows, and the list takes %+v (%v) after %d probes, want %d to %d values", c.what, c.blocks, c.rows, got, err, call, c.least, c.most)
 		}
 	}

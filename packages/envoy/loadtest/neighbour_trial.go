@@ -163,7 +163,7 @@ type neighbourTrialDatabase struct {
 	Calls      float64             `json:"calls_per_s"`
 	CPU        float64             `json:"cpu_s_per_s"`
 	Blocks     neighbourCallBlocks `json:"call_blocks"`
-	// UnansweredShare is the calls that were not sent or failed, of those scheduled.
+	// UnansweredShare is the calls that were dropped or failed, of those scheduled.
 	UnansweredShare float64        `json:"unanswered_share"`
 	ListValues      map[string]int `json:"list_values,omitempty"`
 	Ruling          string         `json:"ruling,omitempty"`
@@ -458,7 +458,7 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 		for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
 			cpu, work = cpu+got.CPU[m]/float64(t.FactorMinutes), work+got.WorkUs[m]/60e6/float64(t.FactorMinutes)
 			calls, reads, writes = calls+got.CallsSent[m]/float64(t.FactorMinutes), reads+got.ReadsServerMs[m], writes+got.WritesServerMs[m]
-			scheduled, unanswered = scheduled+got.CallsScheduled[m], unanswered+got.CallsScheduled[m]-got.CallsSent[m]+got.CallsFailed[m]
+			scheduled, unanswered = scheduled+got.CallsScheduled[m], unanswered+got.CallsScheduled[m]-got.CallsSent[m]
 		}
 		if work == 0 || reads == 0 {
 			return refuse("%s's reads are scheduled and took no time in %s, so no factor can be set for it: it did %.4f s/s of work there, and the server timed %.0f ms of its reads and %.0f ms of its writes",
