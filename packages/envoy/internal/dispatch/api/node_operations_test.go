@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,11 @@ func (r nodeOperationsRig) sendTo(issue, login string, ops ...map[string]any) *h
 	path := "/api/v2/issues/" + issue + "/node-operations"
 	if login == nodeOperationsAgent {
 		return sessionRequest(r.t, r.handler, http.MethodPost, path, map[string]any{"ops": ops, "actor": sessionActor()})
+	}
+	if strings.HasPrefix(login, "dsp_") {
+		return agentRequest(r.t, r.handler, http.MethodPost, path, map[string]any{
+			"ops": ops, "actor": map[string]any{"kind": "session", "id": "ses_tree_writer01"},
+		}, login)
 	}
 	return dispatchRequest(r.t, r.handler, http.MethodPost, path, map[string]any{"ops": ops}, login)
 }
@@ -315,30 +321,38 @@ func TestADeleteAndARestoreFollowTheNodesAuthorAndItsFormerState(t *testing.T) {
 	rig := newNodeOperationsRig(t)
 	source := rig.source()
 
-	own := rig.requirement(nodeOperationsAgent, source)
-	ownGone := rig.write("an agent deletes its proposal", nodeOperationsAgent, nodeOp("delete", own))[0]
+	shared := rig.requirement(nodeOperationsAgent, source)
+	rig.refused("the shared bearer, which proves no author, deletes its proposal", rig.send(nodeOperationsAgent, nodeOp("delete", shared)),
+		http.StatusForbidden, "DELETE_NOT_PERMITTED")
+
+	agent := personalTokenOwnedBy(t, rig.database, "alice")
+	own := rig.requirement(agent, source)
+	if own.State != graphstore.StateProposed {
+		t.Fatalf("a requirement written on a token without approve is %s, want proposed", own.State)
+	}
+	ownGone := rig.write("an agent deletes its proposal", agent, nodeOp("delete", own))[0]
 	if ownGone.State != graphstore.StateGone {
 		t.Fatalf("the agent's deleted proposal is %s", ownGone.State)
 	}
-	restored := rig.write("the agent restores it", nodeOperationsAgent, nodeOp("restore", ownGone))[0]
+	restored := rig.write("the agent restores it", agent, nodeOp("restore", ownGone))[0]
 	if restored.State != graphstore.StateProposed {
 		t.Fatalf("the agent's restored proposal is %s, want proposed", restored.State)
 	}
-	rig.refused("restore a node that is not gone", rig.send("alice", nodeOp("restore", restored)), http.StatusConflict, "NODE_NOT_GONE")
+	rig.refused("restore a node that is not gone", rig.send("bob", nodeOp("restore", restored)), http.StatusConflict, "NODE_NOT_GONE")
 
-	settled := rig.requirement("alice", source)
-	rig.refused("an agent deletes a person's settled requirement", rig.send(nodeOperationsAgent, nodeOp("delete", settled)),
+	settled := rig.requirement("bob", source)
+	rig.refused("an agent deletes another's settled requirement", rig.send(agent, nodeOp("delete", settled)),
 		http.StatusForbidden, "DELETE_NOT_PERMITTED")
-	others := rig.write("alice unsettles her requirement", "alice", nodeOp("unsettle", settled))[0]
-	rig.refused("an agent deletes a person's proposal", rig.send(nodeOperationsAgent, nodeOp("delete", others)),
+	others := rig.write("bob unsettles his requirement", "bob", nodeOp("unsettle", settled))[0]
+	rig.refused("an agent deletes another's proposal", rig.send(agent, nodeOp("delete", others)),
 		http.StatusForbidden, "DELETE_NOT_PERMITTED")
 
-	settledAgain := rig.requirement("alice", source)
-	byAlice := rig.write("alice deletes the agent's proposal and her settled requirement", "alice",
+	settledAgain := rig.requirement("bob", source)
+	byBob := rig.write("bob deletes the agent's proposal and his settled requirement", "bob",
 		nodeOp("delete", restored), nodeOp("delete", settledAgain))
-	rig.refused("an agent restores what alice deleted", rig.send(nodeOperationsAgent, nodeOp("restore", byAlice[0])),
+	rig.refused("an agent restores what bob deleted", rig.send(agent, nodeOp("restore", byBob[0])),
 		http.StatusForbidden, "DELETE_NOT_PERMITTED")
-	back := rig.write("alice restores both", "alice", nodeOp("restore", byAlice[0]), nodeOp("restore", byAlice[1]))
+	back := rig.write("bob restores both", "bob", nodeOp("restore", byBob[0]), nodeOp("restore", byBob[1]))
 	if back[0].State != graphstore.StateProposed || back[1].State != graphstore.StateSettled {
 		t.Fatalf("the restored nodes are %s and %s, want proposed and settled as before their delete", back[0].State, back[1].State)
 	}

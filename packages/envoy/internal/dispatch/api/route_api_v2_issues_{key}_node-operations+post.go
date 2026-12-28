@@ -22,8 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
-			"restores any node; another writes proposed, deletes its own proposal, restores what it deleted, and its edit of " +
-			"a settled node makes it proposed again; else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. delete and " +
+			"restores any node; another writes proposed, deletes a proposal of the author its credential proves (the shared " +
+			"bearer proves none), restores what that author deleted, and its edit of a settled node makes it proposed again; " +
+			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. delete and " +
 			"restore act on the node alone, and restore brings back the state the node held before its delete. Every op but " +
 			"create takes the node's revision, and a revision that is not current is 409 NODE_CHANGED with the node and its " +
 			"current_revision. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
