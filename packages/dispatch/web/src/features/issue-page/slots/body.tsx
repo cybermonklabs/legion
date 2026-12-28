@@ -183,6 +183,7 @@ function ItemFallback({
   return (
     <ItemReadFailed
       {...words.unreadable}
+      error={landing.read.error}
       failure={failure}
       fetchStatus={fetchStatus}
       onRetry={() => retry(() => void landing.read.refetch())}
@@ -248,6 +249,7 @@ function NotFoundLine({
 }
 
 function ItemReadFailed({
+  error,
   failure,
   fetchStatus,
   heading,
@@ -255,6 +257,7 @@ function ItemReadFailed({
   onRetry,
   takesFocus,
 }: {
+  error: unknown;
   failure: number;
   fetchStatus: FetchStatus;
   heading: string;
@@ -270,6 +273,7 @@ function ItemReadFailed({
       </h2>
       <div className="mt-2">
         <FailedReadLine
+          error={error}
           failure={failure}
           message={message}
           onRetry={onRetry}

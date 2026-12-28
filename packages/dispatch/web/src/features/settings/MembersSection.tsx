@@ -61,6 +61,7 @@ export function MembersSection(): ReactNode {
   });
   const read = usePageRead(query.queryKey, {
     data: members.isPlaceholderData ? undefined : members.data,
+    error: members.error,
     fetchStatus: members.fetchStatus,
     refetch: members.refetch,
   });

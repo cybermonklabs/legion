@@ -8,7 +8,7 @@ import type { UserState } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { nextPageRead, useReadButton } from "../../components/read-button";
+import { nextPageRead, retryPages, useReadButton } from "../../components/read-button";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -67,7 +67,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
-  const read = usePageRead(["events", issueKey], log);
+  const read = usePageRead(["events", issueKey], {
+    data: log.data,
+    error: log.error,
+    fetchStatus: log.fetchStatus,
+    refetch: retryPages(log),
+  });
   const older = useReadButton({
     reads: [nextPageRead(log)],
     start: () => void log.fetchNextPage(),

@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -316,6 +317,41 @@ test("the page stays, under its line, when a later read gets no answer, and goes
     await readAgain();
     await view.findByText(/^Could not load this page:/);
     expect(view.queryByRole("list", { name: "Person nodes" })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    listPersonNodes.mockRestore();
+  }
+});
+
+test("Retry after a failed Show more reads the page that failed, and a page that never loaded says why", async () => {
+  const asked: number[] = [];
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation(async (_login, page) => {
+    const offset = page?.offset ?? 0;
+    asked.push(offset);
+    if (asked.length === 1) throw new TypeError("Failed to fetch");
+    if (asked.length === 3) throw noAnswer();
+    const row = { ...node, href: `/issues/CORE-1/comments/c${offset}`, id: `c${offset}`, title: "Ask." };
+    return { limit: 1, offset, person: "alice", rows: [row], total: 2 };
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <Routes>
+          <Route element={<PersonPage />} path={PERSON_PATH} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const user = userEvent.setup();
+  try {
+    await view.findByText("Could not load this page: network error");
+    await act(() => client.refetchQueries({ queryKey: ["people", "alice"] }));
+    await user.click(await view.findByRole("button", { name: "Show more" }));
+    await user.click(await view.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(view.getAllByRole("listitem")).toHaveLength(2));
+    expect(asked).toEqual([0, 0, 1, 1]);
   } finally {
     view.unmount();
     client.clear();

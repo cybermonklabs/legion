@@ -9,7 +9,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { nextPageRead } from "../../components/read-button";
+import { nextPageRead, retryPages } from "../../components/read-button";
 import { ShowMore } from "../../components/ShowMore";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -45,10 +45,15 @@ export function PersonPage(): ReactNode {
     queryKey: ["people", login, "nodes"],
   });
 
-  const read = usePageRead(["people", login, "nodes"], nodes);
+  const read = usePageRead(["people", login, "nodes"], {
+    data: nodes.data,
+    error: nodes.error,
+    fetchStatus: nodes.fetchStatus,
+    refetch: retryPages(nodes),
+  });
   if (read.replaced) {
     return (
-      <p className={dangerText}>Could not load this page: {apiErrorMessage(read.error, "")}</p>
+      <p className={dangerText}>Could not load this page: {apiErrorMessage(read.error, "network error")}</p>
     );
   }
   if (nodes.data === undefined) return <LoadingSkeleton label="Loading this person's nodes" />;

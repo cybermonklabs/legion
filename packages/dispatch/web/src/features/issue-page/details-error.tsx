@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
+import { useLastError } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
 import { ownRead, useReadButton } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -45,19 +46,20 @@ export function DetailsErrorLine({
   const retry = useReadButton({
     held: refused,
     landing,
-    reads: retrying === undefined ? [] : [ownRead(retrying, true)],
+    reads: retrying === undefined ? [] : [ownRead(retrying, error)],
     start: () => {
       if (retried !== undefined) retried.current = true;
       onRetry?.();
     },
     words: { busy: RETRYING, idle: CONTROL_LABELS.retry },
   });
+  const refilling = isAgentListRefilling(useLastError(error));
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
   return (
     <div className="flex flex-wrap items-center gap-3 text-sm">
-      {isAgentListRefilling(error) ? (
+      {refilling ? (
         <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
           {AGENT_LIST_REFILLING}
         </p>

@@ -25,6 +25,7 @@ export type ThreadLookup =
   | { readonly kind: "missing" }
   | {
       readonly kind: "failed";
+      readonly error?: unknown;
       readonly failures: number;
       readonly retry: () => void;
       readonly retrying: boolean;
@@ -141,6 +142,7 @@ export function useThreadLookup(
   const failed = answers.filter((answer) => answer.failed);
   if (failed.length === 0) return { kind: "missing" };
   return {
+    error: failed[0]?.error,
     failures,
     kind: "failed",
     retry: () => {
@@ -156,6 +158,7 @@ interface Answer {
   readonly source: ThreadSource | undefined;
   readonly issue: string | null | undefined;
   readonly out: boolean;
+  readonly error: unknown;
   readonly failed: boolean;
   readonly failures: number;
   readonly retry: () => void;
@@ -167,6 +170,7 @@ function answerOf(
   issue: string | null | undefined
 ): Answer {
   return {
+    error: read.error,
     failed: read.isError && !isRefusal(read.error),
     failures: read.errorUpdateCount,
     issue,

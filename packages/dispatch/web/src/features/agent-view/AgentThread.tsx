@@ -731,6 +731,8 @@ function SlashCommands({
   );
 }
 
+const NO_ANSWER = new Error("The turns could not be read.");
+
 function HistoryPageButton({
   busyLabel,
   disabled,
@@ -752,7 +754,7 @@ function HistoryPageButton({
 }): ReactNode {
   const page = useReadButton({
     held,
-    reads: [ownRead(loading, failed)],
+    reads: [ownRead(loading, failed ? NO_ANSWER : undefined)],
     start: () => void load?.(),
     words: { busy: busyLabel, idle: label },
   });

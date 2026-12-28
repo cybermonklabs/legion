@@ -57,9 +57,10 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const rows = whole.data ?? page?.issues ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
-  const { fetchStatus, refetch } = whole;
+  const { error: ended, fetchStatus, refetch } = whole;
   const { error, kind, replaced, stateNow } = usePageRead(query.queryKey, {
     data: rows,
+    error: ended,
     fetchStatus,
     refetch,
   });
@@ -70,6 +71,7 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
       ({
         allIn,
         data: rows,
+        ended: { error: ended },
         error,
         fetchStatus,
         kind,
@@ -78,7 +80,7 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
         stateNow: () => latest.current(),
         total,
       }) as ListingRead,
-    [allIn, rows, error, fetchStatus, kind, refetch, replaced, total]
+    [allIn, rows, ended, error, fetchStatus, kind, refetch, replaced, total]
   );
 }
 

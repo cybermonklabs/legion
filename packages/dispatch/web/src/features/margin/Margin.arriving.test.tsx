@@ -277,6 +277,26 @@ test("the margin is never aria-busy when the issue read fails, since it has no d
   }
 });
 
+test("the margin's error for its issue stays while its Retry reads, and refuses a second press", async () => {
+  const queryClient = threadsUnread();
+  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const second = Promise.withResolvers<IssueDetails>();
+  const page = drawPage(queryClient, undefined, [
+    () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })),
+    () => second.promise,
+  ]);
+  try {
+    await screen.findByText("Could not load this issue's margin.");
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await pressHeld(page.user, retry, { name: "Retrying…", sent: () => page.issueReads() - 1 });
+    expect(screen.getByText("Could not load this issue's margin.")).toBeInTheDocument();
+    await act(async () => second.resolve(issue));
+    await waitFor(() => expect(screen.queryByText("Could not load this issue's margin.")).toBeNull());
+  } finally {
+    page.restore();
+  }
+});
+
 test("a document left before its arrival leaves no aria-busy on the next, once that one arrives", async () => {
   const page = drawPage(threadsUnread());
   try {

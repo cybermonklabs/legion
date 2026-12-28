@@ -5,7 +5,7 @@ import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { useErrorControl } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
-import { ownRead } from "../../components/read-button";
+import type { ButtonRead } from "../../components/read-button";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -40,6 +40,7 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
+  answeredAsksFailure: ButtonRead | undefined;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -220,6 +221,7 @@ function CommentsError({ read }: { readonly read: PageRead }): ReactNode {
 
 export function CommentsTab({
   actionFailure,
+  answeredAsksFailure,
   answeredAsksPending,
   arriving,
   artifactSlug,
@@ -293,11 +295,11 @@ export function CommentsTab({
         className="space-y-3"
       >
         {askRows}
-        {onRetryAnsweredAsk === undefined ? null : (
+        {answeredAsksFailure === undefined ? null : (
           <QueryError
             message="Could not load this document's asks."
             onRetry={onRetryAnsweredAsk}
-            reads={[ownRead(answeredAsksPending, true)]}
+            reads={[answeredAsksFailure]}
           />
         )}
         {commentsFailure !== undefined ? (

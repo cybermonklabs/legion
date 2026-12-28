@@ -717,6 +717,7 @@ export function useMarginItems(
 
   return {
     actionFailure,
+    answeredAsksFailure: answeredAskError,
     answeredAsksPending:
       answeredAsks.pending ||
       (answeredAsks.error !== undefined && answeredAsks.error.fetchStatus !== "idle"),

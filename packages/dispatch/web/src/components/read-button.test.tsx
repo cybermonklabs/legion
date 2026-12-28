@@ -1,12 +1,23 @@
 import { expect, jest, test } from "bun:test";
+import {
+  defaultScheduler,
+  notifyManager,
+  onlineManager,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
 import { ApiError } from "../api/client";
+import { oneTaskNotifications } from "../api/notify-scheduler";
+import { type PageRead, usePageRead } from "../api/page-error";
+import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { ACTION_BOUND_MS } from "./focus-place";
+import { PageError } from "./PageError";
 import { type ButtonRead, useReadButton } from "./read-button";
 
 const IDLE: ButtonRead = { fetchStatus: "idle" };
@@ -38,7 +49,7 @@ async function focusAfter(
       reads,
       start: () => {
         starts += 1;
-        show({ gone: false, reads: reads.map(() => OUT) });
+        setTimeout(() => act(() => show({ gone: false, reads: reads.map(() => OUT) })));
       },
       words: { busy: "Loading…", idle: "Show more" },
     });
@@ -69,6 +80,7 @@ async function focusAfter(
     const button = screen.getByRole("button", { name: "Show more" });
     act(() => button.focus());
     await user.keyboard("{Enter}");
+    await tick(10);
     expect(button).toHaveAccessibleName("Loading…");
     expect(button).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Enter}");
@@ -131,4 +143,142 @@ test("a button that leaves with its component by its own press hands the focus t
     await focusAfter([{ reads: [IDLE] }, { after: 1_000 }, { gone: [IDLE] }], { landing: true }),
     "the landing took the focus of a removal that was not the reader's"
   ).toBe("the body");
+});
+
+type PageStep =
+  | "another read of the page"
+  | "no answer"
+  | "online"
+  | "offline"
+  | "press"
+  | "the answer"
+  | { readonly after: number };
+
+function AgainButton({ page }: { readonly page: PageRead }): ReactNode {
+  const again = useReadButton({
+    landing: () => document.getElementById("named"),
+    reads: [page],
+    start: () => void page.refetch(),
+    words: { busy: "Reading…", idle: "Again" },
+  });
+  return (
+    <button type="button" {...again.props}>
+      {again.label}
+    </button>
+  );
+}
+
+/** Loads a page into an error of `status`, takes `steps` from its Retry, in the app's order of
+ *  notifications, and names what has the focus then. */
+async function focusOfRetry(
+  status: number,
+  landing: boolean,
+  steps: readonly PageStep[]
+): Promise<string> {
+  jest.useFakeTimers();
+  const stop = emulateChromiumFocusFixup();
+  notifyManager.setScheduler(oneTaskNotifications());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  let out = Promise.withResolvers<string>();
+  const read = () => {
+    out = Promise.withResolvers<string>();
+    return out.promise;
+  };
+  function Page(): ReactNode {
+    const query = useQuery({ queryFn: read, queryKey: ["page"] });
+    const page = usePageRead(["page"], query);
+    return (
+      <main tabIndex={-1}>
+        <button type="button">Tab</button>
+        {page.replaced ? (
+          landing ? (
+            <AgainButton page={page} />
+          ) : (
+            <PageError message="Could not load." reads={[page]} />
+          )
+        ) : query.data === undefined ? null : (
+          <>
+            <button type="button">Row</button>
+            <button id="named" type="button">
+              Named
+            </button>
+          </>
+        )}
+      </main>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Page />
+    </QueryClientProvider>
+  );
+  const taken: Record<Extract<PageStep, string>, () => void | Promise<void>> = {
+    "another read of the page": () => void client.refetchQueries({ queryKey: ["page"] }),
+    "no answer": () => out.reject(new ApiError(503, { error: "busy" })),
+    offline: () => onlineManager.setOnline(false),
+    online: () => onlineManager.setOnline(true),
+    press: () => user.keyboard("{Enter}"),
+    "the answer": () => out.resolve("text"),
+  };
+  const user = userOnFakeClock();
+  try {
+    await tick(10);
+    await act(async () => out.reject(new ApiError(status, { error: "no" })));
+    await tick(200, 50);
+    act(() => screen.getByRole("button", { name: landing ? "Again" : "Retry" }).focus());
+    for (const step of steps) {
+      if (typeof step === "string") await act(async () => taken[step]());
+      await tick(typeof step === "string" ? 200 : step.after, typeof step === "string" ? 50 : 1_000);
+    }
+    const { activeElement } = document;
+    return activeElement === document.body ? "the body" : (activeElement?.textContent ?? "nothing");
+  } finally {
+    onlineManager.setOnline(true);
+    view.unmount();
+    client.clear();
+    notifyManager.setScheduler(defaultScheduler);
+    stop();
+    realClock();
+  }
+}
+
+const PLACES = [
+  ["the button's own place", true, "Named"],
+  ["a control nearby", false, "Tab"],
+] as const;
+
+for (const [where, landing, name] of PLACES) {
+  test.each([403, 404, 503])(
+    `Retry of a page whose read had ended with %i hands the focus to ${where}, however long its read is out`,
+    async (status) => {
+      expect(await focusOfRetry(status, landing, ["press", { after: 2_000 }, "the answer"])).toBe(
+        name
+      );
+      const waits = ["offline", "press", { after: 80_000 }, "online", "the answer"] as const;
+      expect(await focusOfRetry(status, landing, waits)).toBe(name);
+    }
+  );
+
+  test.each([403, 404, 503])(
+    `Retry of a page whose read had ended with %i, once it gets no answer, hands the focus to ${where} when the page's next read answers`,
+    async (status) => {
+      const steps = ["press", "no answer", { after: 20_000 }] as const;
+      const next = ["another read of the page", "the answer"] as const;
+      expect(await focusOfRetry(status, landing, [...steps, ...next])).toBe(name);
+    }
+  );
+}
+
+test("the time after no answer counts once: a later read of the page neither renews it nor stops it, and a new press starts anew", async () => {
+  const failsAgain = [{ after: 25_000 }, "another read of the page", "no answer"] as const;
+  const answers = ["another read of the page", "the answer"] as const;
+  expect(
+    await focusOfRetry(503, true, ["press", "no answer", ...failsAgain, ...failsAgain, { after: 15_000 }, ...answers])
+  ).toBe("the body");
+  expect(
+    await focusOfRetry(503, true, ["press", "no answer", "offline", "another read of the page", { after: 65_000 }, "online", "the answer"])
+  ).toBe("the body");
+  expect(
+    await focusOfRetry(503, true, ["press", "no answer", { after: 50_000 }, "press", "no answer", { after: 50_000 }, ...answers])
+  ).toBe("Named");
 });

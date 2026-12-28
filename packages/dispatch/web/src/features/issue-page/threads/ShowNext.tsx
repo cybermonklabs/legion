@@ -7,17 +7,20 @@ import { DASHBOARD_WORDS } from "../page-words";
 
 export function ShowNext({
   busy,
+  error,
   left,
   onShow,
 }: {
   readonly busy: boolean;
+  /** How the read of the next pages ended last. */
+  readonly error?: unknown;
   readonly left: number;
   readonly onShow: () => void;
 }): ReactNode {
   const next = useReadButton({
-    reads: [ownRead(busy, false)],
+    reads: [ownRead(busy, error)],
     start: onShow,
-    words: { busy: DASHBOARD_WORDS.next_twenty, idle: DASHBOARD_WORDS.next_twenty },
+    words: { busy: DASHBOARD_WORDS.next_twenty_busy, idle: DASHBOARD_WORDS.next_twenty },
   });
   if (left <= 0) return null;
   return (

@@ -9,6 +9,8 @@ import { CONTROL_LABELS } from "../page-words";
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
 
 export interface FailedReadLineProps {
+  /** How the read that Retry repeats ended last. */
+  error?: unknown;
   failure?: number;
   message: string;
   onRetry: () => void;
@@ -18,6 +20,7 @@ export interface FailedReadLineProps {
 }
 
 export function FailedReadLine({
+  error,
   failure,
   message,
   onRetry,
@@ -27,7 +30,7 @@ export function FailedReadLine({
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
   const retry = useReadButton({
-    reads: [ownRead(retrying, true)],
+    reads: [ownRead(retrying, error)],
     start: onRetry,
     words: { busy: RETRYING, idle: retryLabel },
   });

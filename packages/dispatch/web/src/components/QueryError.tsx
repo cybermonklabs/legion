@@ -1,6 +1,7 @@
 import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
+import { useLastError } from "../api/page-error";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useRefusal } from "./RefusableButton";
 import { type ButtonRead, ownRead, useReadButton } from "./read-button";
@@ -40,11 +41,11 @@ export function QueryError({
   retryRef,
   retrying = false,
 }: QueryErrorProps): ReactNode {
-  const refilling = isAgentListRefilling(error);
+  const refilling = isAgentListRefilling(useLastError(error));
   const { props: reason, words } = useRefusal(refusal);
   const retry = useReadButton({
     held: refusal !== null,
-    reads: reads ?? [ownRead(retrying, false)],
+    reads: reads ?? [ownRead(retrying)],
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });

@@ -31,6 +31,7 @@ import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { errorOf, ownRead } from "../../../components/read-button";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
@@ -85,6 +86,7 @@ export function useWaitingCount(issueKey: string, project: string): number | und
 }
 
 interface FailedLine {
+  readonly error: unknown;
   readonly id: string;
   readonly failure: number;
   readonly retry: () => void;
@@ -96,6 +98,8 @@ export interface ChoiceView {
   readonly left: number;
   readonly busy: boolean;
   readonly failed: readonly FailedLine[];
+  /** Asks again for the pages that the next rows wait for, once their read has failed. */
+  readonly nextAgain?: () => void;
   readonly olderBuild: boolean;
 }
 
@@ -103,6 +107,7 @@ interface RouteRead {
   readonly id: string;
   readonly pages: readonly ThreadPage[] | undefined;
   readonly error: unknown;
+  readonly ended: unknown;
   readonly failure: number;
   readonly fetching: boolean;
   readonly hasNext: boolean;
@@ -118,6 +123,7 @@ function routeRead<P extends ThreadPage>(
   failed: FailedRead | undefined
 ): RouteRead {
   return {
+    ended: query.error,
     error: query.error ?? failed?.error ?? null,
     failure: query.errorUpdateCount,
     fetching: query.fetchStatus !== "idle",
@@ -135,11 +141,25 @@ function failedRoute(route: RouteRead): FailedLine[] {
   if (isNotOfferedYet(route.error)) return [];
   if (route.pages === undefined ? route.failure > 0 : route.refetchFailed) {
     return [
-      { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.fetching },
+      {
+        error: route.ended,
+        failure: route.failure,
+        id: route.id,
+        retry: route.refetch,
+        retrying: route.fetching,
+      },
     ];
   }
   return route.nextFailed
-    ? [{ failure: route.failure, id: route.id, retry: route.next, retrying: route.fetching }]
+    ? [
+        {
+          error: route.ended,
+          failure: route.failure,
+          id: route.id,
+          retry: route.next,
+          retrying: route.fetching,
+        },
+      ]
     : [];
 }
 
@@ -163,10 +183,19 @@ function useMergedChoice({
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);
+  const wanted = merged.refill.flatMap((at) => routes[at] ?? []);
+  const stopped = wanted.filter((route) => route.nextFailed && !route.fetching);
   return {
-    busy: merged.refill.length > 0,
+    busy: wanted.length > stopped.length,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
+    ...(stopped.length === 0
+      ? {}
+      : {
+          nextAgain: () => {
+            for (const route of stopped) route.next();
+          },
+        }),
     olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
     rows: drawn ? merged.rows : undefined,
   };
@@ -225,6 +254,7 @@ function useWaitingChoice({
     } else if (read !== undefined && standsFailed(read)) {
       fetched.set(row.thread_id, []);
       failed.push({
+        error: read.error,
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
         retry: () => void read.refetch(),
@@ -373,6 +403,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     standsFailed(query)
       ? [
           {
+            error: query.error,
             failure: query.errorUpdateCount,
             id,
             retry: () => void query.refetch(),
@@ -445,6 +476,7 @@ export function ThreadList({
       <ThreadChoices choice={choice} onChoose={choose} />
       {view.failed.map((read) => (
         <FailedReadLine
+          error={read.error}
           failure={read.failure}
           key={read.id}
           message={ANSWER_LINES.threads_unreadable}
@@ -477,7 +509,12 @@ export function ThreadList({
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
+      <ShowNext
+        busy={view.busy}
+        error={errorOf(view.failed.map(({ error, retrying }) => ownRead(retrying, error)))}
+        left={view.left}
+        onShow={view.nextAgain ?? showNext}
+      />
       <button
         className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
         onClick={onNewThread}

@@ -50,7 +50,7 @@ Each concern goes through one module (paths under `web/src/`):
   `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; a version's text that is not text counts as no answer, since that read accepts any content type and a proxy's page can come with status 200.
   Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is refused only where the request names another version than the one shown.
-  Once Dispatch refuses the document, or any document of an approval request, none of them sends anything until it can be read again.
+  Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
   Three ways to answer an approval request do not read its document, so they still send, and Dispatch refuses a reader who lost access: Retry in the corner notice of a kept answer, the request's card in the Inbox drawer, and the card of a request opened from a reply thread.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
@@ -58,7 +58,8 @@ Each concern goes through one module (paths under `web/src/`):
   Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
   A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
-  Outside the rule are the places that give way to their error at any failed read: the delivery settings form, the collaborators, the broadcasts, the Verification tab, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
+  Outside the rule are the places that give way to their error at any failed read:
+  the delivery settings form, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
 
 - The error that takes a page's place is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`: its Retry or way back takes the focus that went with the page while the reader's press lasts (`takeFocusOfReplaced` in `components/focus-place.ts`).

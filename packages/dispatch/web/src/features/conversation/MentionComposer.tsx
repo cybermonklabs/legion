@@ -492,7 +492,7 @@ function OutlineRefusal({
   readonly retryLabel: string;
 }): ReactNode {
   const retry = useReadButton({
-    reads: reads ?? [ownRead(retrying, false)],
+    reads: reads ?? [ownRead(retrying)],
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });
@@ -1482,13 +1482,13 @@ function ComposerSendStateSection({
       <QueryError
         message={readFailureText}
         onRetry={rereadComment}
-        reads={[ownRead(readFailure?.retrying === true, true)]}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error)]}
       />
     ) : (
       <OutlineRefusal
         message={readFailureText}
         onRetry={rereadComment}
-        reads={[ownRead(readFailure?.retrying === true, true)]}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error)]}
         retryLabel={outline.retry}
       />
     );

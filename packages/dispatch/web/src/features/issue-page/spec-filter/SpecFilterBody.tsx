@@ -21,7 +21,7 @@ import {
   issueResultsQuery,
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
-import { readOut } from "../../../components/read-button";
+import { errorOf, readOut } from "../../../components/read-button";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
@@ -460,6 +460,7 @@ export function SpecFilterBody({
       {}
       {unreadable.map(({ failed, line, message, refusals, speaks }) => (
         <FailedReadLine
+          error={errorOf(failed)}
           failure={refusals}
           key={line}
           message={message}
@@ -472,6 +473,7 @@ export function SpecFilterBody({
       ))}
       {namesLine.map((line) => (
         <FailedReadLine
+          error={line.error}
           failure={line.failure}
           key={line.key}
           message={line.message}

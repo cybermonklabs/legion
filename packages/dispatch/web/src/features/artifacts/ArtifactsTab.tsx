@@ -391,7 +391,7 @@ function PagedReferenceDisclosure({
   const more = useReadButton({
     reads: [page],
     start: () => void page.fetchNextPage(),
-    words: { busy: "Show more references", idle: "Show more references" },
+    words: { busy: "Loading more references…", idle: "Show more references" },
   });
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {

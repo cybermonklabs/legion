@@ -285,7 +285,7 @@ const record = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) => document.querySelector(`[data-thread-entry="${id}"]`) ?? undefined;
 const choice = (name: string) => screen.getByRole("button", { name });
 const showNext = () =>
-  screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) });
+  screen.getByRole("button", { name: new RegExp(`^(${DASHBOARD_WORDS.next_twenty}|${DASHBOARD_WORDS.next_twenty_busy})`) });
 const left = () => Number(/· (\d+) /.exec(showNext().textContent ?? "")?.[1]);
 const foot = () => document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body;
 
@@ -802,6 +802,44 @@ describe("live updates (R14)", () => {
       watch?.stop();
       threadRead.resolve();
       commentsRead.resolve();
+      drawn.done();
+    }
+  });
+
+  test("Show the next 20 works again once the read that it waited for has failed, and says when it reads", async () => {
+    const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      drawn.server.commentsNext = null;
+      let next = showNext();
+      while (screen.queryByText(ANSWER_LINES.threads_unreadable) === null) {
+        await user.click(next);
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        next = showNext();
+      }
+      const before = rows().length;
+      expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty} ·`));
+      expect(next).not.toHaveAttribute("aria-disabled");
+
+      const answered = Promise.withResolvers<void>();
+      answerRequests(
+        http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+          if (!new URL(request.url).searchParams.has("before")) return undefined;
+          await answered.promise;
+          return Response.json(COMMENTS_NEXT);
+        })
+      );
+      act(() => next.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty_busy} ·`))
+      );
+      expect(next).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(rows().length).toBeGreaterThan(before));
+      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
+    } finally {
       drawn.done();
     }
   });

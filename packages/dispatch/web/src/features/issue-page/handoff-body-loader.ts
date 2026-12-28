@@ -20,6 +20,8 @@ export function handoffBodyQuery(id: string) {
 }
 
 export interface HandoffBodyState {
+  /** Why the last read failed, where it got no answer that names the handoff. */
+  readonly error?: unknown;
   readonly failures: number;
   readonly reading: boolean;
 }
@@ -39,7 +41,10 @@ export class HandoffBodyLoader {
   #closed = false;
   readonly #standing = new Map<string, Standing>();
   readonly #first = new Set<string>();
-  readonly #failed = new Map<string, { readonly count: number; readonly failure: number }>();
+  readonly #failed = new Map<
+    string,
+    { readonly count: number; readonly error?: unknown; readonly failure: number }
+  >();
   #failures = 0;
   #out = false;
   #undrawn = false;
@@ -184,7 +189,7 @@ export class HandoffBodyLoader {
     this.#changed();
     api.getHandoffBodies(this.#issueKey, ids).then(
       (answer) => this.#answered(ids, answer),
-      () => this.#refused(ids)
+      (error: unknown) => this.#refused(ids, error)
     );
   }
 
@@ -213,20 +218,20 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  #refused(ids: readonly string[]): void {
+  #refused(ids: readonly string[], error: unknown): void {
     this.#out = false;
     const failure = ++this.#failures;
     for (const id of ids) {
       this.#standing.delete(id);
-      this.#fail(id, failure);
+      this.#fail(id, failure, error);
     }
     this.#undrawn = true;
     this.#changed();
     this.#send();
   }
 
-  #fail(id: string, failure: number): void {
-    this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, failure });
+  #fail(id: string, failure: number, error?: unknown): void {
+    this.#failed.set(id, { count: (this.#failed.get(id)?.count ?? 0) + 1, error, failure });
   }
 
   #keep(body: HeldHandoffBody): void {
@@ -245,7 +250,7 @@ export class HandoffBodyLoader {
       const held = this.#states.get(id) ?? IDLE;
       if (held.failures === failures && held.reading === reading) continue;
       if (failures === 0 && !reading) this.#states.delete(id);
-      else this.#states.set(id, { failures, reading });
+      else this.#states.set(id, { error: this.#failed.get(id)?.error, failures, reading });
     }
     for (const listener of [...this.#listeners]) listener();
   }

@@ -100,11 +100,13 @@ export function useVerificationReads(issueKey: string): {
 }
 
 function failedRead(read: {
+  readonly error: unknown;
   readonly errorUpdateCount: number;
   readonly fetchStatus: FetchStatus;
   readonly refetch: () => Promise<unknown>;
 }): FailedRead {
   return {
+    error: read.error,
     failure: read.errorUpdateCount,
     retry: () => void read.refetch(),
     retrying: read.fetchStatus !== "idle",

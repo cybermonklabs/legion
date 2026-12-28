@@ -229,6 +229,7 @@ test("Show more references is held while it reads, and hands the focus on once t
     await user.keyboard("{Enter}");
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
     expect(document.activeElement).toBe(more);
+    expect(more).toHaveAccessibleName("Loading more references…");
 
     await act(async () => last.resolve());
     await screen.findByText("Linked issue 50");

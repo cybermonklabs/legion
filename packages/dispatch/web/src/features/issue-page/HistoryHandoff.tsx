@@ -147,6 +147,7 @@ function HandoffFields({
     return (
       <span className="mt-1 block" id={id} ref={failure}>
         <DetailsErrorLine
+          error={read?.error}
           failure={failures}
           message={ANSWER_LINES.handoff_unreadable}
           onRetry={() => loader?.retry(handoffId)}

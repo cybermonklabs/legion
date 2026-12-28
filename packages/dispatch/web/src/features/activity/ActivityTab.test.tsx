@@ -138,6 +138,30 @@ test("Load older hands the focus on after a read of the last page that took long
   }
 });
 
+test("Retry after a failed Load older reads the older events, not the newest ones again", async () => {
+  const user = userEvent.setup();
+  const asked: (number | undefined)[] = [];
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+    asked.push(page?.before);
+    if (page?.before === undefined) {
+      return Array.from({ length: 200 }, (_, index) => message(400 - index));
+    }
+    if (asked.length === 2) throw noAnswer();
+    return [message(200)];
+  });
+  const view = renderTab({}, new DispatchQueryClient(QUERY_DEFAULTS));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Load older" }));
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load older" })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(asked).toEqual([undefined, 201, 201]);
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
 test("ActivityTab's Load older fetches the page before the oldest event it holds", async () => {
   const user = userEvent.setup();
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));

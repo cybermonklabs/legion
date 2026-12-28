@@ -5,7 +5,7 @@ import {
   type UseQueryResult,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 
 import { type FailedRead, failedRead } from "./query-client";
 
@@ -33,6 +33,13 @@ export function readFailed(
   return query.isError || (query.data === undefined && query.errorUpdateCount > 0);
 }
 
+/** `error`, and while its read is out again and has none, the last one: what an error says stays. */
+export function useLastError(error: unknown): unknown {
+  const [last, setLast] = useState(error);
+  if (error != null && error !== last) setLast(error);
+  return error ?? last;
+}
+
 export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }
@@ -42,28 +49,30 @@ export function useReadState(queryKey: QueryKey | undefined): ReadState {
   return state as ReadState;
 }
 
+type PageQuery = Pick<UseQueryResult, "data" | "error" | "fetchStatus" | "refetch">;
+
 export type PageRead = ReadState &
   Pick<UseQueryResult, "fetchStatus" | "refetch"> & {
+    /** How the read ended last, where `error` is a refusal that still stands. */
+    readonly ended: { readonly error: unknown };
     /** The state at the moment of the call, for a control that leaves with its error. */
     readonly stateNow: () => ReadState;
   };
 
-export function usePageRead(
-  queryKey: QueryKey,
-  query: Pick<UseQueryResult, "data" | "fetchStatus" | "refetch">
-): PageRead {
+export function usePageRead(queryKey: QueryKey, query: PageQuery): PageRead {
   const [read] = usePageReads([queryKey], [query]);
   return read as PageRead;
 }
 
 export function usePageReads(
   queryKeys: readonly QueryKey[],
-  queries: readonly Pick<UseQueryResult, "data" | "fetchStatus" | "refetch">[]
+  queries: readonly PageQuery[]
 ): readonly PageRead[] {
   const client = useQueryClient();
   useStates(queryKeys);
-  return queries.map(({ data, fetchStatus, refetch }, at) => ({
+  return queries.map(({ data, error, fetchStatus, refetch }, at) => ({
     ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined),
+    ended: { error },
     fetchStatus,
     refetch,
     stateNow: () => readState(client, queryKeys[at] ?? []),

@@ -143,6 +143,7 @@ export function ThreadsView({
           </p>
         ) : lookup.kind === "failed" ? (
           <DetailsErrorLine
+            error={lookup.error}
             failure={lookup.failures}
             landing={() =>
               missing.current ??

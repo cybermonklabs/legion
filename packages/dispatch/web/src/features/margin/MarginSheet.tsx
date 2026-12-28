@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } 
 import type { PageRead } from "../../api/page-error";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { ownRead } from "../../components/read-button";
+import type { ButtonRead } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -73,6 +73,7 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailure: CommentActionFailure | undefined;
+    answeredAsksFailure: ButtonRead | undefined;
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsFailure: PageRead | undefined;
@@ -81,8 +82,7 @@ export interface MarginSheetModel {
     historicalAsks: Ask[];
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
-    issueError: boolean;
-    issueFetching: boolean;
+    issueFailure: ButtonRead | undefined;
     owner: MarginOwner | undefined;
     issuePending: boolean;
     keptDrafts: readonly AwayDraft[];
@@ -154,6 +154,7 @@ export function MarginSheet({
     composer,
     items: {
       actionFailure,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsFailure,
@@ -162,8 +163,7 @@ export function MarginSheet({
       historicalAsks,
       marginRef,
       isClosed,
-      issueError,
-      issueFetching,
+      issueFailure,
       owner,
       issuePending,
       keptDrafts,
@@ -393,12 +393,12 @@ export function MarginSheet({
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
                 <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
               ) : null}
-              {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
+              {owner?.kind === "issue" && visibleArtifact === undefined && issueFailure !== undefined ? (
                 <div className="pt-3">
                   <QueryError
                     message="Could not load this issue's margin."
                     onRetry={actions.onRetryIssue}
-                    reads={[ownRead(issueFetching, true)]}
+                    reads={[issueFailure]}
                   />
                 </div>
               ) : null}
@@ -468,6 +468,7 @@ export function MarginSheet({
           visibleArtifact !== undefined ? (
             <CommentsTab
               actionFailure={actionFailure}
+              answeredAsksFailure={answeredAsksFailure}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}

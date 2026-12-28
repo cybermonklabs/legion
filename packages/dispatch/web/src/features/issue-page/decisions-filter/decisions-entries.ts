@@ -23,6 +23,7 @@ import {
 type DecisionsRead = "issue-decisions" | "asks";
 
 interface DecisionsEntries {
+  readonly errors: Readonly<Record<DecisionsRead, unknown>>;
   readonly failures: Readonly<Record<DecisionsRead, number>>;
   readonly parts: DecisionsParts;
   readonly readsHeld: boolean;
@@ -85,6 +86,7 @@ export function useDecisionsEntries({
     () => ({ asks: asksFailures, "issue-decisions": decisionsFailures }),
     [asksFailures, decisionsFailures]
   );
+  const errors = { asks: asksRead.error, "issue-decisions": decisionsRead.error };
   const refetchDecisions = decisionsRead.refetch;
   const refetchAsks = asksRead.refetch;
   const retry = useCallback(
@@ -134,7 +136,7 @@ export function useDecisionsEntries({
     (asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused)
       ? undefined
       : restating;
-  return { failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
+  return { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
 }
 
 function newestFirst(

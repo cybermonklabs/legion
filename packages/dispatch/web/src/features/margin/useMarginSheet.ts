@@ -4,6 +4,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { readFailed } from "../../api/page-error";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
@@ -249,6 +250,7 @@ export function useMarginSheet(
   );
   const {
     actionFailure,
+    answeredAsksFailure,
     answeredAsksPending,
     commentsFailure,
     commentsPending,
@@ -664,6 +666,7 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailure,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsFailure,
@@ -673,8 +676,7 @@ export function useMarginSheet(
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
-      issueFetching: issue.fetchStatus !== "idle",
+      issueFailure: readFailed(issue) ? issue : undefined,
       owner,
       issuePending: issue.isPending,
       needsYou,
