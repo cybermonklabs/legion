@@ -172,6 +172,7 @@ type bootConfig struct {
 	EnvoyCallDeadline         clock.Deadline
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
+	TextFillPauseBackends     int
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration

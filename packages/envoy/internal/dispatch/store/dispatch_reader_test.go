@@ -17,6 +17,8 @@ const (
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerRunReportsGrantVersion         = 20261227104800
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	searchUpkeepFirstVersion             = 20261224030000
+	searchUpkeepLastVersion              = 20261224030651
 )
 
 var dispatchReaderNeverRead = []string{
@@ -283,6 +285,18 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
+		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
+			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+				return version > searchUpkeepLastVersion && version <= readerGrantVersion
+			}); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.Migrate(t.Context()); err != nil {
