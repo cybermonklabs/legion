@@ -1,0 +1,23 @@
+# nats-catchup-logins-share-one-grant: each login of the read service gets the rights of both, in place of its own alone.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins/a_token_of_an_hour
+# must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
+# must fail: TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress/as-answered
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -170,10 +170,11 @@
+ 		return natsgrant.ConsumerAge()
+ 	case config.NATSConsumerDrill:
+ 		return natsgrant.ConsumerDrill()
+-	case config.NATSCatchupStore:
+-		return natsgrant.CatchupStore()
+-	case config.NATSCatchupAnswer:
+-		return natsgrant.CatchupAnswer()
++	case config.NATSCatchupStore, config.NATSCatchupAnswer:
++		both, answer := natsgrant.CatchupStore(), natsgrant.CatchupAnswer()
++		both.Publish = append(both.Publish, answer.Publish...)
++		both.Subscribe = append(both.Subscribe, answer.Subscribe...)
++		return both
+ 	case config.NATSCaptureRead:
+ 		return natsgrant.CaptureRead()
+ 	case config.NATSProbe:
