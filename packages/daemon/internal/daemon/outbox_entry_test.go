@@ -13,16 +13,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -661,63 +660,23 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)))
 		return recorder.Code, strings.TrimSpace(recorder.Body.String())
 	}
-	status, refusal := complete(handoffs.report("test", machine.Claim().Session))
-	if status != http.StatusConflict {
-		t.Fatalf("the completion of entry 1's task = %d %s, want 409: the phase was entered again, and this turn is on the entry before", status, refusal)
+	held := machine.Claim()
+	attempt := importClaimForRouteCompletion(t, rig.pool, held)
+	body := handoffs.report("test", held.Session)
+	if status, answer := complete(body); status != http.StatusOK {
+		t.Fatalf("the completion of entry 1's task by the claim of an imported launch = %d %s, want 200: the route stages the report and judges no entry", status, answer)
 	}
-	for _, want := range []string{
-		"HANDOFF_STALE_ENTRY",
-		"this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
-		"nothing was recorded",
-		coreworkflow.StaleEntryInstruction,
-	} {
-		if !strings.Contains(refusal, want) {
-			t.Fatalf("the refusal = %s, want it to say %q", refusal, want)
-		}
-	}
+	wantOneRouteStagedReport(t, rig.pool, held, attempt, report.Facts{Summary: "the tests pass", Verdict: "pass", Body: body})
 	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Testing {
-		t.Fatalf("the issue stands at %s after the refused completion, want testing: a refusal before the fact records nothing", got.Phase)
+		t.Fatalf("the issue stands at %s after the staged completion, want testing: the route moves no phase", got.Phase)
+	}
+	if queued := testerStarts(); len(queued) != 0 {
+		t.Fatalf("the staged completion queued the tester's start rows %+v, want none: the route owes no entry", queued)
 	}
 
-	owed := testerStart(2)
-	if owed.row.ID == second.row.ID || owed.request.Task != entry.Task {
-		t.Fatalf("the start the refusal queued = row %d carrying %q, want a row of its own carrying the task the tester's run names (%q)",
-			owed.row.ID, owed.request.Task, entry.Task)
-	}
-
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	sweeper := &workflowRuntime{pool: rig.pool, records: records, admission: admission,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
-	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if again := testerStart(2); again.row.ID != owed.row.ID {
-		t.Fatalf("the sweep wrote the tester row %d while its worker works entry 1's task, want only the refusal's row %d", again.row.ID, owed.row.ID)
-	}
 	endTurn(ctx, t, machine, tester)
 	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
 		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
-	}
-	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
-	if again := testerStart(2); again.row.ID != owed.row.ID {
-		t.Fatalf("the sweep after the turn wrote the tester row %d, want only the refusal's row %d", again.row.ID, owed.row.ID)
-	}
-
-	run("the start row the refusal queued", owed)
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
-		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
-	}
-	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {
-		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
-	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("start the turn of entry 2's task: %v", err)
-	}
-	if status, body := complete(`{"phase":"test","entry":2}`); status != http.StatusOK {
-		t.Fatalf("the completion of entry 2's task = %d %s, want 200: the worker's turn is on the entry its phases row names", status, body)
-	}
-	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Reviewing {
-		t.Fatalf("the issue stands at %s after the completion of entry 2's task, want reviewing", got.Phase)
 	}
 }
 

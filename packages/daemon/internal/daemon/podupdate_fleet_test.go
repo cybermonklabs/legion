@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -524,12 +526,17 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		t.Fatalf("ReplacePod called %d times before any worker answered", len(calls))
 	}
 
+	planner := rig.claimOf(fleetIssueB, claim.RolePlanner)
+	attempt := importClaimForRouteCompletion(t, rig.pool, planner)
 	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned; pushed before the pod goes")
 	if status != http.StatusOK {
-		t.Fatalf("the planner's completion in an open round = %d %s, want 200: the round refuses no completion", status, body)
+		t.Fatalf("the planner's completion of its imported launch in an open round = %d %s, want 200: the round refuses no completion", status, body)
 	}
-	if moved := readIssue(t, rig.pool, fleetIssueB); moved == nil || moved.Phase != phase.Implementing {
-		t.Fatalf("%s after its planner's completion = %+v, want its phase moved on to implementing", fleetIssueB, moved)
+	planWord, _, _ := phase.Handoff(phase.Planning)
+	wantOneRouteStagedReport(t, rig.pool, planner, attempt, report.Facts{Summary: "planned; pushed before the pod goes",
+		Body: rig.handoffs.report(planWord, planner.Session)})
+	if stood := readIssue(t, rig.pool, fleetIssueB); stood == nil || stood.Phase != phase.Planning {
+		t.Fatalf("%s after its planner's completion = %+v, want it still planning: the route stages the report and moves no phase", fleetIssueB, stood)
 	}
 	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.UpdateRound != rig.round(fleetIssueB) {
 		t.Fatalf("the planner's round = %q after its completion, want it still open: the completion ends no round", c.UpdateRound)
@@ -601,12 +608,17 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		t.Fatalf("register the planner on the previous contract: %v", err)
 	}
 
+	planner := rig.claimOf(fleetIssueB, claim.RolePlanner)
+	attempt := importClaimForRouteCompletion(t, rig.pool, planner)
 	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned")
 	if status != http.StatusConflict || !strings.Contains(body, "STALE_PLUGIN_CONTRACT") {
 		t.Fatalf("the completion of a claim on the previous contract with no round open = %d %s, want 409 STALE_PLUGIN_CONTRACT", status, body)
 	}
 	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Planning {
 		t.Fatalf("%s moved to %s on a refused completion, want nothing recorded by it", fleetIssueB, got.Phase)
+	}
+	if staged := routeStagedReports(t, rig.pool, fleetIssueB); len(staged) != 0 {
+		t.Fatalf("the refused completion staged %+v, want nothing recorded by it", staged)
 	}
 
 	rig.drifts(fleetIssueB, fleetDrift)
@@ -620,8 +632,11 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("the same completion while the round is open = %d %s, want 200: the round serves the claim on its previous contract", status, body)
 	}
-	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Implementing {
-		t.Fatalf("%s after the completion the round let through = %s, want its phase moved on to implementing", fleetIssueB, got.Phase)
+	planWord, _, _ := phase.Handoff(phase.Planning)
+	wantOneRouteStagedReport(t, rig.pool, planner, attempt, report.Facts{Summary: "planned; pushed for the round",
+		Body: rig.handoffs.report(planWord, planner.Session)})
+	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Planning {
+		t.Fatalf("%s after the completion the round let through = %s, want it still planning: the route stages the report and moves no phase", fleetIssueB, got.Phase)
 	}
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
 }
