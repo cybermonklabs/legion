@@ -79,7 +79,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 
 func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
 	_, id, ok := processOf(message.Subject)
-	if !ok || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
+	if !ok || removed(message) {
 		return PresenceEntry{}, false
 	}
 	entry = PresenceEntry{ClientInstanceID: id, InstanceMissing: id == "", Revision: message.Sequence, StoredAt: message.Time}
@@ -87,6 +87,10 @@ func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
 		entry.Record = &record
 	}
 	return entry, true
+}
+
+func removed(message *nats.RawStreamMsg) bool {
+	return message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != ""
 }
 
 func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {
