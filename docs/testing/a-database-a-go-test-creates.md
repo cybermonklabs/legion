@@ -110,6 +110,9 @@ The first 16 hex digits come from the embedded migration files (`store.Migration
 The last 12 hex digits come from the login.
 Only the owner of a database, or a superuser, can copy a database that is not marked as a template, so each login makes and copies its own.
 Every test process of that login on that server clones the same template.
+Like a booted server's database, that template holds the `text_trees` partition of this build's display-tree version, so two first stores at that version in a clone of it never race to make it.
+A database from `OpenFrom`, or a test that raises the version, starts without it.
+A test of a boot or a store that finds no such partition removes it from its own database with `storetest.DropTextTreePartition`.
 
 `storetest.Main` and `storetest.Run` find or make Open's template in `TestMain`, before the first test, where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.
 So the first test of a package that opens a database pays for one clone only.
@@ -199,6 +202,7 @@ Concurrent builds still disable statement_timeout and transaction_timeout throug
 The store's Deadline is `CleanupShare` after `MainGiveUpAt`, so an error of a wait that lasted until the give-up still names its holder's query and locks, and the post-build restore ends there too.
 The search-index watch takes its pooled connection on that clock and lock timeout too.
 The advisory unlock's error is part of the build's result, so its `LeaseCallOn` uses that clock too, not a five-second wall-clock bound.
+The partition step (`partitionTemplate`) runs on the build's own store, in a context that ends at `MainGiveUpAt` on that clock: `store.EnsureTextTreePartition` takes no clock, and gives each lock wait its own 500 ms.
 Deployments keep the real clock and the five-minute `IndexBuildLockTimeout`, which the template's search-index test reads back as 300000 ms on the store that `Open` answers.
 PostgreSQL judges lock_timeout on its own clock: moving a Go fake clock proves the watch's pool-wait bound, not a five-minute SQL lock wait.
 The permanent holder test uses a short real give-up; a longer real-wait proof can overlay its give-up without changing production's bound.
