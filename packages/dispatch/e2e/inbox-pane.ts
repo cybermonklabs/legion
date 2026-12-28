@@ -100,11 +100,12 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
 }
 
 export async function headControls(page: Page): Promise<Locator> {
-  if (!hasItemStrip(page)) return inboxPane(page).locator("header").first();
-  const item = page.locator("[data-inbox-reading-row]");
-  const more = item.getByRole("button", { exact: true, name: "More" });
+  const pane = inboxPane(page);
+  if (!hasItemStrip(page)) return pane.locator("header").first();
+  const item = page.locator("[data-inbox-reading-row]").filter({ has: pane });
+  const strip = item.locator("[data-inbox-reading-bar]");
+  const more = strip.getByRole("button", { exact: true, name: "More" });
   if ((await expandedState("the reading view's More", more)) === "shut") {
-    const strip = item.locator("[data-inbox-reading-bar]");
     const place = await settledState("the reading view's strip", [
       ["away", item.locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
       [

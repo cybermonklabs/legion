@@ -3506,9 +3506,13 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      const ship = turn.getByRole("radio", { exact: true, name: "Ship" });
+      await expect(ship, `${at}: Ship belongs to the opened answer form`).toHaveAttribute(
+        "form",
+        await form.evaluate((node) => node.id)
+      );
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {

@@ -74,10 +74,12 @@ async function pressAndRelease(
   method: string,
   path: RegExp,
   {
+    bareEnterFocus,
     beforeRelease,
     key = "Enter",
     whileHeld,
   }: {
+    bareEnterFocus?: Locator;
     beforeRelease?: () => Promise<unknown>;
     key?: string;
     whileHeld?: Locator;
@@ -89,9 +91,18 @@ async function pressAndRelease(
   try {
     await pressed.focus();
     await expect(control).toBeFocused();
+    if (bareEnterFocus !== undefined) {
+      await page.keyboard.press("Enter");
+      await expect(bareEnterFocus).toBeFocused();
+      await afterPress(page);
+      expect(held.count(), "bare Enter in an option sends no write").toBe(0);
+      await pressed.focus();
+      await expect(control).toBeFocused();
+    }
     await page.keyboard.press(key);
     await expect.poll(held.count, { message: `${key} sends one write` }).toBe(1);
     await afterPress(page);
+    if (bareEnterFocus !== undefined) expect(held.count()).toBe(1);
     if (whileHeld === undefined) {
       await expectRetainedFocus(pressed, "while the write is held");
     } else {
@@ -408,6 +419,7 @@ test("a Priority pick that Dispatch refuses gives the focus back to the card's P
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
+  ["option", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in an option"],
   ["decline", "Decline to answer through its confirmation"],
   ["snooze", "Snooze selected from the keyboard with Later folded"],
 ] as const;
@@ -445,9 +457,15 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   const field = card.getByLabel("Your answer");
   await ship.check();
   if (write === "box") await field.fill("Ship it on Friday.");
+  const controls = {
+    box: field,
+    button: card.getByRole("button", { exact: true, name: "Answer" }),
+    option: ship,
+  };
   return {
-    control: write === "box" ? field : card.getByRole("button", { exact: true, name: "Answer" }),
-    key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
+    bareEnterFocus: write === "option" ? field : undefined,
+    control: controls[write],
+    key: write === "button" ? "Enter" : "ControlOrMeta+Enter",
     method: "POST",
     path: new RegExp(`/api/v1/asks/${askId}/answer$`),
   };
@@ -468,8 +486,12 @@ for (const [write, title] of inboxWrites) {
           { label: "Hold" },
         ]);
         await page.goto("/");
-        const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
-        await pressAndRelease(control, method, path, { key, whileHeld });
+        const { bareEnterFocus, control, key, method, path, whileHeld } = await openWrite(
+          page,
+          ask.id,
+          write
+        );
+        await pressAndRelease(control, method, path, { bareEnterFocus, key, whileHeld });
 
         await expectInboxLanding(page, ask.id, next?.ask.id, width);
         if (write === "snooze") {

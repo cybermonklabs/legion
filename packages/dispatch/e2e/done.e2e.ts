@@ -36,7 +36,7 @@ import {
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
 import { hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
-import { settledState, settledValue } from "./settled";
+import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -101,20 +101,36 @@ function doneControl(page: Page): Locator {
 }
 
 async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promise<void> {
-  await showPhoneOptions(page);
-  const control = doneControl(page);
-  await expect(control, `${at}: a control in the Inbox's head opens Done`).toBeVisible();
-  await control.click();
-  await expect(
-    control,
-    `${at}: the Done control is ${shows === "done" ? "pressed while Done" : "not pressed while the Inbox"} shows`
-  ).toHaveAttribute("aria-pressed", shows === "done" ? "true" : "false");
+  const pressed = shows === "done" ? "true" : "false";
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
+    const more = page
+      .locator("[data-inbox-head]")
+      .getByRole("button", { exact: true, name: "More" });
+    const control = page.getByRole("menuitemcheckbox", { name: "Done", exact: true });
+    await setExpanded("the Inbox's More", more, "open");
+    await control.click();
+    await setExpanded("the Inbox's More", more, "open");
+    await expect(control, `${at}: the Done command represents the current view`).toHaveAttribute(
+      "aria-checked",
+      pressed
+    );
+    await setExpanded("the Inbox's More", more, "shut");
+  } else {
+    await showPhoneOptions(page);
+    const control = doneControl(page);
+    await expect(control, `${at}: a control in the Inbox's head opens Done`).toBeVisible();
+    await control.click();
+    await expect(control, `${at}: the Done control represents the current view`).toHaveAttribute(
+      "aria-pressed",
+      pressed
+    );
+    await hidePhoneOptions(page);
+  }
   await expect
     .poll(() => new URL(page.url()).searchParams.get("show"), {
       message: `${at}: the address says ${shows === "done" ? "Done (?show=done)" : "the Inbox"}`,
     })
     .toBe(shows === "done" ? "done" : null);
-  await hidePhoneOptions(page);
 }
 
 async function leaveReadingView(page: Page): Promise<void> {
@@ -691,7 +707,7 @@ test("done items at 1440x900", async ({ browser }) => {
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 // If this test fails because it is brittle, delete it.
-test("done items at 1280x900, the reading column's width", async ({ browser }) => {
+test(`done items at ${SPLIT.width}x900, the reading column's width`, async ({ browser }) => {
   await doneItems(browser, SPLIT);
 });
 

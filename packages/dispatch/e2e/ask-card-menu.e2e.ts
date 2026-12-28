@@ -23,6 +23,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { frameAndTask } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -243,15 +244,24 @@ async function paneSeed(
   return { alice, hand, page, seeded };
 }
 
-// SLOW(>=2s): a page, and nine keys each read on the options.
-test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
+// SLOW(>=2s): a page and ten keys read on the options.
+test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other", async ({
   browser,
 }) => {
   const labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
-  const { alice, hand, page } = await paneSeed(browser, {
+  const { alice, hand, page, seeded } = await paneSeed(browser, {
     options: labels.map((label) => ({ label })),
   });
   try {
+    let answers = 0;
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+      ) {
+        answers += 1;
+      }
+    });
     const options = hand.card.locator("[data-ask-option]");
     await expect(options).toHaveCount(labels.length);
     for (const [index] of labels.entries()) {
@@ -260,9 +270,15 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
       await expect(options.nth(index), labels[index]).toBeChecked();
     }
     await hand.grab();
-    await page.keyboard.press("9");
+    await page.keyboard.press("0");
     await expect(options.nth(labels.length - 1)).toBeChecked();
     await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(1);
+    await page.keyboard.press("9");
+    await expect(hand.card.getByRole("radio", { name: "Other", exact: true })).toBeChecked();
+    await expect(hand.card.locator("[data-ask-answer]")).toBeFocused();
+    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(0);
+    await frameAndTask(page);
+    expect(answers, "option keys do not send an answer").toBe(0);
   } finally {
     await alice.close();
   }

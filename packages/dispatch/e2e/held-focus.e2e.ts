@@ -559,6 +559,26 @@ for (const label of ["Ask back instead", "answer box"] as const) {
   });
 }
 
+for (const label of ["Ship option", "Other option"] as const) {
+  test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
+    const { ask } = await seedAsk();
+    await page.goto("/");
+    const card = await askCard(page, ask.id);
+    const other = label === "Other option";
+    const option = card.getByRole("radio", { exact: true, name: other ? "Other" : "Ship" });
+    await option.check();
+    if (other) await card.getByLabel("Your answer").fill("Next Tuesday.");
+    await checkPress(
+      option,
+      label,
+      /Answering/,
+      "POST",
+      new RegExp(`/api/v1/asks/${ask.id}/answer$`),
+      { busyIn: button(card, "Answering…"), key: modEnter }
+    );
+  });
+}
+
 for (const label of ["Decline", "decline note box"] as const) {
   test(`${label} keeps keyboard focus while declining an ask`, async ({ page }) => {
     const { ask } = await seedAsk();
