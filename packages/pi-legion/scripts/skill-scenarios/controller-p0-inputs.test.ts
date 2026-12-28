@@ -40,6 +40,7 @@ const LISTED: readonly string[] = [
   "bazel/bun",
   "packages/cipher-client",
   "packages/cipher-client/src",
+  "packages/cipher-client/test",
   "packages/contracts",
   "packages/contracts/src",
   "packages/contracts/src/dispatch-route-tools",
@@ -55,8 +56,6 @@ const LISTED: readonly string[] = [
   "packages/pi-legion/agents",
   "packages/pi-legion/extensions",
   "packages/pi-legion/preload",
-  "packages/pi-legion/scripts/forward-count",
-  "packages/pi-legion/scripts/forward-count/fixtures",
   "packages/pi-legion/scripts/skill-scenarios",
   "packages/pi-legion/scripts/skill-scenarios/controls",
   "packages/pi-legion/scripts/skill-scenarios/controls/drops",
@@ -119,6 +118,7 @@ const LISTED_FILES: readonly string[] = [
   "scripts/daemon-contract.sh",
   "scripts/package.json",
   "scripts/pi-plugin-prepack.sh",
+  "scripts/plugin-skills.ts",
   "scripts/third-party-notices.ts",
 ];
 

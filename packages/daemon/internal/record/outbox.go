@@ -227,7 +227,6 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
-	CoreObligationOwnerNotice,
 	OwnerStepNotice,
 }
 
@@ -265,7 +264,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
-	CoreObligationAlertNotice:      ClassAlert,
 }
 
 type OutboxRow struct {
@@ -281,16 +279,20 @@ type OutboxRow struct {
 	LeaseUntil     *time.Time
 	HeldByPause    int64
 	AwaitsPodSince *time.Time
+	Refusals       int
 	StateSeq       int64
 	StateAt        time.Time
 	StateTx        int64
 	FirstPublish   *FirstPublish
 }
 
+// FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
+// that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
 	DedupeKey string `json:"dedupe_key"`
+	Launch    uint64 `json:"launch,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

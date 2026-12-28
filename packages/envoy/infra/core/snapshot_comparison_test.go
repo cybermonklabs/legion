@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -92,7 +93,9 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		head, ok := core.KindGrant(core.KindDispatch, built.DispatchMachineID, false)
 		require.True(t, ok)
 		barriers := requiredDenies[:2]
-		today := core.Rules{Allow: head.Publish.Allow, Deny: slices.DeleteFunc(slices.Clone(head.Publish.Deny), func(d string) bool { return slices.Contains(barriers, d) })}
+		today := core.Rules{Allow: head.Publish.Allow, Deny: slices.DeleteFunc(slices.Clone(head.Publish.Deny), func(d string) bool {
+			return slices.ContainsFunc(barriers, func(barrier string) bool { return natsserver.SubjectMatchesFilter(barrier, d) })
+		})}
 		require.Equal(t, barriers, core.AdmittedRequiredDenySubjects(&today), "the deployed entry admits both barriers")
 		refusals, _ := compareSnapshotStack(0, deployed(t, built, today))
 		require.Empty(t, refusals, "a builder-key user was judged from its deployed entry")

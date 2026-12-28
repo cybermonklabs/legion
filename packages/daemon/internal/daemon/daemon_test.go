@@ -733,6 +733,12 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			if tc.takenPort {
 				o.listen = nil
 			}
+			var beganUnstamped atomic.Bool
+			o.stopBegan = func() {
+				if lastBootStopped(t, cfg) == nil {
+					beganUnstamped.Store(true)
+				}
+			}
 			if tc.unfilled {
 				key := cfg.Project + "-1"
 				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
@@ -762,6 +768,9 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			}
 			if stopped := lastBootStopped(t, cfg); stopped == nil {
 				t.Fatal("the workflow boot that returned before it was ready left its daemon_boot row with no end, want it stamped as it returned")
+			}
+			if !beganUnstamped.Load() {
+				t.Fatal("the workflow boot that returned before it was ready told run's caller of its stop after it stamped its boot's end, or never; want before")
 			}
 		})
 	}
@@ -1445,6 +1454,9 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if strings.HasPrefix(path, "/legion/v1/operator/") {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	}
 	response, err := d.client.Do(req)
 	if err != nil {

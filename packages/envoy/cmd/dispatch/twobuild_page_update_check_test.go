@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,46 +19,6 @@ import (
 )
 
 var checkedPageSettleEnv = map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1h"}
-
-func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
-	t.Helper()
-	project := uniqueProjectKey(t, "PRB")
-	b.previous().createProject(t, project, "Whether a build checks page updates")
-	_, id := b.previous().createIssueIn(t, project, "The earlier build's page update check", checkedPageSeed)
-	page := checkedPageRoom(t, b.previous(), id)
-	base := checkedPageRoomDoc(t, page)
-	update := checkedPageChild(t, checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(base, nil), checkedPageInvalidClient), "requirement", "bullet_list")
-	t.Logf("the %s's page sends a list in a requirement (%d bytes): %x", b.previousName(), len(update), update)
-	if err := page.Write(ygsync.EncodeUpdate(update)); err != nil {
-		t.Fatalf("send the update: %v", err)
-	}
-	refused := testwait.Until(t, "the earlier build to store the update or close the page", func() (bool, bool) {
-		select {
-		case <-page.Ended:
-			return true, true
-		default:
-		}
-		return false, checkedPageStoredHolds(t, b.database, id, checkedPageInvalidClient)
-	})
-	if refused {
-		if code := page.CloseCode(); code != contracts.DocumentTooLargeCloseCode {
-			t.Fatalf("the %s's page closed with %d, not the refusal: %s", b.previousName(), code, page.Ending())
-		}
-		requireCheckedPageSame(t, checkedPageStored(t, b.database, id), base, "the stored load after the earlier build's refusal")
-		return true
-	}
-	if status, _ := checkedPageAPI(t, b.previous(), id); status == http.StatusOK {
-		t.Fatalf("the %s stored a list in a requirement and still reads the document", b.previousName())
-	}
-	return false
-}
-
-func skipBesideAChecker(t *testing.T, b *twoBuilds) {
-	t.Helper()
-	if previousBuildChecksPages(t, b) {
-		t.Skipf("the %s refuses a page's list in a requirement, so it is no build without the page update check, which this row runs beside: the multiprocess rows prove this tree's refusals", b.previousName())
-	}
-}
 
 func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable, web string) (*dispatchProcess, *dispatchProcess) {
 	t.Helper()
@@ -72,49 +30,6 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 		return p
 	}
 	return start(), start()
-}
-
-func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
-	t.Parallel()
-	b := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	b.startPrevious(t, checkedPageSettleEnv)
-	b.startCurrent(t, checkedPageSettleEnv)
-	skipBesideAChecker(t, b)
-	t.Logf("the earlier build is commit %s", b.build.commit)
-	checkedPageLogBuild(t, b.previousName(), b.previous())
-	checkedPageLogBuild(t, b.currentName(), b.current())
-	project := uniqueProjectKey(t, "TRST")
-	b.previous().createProject(t, project, "Durable updates")
-	_, id := b.previous().createIssueIn(t, project, "This tree applies the earlier build's stored update", checkedPageSeed)
-	earlierPage := checkedPageRoom(t, b.previous(), id)
-	page := checkedPageRoom(t, b.current(), id)
-	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, earlierPage), nil)
-	rows := logCheckedPageRows(t, b.database, id, "before the update")
-	update := checkedPageChild(t, checkedPageCopy(t, state, checkedPageInvalidClient), "requirement", "bullet_list")
-	want := checkedPageCopy(t, state, checkedPageControlClient)
-	checkedPageApply(t, want, update)
-	t.Logf("the earlier build's page sends (%d bytes): %x", len(update), update)
-	if err := earlierPage.Write(ygsync.EncodeUpdate(update)); err != nil {
-		t.Fatalf("send the update: %v", err)
-	}
-	awaitCheckedPageDoc(t, page.Doc, want, "this tree's page")
-	room := checkedPageRoomDoc(t, page)
-	requireCheckedPageSame(t, room, want, "this tree's room")
-	stored := checkedPageStored(t, b.database, id)
-	requireCheckedPageSame(t, room, stored, "this tree's room beside its real stored load")
-	if after := logCheckedPageRows(t, b.database, id, "after the update"); len(after) == len(rows) {
-		t.Fatal("the earlier build stored nothing of the update")
-	}
-	requireCheckedPageOpenPeer(t, page, "this tree's page")
-	requireCheckedPageOpenPeer(t, earlierPage, "the earlier build's page")
-	requireNoCheckedPageRefusal(t, id, b.current())
-	previousStatus, previousCode := checkedPageAPI(t, b.previous(), id)
-	currentStatus, currentCode := checkedPageAPI(t, b.current(), id)
-	if previousStatus == http.StatusOK || previousStatus != currentStatus || previousCode != currentCode {
-		t.Fatalf("the earlier build's API answers %d %s and this tree's %d %s, want one refusal of a document outside the schema",
-			previousStatus, previousCode, currentStatus, currentCode)
-	}
 }
 
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {

@@ -65,7 +65,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
-	s.SetLockingDeadlineForTest(testDeadline(t))
+	s.locking.Deadline = testDeadline(t)
 	return s
 }
 
@@ -1438,6 +1438,13 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	return openTemplateCopy(t, admin, template)
 }
 
+func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
@@ -1520,7 +1527,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
-	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
+	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()

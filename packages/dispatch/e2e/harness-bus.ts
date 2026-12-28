@@ -104,7 +104,16 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-envoy-stream", "-private-projects", "-p", "-1", "-store_dir", store],
+        [
+          natsd,
+          "-envoy-stream",
+          "-clickhouse-durable",
+          "-private-projects",
+          "-p",
+          "-1",
+          "-store_dir",
+          store,
+        ],
         stackDir,
         process.env
       );
