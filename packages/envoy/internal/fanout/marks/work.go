@@ -245,7 +245,7 @@ func (w *work) judge(ctx context.Context, standing native.Mark, isAnswered bool,
 }
 
 func (w *work) mailWaits(ctx context.Context, newest uint64, stores Stores) (bool, error) {
-	record, err := w.slice.Record(ctx, w.of.session)
+	record, err := w.records.Record(ctx, w.of.session)
 	if err != nil {
 		return false, err
 	}

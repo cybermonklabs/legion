@@ -170,7 +170,7 @@ func newRig(t *testing.T) *rig {
 		firstHeld: rules.Copy{Number: 1, Mailbox: stores.Mailbox},
 		answers:   map[key]markstore.Value{}, projects: map[key]native.Projects{}, reads: map[string]int{},
 	}}
-	r.marks = marks.New(r.slice, r.store, func() time.Time { return r.now })
+	r.marks = marks.New(r.slice, r.slice, r.store, func() time.Time { return r.now })
 	return r
 }
 

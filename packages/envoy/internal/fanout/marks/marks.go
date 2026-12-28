@@ -18,9 +18,10 @@ type Store interface {
 // Marks answers the marks of the sessions of one slice. Its methods are safe for concurrent use, and
 // each but Run and Work returns at once.
 type Marks struct {
-	slice Slice
-	store Store
-	now   func() time.Time
+	slice   Slice
+	records Records
+	store   Store
+	now     func() time.Time
 
 	mu       sync.Mutex
 	sessions map[string]map[string]*mark
@@ -41,8 +42,8 @@ type mark struct {
 }
 
 // New returns the marks of slice in store. now is the clock of the answers.
-func New(slice Slice, store Store, now func() time.Time) *Marks {
-	return &Marks{slice: slice, store: store, now: now, sessions: map[string]map[string]*mark{},
+func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
+	return &Marks{slice: slice, records: records, store: store, now: now, sessions: map[string]map[string]*mark{},
 		due: map[name]struct{}{}, hasRoom: true, wake: make(chan struct{}, 1)}
 }
 
@@ -90,7 +91,7 @@ func (m *Marks) ListChanged(session string) {
 	}
 }
 
-// Progressed says that the slice has read further in the log.
+// Progressed says that the slice has read further in the log, or knows the newest copies again.
 func (m *Marks) Progressed() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -103,7 +104,7 @@ func (m *Marks) Progressed() {
 	}
 }
 
-// Started says that the slice has taken over, or that a store has a new identity.
+// Started says that the slice has taken over, or that one of its Stores is another one now.
 func (m *Marks) Started() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

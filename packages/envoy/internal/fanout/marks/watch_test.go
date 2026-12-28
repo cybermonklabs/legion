@@ -3,6 +3,10 @@ package marks_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,4 +151,16 @@ func TestTheMetricsAreThereFromTheStartAndFollowTheMarks(t *testing.T) {
 	news.complete = "marks-1"
 	require.NoError(t, watch.Ask(context.Background()))
 	require.Contains(t, served(), `envoy_marks_owner_incomplete{owner="theorem-session"} 0`)
+}
+
+func TestTheMarksServeEverySeriesOfTheirList(t *testing.T) {
+	registry := metrics.New()
+	marks.NewWatch(&fakeNews{}, nil, time.Now).Register(registry)
+	var served strings.Builder
+	for _, series := range registry.Series() {
+		fmt.Fprintf(&served, "# TYPE %s %s\n", series.Name, series.Type)
+	}
+	listed, err := os.ReadFile(filepath.Join("testdata", "served-series.txt"))
+	require.NoError(t, err)
+	require.ElementsMatch(t, strings.Split(string(listed), "\n"), strings.Split(served.String(), "\n"))
 }

@@ -28,6 +28,7 @@ go_test(
         "marks_test.go",
         "watch_test.go",
     ],
+    data = ["testdata/served-series.txt"],
     deps = [
         ":marks",
         "//packages/envoy/internal/bus",
@@ -37,4 +38,10 @@ go_test(
         "//packages/envoy/marks/markstore",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )

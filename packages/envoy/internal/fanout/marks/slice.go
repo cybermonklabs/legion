@@ -57,6 +57,12 @@ type Record struct {
 	Store string
 }
 
+// Records reads what the read service has stored of each session.
+type Records interface {
+	// Record is the session's record, at its leader.
+	Record(ctx context.Context, session string) (Record, error)
+}
+
 // Change is what Slice.Write stores for one mark. A nil Answer removes the answer and the projects. A nil
 // Projects leaves the projects as they are.
 type Change struct {
@@ -73,10 +79,10 @@ type Slice interface {
 	// Stores are the present stores. A slice that does not know one yet gives it an empty identity.
 	Stores() Stores
 	// Passed reports whether the slice has read the log up to end, and has copied for session all that
-	// came before it.
+	// came before it. A loss turns it false again until the slice has caught up.
 	Passed(session string, end Position) bool
-	// Newest is the number of the session's newest copy, 0 for none. It is false until the slice knows
-	// it, as after a start.
+	// Newest is the number of the session's newest copy, 0 for none. It is false after a start and after a
+	// loss until the slice has read the mailbox's numbers again.
 	Newest(session string) (uint64, bool)
 	// List is the last entry on the subject of the session's list that the slice has read.
 	List(session string) List
@@ -87,12 +93,10 @@ type Slice interface {
 	FirstHeld(ctx context.Context) (marks.Copy, error)
 	// LastOfList is the last entry on the subject of the session's list, at the log's leader.
 	LastOfList(ctx context.Context, session string) (List, error)
-	// Record is the session's record, at its leader.
-	Record(ctx context.Context, session string) (Record, error)
 	// Answer is the stored answer to the owner's mark on session, at its leader, by the guard for a
 	// missing key.
 	Answer(ctx context.Context, owner, session string) (markstore.Value, error)
 	// Write stores change in one batch, on the condition that the slice still has this owner and that
-	// the answer is at the revision that change names, else ErrChanged.
+	// the answer is at the revision that change names, else ErrChanged. Marks opens one batch at a time.
 	Write(ctx context.Context, change Change) error
 }
