@@ -248,7 +248,7 @@ func TestTheServerReadsNoCIObjectTwiceWhenKilledDuringItsOutageRepair(t *testing
 	r.awaitRow(retained, false)
 	r.awaitCopiesApplied("the copy that outlived the outage")
 	r.awaitStartup()
-	r.github.armCut(cut.name(), r.killRunning)
+	r.github.armRead(cut.name(), r.killRunning, false)
 	releaseReconcile()
 	if outcome := testwait.Receive(t, "the repair's read of "+cut.label+" to reach the fake GitHub and kill the repairing boot", r.github.cutDone); outcome != nil {
 		t.Fatalf("the cut of %s's read failed: %v", cut.label, outcome)
@@ -793,7 +793,12 @@ func (r *outageRig) answer(o outageObject) {
 
 func (r *outageRig) launch(label string) *dispatchProcess {
 	r.t.Helper()
-	r.env["DISPATCH_GITHUB_API_BASE"] = r.github.nextBoot()
+	return r.launchWithGitHub(label, r.github.nextBoot())
+}
+
+func (r *outageRig) launchWithGitHub(label, githubURL string) *dispatchProcess {
+	r.t.Helper()
+	r.env["DISPATCH_GITHUB_API_BASE"] = githubURL
 	process := func() *dispatchProcess {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -1560,18 +1565,19 @@ type outageRequest struct {
 var outageJobs = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/(jobs/\d+|runs/\d+(/attempts/\d+)?/jobs)$`)
 
 type outageGitHub struct {
-	t         *testing.T
-	mu        sync.Mutex
-	objects   map[string]any
-	statuses  map[string]any
-	requests  []outageRequest
-	boot      int
-	server    *httptest.Server
-	cutObject string
-	kill      func(context.Context) error
-	cutDone   chan error
-	release   chan struct{}
-	cutTaken  bool
+	t          *testing.T
+	mu         sync.Mutex
+	objects    map[string]any
+	statuses   map[string]any
+	requests   []outageRequest
+	boot       int
+	server     *httptest.Server
+	cutObject  string
+	onCut      func(context.Context) error
+	dropAnswer bool
+	cutDone    chan error
+	release    chan struct{}
+	cutTaken   bool
 }
 
 func newOutageGitHub(t *testing.T) *outageGitHub {
@@ -1581,6 +1587,13 @@ func newOutageGitHub(t *testing.T) *outageGitHub {
 func (g *outageGitHub) nextBoot() string {
 	g.t.Helper()
 	g.close()
+	return g.openBoot()
+}
+
+// openBoot lets a second Dispatch boot use the same request ledger while the first still has
+// a request in flight.
+func (g *outageGitHub) openBoot() string {
+	g.t.Helper()
 	g.mu.Lock()
 	g.boot++
 	boot := g.boot
@@ -1608,12 +1621,15 @@ func (g *outageGitHub) boots() int {
 	return g.boot
 }
 
-func (g *outageGitHub) armCut(object string, kill func(context.Context) error) {
+func (g *outageGitHub) armRead(object string, onCut func(context.Context) error, dropAnswer bool) (resume func()) {
 	release := make(chan struct{})
-	g.t.Cleanup(func() { close(release) })
+	resume = sync.OnceFunc(func() { close(release) })
+	g.t.Cleanup(resume)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.cutObject, g.kill, g.cutDone, g.release = object, kill, make(chan error, 1), release
+	g.cutObject, g.onCut, g.cutDone, g.release = object, onCut, make(chan error, 1), release
+	g.dropAnswer = dropAnswer
+	return resume
 }
 
 func (g *outageGitHub) setObject(path string, value any) {
@@ -1660,17 +1676,23 @@ func (g *outageGitHub) serve(boot int, w http.ResponseWriter, r *http.Request) {
 	status := g.statuses[fmt.Sprint(query.Variables["context"])]
 	cut := g.cutObject != "" && !g.cutTaken && r.UserAgent() == ciRepairUserAgent && object == g.cutObject
 	g.cutTaken = g.cutTaken || cut
-	kill, done, release := g.kill, g.cutDone, g.release
+	onCut, done, release, dropAnswer := g.onCut, g.cutDone, g.release, g.dropAnswer
 	g.mu.Unlock()
 	if cut {
-		if err := kill(r.Context()); err != nil {
-			done <- fmt.Errorf("kill Dispatch during the read of %s: %w", object, err)
+		if err := onCut(r.Context()); err != nil {
+			done <- fmt.Errorf("interrupt Dispatch's read of %s: %w", object, err)
 			return
 		}
 		done <- nil
 		select {
 		case <-r.Context().Done():
 		case <-release:
+			if dropAnswer {
+				// A partial body fails the read after GitHub has received the request.
+				w.Header().Set("Content-Length", "1000")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":`))
+			}
 		}
 		return
 	}
