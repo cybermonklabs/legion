@@ -126,7 +126,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each kind has its own write budget, so a slow client cannot hold a connection, or the HTTP drain, past the budget of what it reads.
   A whole answer's budget starts at header commitment, not request receipt, so the time a handler spends before its header does not count.
   A download's budget is for each write and each flush, with no total duration bound.
-  A download is copied through a buffer, so each write's budget starts after its source read, and only a write or flush to the client counts as a cut.
+  A download is copied through a buffer, so each write's budget, and the read deadline its commitment sets, start after its source read, and only a write or flush to the client counts as a cut.
   Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each write and flush of a frame has a fresh budget, with no total stream duration bound.
   A download and an event stream arm a fresh write deadline before each write and each flush, the boundary's last flush included, so a pause between frames cuts nothing and what net/http sends after the handler returns goes out under a deadline that has not passed.
   The unpaged issue listing ends every write at one absolute end, counted from the listing's start.

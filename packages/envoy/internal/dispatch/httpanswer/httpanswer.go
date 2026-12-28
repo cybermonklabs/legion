@@ -520,18 +520,16 @@ type writerOnly struct{ io.Writer }
 
 func (w *writer) ReadFrom(source io.Reader) (int64, error) {
 	from, optimized := w.ResponseWriter.(io.ReaderFrom)
-	if optimized {
-		if w.status == 0 {
-			w.WriteHeader(http.StatusOK)
-		}
-		if err := w.commit(); err != nil {
-			return 0, err
-		}
-	}
 	if !optimized || w.kind == Download {
 		buffer := copyBuffers.Get().(*[copyChunk]byte)
 		defer copyBuffers.Put(buffer)
 		return io.CopyBuffer(writerOnly{w}, source, buffer[:])
+	}
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	if err := w.commit(); err != nil {
+		return 0, err
 	}
 	if err := w.arm(); err != nil {
 		return 0, err

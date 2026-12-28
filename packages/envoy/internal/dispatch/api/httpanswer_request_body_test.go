@@ -26,7 +26,7 @@ func TestHTTPAnswerClosesARouteReadPastItsLimitWhoseLastByteIsHeldBack(t *testin
 	const opening = `{"title":"`
 	body := opening + strings.Repeat("x", int(maxJSONRequestBytes)+1-len(opening))
 	header := http.Header{"X-Dispatch-User": {"alice"}, "Content-Type": {"application/json"}}
-	held := sendPartOfBody(t, server.Listener.Addr().String(), "/api/v1/issues", header, len(body)+1, []byte(body))
+	held := sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, "/api/v1/issues", header, len(body)+1, []byte(body))
 	sent := time.Now()
 	within := sent.Add(whole + time.Second)
 	if err := held.connection.SetReadDeadline(within); err != nil {

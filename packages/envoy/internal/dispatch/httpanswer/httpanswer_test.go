@@ -714,6 +714,7 @@ func TestAPanicAfterA101WhoseDeadlineFailedIsAbortedWithoutTheFixed500(t *testin
 }
 
 type pacedSource struct {
+	ctx    context.Context
 	chunks int
 	pause  time.Duration
 	end    error
@@ -726,24 +727,62 @@ func (s *pacedSource) Read(p []byte) (int, error) {
 	s.chunks--
 	timer := time.NewTimer(s.pause)
 	<-timer.C
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return 0, s.ctx.Err()
+	}
 	n := min(len(p), 1<<10)
 	return copy(p, strings.Repeat("x", n)), nil
 }
 
+// TestADownloadsWriteBudgetStartsAfterItsSourceRead serves a download whose source takes two
+// download bounds for each chunk and stops once the request's context ends. A download commits at
+// a write, after the source read that the write carries, so its read deadline starts there too: a
+// request body that the handler left unread, sent in full after the request's head, is discarded
+// under that deadline as the header goes out, and the client reads the whole download.
 func TestADownloadsWriteBudgetStartsAfterItsSourceRead(t *testing.T) {
 	t.Parallel()
 	const bound = 150 * time.Millisecond
-	const chunks = 3
-	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		Declare(w, Download)
-		w.Header().Set("Content-Length", fmt.Sprint(chunks<<10))
-		_, _ = io.Copy(w, &pacedSource{chunks: chunks, pause: 2 * bound, end: io.EOF})
-	})
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Download: bound}})
-	_, _, response, _ := openTransport(t, listener, "/download")
-	body, err := io.ReadAll(response.Body)
-	if err != nil || len(body) != chunks<<10 {
-		t.Fatalf("a download whose source takes %s per chunk, behind a %s write bound, gave %d of %d bytes: %v", 2*bound, bound, len(body), chunks<<10, err)
+	const chunks = 4
+	for _, row := range []struct {
+		name string
+		body string
+	}{
+		{"no request body", ""},
+		{"an unread request body sent in full after the head", "abcde"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			entered := make(chan struct{})
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				Declare(w, Download)
+				w.Header().Set("Content-Length", fmt.Sprint(chunks<<10))
+				_, _ = io.Copy(w, &pacedSource{ctx: r.Context(), chunks: chunks, pause: 2 * bound, end: io.EOF})
+			})
+			_, listener := startTransport(t, handler, Options{Bounds: Bounds{Download: bound}})
+			client, _ := dialTransport(t, listener)
+			head := "GET /download HTTP/1.1\r\nHost: localhost\r\n\r\n"
+			if row.body != "" {
+				head = fmt.Sprintf("POST /download HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n", len(row.body))
+			}
+			if _, err := io.WriteString(client, head); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := testwait.Within(entered, 3*time.Second); !ok {
+				t.Fatal("the handler did not start")
+			}
+			if _, err := io.WriteString(client, row.body); err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.ReadResponse(bufio.NewReader(client), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			if err != nil || len(body) != chunks<<10 {
+				t.Fatalf("a download whose source takes %s per chunk, behind a %s write bound, gave %d of %d bytes: %v", 2*bound, bound, len(body), chunks<<10, err)
+			}
+		})
 	}
 }
 
