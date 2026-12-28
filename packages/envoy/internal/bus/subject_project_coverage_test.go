@@ -34,12 +34,16 @@ var subjectProjectCensus = map[string][]string{
 	},
 	SessionResumeSubjectPrefix + ">":                       {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":                            {TakeoverSubjectPrefix + ">"},
+	DirectSendReceiptPrefix + ">":                          {DirectSendReceiptPrefix + ">"},
 	contracts.GithubRateTopicPrefix + ">":                  {contracts.GithubRateTopicPrefix + ">"},
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
-	DirectSendReceiptPrefix + ">":                          {DirectSendReceiptPrefix + ">"},
 }
 
+// TestEveryFamilyTheBusCarriesHasASubjectProjectRow holds the census of the families the bus
+// carries: each subject the stream or the role lanes carry is named with the families its publishers
+// put under it, and each family has a row of contracts.SubjectProject. A family with no row would
+// read as no project, which a reader of a private project's message must never be left to.
 func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 	t.Parallel()
 	carried := slices.Concat(StreamCarriedSubjects(), roleLaneSubjects)

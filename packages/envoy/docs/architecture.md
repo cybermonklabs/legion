@@ -2765,9 +2765,10 @@ refused role publish (`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneExce
 declaration that the listener writes and the Legion daemon reads
 (`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side cannot
 decode as a zero value on the other. It names the original message (its topic, event id, summary,
-payload, dedupe key, source and source session), the session the forward went to, and why the
-message was not delivered, an open string: one of the listener's reasons (`delivery_failed`,
-`no_holder`, `unclaimed`, `holder_lapsed`) or a stored notice's (`expired`, `recipient_refused`).
+payload, dedupe key, source and source session), the session the forward went to, or for a refused
+publish the holder that the lookup found, if any, and why the message was not delivered, an open
+string: one of the listener's reasons (`delivery_failed`, `no_holder`, `unclaimed`,
+`holder_lapsed`) or a stored notice's (`expired`, `recipient_refused`).
 The payload is whole, except that a refused publish's (`unclaimed`, `holder_lapsed`) is left out
 where it is over 64 KiB (`refusalExceptionBound`).
 
