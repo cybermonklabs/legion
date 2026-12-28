@@ -3,7 +3,7 @@
 // (as_of_equality_test.go) does not write: a post deleted after the cut in every thread a route
 // shows, a message edited before and after the cut, a post's history at a cut, an older build's
 // long edit, a delivery attempt no event dates, a post kept for a role, the inbox's asks and the
-// open asks at a cut, the events two reads at a cut read of a longer log, an answers poll later
+// open asks at a cut, the events that reads at a cut read of a longer log, an answers poll later
 // than the cut, the block a reply names, a post's block that a re-index rewrote with no event, an
 // ask's parts, which every cut leaves out, an anchored block's place, an ask's route reach, an old
 // approval request's documents and its turn after a version moved it, and a direct thread's
@@ -12,6 +12,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -879,6 +881,13 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	reopen(twice)
 	closeIssue(t, world.handler, late)
 	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
+	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
+	setAuthor := func(ask, session string) {
+		t.Helper()
+		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
+	}
+	setAuthor(open(issue("ASOQ", "Kept from alice"), "in a project that alice may not see"), "asks-out-of-sight")
+	exec(`update projects set owner = 'bob', visibility = 'private' where key = 'ASOQ'`)
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
@@ -895,6 +904,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 			map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
 	}
 	reopen(late)
+	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
 	world.settle(t)
@@ -914,8 +924,9 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 		"never closed", "resolved after the cut",
 	}
 	now := []string{"closed before the cut, reopened after it", "never closed"}
+	nowInTheProject := append(slices.Clone(now), "opened after the cut")
 	session := sessionActor()["id"].(string)
-	for _, target := range []string{"/api/v1/asks/open?project=ASOO", "/api/v1/asks/open?author_session=" + session} {
+	for target, now := range map[string][]string{"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now} {
 		if got := listed(world.readNow(t, target)); !slices.Equal(got, now) {
 			t.Fatalf("GET %s at the present lists %q, want %q", target, got, now)
 		}
@@ -925,10 +936,24 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 		}
 	}
 	since := url.QueryEscape(cut.Time().Add(-4 * time.Hour).Format(time.RFC3339))
-	doc, _ := world.readAt(t, "/api/v1/asks/open?project=ASOP&since="+since, cut)
-	if answer := doc.(map[string]any); answer["opened_since"] != true || len(listed(doc)) != 0 {
-		t.Errorf("at the cut, a project whose one ask opened after since and closed answers opened_since %v and lists %q, want true and none",
-			answer["opened_since"], listed(doc))
+	for _, scope := range []struct {
+		target, what string
+		opened       bool
+	}{
+		{"/api/v1/asks/open?project=ASOP", "a project whose one ask opened after since and closed", true},
+		{"/api/v1/asks/open?author_session=asks-out-of-sight", "an agent whose one ask is in a project that the reader may not see", false},
+		{"/api/v1/asks/open?author_session=asks-after-the-cut", "an agent whose one ask opened after the cut", false},
+	} {
+		doc, _ := world.readAt(t, scope.target+"&since="+since, cut)
+		if answer := doc.(map[string]any); answer["opened_since"] != scope.opened || len(listed(doc)) != 0 {
+			t.Errorf("at the cut, %s answers opened_since %v and lists %q, want %v and none", scope.what, answer["opened_since"], listed(doc), scope.opened)
+		}
+	}
+	for login, sees := range map[string]bool{"alice": false, "bob": true} {
+		response := dispatchRequest(t, world.handler, http.MethodGet, withAsOf(t, "/api/v1/asks/open?author_session=asks-out-of-sight&since="+since, cut), nil, login)
+		if answer := decodeBody[openAsksResponse](t, response); answer.OpenedSince != sees || (answer.Count == 1) != sees {
+			t.Errorf("at the cut, the private project's ask as %s: opened_since %v and %d asks, want it seen: %v", login, answer.OpenedSince, answer.Count, sees)
+		}
 	}
 }
 
@@ -944,6 +969,62 @@ func (r *eventReads) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 func (r *eventReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
 func (r *eventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+type cutReading struct {
+	answer string
+	rows   float64
+	scans  []string
+}
+
+func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut) cutReading {
+	t.Helper()
+	r.take()
+	response := countedGet(t, handler, withAsOf(t, target, cut))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, abbreviateAnswer(response.Body.Bytes()))
+	}
+	took := cutReading{answer: response.Body.String()}
+	for _, statement := range r.take() {
+		head := strings.ToLower(strings.TrimSpace(statement.sql))
+		if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") {
+			continue
+		}
+		var plan []byte
+		if err := database.Pool.QueryRow(t.Context(), "explain (analyze, format json) "+statement.sql, statement.args...).Scan(&plan); err != nil {
+			t.Fatalf("explain %s: %v", statement.sql, err)
+		}
+		for _, scan := range explaintest.ScanReads(t, explaintest.OnePlan(t, plan)) {
+			if scan.Relation == "events" && scan.RowsRead > 0 {
+				took.rows += scan.RowsRead
+				took.scans = append(took.scans, scan.String())
+			}
+		}
+	}
+	if took.rows == 0 {
+		t.Fatalf("GET %s as of the cut read no row of events, so nothing of it was counted", target)
+	}
+	return took
+}
+
+func requireNoMoreWork(t *testing.T, targets []string, read func(target string) cutReading, lengthen func()) {
+	t.Helper()
+	lengthen()
+	before := map[string]cutReading{}
+	for _, target := range targets {
+		before[target] = read(target)
+	}
+	lengthen()
+	for _, target := range targets {
+		after := read(target)
+		if after.rows > before[target].rows {
+			t.Errorf("GET %s as of the cut read %.0f rows of events, and %.0f once the log had thousands more that it is not built from:\n%s\nbefore:\n%s",
+				target, before[target].rows, after.rows, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
+		}
+		if after.answer != before[target].answer {
+			t.Errorf("GET %s as of the cut answered other bytes once the log had more events", target)
+		}
+	}
+}
 
 const deliveredPosts = `
 	with post as (
@@ -998,37 +1079,11 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{commentListOf(world.issue), "/api/v1/agents/" + asOfListenerSession + "/answers"}
-	type reading struct {
-		answer string
-		rows   float64
-		scans  []string
-	}
-	read := func(target string) reading {
+	read := func(target string) cutReading {
 		t.Helper()
-		recorder.take()
-		response := countedGet(t, handler, withAsOf(t, target, cut))
-		if response.Code != http.StatusOK || strings.Count(response.Body.String(), "A mention.") != 40 {
-			t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, abbreviateAnswer(response.Body.Bytes()))
-		}
-		took := reading{answer: response.Body.String()}
-		for _, statement := range recorder.take() {
-			head := strings.ToLower(strings.TrimSpace(statement.sql))
-			if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") {
-				continue
-			}
-			var plan []byte
-			if err := database.Pool.QueryRow(t.Context(), "explain (analyze, format json) "+statement.sql, statement.args...).Scan(&plan); err != nil {
-				t.Fatalf("explain %s: %v", statement.sql, err)
-			}
-			for _, scan := range explaintest.ScanReads(t, explaintest.OnePlan(t, plan)) {
-				if scan.Relation == "events" && scan.RowsRead > 0 {
-					took.rows += scan.RowsRead
-					took.scans = append(took.scans, scan.String())
-				}
-			}
-		}
-		if took.rows == 0 {
-			t.Fatalf("GET %s as of the cut read no row of events, so nothing of it was counted", target)
+		took := recorder.readAtTheCut(t, handler, database, target, cut)
+		if strings.Count(took.answer, "A mention.") != 40 {
+			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, abbreviateAnswer([]byte(took.answer)))
 		}
 		return took
 	}
@@ -1046,22 +1101,87 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatal(err)
 		}
 	}
-	lengthen()
-	before := map[string]reading{}
-	for _, target := range targets {
-		before[target] = read(target)
+	requireNoMoreWork(t, targets, read, lengthen)
+}
+
+const askedQuestions = `
+	with ask as (
+		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at,
+			jsonb_build_object('kind', 'session', 'id', $4::text) as author
+		from generate_series(1, $2::int) g
+	), answered as (
+		select id, jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', 'Yes.', 'at', at) as answer from ask where $5
+	), opened as (
+		insert into asks (id, issue_key, author, question, created_at, state, answer)
+		select id, $1, author, 'A question?', at, case when $5 then 'answered' else 'open' end, answer from ask left join answered using (id)
+	)
+	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+	select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author,
+		jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at) || e.state,
+		false, at, at
+	from ask left join answered using (id) cross join lateral (values
+		(1, 'ask.opened', jsonb_build_object('state', 'open')),
+		(2, 'ask.answered', jsonb_build_object('state', 'answered', 'answer', answer))) e(n, type, state)
+	where $5 or e.n = 1`
+
+// TestTheOpenAsksAtACutBuildNoAskOfAnotherScope: the open asks of a project and of an agent at a
+// cut read no more rows of events once another agent has a thousand more asks open at the cut in
+// another project, and a thousand more, there and in the project read, that opened after since and
+// closed hours before the cut. Of those the read asks only if there is one. The first count is of a
+// log that already holds as many of each.
+func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
+	t.Parallel()
+	recorder := &eventReads{}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: recorder, clock: clock.Real()})
+	issues := map[string]string{}
+	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
+		issues[project] = asOfIssue(t, handler, map[string]any{"project": project, "title": "Asks at a cut"}).Key
 	}
-	lengthen()
-	for _, target := range targets {
-		after := read(target)
-		if after.rows > before[target].rows {
-			t.Errorf("GET %s as of the cut read %.0f rows of events, and %.0f once the log had %d events more that it is not built from:\n%s\nbefore:\n%s",
-				target, before[target].rows, after.rows, 10*added, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
-		}
-		if after.answer != before[target].answer {
-			t.Errorf("GET %s as of the cut answered other bytes once the log had more events", target)
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	since := cut.Time().Add(-4 * time.Hour)
+	ask := func(project string, count int, at time.Time, agent string, answered bool) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), askedQuestions, issues[project], count, at, agent, answered); err != nil {
+			t.Fatalf("write %d asks in %s: %v", count, project, err)
 		}
 	}
+	ask("BUSY", 40, since.Add(-time.Hour), "asks-here", false)
+	ask("BUSY", 1, since.Add(time.Minute), "asks-here", true)
+	ask("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false)
+	sinceThen := "&since=" + url.QueryEscape(since.Format(time.RFC3339))
+	const project, agent = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session="
+	want := map[string]openAsksResponse{
+		project + "BUSY" + sinceThen:      {Count: 40, OpenedSince: true},
+		project + "QUIET":                 {Count: 5},
+		project + "QUIET" + sinceThen:     {Count: 5},
+		agent + "asks-here":               {Count: 40},
+		agent + "asks-here" + sinceThen:   {Count: 40, OpenedSince: true},
+		agent + "asks-rarely" + sinceThen: {Count: 5},
+	}
+	read := func(target string) cutReading {
+		t.Helper()
+		took := recorder.readAtTheCut(t, handler, database, target, cut)
+		var answer openAsksResponse
+		if err := json.Unmarshal([]byte(took.answer), &answer); err != nil {
+			t.Fatalf("decode GET %s: %v", target, err)
+		}
+		if answer.Count != want[target].Count || answer.OpenedSince != want[target].OpenedSince {
+			t.Fatalf("GET %s as of the cut lists %d asks with opened_since %v, want %d and %v",
+				target, answer.Count, answer.OpenedSince, want[target].Count, want[target].OpenedSince)
+		}
+		return took
+	}
+	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), read, func() {
+		t.Helper()
+		ask("BUSY", 1000, since.Add(time.Hour), "another-agent", true)
+		ask("OTHER", 1000, since.Add(time.Hour), "another-agent", true)
+		ask("OTHER", 1000, since.Add(time.Hour), "another-agent", false)
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is

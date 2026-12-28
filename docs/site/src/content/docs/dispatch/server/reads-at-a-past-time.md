@@ -183,13 +183,14 @@ At a cut, an issue's `closed_at` is the one that its newest `issue.created`, `is
 A close written by a release older than the first one that answers `as_of` records there the start of its transaction, earlier than the stamp its row held by at most the length of that transaction, which is the error of a cut, so the answer does not leave `closed_at` out.
 
 **What a read at a cut builds.**
-A shadow gives every row its table held at the cut, so a statement that keeps few of them first picks those by a test of the present rows, and then reads only the picked rows at the cut.
+A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
-`GET /api/v1/asks/open` picks the asks that are open now, that closed after the cut by their row's own time, or that `since` can count (`asof.OpenAskCandidates`).
+`GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
+With `since` it also asks if one of them opened from then to the cut, and builds them one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
-So the events of other kinds on an issue, and the attempts on other posts, add no work to either read.
+So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A post kept for a role with no holder has a receipt that names no agent.
 From the reply that answers it on, a read at a cut names the agent that its row names.
 

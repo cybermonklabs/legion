@@ -207,18 +207,18 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // ownEvents is the select of the id, the type, the created_at, the payload and the actor of each
 // event of the types that the SQL list types holds whose payload names, under key, the item whose
 // id the expression id gives (id for a comment's, a message's or an ask's own events, ask_id for
-// the follows of an ask), read from public.events in a subquery that OFFSET 0 keeps its own. A read
-// of one item's events by that id whose where clause tests their time, or that orders or limits
-// them, reads them through it and does that outside it, so the subquery names nothing but what
-// the item's own index serves, keyed by the id, whose predicate the types imply:
-// events_comment_state, events_message_state, events_ask_state or events_ask_follower. Where the
-// index's predicate also holds created_at is not null (events_ask_state), dated is true and the
-// subquery tests created_at > '-infinity', which every event passes: only a comparison of
-// created_at in the where clause proves that predicate to the planner (migration
-// 20261120004316). Written as created_at is not null, the test of a column that is not null,
-// PostgreSQL 18.7 dropped it and read all of events for each ask. The range > '-infinity' is the
-// whole log, which is no cheaper read through events_created_at than the item's own index. Two
-// other indexes can serve a read that names more:
+// the follows of an ask, comment_id for the delivery receipts of a comment), read from
+// public.events in a subquery that OFFSET 0 keeps its own. A read of one item's events by that id
+// whose where clause tests their time, or that orders or limits them, reads them through it and
+// does that outside it, so the subquery names nothing but what the item's own index serves, keyed
+// by the id, whose predicate the types imply: events_comment_state, events_message_state,
+// events_ask_state, events_ask_follower or events_comment_receipts. Where the index's predicate
+// also holds created_at is not null (events_ask_state), dated is true and the subquery tests
+// created_at > '-infinity', which every event passes: only a comparison of created_at in the where
+// clause proves that predicate to the planner (migration 20261120004316). Written as created_at is
+// not null, the test of a column that is not null, PostgreSQL 18.7 dropped it and read all of
+// events for each ask. The range > '-infinity' is the whole log, which is no cheaper read through
+// events_created_at than the item's own index. Two other indexes can serve a read that names more:
 //   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
 //     of every post's text changes in event id order. A read that named them beside the order by
 //     id and the limit could be planned on that index in id order, testing each event for the
