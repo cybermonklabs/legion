@@ -206,7 +206,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	})
 	reread := make(chan model.Actor, 1)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		if !strings.HasPrefix(query.SQL, eventSelect) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
+		if !strings.HasPrefix(query.SQL, liveEventSelect) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
 			return false
 		}
 		after, afterOK := query.Args[0].(int64)
@@ -370,7 +370,7 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 	switch {
 	case data.SQL == access.VisibleProjectsSQL:
 		point = "viewer resolution"
-	case strings.HasPrefix(data.SQL, eventSelect):
+	case strings.HasPrefix(data.SQL, liveEventSelect):
 		point = "replay query"
 	}
 	if point != "" && gate.used.CompareAndSwap(false, true) {

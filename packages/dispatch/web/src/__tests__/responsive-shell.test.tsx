@@ -8,6 +8,7 @@ import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { childBranchPage } from "./child-branch-fixture";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock } from "./fake-clock";
@@ -95,6 +96,7 @@ const originalApi = {
   getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
+  getIssueChildBranch: api.getIssueChildBranch,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
@@ -185,6 +187,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
+  api.getIssueChildBranch = async (key) => childBranchPage(key, []);
   api.getAsksWaitingCount = async () => ({ count: waiting });
   api.listProjects = async () => [
     {

@@ -20,9 +20,11 @@ export const ChildBranchOwner = createContext<string | undefined>(undefined);
 
 export function ChildBlockers({
   child,
+  linkClassName = `${linkText} ${linkHoverText}`,
   tabStops = true,
 }: {
   child: IssueChild;
+  linkClassName?: string;
   tabStops?: boolean;
 }): ReactNode {
   const blockers = openChildBlockers(child);
@@ -37,7 +39,7 @@ export function ChildBlockers({
         <span className="inline-flex flex-wrap items-baseline gap-x-1" key={key}>
           {index === 0 ? null : ", "}
           <Link
-            className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            className={`min-w-0 [overflow-wrap:anywhere] ${linkClassName}`}
             tabIndex={tabStops ? undefined : -1}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
