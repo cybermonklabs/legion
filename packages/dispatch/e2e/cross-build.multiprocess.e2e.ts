@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   DISPATCH_WEB_CAPABILITIES_HEADER,
-  DOCUMENT_DELETED_CLOSE_CODE,
+
   NO_ROUTE_RETRY_DELAYS_MS,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
@@ -4579,7 +4579,7 @@ async function expectPageReconnect(
       `${phase}: the stale socket closes with 4410 before authentication`
     ).toMatchObject({
       by: "server",
-      code: DOCUMENT_DELETED_CLOSE_CODE,
+      code: 4410,
     });
     expect(auth, `${phase}: the stale socket receives no Authenticated frame`).toBeUndefined();
     current = await waitForReading(
@@ -4607,7 +4607,7 @@ async function expectPageReconnect(
       expect(
         record?.closed?.code,
         `${phase}: Dispatch ${server} closed the stale socket with 4410`
-      ).toBe(DOCUMENT_DELETED_CLOSE_CODE);
+      ).toBe(4410);
     }
   }
   const observed = { kind: "authenticated", scope: fresh.auth?.scope };
@@ -4657,13 +4657,11 @@ test("safe delete: pages", async ({ browser }) => {
       }
       const transport = await documentTransport(page);
       const capability = page
-        .waitForRequest((request) => {
-          const advertised = request.headers()[DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase()];
+        .waitForRequest(async (request) => {
+          const advertised = await request.headerValue("Dispatch-Web-Capabilities");
           return (
             new URL(request.url()).pathname === `/api/v1/artifacts/${document.id}/text` &&
-            advertised
-              ?.split(",")
-              .some((token) => token.trim() === WEB_CAPABILITY_DOCUMENT_DELETE) === true
+            advertised?.split(",").some((token) => token.trim() === "document-delete") === true
           );
         })
         .catch(() => undefined);
