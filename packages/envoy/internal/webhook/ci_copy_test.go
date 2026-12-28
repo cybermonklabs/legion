@@ -528,6 +528,39 @@ func TestEachCIDeliveryCostsOneReceiptOfAtMost1027BytesAndNoRememberedID(t *test
 	t.Logf("RECEIPT_SIZE largest=%q receipt_stored_bytes=%d budget=%d", largest, most, budget)
 }
 
+// The receipt stream's budget bounds every receipt the listener stores, not only those of the
+// recorded deliveries: a repository name GitHub allows (up to 100 characters) or a long status
+// context makes a receipt larger. A delivery whose receipt would store more than 1,027 bytes is
+// answered 503, and neither its receipt nor its copy is stored, so no copy is stored without the
+// receipt that names it. The recorded workflow_job/waiting delivery, whose receipt is the largest
+// of the fixtures, crosses the budget with its repository's name 60 letters longer.
+// Mutant: no budget check (the receipt is stored at more than 1,027 bytes; fails).
+func TestAReceiptOverTheBudgetIsRefused(t *testing.T) {
+	t.Parallel()
+	const receiptStream, copyStream = "ENVOY_CI_RECEIPTS", "ENVOY_CI_COPIES"
+	body := bytes.ReplaceAll(githubFixtureBody(t, "recorded/workflow_job-waiting.json"),
+		[]byte("elastic-machines-testing"), []byte("elastic-machines-testing"+strings.Repeat("x", 60)))
+	var epoch int64
+	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+	epoch = addCopyStream(t, rig.js, 12*time.Hour)
+	if err := rig.js.PurgeStream(receiptStream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("empty %s: %v", receiptStream, err)
+	}
+	rec := rig.postFrom(t, "workflow_job", uuid.NewString(), body, "integration", ciCopyStatusApp)
+	for _, stream := range []string{receiptStream, copyStream} {
+		info, err := rig.js.StreamInfo(stream, testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("read %s: %v", stream, err)
+		}
+		if info.State.Msgs != 0 {
+			t.Errorf("%s holds %d messages, %d bytes, after a delivery whose receipt is over the 1,027-byte budget; want none", stream, info.State.Msgs, info.State.Bytes)
+		}
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("a delivery whose receipt is over the budget was answered HTTP %d: %s; want 503", rec.Code, rec.Body.String())
+	}
+}
+
 const ciCopyStatusApp = "5341305"
 
 func (r *ciLaneRig) postFrom(t *testing.T, event, delivery string, body []byte, targetType, targetID string) *httptest.ResponseRecorder {
