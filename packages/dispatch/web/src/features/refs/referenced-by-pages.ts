@@ -97,19 +97,27 @@ export function useListedCount(reference: string): number | undefined {
   return useSyncExternalStore(subscribe, () => listedCount(client, reference));
 }
 
-async function readUpTo(
+export function stopsShort(
+  pages: InfiniteData<ReferencedByPage> | undefined,
+  asked: number
+): boolean {
+  const last = pages?.pages.at(-1);
+  return last?.more === true && last.offset + last.limit < asked;
+}
+
+export async function readUpTo(
   asked: number,
   held: InfiniteData<ReferencedByPage> | undefined,
   next: () => Promise<InfiniteData<ReferencedByPage> | undefined>
-): Promise<void> {
-  let pages = held?.pages ?? [];
-  let last = pages.at(-1);
-  while (last?.more === true && last.offset + last.limit < asked) {
-    const read = (await next().catch(() => undefined))?.pages ?? [];
-    if (read.length <= pages.length) return;
+): Promise<boolean> {
+  let pages = held;
+  while (stopsShort(pages, asked)) {
+    const read = await next().catch(() => undefined);
+    if (read === undefined) return false;
+    if (read.pages.length <= (pages?.pages.length ?? 0)) return true;
     pages = read;
-    last = pages.at(-1);
   }
+  return true;
 }
 
 export function useReadUpToWindow(
@@ -138,7 +146,8 @@ export function useReadUpToWindow(
         if (active) read();
       });
     });
-    if (client.getQueryState(queryKey)?.fetchStatus === "idle") read();
+    const state = client.getQueryState(queryKey);
+    if (state?.fetchStatus === "idle" || state?.fetchMeta?.fetchMore !== undefined) read();
     return () => {
       active = false;
       stop();

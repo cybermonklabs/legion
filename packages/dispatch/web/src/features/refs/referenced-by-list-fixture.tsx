@@ -12,7 +12,11 @@ import type { DispatchEvent, GraphEdge } from "../../api/types";
 import { useListPages } from "../issue-page/details-leaves";
 import { SHOW_MORE } from "../issue-page/show-more-fixture";
 import { ReferencedBy } from "./ReferencedBy";
-import type { ReferencedByCount as Count, ReferencedByPage as Page } from "./referenced-by-pages";
+import {
+  type ReferencedByCount as Count,
+  type ReferencedByPage as Page,
+  useListedCount,
+} from "./referenced-by-pages";
 
 export const REFERENCE = "dispatch://CORE-1";
 export const ISSUE = graphNode({
@@ -145,6 +149,12 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   );
 }
 
+function ListedCount(): ReactNode {
+  return <p data-listed-count="">{useListedCount(REFERENCE)}</p>;
+}
+
+export const listedCount = () => document.querySelector("[data-listed-count]")?.textContent;
+
 export function newClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -164,7 +174,7 @@ export function openList(
   form: Form,
   reads: Reads,
   client = newClient(),
-  options?: { readonly dialog?: boolean }
+  options?: { readonly dialog?: boolean; readonly margin?: boolean }
 ) {
   const dialog = options?.dialog ?? false;
   let mounts = 0;
@@ -173,6 +183,7 @@ export function openList(
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
+          {options?.margin === true ? <ListedCount /> : null}
           {dialog ? (
             <Dialog open={open} restoreFocusTo={() => false}>
               <DialogPopup aria-label="Details" initialFocus={false} keepMounted>

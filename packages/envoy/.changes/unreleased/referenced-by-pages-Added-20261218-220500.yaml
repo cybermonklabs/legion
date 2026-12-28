@@ -25,6 +25,9 @@ body: |-
   may read the parent's project.
   A failed next-page read preserves the drawn rows and remaining count through Retry and reopening.
   A delayed page answer draws its rows without reclaiming focus after the reader leaves the control.
+  The new page's Details, opened again after its pages left the cache, reads back up to the rows it
+  was asked for, with Retry where that read fails; Show more names a number only from an answered
+  count, and where that count holds more rows than the pages, a press past them reads the pages again.
 time: 2026-12-18T22:05:00Z
 custom:
     Issue: referenced-by-pages

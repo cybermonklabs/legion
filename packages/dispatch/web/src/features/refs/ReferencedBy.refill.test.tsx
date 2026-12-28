@@ -276,3 +276,63 @@ test("the new page's Details: closed with 40 rows asked for, its pages evicted, 
   expect(reads.offsets()).toEqual([0, 20, 0, 20]);
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
 });
+
+test("the new page's Details: closed with 60 of 53 rows asked for and its pages evicted, then closed and opened again while the refill's read of the second page is out, it reads up to them from that read's answer", async () => {
+  const user = userEvent.setup();
+  const list53 = comments(1, 53);
+  const reads = stubReads(list53);
+  const list = openList(DETAILS, reads);
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(53));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(reads.offsets()).toEqual([0, 20, 40]);
+
+  list.close();
+  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  const second = reads.hold(20);
+  list.open();
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20]));
+  list.close();
+  list.open();
+  await act(async () => second.resolve(referencedByPageAt(ISSUE, list53, 20)));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(rows()).toHaveLength(53);
+  expect(rowWords().at(-1)).toBe("Comment 53");
+  expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]);
+  expect(control(DETAILS)).toBeNull();
+});
+
+test("the new page's Details: closed with 40 rows asked for, its pages evicted, and opened again with its second page's read failing, says so with Retry in Show more's place, and Retry reads up to them and no page after", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  const list = openList(DETAILS, reads);
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+
+  list.close();
+  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  const second = reads.hold(20);
+  list.open();
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
+  await act(async () => second.reject(new Error("the second page is down")));
+  const retry = await within(panel()).findByRole("button", { name: "Retry" });
+  expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
+  expect(rows()).toHaveLength(20);
+  expect(control(DETAILS)).toBeNull();
+
+  await user.click(retry);
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(reads.offsets()).toEqual([0, 20, 0, 20, 20]);
+  expect(rows()).toHaveLength(40);
+  expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(document.activeElement).toBe(
+    rows()[20]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+  );
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
+});

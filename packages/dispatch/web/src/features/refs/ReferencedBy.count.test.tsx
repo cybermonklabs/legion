@@ -19,12 +19,14 @@ import {
   CREATED_AT,
   closeList,
   comment,
+  comments,
   control,
   controlOf,
   DETAILS,
   HEADER,
   ISSUE,
   LIST,
+  listedCount,
   newClient,
   notesBlock,
   openList,
@@ -467,4 +469,129 @@ test("the new page's Details: remounted with every page held and a count that an
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
   expect(reads.offsets()).toEqual([0, 20, 40]);
+});
+
+for (const { reread, total } of [
+  { reread: [0, 20, 40], total: 45 },
+  { reread: [0, 20, 40, 60], total: 60 },
+]) {
+  test(`the new page's Details: with every page of ${total} rows held and a refresh's count answering first with one row more, Show more names that count less the rows drawn, and its press at the end of the held rows reads the pages again and draws the new row`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads(comments(1, total));
+    const list = openList(DETAILS, reads, newClient(), { margin: true });
+    await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(total - 20)));
+    await user.click(controlOf(DETAILS));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await user.click(controlOf(DETAILS));
+    await waitFor(() => expect(rows()).toHaveLength(total));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(control(DETAILS)).toBeNull();
+
+    reads.rows = comments(1, total + 1);
+    reads.hold(0);
+    act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
+    await waitFor(() => expect(listedCount()).toBe(String(total + 1)));
+    expect(rows()).toHaveLength(total);
+    expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+
+    list.remount();
+    expect(rows()).toHaveLength(20);
+    expect(controlOf(DETAILS).textContent).toBe(showMoreName(total + 1 - 20));
+    await user.click(controlOf(DETAILS));
+    expect(rows()).toHaveLength(40);
+    expect(controlOf(DETAILS).textContent).toBe(showMoreName(total + 1 - 40));
+    await user.click(controlOf(DETAILS));
+    expect(rows()).toHaveLength(total);
+    expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+    expect(reads.offsets()).toEqual([0, 20, 40, 0]);
+
+    await user.click(controlOf(DETAILS));
+    await waitFor(() => expect(rows()).toHaveLength(total + 1));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(rowWords().at(-1)).toBe(`Comment ${total + 1}`);
+    expect(reads.offsets()).toEqual([0, 20, 40, 0, ...reread]);
+    expect(control(DETAILS)).toBeNull();
+    expect(listedCount()).toBe(String(total + 1));
+  });
+}
+
+test("the new page's Details: while the pages hold more, Show more names the answered count less the rows drawn, and no number once that count is not above them", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  const client = newClient();
+  client.setQueryData(pagesKey(DETAILS), {
+    pageParams: [0, 20],
+    pages: [referencedByPageAt(ISSUE, LIST, 0), referencedByPageAt(ISSUE, LIST, 20)],
+  });
+  client.setQueryData(COUNT_KEY, { count: 30 });
+  openList(DETAILS, reads, client, { margin: true });
+
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  expect(listedCount()).toBe("30");
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(10));
+  await user.click(controlOf(DETAILS));
+  expect(rows()).toHaveLength(40);
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  expect(reads.page).not.toHaveBeenCalled();
+
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(45));
+  expect(reads.offsets()).toEqual([40]);
+  expect(control(DETAILS)).toBeNull();
+});
+
+for (const again of [45, 46]) {
+  test(`the new page's Details: with every page held and the count one row above them, a press that reads the pages again and finds no new row takes Show more away, and the count read beside them (${again}) is the one listed`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    reads.count.mockResolvedValueOnce({ count: 46 }).mockResolvedValueOnce({ count: again });
+    const list = openList(DETAILS, reads, newClient(), { margin: true });
+    await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+    await user.click(controlOf(DETAILS));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await user.click(controlOf(DETAILS));
+    await waitFor(() => expect(rows()).toHaveLength(45));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+    expect(listedCount()).toBe("46");
+
+    await user.click(controlOf(DETAILS));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(control(DETAILS)).toBeNull();
+    expect(rows()).toHaveLength(45);
+    expect(reads.count).toHaveBeenCalledTimes(2);
+    expect(listedCount()).toBe(String(again));
+  });
+}
+
+test("the new page's Details: a press past the held rows whose read of the pages again fails says so with Retry in Show more's place, and Retry reads them again", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  reads.count.mockResolvedValue({ count: 46 });
+  const list = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(45));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+
+  reads.page.mockRejectedValueOnce(new Error("the pages are down"));
+  await user.click(controlOf(DETAILS));
+  const retry = await within(panel()).findByRole("button", { name: "Retry" });
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  await waitFor(() => expect(retry).toHaveFocus());
+  expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
+  expect(control(DETAILS)).toBeNull();
+  expect(rows()).toHaveLength(45);
+  expect(reads.offsets()).toEqual([0, 20, 40, 0]);
+
+  await user.click(retry);
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 0, 20, 40]));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(control(DETAILS)).toBeNull();
+  expect(rows()).toHaveLength(45);
 });
