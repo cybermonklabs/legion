@@ -177,6 +177,13 @@ test("each refusal of the route prints Dispatch's words and the next step on its
       `node ${check} changed: revision 40 is not its current revision 41`,
       "send again with --revision",
     ],
+    [
+      ["requirement", "--issue", "DSP-1", "--node", first, "--delete"],
+      409,
+      "REQUIREMENT_HAS_CHECKS",
+      `deleting ${first} leaves ${check} serving no requirement`,
+      "delete the checks it names first",
+    ],
     [create, 409, "ISSUE_CLOSED", "DSP-1 is done", "write them on an open issue"],
   ] as const) {
     const run = await cli(argv, { status, body: { code, error } });
