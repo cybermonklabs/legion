@@ -89,7 +89,7 @@ func DirectValue(ctx context.Context, api JetStreamAPI, stream, subject string) 
 	failed := func(err error) (StreamValue, error) {
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's value on %s: %w", stream, subject, err)
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("DIRECT.GET", stream)+"."+subject, nil)
+	answer, err := api.ask(ctx, api.subject("DIRECT.GET", stream)+"."+subject, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -136,6 +136,17 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 // IsKeyMarker reports whether header is that of a key-value message that deletes or purges its key.
 func IsKeyMarker(header nats.Header) bool { return kvOperation(header) != nats.KeyValuePut }
 
+// ask sends one request and waits for its answer, at most RequestTimeout where ctx has no deadline. A
+// stream without a leader answers nothing, also once it has a leader again.
+func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	if _, isLimited := ctx.Deadline(); !isLimited {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		defer cancel()
+	}
+	return api.Requests.RequestWithContext(ctx, subject, body)
+}
+
 type leaderAnswer struct {
 	Total  int
 	State  jetstream.StreamState
@@ -150,7 +161,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 			return leaderAnswer{}, err
 		}
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), body)
+	answer, err := api.ask(ctx, api.subject("STREAM.INFO", stream), body)
 	if err != nil {
 		return leaderAnswer{}, err
 	}
@@ -172,7 +183,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	if err != nil {
 		return StreamValue{}, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), body)
+	answer, err := api.ask(ctx, api.subject("STREAM.MSG.GET", stream), body)
 	if err != nil {
 		return StreamValue{}, err
 	}

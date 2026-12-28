@@ -348,6 +348,7 @@ go_test(
         "stream_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
+        "stream_values_limit_test.go",
         "subject_guard_test.go",
         "subject_not_deployed_test.go",
         "subject_project_coverage_test.go",
