@@ -63,7 +63,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(asServer(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}

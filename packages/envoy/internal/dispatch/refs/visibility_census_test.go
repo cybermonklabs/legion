@@ -625,3 +625,24 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 	}
 	return r.inner.SendBatch(ctx, batch)
 }
+
+func (r *recordingQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, r.inner, rule, func(q store.Queryer) error {
+		return fn(recordingOwnerReads{Queryer: q, recorder: r})
+	})
+}
+
+type recordingOwnerReads struct {
+	store.Queryer
+	recorder *recordingQueryer
+}
+
+func (r recordingOwnerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Queryer.Query(ctx, sql, args...)
+}
+
+func (r recordingOwnerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Queryer.QueryRow(ctx, sql, args...)
+}

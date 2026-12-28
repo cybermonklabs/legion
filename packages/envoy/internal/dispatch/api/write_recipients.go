@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
@@ -214,22 +215,43 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
+func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
+		return ids, nil
 	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
+		from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
+		where e.issue_key is null and e.artifact_id is null or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+		order by written.position`, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	if len(ids) == 0 {
 		return answer
 	}
+	seen, err := s.seenWriteEvents(ctx, ids)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", routeName(ctx), "error", err)
+		answer.Known = false
+		return answer
+	}
+	hidden := len(seen) < len(ids)
+	answer.EventIDs = seen
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer
 	}
-	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
+	ctx = store.WithSystemWork(ctx)
+	selected, err := s.deps.ResolveWriteDestinations(ctx, seen)
 	viewer, limited := restrictedPersonViewer(ctx)
-	answer.Known = err == nil && !limited
-	seen := map[string]int{}
+	answer.Known = err == nil && !limited && !hidden
+	added := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
 			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
@@ -237,11 +259,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			}
 		}
 		key := item.Kind + ":" + item.ID
-		if index, exists := seen[key]; exists {
+		if index, exists := added[key]; exists {
 			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
 			return
 		}
-		seen[key] = len(answer.Items)
+		added[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}

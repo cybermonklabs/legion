@@ -128,7 +128,7 @@ func holdKeyOwner(t *testing.T, database *store.Store, key string) *lockstep.Hol
 func answeredWhileHeld(t *testing.T, deps Deps, key string, request *http.Request, what string) *httptest.ResponseRecorder {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, deps)
-	hold := holdKeyOwner(t, deps.Store, key)
+	hold := holdKeyOwner(t, deps.System, key)
 	defer hold.Release()
 	return answeredAtOnce(t, hold, handler, pid, request, what)
 }
@@ -165,7 +165,7 @@ type keyWindow struct {
 
 func openKeyWindow(t *testing.T, key string, writes []string, served *server, calls ...*server) *keyWindow {
 	t.Helper()
-	window := &keyWindow{database: served.deps.Store, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
+	window := &keyWindow{database: served.deps.System, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
 	window.hold = holdKeyOwner(t, window.database, key)
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)

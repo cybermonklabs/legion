@@ -379,13 +379,15 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if updated.RowsAffected() != int64(len(changes)) {
 		return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 	}
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for i, event := range changes {
-			if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
-				return err
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsWithdrawals, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			for i, event := range changes {
+				if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
+					return err
+				}
 			}
-		}
-		return nil
+			return nil
+		})
 	}); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
 	}

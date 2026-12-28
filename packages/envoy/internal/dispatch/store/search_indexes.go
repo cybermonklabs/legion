@@ -276,7 +276,7 @@ func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), er
 	defer cancel()
 	pooled, err := s.Pool.Acquire(waiting)
 	if err != nil {
-		return nil, nil, fmt.Errorf("take a connection of the shared pool for the index build's lock watch: %w", err)
+		return nil, nil, fmt.Errorf("take a connection of the system pool for the index build's lock watch: %w", err)
 	}
 	return pooled.Conn(), pooled.Release, nil
 }

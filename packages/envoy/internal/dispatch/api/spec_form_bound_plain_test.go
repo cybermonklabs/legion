@@ -30,7 +30,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 	}
 	t.Run("the findings it answers", func(t *testing.T) {
 		t.Parallel()
-		findings, err := judge(context.Background())
+		findings, err := judge(asServer(context.Background()))
 		if err != nil {
 			t.Fatalf("judge the broken document: %v", err)
 		}
@@ -52,7 +52,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 	})
 	t.Run("a context that ends", func(t *testing.T) {
 		t.Parallel()
-		inner, cancel := context.WithCancel(context.Background())
+		inner, cancel := context.WithCancel(asServer(context.Background()))
 		defer cancel()
 		ctx := &cancelAtPoll{Context: inner, cancel: cancel, poll: int64(statements / 2)}
 		_, err := judge(ctx)
