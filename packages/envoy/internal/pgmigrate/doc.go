@@ -357,10 +357,11 @@
 // When the runner's statement returns, the watch stops. A cutting reading's query runs
 // detached from the watch's own cancel, so a stop after a fast cancel does not abort the
 // Scan whose row makes the statement's error the cut. The stop lets the reading in flight
-// finish only where its row can still change the error: after a 55P03, whose error reports
-// and diagnoses the wait the watch read last, which may be a later lock of the same
-// statement; or after a 57014 that may be the cut's, before any row has said the backend
-// was signalled. After any other end it ends that reading at once.
+// finish only where its row can still change the error or the pause: after a 55P03 or after a
+// 57014 that may be the cut's, before any row has said the backend was signalled. After any
+// other end it ends that reading at once. A lock timeout's error reports and diagnoses the wait
+// the watch read last, which may be a later lock of the same statement. After a lock refused at
+// once, that wait decides only the pause.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,
@@ -369,11 +370,11 @@
 // The broker applies each contiguous transactional batch once: retrying a batch would roll back
 // its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.
 // So a batch that runs into a lock timeout or loses a deadlock fails the start. The broker retries a marked
-// concurrent build or drop on a lock timeout and on a lost deadlock; a failed separate version record leaves the
-// statement to be retried at the next start.
+// concurrent build or drop on a lock timeout and on a lost deadlock, also where the separate version record loses the
+// deadlock; a record that fails for another reason leaves the statement to be retried at the next start.
 // During retry diagnoses and pauses, the broker keeps its acquired connection and mixed-run
 // session key. Its separate version-table preparation can retry too; if its pause wakes past
-// the run's budget, it returns the last lock timeout and the start fails before any batch begins.
+// the run's budget, it returns the last attempt's error and the start fails before any batch begins.
 // [Locking.BeforeStep] gives each transactional batch its own cut as it begins.
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
@@ -393,7 +394,8 @@
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
 //
 // An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the diagnostic
-// bound and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
+// bound and, when observed, the lock, the holders and their diagnoses. For a lock refused at once it
+// reports the migration alone, with PostgreSQL's own words. Its pg_stat_activity query
 // can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it,
 // then start the server again.
 //

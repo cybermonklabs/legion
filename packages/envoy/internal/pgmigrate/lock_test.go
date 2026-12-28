@@ -1418,11 +1418,15 @@ func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) 
 		t.Fatalf("FirstLockTimeout is %s, want it above deadlock_timeout's 1s, after which Postgres cancels an autovacuum that a lock waits for", FirstLockTimeout)
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, _ := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
+	done, attemptEnded := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
 		lock table only public.first, only public.second in share row exclusive mode nowait;
 		alter table first add column seen integer;`})
 	pause := LockTimeoutRetryPause
 	tryAgainAfterALostFirstLock := func() {
+		select {
+		case <-attemptEnded:
+		default:
+		}
 		if slices.ContainsFunc(fake.Armed(), fake.Now().Add(pause).Equal) {
 			fake.Advance(pause)
 			pause = nextPause(pause)
