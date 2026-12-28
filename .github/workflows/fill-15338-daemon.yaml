@@ -1,16 +1,16 @@
-# Scratch: build and test the part `daemon` of what `ci` of #12926 builds and tests, so that a later attempt
+# Scratch: build and test the part `daemon` of what `ci` of #15338 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of 12926, daemon
+name: Fill of 15338, daemon
 
 on:
   push:
-    branches: [proof/infra-6469-fill-12926]
+    branches: [proof/infra-6469-fill-15338]
 
 permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-12926-daemon-0ee37b440638a38a3edf24c18b50ac6c66471630
+  group: legion-fill-15338-daemon-87dd8f5076ea53f7ea0dce1226833a23049f7dce
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 0ee37b440638a38a3edf24c18b50ac6c66471630
+          ref: 87dd8f5076ea53f7ea0dce1226833a23049f7dce
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 0ee37b440638a38a3edf24c18b50ac6c66471630 ]]
+          [[ "$head" == 87dd8f5076ea53f7ea0dce1226833a23049f7dce ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=be43b2931b13bdb866312f0e5f0f143b37746862
-          [[ "$(git show -s --format=%P "$head")" == "be43b2931b13bdb866312f0e5f0f143b37746862 504525e232193f427d474b0a52d23bcf841e7e79" ]]
+          base=2926ce35a83fd49ee752bb993aeeb21be0a2abb9
+          [[ "$(git show -s --format=%P "$head")" == "2926ce35a83fd49ee752bb993aeeb21be0a2abb9 653dd15059f7498f04038b4ad9a8e9090154a902" ]]
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -594,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 504525e232193f427d474b0a52d23bcf841e7e79
+          CI_TEST_HEAD: 653dd15059f7498f04038b4ad9a8e9090154a902
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
