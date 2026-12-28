@@ -39,7 +39,8 @@ If Playwright has not downloaded a browser the run needs, the hook names
 `bun run e2e:install` and the download size. For a normal local run this check
 precedes stack startup. The Bazel release launchers stop their private stacks
 if the browser check fails.
-`e2e/run-server.sh` builds the server
+`e2e/run-server.sh` builds the server, `dispatchd-test`
+(`go build -tags testhooks`, the build that serves the test hooks),
 with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
@@ -541,11 +542,10 @@ a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `e2e/run-server.sh` on its own is the server for a shell caller: with
 `DATABASE_URL`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT` and the broker switch's
 input (`FAKE_BROKER_PORT`, or an empty `DISPATCH_E2E_AGENT_SECRETS_URL`) set and
-`DISPATCH_E2E_PORT` unset, it writes the server's listening line to stderr once the server serves:
-slog's text line, or one JSON object from a build that `DISPATCH_E2E_SERVER_BIN` names and that writes its lines in that form, each with the message `dispatch: listening` and the attribute `addr`, `127.0.0.1:<port>`.
-Read the port from that line, in either form.
-`$!` of a backgrounded run is the server's pid.
-A caller that needs the port before the server starts (the broker docs rig
+`DISPATCH_E2E_PORT` unset, it writes
+`msg="dispatch: listening" addr=127.0.0.1:<port>` to stderr once the server
+serves; read the port from that line. `$!` of a backgrounded run is the server's
+pid. A caller that needs the port before the server starts (the broker docs rig
 names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.
@@ -595,8 +595,9 @@ The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`D
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
-`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
-`scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
+`DISPATCH_E2E_SERVER_BIN` runs a prebuilt Dispatch server instead of the `dispatchd-test` that `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
+`boot_server` in `e2e/acceptance/lib-processes.sh` sets `DISPATCH_E2E_SERVER_BIN` to the binary an acceptance driver boots: this head's build or a base build.
+The cross-build spec below uses it to put two builds against one database.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`; the Bazel witness target sets it.

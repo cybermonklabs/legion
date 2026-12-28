@@ -1,6 +1,6 @@
 # lib/dispatch-log-line.ts
 
-The one reader of the lines a Dispatch server writes to stderr, which the drivers under `scripts/e2e` and their libraries share.
+The reader of the lines a Dispatch server writes to stderr, which the drivers under `scripts/e2e` and their libraries share.
 
 ```ts
 import { dispatchJsonLogLine, dispatchLogLine, wholeNumber } from "./dispatch-log-line";
