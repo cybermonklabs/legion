@@ -138,6 +138,7 @@ A replica may use the answer for 10 seconds, and an act ends 30 seconds after th
 
 Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
 The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
+If the key had no good record before, the service deletes that one, and every send to a role of the group hears `unavailable`.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.

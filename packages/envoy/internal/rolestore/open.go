@@ -20,7 +20,7 @@ import (
 // then land in a store that was made again.
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
-// its time, or if one could not put back a value that was spoiled.
+// its time, if one could not put back a value that was spoiled, or if nobody could delete what has to end there.
 func Open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, conn, seen, signals, logger)
 	if err != nil {
@@ -56,6 +56,8 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 			err = fmt.Errorf("bucket %s lets one message delete others (allow_rollup_hdrs)", name)
 		case config.AllowMsgTTL:
 			err = fmt.Errorf("bucket %s lets a message end before its time (allow_msg_ttl)", name)
+		case config.DenyPurge && name != bus.RoleOutcomesBucket:
+			err = fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", name)
 		}
 		if err != nil {
 			return roleservice.Stores{}, nil, err
@@ -86,6 +88,8 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 		err = fmt.Errorf("stream %s drops an unread message for a newer one on its subject (discard_new_per_subject)", native.RoleMailboxStream)
 	case config.AllowRollup:
 		err = fmt.Errorf("stream %s lets a message roll up unread ones (allow_rollup_hdrs)", native.RoleMailboxStream)
+	case config.DenyPurge:
+		err = fmt.Errorf("stream %s lets no message end (deny_purge)", native.RoleMailboxStream)
 	}
 	if err != nil {
 		return roleservice.Stores{}, nil, err
