@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -73,4 +74,22 @@ func TestEachSignedSlackDeliveryWritesOneLineOfItsResult(t *testing.T) {
 
 func line(result, kind, body string) string {
 	return fmt.Sprintf("slack %s of %s, action %q hook %q, %d bytes", result, kind, "", "", len(body))
+}
+
+func TestASlackLinesEventIsTheWordItsDeliverysSubjectEndsIn(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"message", "app_mention", "reaction_added", ""} {
+		items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{EventID: "event", TraceID: "trace", Body: map[string]any{
+			"type": "event_callback", "event_id": "Ev1", "team_id": "T1",
+			"event": map[string]any{"type": eventType, "channel": "C1", "user": "U1", "text": "hello", "ts": "2.0", "thread_ts": "1.0"},
+		}})
+		if len(items) == 0 {
+			t.Fatalf("an event of type %q has no envelope", eventType)
+		}
+		for _, item := range items {
+			if want := "." + eventline.SlackKind(eventType); !strings.HasSuffix(item.Topic, want) {
+				t.Errorf("an event of type %q is stored under %s, want a subject that ends in %s, the event its line names", eventType, item.Topic, want)
+			}
+		}
+	}
 }

@@ -232,8 +232,18 @@ type Webhook struct {
 	observation Observation
 }
 
+// SlackKind is the event of a Slack delivery's line, from the type of the delivery's event:
+// `mention` for an app_mention and `message` for every other type, the word that the delivery's
+// subject ends in.
+func SlackKind(eventType string) string {
+	if eventType == "app_mention" {
+		return "mention"
+	}
+	return "message"
+}
+
 // NewWebhook is a webhook of route: event is GitHub's event or the Slack delivery's kind
-// (contracts.SlackKind), action the payload's action and hook the hook's id, each empty where the
+// (SlackKind), action the payload's action and hook the hook's id, each empty where the
 // delivery has none, and bodyBytes the size of its body. event and action are written in one fixed
 // form and hook in another (webhookWord, webhookHook).
 func NewWebhook(route WebhookRoute, event, action, hook string, result WebhookResult, bodyBytes int) Webhook {
