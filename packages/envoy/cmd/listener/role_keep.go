@@ -415,6 +415,7 @@ type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
 	unread    sync.Map
+	searched  sync.Map
 	handovers context.Context
 	cancel    context.CancelFunc
 	running   inflight
@@ -425,6 +426,16 @@ type roleKeepGuards struct {
 func newRoleKeepGuards() *roleKeepGuards {
 	handovers, cancel := context.WithCancel(context.Background())
 	return &roleKeepGuards{handovers: handovers, cancel: cancel}
+}
+
+func (g *roleKeepGuards) keepSearch(lane keptLane, searched bus.KeptSearch) {
+	g.searched.Store(lane, searched)
+}
+
+func (g *roleKeepGuards) takeSearch(lane keptLane) bus.KeptSearch {
+	searched, _ := g.searched.LoadAndDelete(lane)
+	kept, _ := searched.(bus.KeptSearch)
+	return kept
 }
 
 func (g *roleKeepGuards) begin(role string) *atomic.Int64 {

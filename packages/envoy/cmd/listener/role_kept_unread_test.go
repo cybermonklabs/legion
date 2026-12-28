@@ -25,13 +25,17 @@ func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T
 	const keepFor = 3 * time.Hour
 	lane := keptLane{role: passRole, keepFor: keepFor}
 	for _, row := range []struct {
-		name    string
-		read    bustest.ReadKind
-		subject string
+		name   string
+		cursor bool
+		damage func(reads *bustest.UnreadableReads, kept uint64)
 	}{
-		{"the lane's last message", bustest.LastRead, lane.subject()},
-		{"the lane's next message", bustest.NextRead, lane.subject()},
-		{"the lane's cursor", bustest.LastRead, lane.cursorSubject()},
+		{"the lane's last message", false, func(reads *bustest.UnreadableReads, _ uint64) {
+			reads.Fail(bustest.LastRead, lane.subject(), -1)
+		}},
+		{"the lane's next message", false, func(reads *bustest.UnreadableReads, kept uint64) { reads.FailAt(lane.subject(), kept) }},
+		{"the lane's cursor", true, func(reads *bustest.UnreadableReads, _ uint64) {
+			reads.Fail(bustest.LastRead, lane.cursorSubject(), -1)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -43,16 +47,17 @@ func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T
 			delivery.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 			rig.deps.delivery = &delivery
 			damaged := passEnvelope(passRole, "agent", passSender, "damaged-"+id.New(), "a message with a keep time of its own")
-			if _, err := keepRoleMessage(delivery, passRole, damaged, bus.Keep{For: keepFor, Key: damaged.DedupeKey}); err != nil {
+			kept, err := keepRoleMessage(delivery, passRole, damaged, bus.Keep{For: keepFor, Key: damaged.DedupeKey})
+			if err != nil {
 				t.Fatalf("keep the message for %s: %v", keepFor, err)
 			}
 			awaitKeptHandoversIdle(t, &delivery, passRole)
-			if row.subject == lane.cursorSubject() {
-				if _, err := rig.harness.client.PublishCursorAt(testwait.Context(t), row.subject, []byte("{}"), 0); err != nil {
+			if row.cursor {
+				if _, err := rig.harness.client.PublishCursorAt(testwait.Context(t), lane.cursorSubject(), []byte("{}"), 0); err != nil {
 					t.Fatalf("write the lane's cursor: %v", err)
 				}
 			}
-			reads.Fail(row.read, row.subject, -1)
+			row.damage(reads, kept.sequence)
 
 			first, second := passEvent(passRole), passEvent(passRole)
 			rig.send(t, passOf(t, passDispatch(), first)).require(t, "the event for a silent holder", http.StatusAccepted)

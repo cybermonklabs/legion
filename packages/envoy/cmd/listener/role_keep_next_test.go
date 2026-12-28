@@ -734,12 +734,8 @@ func TestADrainWhoseWalkFailedGoesOnFromWhereItStopped(t *testing.T) {
 			reads.Fail(bustest.NextRead, read.Subject, -1)
 		}
 	})
-	ctx, cancel := clk.WithTimeout(testwait.Context(t), 2*roleKeepDrainRetryPause)
-	t.Cleanup(cancel)
-	ended := startDrain(ctx, cfg, role, time.Now)
-	if end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended); !end.paused {
-		t.Fatalf("the drain ended (%v) though its walk stopped before the lane's next copy; want it to pause and go on:\n%s", end.err, harness.logs.String())
-	}
+	startHandover(cfg, role, runKeptRoleDrain)
+	clk.AwaitArmedAt(t, "the next look at the lane whose search stopped", clk.Now().Add(roleKeepDrainRetryPause))
 	reads.Before(nil)
 	reads.Heal()
 	before := len(reads.Reads())
@@ -747,9 +743,7 @@ func TestADrainWhoseWalkFailedGoesOnFromWhereItStopped(t *testing.T) {
 	if forwarded := testwait.Receive(t, "the copy's forward to the role's holder", forwards); forwarded != item.EventID {
 		t.Fatalf("the drain forwarded event %s, want %s", forwarded, item.EventID)
 	}
-	if err := testwait.Receive(t, "the drain's end", ended); err != nil {
-		t.Fatalf("the drain ended with %v once the leader read the kept messages again", err)
-	}
+	awaitKeptHandoversIdle(t, &cfg, role)
 	for _, read := range reads.Reads()[before:] {
 		if read.Kind == bustest.NextRead && read.Seq < stopped {
 			t.Errorf("the pass after the failed one read %s from %d, want nothing before %d, where the failed walk stopped", read.Subject, read.Seq, stopped)

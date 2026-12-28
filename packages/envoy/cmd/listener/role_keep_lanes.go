@@ -89,7 +89,7 @@ func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	walks := make([]keptLaneHandover, len(lanes))
 	outcomes := make([]keptLaneOutcome, 0, len(lanes))
 	for i, lane := range lanes {
-		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now, guard: guard}
+		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now, guard: guard, searched: cfg.roleKeepDrains.takeSearch(lane)}
 	}
 	clk := cfg.clk()
 rounds:
@@ -143,6 +143,9 @@ rounds:
 		}
 		if lane := walk.failure(); lane.err != nil {
 			failure.lanes = append(failure.lanes, lane)
+			if lane.unread {
+				cfg.roleKeepDrains.keepSearch(walk.lane, walk.searched)
+			}
 		}
 	}
 	if len(failure.lanes) == 0 {

@@ -1693,7 +1693,9 @@ another walk's standing claim is not one of the three: it, and a walk that faile
 live, is waited out on a widening cadence. A lane that NATS lists and
 cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lock and its other
 lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
-the same cadence, for the handover's ten minutes (`retryUnreadLanes`). A copy that the publish route
+the same cadence, for the handover's ten minutes (`retryUnreadLanes`). The listener keeps how far
+the search of such a lane got, and its next handover of the lane goes on from there, so that a retry
+does not read the same part of the stream again (`roleKeepGuards.takeSearch`). A copy that the publish route
 or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards one
 from a sender other than Dispatch under the id that the route forwards its sender's key under, so a
 repeat under that key is the same stored message. Where the holder's subject has another message
