@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -195,7 +195,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
+		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -273,7 +273,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.Kind = pmdoc.LineFeeds(link.Kind)
+			link.Kind = lineending.ToLF(link.Kind)
 		}
 	}
 
@@ -344,6 +344,31 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	rankPlan, err := planBoardMove(ctx, tx, call)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
+	var checkStatusRights, provenSessions, authorityChain bool
+	var project string
+	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	if readsProject {
+		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+			return issueWriteResult{}, err
+		}
+		if input.Status != nil || parentProvided {
+			var err error
+			if provenSessions, err = readProvenSessionsShared(ctx, tx, project); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+	// The GitHub link reservations follow the proven-sessions setting, so that no write holds a
+	// reservation while it waits on the setting's writer.
 	if input.ExternalLinks != nil {
 		var lockKeys []string
 		for _, link := range *input.ExternalLinks {
@@ -355,21 +380,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	rankPlan, err := planBoardMove(ctx, tx, call)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
-	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
-	var checkStatusRights bool
-	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
-		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
-			return issueWriteResult{}, err
-		}
+	if readsProject {
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
@@ -377,6 +388,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
+		authorityChain = checkStatusRights || provenSessions
 		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
@@ -421,7 +433,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
-		if checkStatusRights {
+		if authorityChain {
 			var ancestors []string
 			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
@@ -447,7 +459,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -582,7 +594,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+	statusAuthority, err := s.authorizeManagementWrite(ctx, tx, call.writer, plan.steps[0], provenSessions, labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -883,7 +895,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	payload.P0Role = p0Role
 	payload.StatusRights = statusAuthority.marked
-	if statusAuthority.controller {
+	if statusAuthority.controller && statusChanged {
 		payload.StatusRole = "controller"
 	}
 	payload.WriteID = call.writeID

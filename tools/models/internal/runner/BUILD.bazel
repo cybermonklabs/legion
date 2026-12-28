@@ -113,6 +113,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]) + [
+        "replacements_test.go",
         "//bazel/go:test2json",
         "//tests/models:manifest.json",
     ],  # keep
