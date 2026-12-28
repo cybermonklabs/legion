@@ -418,3 +418,36 @@ func queueConversationLinks(b *store.WriteBatch, links []conversationLink) {
 		return &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
 	})
 }
+
+var checksServingNothingSQL = `
+	select o.from_id
+	from graph_tuples o
+	join graph_nodes held on held.kind = '` + KindCheck + `' and held.id = o.from_id and held.state <> '` + StateGone + `'
+	where o.to_kind = '` + KindIssue + `' and o.to_id = $1 and o.kind = '` + TupleOfIssue + `'
+	  and o.from_kind = '` + KindCheck + `' and o.asserted
+	  and not exists (
+		select 1 from (
+			` + CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
+	`t.from_kind = '`+KindCheck+`' and t.from_id = o.from_id and t.kind = '`+TupleServes+`'
+				and t.to_kind = '`+KindRequirement+`'`) + `
+		) served
+		join graph_nodes requirement on requirement.kind = '` + KindRequirement + `' and requirement.id = served.to_id
+		where served.asserted and requirement.state <> '` + StateGone + `')
+	order by o.from_id`
+
+// ChecksServingNothing is the ids of the checks of issue that are not gone and serve no
+// requirement that is not gone, in id order. A write that leaves one is refused, so a requirement
+// goes gone only beside the checks that serve it alone, and such a check comes back only beside a
+// requirement it serves. It finds the issue's checks through of_issue, which the in-direction
+// index of the tuple log covers for an issue.
+func ChecksServingNothing(ctx context.Context, q store.Queryer, issue string) ([]string, error) {
+	rows, err := q.Query(ctx, checksServingNothingSQL, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the checks of %s that serve no requirement: %w", issue, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the checks of %s that serve no requirement: %w", issue, err)
+	}
+	return ids, nil
+}
