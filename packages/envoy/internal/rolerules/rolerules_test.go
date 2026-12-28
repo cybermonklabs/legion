@@ -1,4 +1,4 @@
-package native_test
+package rolerules_test
 
 import (
 	"os"
@@ -9,12 +9,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/internal/rolerules"
 )
 
 func TestBothEnvoyImagesStateTheRoleRules(t *testing.T) {
 	t.Parallel()
-	want := []string{strconv.Itoa(native.RoleRules)}
+	want := []string{strconv.Itoa(rolerules.RoleRules)}
 	dockerfile, err := os.ReadFile("../../docker/Dockerfile")
 	require.NoError(t, err)
 	released := string(dockerfile[strings.LastIndex(string(dockerfile), "\nFROM "):])
