@@ -352,11 +352,11 @@ func TestScopedOwnerAcceptanceEndsWithoutAnArchitectStart(t *testing.T) {
 func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		restart bool
+		name  string
+		queue bool
 	}{
-		{name: "no_start"},
-		{name: "workflow_start_queued", restart: true},
+		{name: "start_queued_by_the_failure"},
+		{name: "workflow_start_queued", queue: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -401,19 +401,8 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			}
 			pool := r.daemon.storePool()
 			var startID int64
-			if tc.restart {
+			if tc.queue {
 				r.queueOwnerStart(t, owner)
-			} else if _, err := pool.Exec(ctx, `
-				create table ended_owner_notice (issue text primary key, id bigint, first_publish jsonb, refusals int);
-				create function record_ended_owner_notice() returns trigger language plpgsql as $$
-				begin
-					insert into ended_owner_notice values (old.issue, old.id, old.first_publish, old.refusals);
-					return old;
-				end $$;
-				create trigger ended_owner_notice after delete on outbox for each row
-					when (old.kind = 'notice' and old.payload->>'kind' = 'owner-step')
-					execute function record_ended_owner_notice()`); err != nil {
-				t.Fatal(err)
 			}
 			r.approveOwnerAcceptance(t, owner)
 			issue := readIssue(t, pool, owner.Issue)
@@ -422,15 +411,13 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 				if err != nil {
 					return err
 				}
-				if run.Claim == nil || run.Claim.State != supervise.StateFailed || run.StartQueued() != tc.restart {
-					return fmt.Errorf("acceptance owner run = %+v, want its failed architect and queued start=%t", run, tc.restart)
+				if run.Claim == nil || run.Claim.State != supervise.StateFailed || !run.StartQueued() {
+					return fmt.Errorf("acceptance owner run = %+v, want its failed architect and a queued start", run)
 				}
-				if tc.restart {
-					for _, row := range run.Queued {
-						if row.Request.Op == "start" {
-							startID = row.ID
-							break
-						}
+				for _, row := range run.Queued {
+					if row.Request.Op == "start" {
+						startID = row.ID
+						break
 					}
 				}
 				return nil
@@ -444,12 +431,6 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			var lastError string
 			testwait.Eventually(t, "the failed architect's owner notice to finish or settle its first attempt", func() bool {
 				if !noticeEndedOf(t, pool, owner.Issue, 1).IsZero() {
-					if !tc.restart {
-						if err := pool.QueryRow(ctx, `select id, first_publish, refusals from ended_owner_notice where issue = $1`,
-							owner.Issue).Scan(&rowID, &frozen, &refusals); err != nil {
-							t.Fatal(err)
-						}
-					}
 					return true
 				}
 				err := pool.QueryRow(ctx, `select id, created_at, first_publish, refusals, last_error from outbox where issue = $1 and kind = 'notice'
@@ -470,15 +451,6 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			ended := noticeEndedOf(t, pool, owner.Issue, 1)
 			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
 				t.Fatalf("the notice started the failed architect before a start was released: %d launches, want %d", got, launches)
-			}
-			if !tc.restart {
-				if ended.IsZero() {
-					t.Fatalf("without a coming architect, owner notice %d is still pending (%s), want its no-reader disposition", rowID, lastError)
-				}
-				if accepted := selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary); len(accepted) != 0 {
-					t.Fatalf("Envoy accepted %+v for the failed architect", accepted)
-				}
-				return
 			}
 			if startID == 0 || rowID == 0 || !ended.IsZero() {
 				t.Fatalf("with queued start %d, owner notice %d ended at %v, want it to wait unfrozen", startID, rowID, ended)
