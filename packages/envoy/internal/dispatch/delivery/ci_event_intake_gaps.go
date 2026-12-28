@@ -154,12 +154,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
-	if watchLoss {
-		// The watch writes gap rows, so it takes their lock before it reads its position.
-		if err := cievents.LockCIGapRows(ctx, tx); err != nil {
-			return ciGapFinding{}, nil, err
-		}
-	}
 	stored, err := readCIPosition(ctx, tx, positionKey, true)
 	if err != nil {
 		return ciGapFinding{}, nil, err
