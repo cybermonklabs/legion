@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -37,7 +38,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 }
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers))
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate))
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +155,6 @@ func (startup *startupState) openDatabase() {
 		}{
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

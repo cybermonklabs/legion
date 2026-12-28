@@ -2,6 +2,7 @@
 
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load(":dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load(":dispatch_pins.bzl", "read_dispatch_pins")
 load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
 
@@ -74,10 +75,10 @@ def _dispatch_release_source_impl(rctx):
 
     bun = rctx.path(rctx.attr._bun)
     go = rctx.path(rctx.attr._go)
-    pinned = rctx.path(rctx.attr._pinned)
-    downloader = rctx.path(rctx.attr._downloader)
-    install_tar = rctx.path(rctx.attr._install_tar)
-    finalizer = rctx.path(rctx.attr._cyclic_bin_finalizer)
+    pinned = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["pinned"])
+    downloader = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["downloader"])
+    install_tar = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["install_tar"])
+    finalizer = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["finalizer"])
     for path in [bun, go, pinned, downloader, install_tar, finalizer, "/bin/bash", "/usr/bin/git", "/usr/bin/tar"]:
         rctx.watch(path)
 
@@ -102,16 +103,13 @@ def _dispatch_release_source_impl(rctx):
         finalizer,
         str(rctx.attr.include_pi_shared),
         rctx.path("_fetch"),
-    ])
+    ], timeout = 1800)
     if result.return_code != 0:
         fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
 
     rctx.delete("_fetch")
     rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit)), executable = False)
 
-    # The archive is by commit, the frozen install tar normalizes order, ownership and times,
-    # and module-proxy.sh verifies the pinned zips and normalizes proxy metadata. No output links
-    # to the checkout, the SDK, or the temporary directory.
     return rctx.repo_metadata(reproducible = True)
 
 _dispatch_release_source = repository_rule(
@@ -122,39 +120,71 @@ _dispatch_release_source = repository_rule(
         "include_pi_shared": attr.bool(),
         "remote": attr.string(mandatory = True),
         "_bun": attr.label(default = Label("@bun//:bun")),
-        "_cyclic_bin_finalizer": attr.label(default = Label("//bazel/bun:finalize-cyclic-bins.mjs")),
-        "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh")),
         "_go": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("bin/go")),
-        "_install_tar": attr.label(default = Label("//packages/envoy/scripts:release-install-tar.sh")),
-        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh")),
     },
 )
 
-def _dispatch_release_sources_impl(mctx):
-    pins = read_dispatch_pins(mctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
-    floor = pins["FLOOR_COMMIT"]
+def _release_inputs(ctx):
+    pins = read_dispatch_pins(ctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
     platform = None
-    if floor == DISPATCH_CI_ARCHIVE_FLOOR and mctx.os.name == "linux" and mctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") != "1":
+    if pins["FLOOR_COMMIT"] == DISPATCH_CI_ARCHIVE_FLOOR and ctx.os.name == "linux" and ctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") != "1":
         platform = {
             "aarch64": "linux-arm64",
             "amd64": "linux-amd64",
             "arm64": "linux-arm64",
             "x86_64": "linux-amd64",
-        }.get(mctx.os.arch)
+        }.get(ctx.os.arch)
+    return pins, platform
+
+def _release_commit(release, pins):
+    if bool(release.pin) == bool(release.commit):
+        fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
+    return pins[release.pin] if release.pin else release.commit
+
+def _matching_archive(release, commit, platform):
+    archive = DISPATCH_CI_ARCHIVES.get(release.name) if platform else None
+    variant = "with-pi-shared" if release.include_pi_shared else "without-pi-shared"
+    if archive and archive.commit == commit and archive.variant == variant:
+        return archive
+    return None
+
+def _release_recipes_impl(rctx):
+    pins, platform = _release_inputs(rctx)
+    uses_source = {}
+    for entry in rctx.attr.releases:
+        release = struct(**json.decode(entry))
+        uses_source[release.name] = _matching_archive(release, _release_commit(release, pins), platform) == None
+    rctx.file("BUILD.bazel", "", executable = False)
+    rctx.file("recipes.bzl", "USES_SOURCE = %s\n" % repr(uses_source), executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+_release_recipes = repository_rule(
+    implementation = _release_recipes_impl,
+    attrs = {"releases": attr.string_list()},
+)
+
+def _dispatch_release_sources_impl(mctx):
+    pins, platform = _release_inputs(mctx)
+    floor = pins["FLOOR_COMMIT"]
+    recipes = []
     for module in mctx.modules:
         if not module.is_root:
             continue
         for release in module.tags.release:
-            if bool(release.pin) == bool(release.commit):
-                fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
-            commit = pins[release.pin] if release.pin else release.commit
-            archive = DISPATCH_CI_ARCHIVES.get(release.name) if platform else None
-            variant = "with-pi-shared" if release.include_pi_shared else "without-pi-shared"
-            if archive and archive.commit == commit and archive.variant == variant:
+            commit = _release_commit(release, pins)
+            # Resolved pins here would change the shared metadata repository's definition on each roll.
+            recipes.append(json.encode({
+                "name": release.name,
+                "pin": release.pin,
+                "commit": release.commit,
+                "include_pi_shared": release.include_pi_shared,
+            }))
+            archive = _matching_archive(release, commit, platform)
+            if archive:
                 sha256 = archive.sha256.get(platform, "")
                 if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
                     fail("%s: archive requires a full SHA-256 for %s" % (release.name, platform))
-                filename = "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, variant)
+                filename = "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, archive.variant)
                 http_archive(
                     name = release.name,
                     build_file_content = _BUILD.format(commit = repr(commit)),
@@ -170,6 +200,7 @@ def _dispatch_release_sources_impl(mctx):
                 include_pi_shared = release.include_pi_shared,
                 remote = "https://github.com/cybermonklabs/legion.git",
             )
+    _release_recipes(name = "dispatch_release_recipes", releases = recipes)
     return mctx.extension_metadata(reproducible = True)
 
 dispatch_release_sources = module_extension(

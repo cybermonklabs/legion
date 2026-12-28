@@ -59,10 +59,13 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 				return 0, 0, err
 			}
 		}
-		pending = recordPendingRoom(ctx, tx, room, read.latest, read.deletes, recovered)
+		pending = recordPendingRoom(ctx, tx, room, read.historyHead(), read.deletes, recovered)
 	}
 	read = read.after(pending)
-	cursor := appendingCursor(ctx, room, flush)
+	cursor, err := resolvedAppendingCursor(ctx, room, flush)
+	if err != nil {
+		return 0, 0, err
+	}
 	head, admitted := read.latest, len(updates)
 	if cursor != nil {
 		var replaced bool
@@ -114,8 +117,13 @@ var appendUpdatesStatement = `
 		from unnest($4::bigint[], $5::bytea[], $6::boolean[]) as appended(version, update, content_changed)
 	), owed as (
 		insert into doc_compaction_owed (artifact_id) select $2::uuid where $7 on conflict do nothing
+	), state as (
+		insert into doc_room_state (artifact_id, head) values ($2::uuid, $3::bigint)
+		on conflict (artifact_id) do update set head = excluded.head
+		returning generation, head
 	)
-	select ` + announceDocumentHead("$1::text", "$3::bigint", "$8::text")
+	select ` + announceDocumentHead("$1::text", "state.head", "$8::text", "state.generation") + `
+	from state`
 
 const appendUpdatesJoinedStatement = `
 	with appended as (
@@ -182,12 +190,14 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
 		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
-		what: "append document update",
+		what: writeRoomStateWhat + " and append the document's updates",
 	}
-	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
+	ledger := ledgerFrom(ctx)
+	joined := ledger != nil && ledger.tx != nil
+	if joined {
 		insert.sql = appendUpdatesJoinedStatement
 		insert.args = []any{room, versions, contents, classes, folds}
-		ledger.deferAnnouncement(room, persistence.Version(last))
+		insert.what = "append document update"
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
 	var landed []guardedRange
@@ -206,17 +216,19 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	for _, rewrite := range rewrites {
 		plan.add(rewrite)
 	}
-	if !owes {
-		return plan, nil
+	if owes {
+		if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
+			return appendPlan{}, err
+		}
+		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+			return appendPlan{}, err
+		}
+		if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
+			return appendPlan{}, err
+		}
 	}
-	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
-		return appendPlan{}, err
-	}
-	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
-		return appendPlan{}, err
-	}
-	if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
-		return appendPlan{}, err
+	if joined {
+		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	return plan, nil
 }

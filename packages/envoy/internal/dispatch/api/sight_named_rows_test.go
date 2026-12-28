@@ -38,6 +38,30 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	}
 }
 
+// TestAHiddenDocumentsTextAnswersAsAMissingOne holds the by-id text read to one refusal: a caller
+// who cannot see a document, or who names an id nobody holds while some project is private, meets
+// the answer the route itself gives a missing document, which tells a page that its saved edits
+// are kept.
+func TestAHiddenDocumentsTextAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	read := func(id, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil, login)
+	}
+	hidden, missing := read(f.hidden.document, sightOutsider), read(uuid.NewString(), sightOutsider)
+	if entitled := read(f.hidden.document, sightControl); entitled.Code != http.StatusOK {
+		t.Fatalf("the text of a document in %s's private project: %d %s, want 200", sightControl, entitled.Code, entitled.Body.String())
+	}
+	f.hiddenNoLonger(t)
+	want := read(uuid.NewString(), sightOutsider)
+	for what, got := range map[string]*httptest.ResponseRecorder{"a hidden document": hidden, "an id nobody holds": missing} {
+		if got.Code != http.StatusNotFound || got.Code != want.Code || got.Body.String() != want.Body.String() {
+			t.Errorf("the text of %s, while a project is private: %d %s, want the route's own %d %s",
+				what, got.Code, got.Body.String(), want.Code, want.Body.String())
+		}
+	}
+}
+
 func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -47,11 +71,13 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 	who := model.Actor{Kind: "user", ID: sightOutsider}
 	resolve := func(viewer *model.Viewer, address string) error {
-		ctx := context.Background()
+		ctx, reader := context.Background(), who
+		reader.Viewer = model.ServerViewer
 		if viewer != nil {
 			ctx = withHeldViewer(ctx, *viewer)
+			reader.Viewer = viewer
 		}
-		_, _, err := pointerEnd(ctx, f.rig.database.Pool, who, f.seen.issue, graphstore.TuplePreventedBy, address)
+		_, _, err := pointerEnd(ctx, f.rig.database.Pool, reader, f.seen.issue, graphstore.TuplePreventedBy, address)
 		return err
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}
@@ -68,8 +94,9 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
 	}
 	convert := func(viewer *model.Viewer) (map[string]premortemCheck, map[string]error) {
-		ctx := withHeldViewer(context.Background(), *viewer)
-		checks, owed, err := premortemChecks(ctx, f.rig.database.Pool, who, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
+		ctx, reader := withHeldViewer(context.Background(), *viewer), who
+		reader.Viewer = viewer
+		checks, owed, err := premortemChecks(ctx, f.rig.database.Pool, reader, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
 		if err != nil {
 			t.Fatalf("read a pre-mortem map's checks: %v", err)
 		}
