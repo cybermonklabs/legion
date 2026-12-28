@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/githubrepo"
 )
 
 var maintainEvery int64 = 32768
@@ -286,7 +288,7 @@ func (c *memoCache[K, V]) clear() {
 }
 
 func (h *handler) repository(repo string) (*repository, error) {
-	repo, err := ParseRepo(repo)
+	repo, err := githubrepo.ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}

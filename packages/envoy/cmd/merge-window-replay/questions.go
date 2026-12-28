@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/githubrepo"
 )
 
 type neededSet struct {
@@ -30,7 +31,7 @@ type neededBase struct {
 
 func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	if repoFlag != "" {
-		if err := conflicts.CheckRepo(repoFlag); err != nil {
+		if err := githubrepo.CheckRepo(repoFlag); err != nil {
 			return neededSet{}, 0, fmt.Errorf("invalid --repo: %w", err)
 		}
 	}
@@ -67,7 +68,7 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 		return neededSet{}, 0, fmt.Errorf("decode questions JSON: %w", err)
 	}
 
-	if err := conflicts.CheckRepo(needed.Repo); err != nil {
+	if err := githubrepo.CheckRepo(needed.Repo); err != nil {
 		return neededSet{}, 0, fmt.Errorf("invalid questions repo: %w", err)
 	}
 	if repoFlag != "" && repoFlag != needed.Repo {
@@ -109,7 +110,7 @@ func (o *readOnlyOrigin) close() {
 }
 
 func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOrigin, error) {
-	if err := conflicts.CheckRepo(repo); err != nil {
+	if err := githubrepo.CheckRepo(repo); err != nil {
 		return nil, fmt.Errorf("invalid repo for origin: %w", err)
 	}
 	absGit, err := filepath.Abs(gitPath)

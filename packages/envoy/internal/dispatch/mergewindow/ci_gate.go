@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/githubrepo"
 )
 
 // HeldLabel is the label the window keeps on a pull request of a repository of the CI gate while
@@ -88,7 +88,7 @@ func parseCIGate(raw string, repos []string, listed bool) ([]string, error) {
 		switch {
 		case repo == "":
 			return nil, fmt.Errorf("entry %q: it names no repository", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && githubrepo.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)

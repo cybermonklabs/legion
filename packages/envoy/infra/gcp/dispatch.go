@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/githubrepo"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
@@ -2094,7 +2094,7 @@ func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCanc
 		}
 		cut := strings.LastIndexByte(entry, '/')
 		repo, workflow := entry[:cut], entry[cut+1:]
-		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+		if err := githubrepo.CheckRepo(strings.ToLower(repo)); err != nil {
 			return dispatchMergeGroupCancel{}, core.InputErrorf("mergeGroupCancels", "mergeGroupCancels[%d] %q: repository %q %v", i, given, repo, err)
 		}
 		if !dispatchWorkflowFileRule.MatchString(workflow) {

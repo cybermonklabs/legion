@@ -1,0 +1,90 @@
+diff --git a/packages/envoy/cmd/dispatch/BUILD.bazel b/packages/envoy/cmd/dispatch/BUILD.bazel
+index e2231d2d058d7501e7232991b1a3ac337a7700f5..10aa71423c4ab81471d1326726e9f2d7aa362b22 100644
+--- a/packages/envoy/cmd/dispatch/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch/BUILD.bazel
+@@ -186,6 +186,7 @@ go_library(
+         "//packages/envoy/internal/dispatch/textversions",
+         "//packages/envoy/internal/dispatch/versions",
+         "//packages/envoy/internal/envconf",
++        "//packages/envoy/internal/githubrepo",
+         "//packages/envoy/internal/logging",
+         "//packages/envoy/internal/mergestate",
+         "//packages/envoy/internal/metrics",
+diff --git a/packages/envoy/cmd/merge-window-replay/BUILD.bazel b/packages/envoy/cmd/merge-window-replay/BUILD.bazel
+index 939fb06b39093d1b73567196081f57d14d4ae132..9202d0c063f00445e6ccc8071a5e69fae8938dd2 100644
+--- a/packages/envoy/cmd/merge-window-replay/BUILD.bazel
++++ b/packages/envoy/cmd/merge-window-replay/BUILD.bazel
+@@ -14,6 +14,7 @@ go_library(
+     deps = [
+         "//packages/envoy/commitid",
+         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
++        "//packages/envoy/internal/githubrepo",
+         "//packages/envoy/internal/logging",
+     ],
+ )
+diff --git a/packages/envoy/infra/gcp/BUILD.bazel b/packages/envoy/infra/gcp/BUILD.bazel
+index 09fa5ef382e281466ddfeb45cbc77504645ca5f8..aa3ee53e8cd16c4e33f303c19018474a0f105566 100644
+--- a/packages/envoy/infra/gcp/BUILD.bazel
++++ b/packages/envoy/infra/gcp/BUILD.bazel
+@@ -50,8 +50,8 @@ go_library(
+         "//packages/envoy/internal/cipherclient",
+         "//packages/envoy/internal/contracts",
+         "//packages/envoy/internal/dispatch/legion/statetoken",
+-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+         "//packages/envoy/internal/dispatch/roles",
++        "//packages/envoy/internal/githubrepo",
+         "//packages/envoy/internal/oidc",
+         "//packages/envoy/internal/principal",
+         "//packages/envoy/internal/weborigin",
+diff --git a/packages/envoy/internal/dispatch/mergebot/BUILD.bazel b/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
+index 9e18184a9e0af3ca3666ed7446ef4d2374bb0281..d482da9b46bdc5893f276da2b72562e1e649cc2e 100644
+--- a/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergebot/BUILD.bazel
+@@ -57,6 +57,7 @@ go_library(
+         "//packages/envoy/internal/dispatch/mergebot/runner",
+         "//packages/envoy/internal/dispatch/mergewindow",
+         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
++        "//packages/envoy/internal/githubrepo",
+         "//packages/envoy/internal/metrics",
+         "//packages/envoy/listenerwire",
+         "@com_github_google_uuid//:uuid",
+diff --git a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+index a52fbd017051a88754a334f5a8051fc998d146a2..7a92ed1aaa9f34917b5939d4d92c5fc448833beb 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+@@ -44,6 +44,7 @@ go_library(
+         "//packages/envoy/internal/dispatch/retry",
+         "//packages/envoy/internal/dispatch/store",
+         "//packages/envoy/internal/dispatch/text",
++        "//packages/envoy/internal/githubrepo",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+         "@com_github_jackc_pgx_v5//pgxpool",
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/BUILD.bazel b/packages/envoy/internal/dispatch/mergewindow/conflicts/BUILD.bazel
+index 68dc0e030dc857264c46c3765a3268d97ea5de5e..0f9b99b6acf8776583a463fdbc6c2c2453784977 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/BUILD.bazel
+@@ -14,6 +14,7 @@ go_library(
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
+     visibility = ["//packages/envoy:__subpackages__"],
++    deps = ["//packages/envoy/internal/githubrepo"],
+ )
+ 
+ go_test(
+diff --git a/packages/envoy/internal/githubrepo/BUILD.bazel b/packages/envoy/internal/githubrepo/BUILD.bazel
+index b9210d764dac8b1c11326714e45d68a6eba7c0a2..34e262bf4a36377d46bcc2b92d5eaf5999817761 100644
+--- a/packages/envoy/internal/githubrepo/BUILD.bazel
++++ b/packages/envoy/internal/githubrepo/BUILD.bazel
+@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
+ 
+ go_library(
+     name = "githubrepo",
+-    srcs = ["doc.go"],
++    srcs = [
++        "doc.go",
++        "repo.go",
++    ],
+     importpath = "github.com/sjawhar/envoy/internal/githubrepo",
+     visibility = ["//packages/envoy:__subpackages__"],
+ )

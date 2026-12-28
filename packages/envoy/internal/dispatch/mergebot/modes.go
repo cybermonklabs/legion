@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/githubrepo"
 )
 
 // Modes is each repository's mode of the merge bot, by the repository's
@@ -46,7 +46,7 @@ func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 		switch {
 		case mode != ModeOff && mode != ModePrint && mode != ModeStage && mode != ModeDrain && mode != ModeLand:
 			return nil, fmt.Errorf("entry %q: the mode must be off, print, stage, drain or land", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && githubrepo.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)

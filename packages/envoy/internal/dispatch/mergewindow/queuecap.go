@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/githubrepo"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -53,7 +53,7 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 		switch {
 		case err != nil || limit < 1:
 			return nil, fmt.Errorf("entry %q: the cap must be a whole number of at least 1", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && githubrepo.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
