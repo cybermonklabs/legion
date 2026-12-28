@@ -175,6 +175,8 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
 		}, " "),
+		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
+		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
 	}
 	process := cmdtest.Start(t, "the auth service", command)
 	showWhenFailed(t, "the auth service", process)

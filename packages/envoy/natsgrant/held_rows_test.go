@@ -44,7 +44,7 @@ func serverPublishes(grant natsgrant.Permissions, subject string) bool {
 }
 
 func heldOperator(name string) bool {
-	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn(")
+	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
 }
 
 // Each held row of the held operator, the three barriers, the agent-input cut and the
@@ -65,25 +65,25 @@ func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	}
 }
 
-// No grant but the held operator's may publish either barrier: each grant's publish allow admits
-// neither barrier, or its publish deny refuses both, judged by nats-server's own matcher.
+// No entry of natsgrant.Builders but the held operator's may publish a barrier: its publish allow
+// does not admit it, or its publish deny refuses it, judged by nats-server's own matcher. An entry
+// lacks the protected-consumer denies that an issued grant also takes, and those only refuse more.
 func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
-	for name, grant := range grantTable(t) {
+	for _, builder := range natsgrant.Builders() {
+		name, grant := builder.Name, builder.Grant
 		if heldOperator(name) {
 			continue
 		}
-		if !serverAllows(grant.Publish, holdBarrier) && !serverAllows(grant.Publish, mailboxBarrier) {
-			continue
+		for _, barrier := range []string{holdBarrier, mailboxBarrier, roleBarrier} {
+			require.False(t, serverPublishes(grant, barrier), "%s may publish %s: its allow %q admits it and its deny %q does not refuse it", name, barrier, grant.Publish, grant.PublishDeny)
 		}
-		require.True(t, serverDenies(grant.PublishDeny, holdBarrier) && serverDenies(grant.PublishDeny, mailboxBarrier),
-			"%s may publish a stream barrier: its allow %q admits one and its deny %q does not refuse both", name, grant.Publish, grant.PublishDeny)
 	}
 }
 
 // For a sample subject of each family the publisher census finds a client publishing, each Legion
-// lane and the agent and role lanes, each listener-built grant publishes it exactly as that grant
-// without its two barrier denies does: the deny refuses no subject but the two barriers.
+// lane and the agent and role lanes, each listener-built entry of natsgrant.Builders publishes it
+// exactly as that entry without the denies of a barrier does: they refuse no such subject.
 func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 	t.Parallel()
 	samples := []string{
@@ -112,13 +112,13 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 		"notifications.github.pr.1",
 		"notifications.ci.run.1",
 	}
-	for _, name := range []string{"Listener(example-hub)", "Dispatch(example-hub)", "WebhookListener(example-hub)", "Host(example-hub)", "Edge(example-hub, PRIV)"} {
-		grant := grantTable(t)[name]
+	for _, name := range []string{"Listener", "Dispatch", "WebhookListener", "Host", "Edge"} {
+		grant := earlyFamilyBuilder(t, name)
 		before := grant
 		before.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(entry string) bool {
-			return entry == holdBarrier || entry == mailboxBarrier
+			return serverDenies([]string{entry}, holdBarrier) || serverDenies([]string{entry}, mailboxBarrier)
 		})
-		require.Len(t, before.PublishDeny, len(grant.PublishDeny)-2, "%s holds no barrier deny to take away", name)
+		require.LessOrEqual(t, len(before.PublishDeny), len(grant.PublishDeny)-2, "%s holds no barrier deny to take away", name)
 		for _, subject := range samples {
 			require.Equal(t, serverPublishes(before, subject), serverPublishes(grant, subject), "%s publishes %s otherwise than before the barrier deny", name, subject)
 		}

@@ -61,18 +61,17 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		if err != nil {
 			return nil, err
 		}
-		roleDispatch, err := RoleDispatch(id)
-		if err != nil {
-			return nil, err
-		}
 		grants["Listener("+id+")"] = Listener(id)
 		grants["ListenerHost("+id+")"] = ListenerHost(id)
 		grants["WebhookListener("+id+")"] = WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
-		grants["RoleDispatch("+id+")"] = roleDispatch
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
+		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
+		if roleDispatch, err := RoleDispatch(id); err == nil {
+			grants["RoleDispatch("+id+")"] = roleDispatch
+		}
 	}
 	return grants, nil
 }

@@ -4,8 +4,8 @@
 # must fail: TestOnlyTheRoleServicesUserAndAccountGetItsGrant
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -531,7 +531,7 @@
- 		return Decision{}, err
+@@ -557,7 +557,7 @@
+ 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
  	}
  	expires := caller.Expiry
 -	handsOutMail := entry.Kind == config.NATSRoleService || entry.Kind == config.NATSRoleStorage
