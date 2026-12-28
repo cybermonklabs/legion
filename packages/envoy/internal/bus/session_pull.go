@@ -333,8 +333,9 @@ const (
 // pull then hands on those that came in stream order, before any other. The server delivers them in
 // the order they reached its queue, where a message that an ending relay returned stands before one
 // that it could not return. A message that comes after the wait keeps the server's order.
-// AwaitRequeued answers how many came, with an error where the pull or ctx ended first.
-func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerStart) (int, error) {
+// AwaitRequeued answers the stream sequences of those that came, with an error where the pull or ctx
+// ended first.
+func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerStart) ([]uint64, error) {
 	clk := clock.Real()
 	came, until := 0, clk.Now().Add(requeuedFirstWait)
 	for {
@@ -358,12 +359,14 @@ func (p *SessionPull) AwaitRequeued(ctx context.Context, start SessionConsumerSt
 		if ended != nil || !waiting || newer || len(requeued) >= start.Requeued {
 			slices.SortFunc(requeued, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
 			p.queue = p.queue[:0]
+			sequences := make([]uint64, 0, len(requeued))
 			for _, msg := range requeued {
 				p.queue = append(p.queue, msg.msg)
+				sequences = append(sequences, msg.seq)
 			}
 			p.queue = append(p.queue, rest...)
 			p.mu.Unlock()
-			return len(requeued), ended
+			return sequences, ended
 		}
 		p.mu.Unlock()
 		if len(requeued) > came {

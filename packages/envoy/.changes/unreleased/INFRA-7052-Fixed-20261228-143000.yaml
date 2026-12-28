@@ -1,11 +1,11 @@
 kind: Fixed
 body: |-
-  The session listener sends one search of the kept role messages at a time. nats-server holds every
-  publish back while it searches. In the minutes after a listener's start, and after a change of the
-  stream's leader, each claimed or returning role with waiting messages searched for itself, beside
-  the sweep, so a publish could wait behind several searches. It now waits behind one. A handover that
-  searches at the same time as others can take longer. A claimed role's search goes before the sweep's,
-  for up to a minute of each sweep, and goes on from where the last search of the same role stopped.
+  The messages kept for several roles reach their next holders after one search of the stream, not after
+  one for each role. After a start of the session listener, and after a change of the stream's leader, each
+  claimed or returning role searched for its own messages, beside the listener's sweep. The searches ran
+  over the same stretch and made each other slower, and nats-server holds every publish back during each
+  one. The roles now take their messages from the sweep's search as it finds them, and the listener sends
+  one search at a time.
 time: 2026-12-28T14:30:00Z
 custom:
   Issue: INFRA-7052

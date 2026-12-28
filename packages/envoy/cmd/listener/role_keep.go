@@ -418,20 +418,12 @@ type roleKeepGuards struct {
 	cancel    context.CancelFunc
 	running   inflight
 	awaiting  func()
-	walked    atomic.Pointer[keptCopyWalk]
-	searches  sync.Map
-	claims    claimSearches
+	walks     keptWalks
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
 	handovers, cancel := context.WithCancel(context.Background())
 	return &roleKeepGuards{handovers: handovers, cancel: cancel}
-}
-
-func (g *roleKeepGuards) searchOf(lane keptLane) bus.KeptSearch {
-	stored, _ := g.searches.Load(lane)
-	searched, _ := stored.(bus.KeptSearch)
-	return searched
 }
 
 func (g *roleKeepGuards) begin(role string) *atomic.Int64 {
@@ -818,6 +810,7 @@ const (
 	roleKeepLaneBusy
 	roleKeepHolderMoved
 	roleKeepCopyWaits
+	roleKeepAwaitsWalk
 	roleKeepDrainFailed
 )
 
@@ -828,6 +821,7 @@ type roleKeepDrainResult struct {
 	waiting     uint64
 	unconfirmed bool
 	searched    bus.KeptSearch
+	awaited     *keptWalkAwaited
 }
 
 func roleKeepDrainBackoff(last time.Duration) time.Duration {
@@ -955,15 +949,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			holderEpoch = epoch
 		}
-		found := func() {}
-		if holder != "" {
-			found = cfg.roleKeepDrains.claims.begin()
-		}
 		stored, searched, err := nextKeptCopyOn(ctx, cfg, keptLane, kept, result.searched)
-		found()
 		result.searched = searched
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained
+			return result, nil
+		}
+		if errors.As(err, &result.awaited) {
+			result.end = roleKeepAwaitsWalk
 			return result, nil
 		}
 		if err != nil {
