@@ -3,11 +3,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -64,7 +67,24 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	defer operator.Close()
-	plan, err := operator.InspectCIPurge(ctx, *seq)
+	return runCIPurge(ctx, db.Pool, operator, *seq, out, errOut)
+}
+
+// The names below stand in, in the red commit only, for the evidence model's ci-purge, and keep the
+// release before's flow: no writer record, no check before the insert, a plain insert of the row.
+
+type ciPurgeBroker interface {
+	InspectCIPurge(ctx context.Context, cutoff uint64) (bus.CIPurgePlan, error)
+	CheckCIPurgePlan(ctx context.Context, plan bus.CIPurgePlan) error
+	PurgeCIThrough(ctx context.Context, cutoff uint64) error
+}
+
+func runCIPurge(ctx context.Context, pool *store.Pool, broker ciPurgeBroker, seq uint64, out, errOut io.Writer) int {
+	if err := takeCIPurgeLane(ctx, pool); err != nil {
+		fmt.Fprintf(errOut, "ci-purge: take the CI copy lane: %v\n", err)
+		return 1
+	}
+	plan, err := broker.InspectCIPurge(ctx, seq)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-purge: inspect: %v\n", err)
 		return 1
@@ -73,42 +93,63 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		fmt.Fprintln(errOut, "ci-purge: inspected sequence exceeds the database's range")
 		return 1
 	}
-	tx, err := db.Pool.Begin(ctx)
-	if err != nil {
-		fmt.Fprintf(errOut, "ci-purge: begin gap transaction: %v\n", err)
-		return 1
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if gap := plan.Gap; gap != nil {
-		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
-			values ($1, $2, $3, $4, $5, $5, true, false)`,
-			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
-		if err != nil {
-			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
-			return 1
-		}
-		if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
-			return 1
-		}
-	}
-	if err = tx.Commit(ctx); err != nil {
-		fmt.Fprintf(errOut, "ci-purge: commit gaps: %v\n", err)
-		return 1
-	}
 	if plan.Gap == nil {
 		fmt.Fprintln(out, "ci-purge: no pending CI messages found in the inspected range")
 	} else {
+		if _, err := recordCIPurgeGapIn(ctx, pool, plan, broker.CheckCIPurgePlan); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", plan.Gap.First, plan.Gap.Last)
 	}
-	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil {
+	if err = broker.CheckCIPurgePlan(ctx, plan); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: gap rows retained; %v\n", err)
 		return 1
 	}
-	if err = operator.PurgeCIThrough(ctx, plan.Cutoff); err != nil {
+	if err = broker.PurgeCIThrough(ctx, plan.Cutoff); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: gap rows retained; purge failed: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
 	return 0
+}
+
+var errCIPurgePlanChanged = errors.New("the copy stream or its consumer changed since inspection")
+
+var ciPurgeWriter = cievents.CILaneWriter{Writer: cievents.CILanePurge, Generation: cievents.CILaneGeneration}
+
+func takeCIPurgeLane(context.Context, *store.Pool) error { return nil }
+
+func recordCIPurgeGapIn(ctx context.Context, pool *store.Pool, plan bus.CIPurgePlan,
+	check func(context.Context, bus.CIPurgePlan) error) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	inserted, err := recordCIPurgeGap(ctx, tx, plan, check)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit gaps: %w", err)
+	}
+	return inserted, nil
+}
+
+func recordCIPurgeGap(ctx context.Context, tx pgx.Tx, plan bus.CIPurgePlan,
+	_ func(context.Context, bus.CIPurgePlan) error) (bool, error) {
+	gap := plan.Gap
+	if gap == nil {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+		values ($1, $2, $3, $4, $5, $5, true, false)`,
+		plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At); err != nil {
+		return false, fmt.Errorf("write gap: %w", err)
+	}
+	if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+		return false, fmt.Errorf("mark the open heads owed: %w", err)
+	}
+	return true, nil
 }

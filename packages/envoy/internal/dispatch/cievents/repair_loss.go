@@ -220,6 +220,9 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	legacy := copyStream == bus.Stream
 	var stream bus.NotificationStreamState
 	if !legacy {
+		if err := s.takeCILane(ctx); err != nil {
+			return err
+		}
 		var purge bool
 		if err := s.Pool.QueryRow(ctx, `select exists (select 1 `+uncapturedPurgeGaps+`
 			and g.stream_epoch = (select stream_epoch from ci_event_positions where durable = $1 and worker = 0))`,
@@ -235,6 +238,9 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 			if err := s.captureRecordedPurges(ctx, stream); err != nil {
 				return err
 			}
+		}
+		if err := s.rearmLossBounds(ctx); err != nil {
+			return err
 		}
 	}
 	cursors, err := collect(ctx, s.Pool, pendingLossRanges, func(c *lossCursor) []any {
@@ -430,7 +436,7 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 			seen[key] = true
 			started++
-			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0, lossAuthority{}); err != nil {
 				s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
 					"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
 					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)

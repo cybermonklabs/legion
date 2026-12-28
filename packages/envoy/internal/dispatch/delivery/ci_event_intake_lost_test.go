@@ -160,9 +160,10 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 			})
 			gap := r.awaitGaps(1)[0]
 			r.awaitFetches(3)
-			if len(r.gapRows()) != 1 || r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 ||
+			if len(r.gapRows()) != 1 || r.gapCounter() != 0 || r.gapUnknownCounter() != 1 || len(r.logged(ciGapsLost)) != 1 ||
 				gap.from.Sub(stored.Time) >= time.Millisecond || stored.Time.Sub(gap.from) >= time.Millisecond {
-				t.Errorf("gap %+v, rows %+v, count %d, logs %d; want one time-based gap", gap, r.gapRows(), r.gapCounter(), len(r.logged(ciGapsLost)))
+				t.Errorf("gap %+v, rows %+v, %d copies and %d unknown-extent events counted, logs %d; want one time-based gap, 0 copies and 1 event",
+					gap, r.gapRows(), r.gapCounter(), r.gapUnknownCounter(), len(r.logged(ciGapsLost)))
 			}
 		})
 	}
@@ -194,8 +195,8 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		r.publishDelivery(ciTestKind, "first-loss", `{}`)
 		r.awaitGaps(1)
 		r.awaitFetches(3)
-		if r.gapCounter() != 1 {
-			t.Fatalf("first gap count %d, want 1", r.gapCounter())
+		if r.gapCounter() != 0 || r.gapUnknownCounter() != 1 {
+			t.Fatalf("the first gap counted %d copies and %d unknown-extent events, want 0 and 1", r.gapCounter(), r.gapUnknownCounter())
 		}
 		testwait.Until(t, "the first gap to close when caught up", func() (int, bool) {
 			var closed int
@@ -206,8 +207,8 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		})
 		r.publishDelivery(ciTestKind, "second-loss", `{}`)
 		r.awaitGaps(2)
-		if r.gapCounter() != 2 {
-			t.Errorf("two separate gaps counted %d, want 2", r.gapCounter())
+		if r.gapCounter() != 0 || r.gapUnknownCounter() != 2 {
+			t.Errorf("two separate gaps counted %d copies and %d unknown-extent events, want 0 and 2", r.gapCounter(), r.gapUnknownCounter())
 		}
 	})
 	t.Run("a changed durable while the row is open counts again", func(t *testing.T) {
@@ -241,8 +242,11 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 			from ci_event_gaps`).Scan(&rows, &open, &unmeasured); err != nil {
 			t.Fatal(err)
 		}
-		if rows != 1 || open != 1 || unmeasured != 1 {
-			t.Fatalf("gap rows = %d, open = %d, unmeasured = %d; want the stall's one open unmeasured row extended", rows, open, unmeasured)
+		// Each observation is its own row (insert only, design r8 2.3): the stall's alarm stays as it
+		// was, and the changed durable adds a consumer_recreated_unguarded row (2.9).
+		if rows != 2 || open != 2 || unmeasured != 2 {
+			t.Fatalf("gap rows = %d, open = %d, unmeasured = %d; want the stall's open unmeasured row and the changed durable's own",
+				rows, open, unmeasured)
 		}
 	})
 }
@@ -360,8 +364,9 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	testwait.Span(t, 3*time.Second, "pending message to expire")
 	r.start()
 	gap := r.awaitGaps(1)[0]
-	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 {
-		t.Errorf("gap %+v, stored %+v, count %d", gap, p, r.gapCounter())
+	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 0 || r.gapUnknownCounter() != 1 {
+		t.Errorf("gap %+v, stored %+v, %d copies and %d unknown-extent events counted; want 0 copies and 1 event", gap, p,
+			r.gapCounter(), r.gapUnknownCounter())
 	}
 }
 
@@ -408,7 +413,7 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	r.start()
 	r.awaitAckFloor(seq)
 	r.awaitFetches(2)
-	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 {
+	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 || r.gapUnknownCounter() != 0 {
 		t.Errorf("non-CI removals produced gaps %+v", gaps)
 	}
 }
@@ -432,6 +437,12 @@ func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Run("failed fetch rebind", recreatedWhileRunning)
 }
 
+// A lost CI durable is created again at its position, and the gap it leaves is the replacement's
+// row (design r8 2.9): a durable that does not deliver from the stream's first copy guards nothing,
+// so its row is consumer_recreated_unguarded at the first copy after the position, unmeasured and
+// opaque, counted as one unknown-extent event and no copy.
+// Mutant: the unguarded replacement stored as a guarded one (no consumer_recreated_unguarded row;
+// fails).
 func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 	t.Parallel()
 	for _, truncate := range []bool{false, true} {
@@ -469,8 +480,18 @@ func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 				t.Errorf("applied %d messages, want %d", calls.count(), want)
 			}
 			gap := r.awaitGaps(1)[0]
-			if gap.firstSeq != first+1 || gap.lastSeq != first+1 || r.gapCounter() != 1 {
-				t.Errorf("recreation gap %+v, count %d, want unknown size at %d", gap, r.gapCounter(), first+1)
+			if gap.firstSeq != first+1 || gap.lastSeq != first+1 || r.gapCounter() != 0 || r.gapUnknownCounter() != 1 {
+				t.Errorf("recreation gap %+v, %d copies and %d unknown-extent events counted; want unknown size at %d, 0 copies and 1 event",
+					gap, r.gapCounter(), r.gapUnknownCounter(), first+1)
+			}
+			var unguarded int
+			if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps
+				where unmeasured and reason = 'consumer_recreated_unguarded' and first_seq = $1 and last_seq = $1`,
+				int64(first+1)).Scan(&unguarded); err != nil {
+				t.Fatal(err)
+			}
+			if unguarded != 1 {
+				t.Errorf("the replaced durable wrote %d unmeasured consumer_recreated_unguarded rows at %d, want one", unguarded, first+1)
 			}
 		})
 	}
@@ -533,8 +554,9 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			if mutant {
 				r.awaitGaps(1)
 				r.awaitFetches(2)
-				if counts.started.Load() != 1 || r.gapCounter() != 1 {
-					t.Errorf("mutant holder starts %d, gaps %+v, count %d; want lost copy and one gap", counts.started.Load(), r.gapRows(), r.gapCounter())
+				if counts.started.Load() != 1 || r.gapCounter() != 0 || r.gapUnknownCounter() != 1 {
+					t.Errorf("mutant holder starts %d, gaps %+v, %d copies and %d unknown-extent events counted; want lost copy and one gap of unknown extent",
+						counts.started.Load(), r.gapRows(), r.gapCounter(), r.gapUnknownCounter())
 				}
 			} else {
 				r.awaitAckFloor(seq)

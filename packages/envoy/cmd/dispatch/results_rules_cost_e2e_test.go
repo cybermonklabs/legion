@@ -384,6 +384,7 @@ func (b *costBuild) fixture(t *testing.T) {
 	if answer := s.postResult(t, rulesResultRoutes[0], b.none, "c-docs", "pass", costRecordedCommit, &control); answer.status != http.StatusCreated {
 		t.Fatalf("record the pass of c-docs: %s", answer)
 	}
+	seedHoldCostHistory(t, s.database.Pool, time.Now().UTC().Add(-holdCostHistoryAge).Truncate(time.Second))
 }
 
 func (b *costBuild) restart(t *testing.T) {
@@ -603,6 +604,15 @@ func costReads(requests []costRequest) []string {
 	})
 }
 
+// In legacy serving each marked results read stays within its database operations (costStatements)
+// and asks the loopback GitHub only for what the subtests below name.
+//
+// The database carries the CI lane's retained history (seedHoldCostHistory, design 14165 r8, 4.10):
+// 2,000 gap rows in four stream epochs and 200 work rows. The limits stay as they are, and every
+// read runs under the role's statement_timeout, so a read past it fails the test. Legacy serving
+// records no lane activation and its results read does not run the lane hold, so the history is
+// inert here and no control of the hold is possible;
+// TestResultsRulesCostNoRequestAndOneStatementInEventMode holds that control.
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	head := &costBuild{}

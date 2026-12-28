@@ -39,6 +39,7 @@ type ciStreamReading struct {
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
+	startsAtFirst       bool // red commit only: nothing reads it
 }
 
 type ciPosition struct {
@@ -49,6 +50,7 @@ type ciPosition struct {
 	lastAppliedPublishedAt time.Time
 	consumerCreated        int64
 	behindSince            time.Time
+	publishedKnown         bool // red commit only: nothing sets it
 }
 
 type ciGap struct {
@@ -58,6 +60,41 @@ type ciGap struct {
 	from, to          time.Time
 	reason            string
 	unappliedFrom     uint64
+
+	// The fields below stand in, in the red commit only, for the evidence model's; nothing sets them.
+	stored        string
+	boundUnknown  bool
+	unknownExtent bool
+	proved        bool
+}
+
+// storedReason, measured, recoverable and row stand in, in the red commit only, for the evidence
+// model's, with the release before's meaning: only a retention prefix is measured.
+func (g ciGap) storedReason() string {
+	if g.stored != "" {
+		return g.stored
+	}
+	switch g.reason {
+	case ciGapRetentionPrefix:
+		return cievents.CIGapMetadataPrefix
+	case ciGapConsumerRecreated:
+		return cievents.CIGapConsumerRecreatedUnguarded
+	}
+	return g.reason
+}
+
+func (g ciGap) measured() bool { return g.reason == ciGapRetentionPrefix }
+
+func (g ciGap) recoverable() bool { return g.measured() }
+
+func (g ciGap) row() cievents.CIGapRow {
+	return cievents.CIGapRow{Epoch: g.epoch, First: g.firstSeq, Last: g.lastSeq, From: g.from, To: g.to,
+		Unmeasured: !g.measured(), UnappliedFrom: g.unappliedFrom}
+}
+
+type ciLossWindow struct {
+	epoch       int64
+	first, last uint64
 }
 
 type ciGapFinding struct {
@@ -67,6 +104,7 @@ type ciGapFinding struct {
 	gaps             []ciGap
 	recoveryUnknown  string
 	recoveryFirstSeq uint64
+	incomplete       []ciLossWindow
 }
 
 func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
@@ -147,6 +185,13 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 }
 
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
+
+// watchCIPositionAs stands in, in the red commit only, for the evidence model's watch: it takes no
+// writer record and watches as the release before does.
+func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string, _ cievents.CILaneWriter,
+	read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
+	return watchCIPosition(ctx, pool, positionKey, read, now)
+}
 
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {

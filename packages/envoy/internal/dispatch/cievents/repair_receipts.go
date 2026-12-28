@@ -268,7 +268,7 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 	return matched, nil, nil
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, auth lossAuthority) error {
 	o := d.object
 	var claimedTo int64
 	// A status receipt that names its status's version reads the REST status list first, which
@@ -284,7 +284,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if retained, err := s.copyRetained(ctx, d, boundary); err != nil || retained {
 			return false, err
 		}
-		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
+		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior, auth)
 		if claimed {
 			claimedTo = int64(boundary)
 		}
@@ -360,7 +360,7 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
+func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool, _ lossAuthority) (bool, error) {
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

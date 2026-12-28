@@ -189,6 +189,13 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	}
 }
 
+// ci-purge records the prefix it purged as one row of its whole range, and the watch's later
+// metadata reading of the prefix 11..13 is a row of its own whole range (insert only, design r8 2.3):
+// neither row is cut or merged into the other. The prefix's copies count once, whoever wrote the
+// first row naming them: 3 copies in every case, and a re-created durable adds one unknown-extent
+// event. A purge row of another epoch is not this lane's to count (I9).
+// Mutants: a stored row of another reason taken as the prefix's (no prefix row 11..13 beside the
+// purge row; fails); the count over every epoch (the other epoch's purge row is counted; fails).
 func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -198,13 +205,13 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 		purgeEpoch            int64
 		purgeFirst, purgeLast int64
 		// The durable is re-created before the second of the three readings, which records a
-		// consumer_recreated row at sequence 11 that stays open while the prefix stands.
+		// consumer_recreated_unguarded row at sequence 11 that stays open while the prefix stands.
 		recreate              bool
 		wantRows, wantCounted int
 	}{
-		{name: "the purge covers the prefix", purgeEpoch: 101, purgeFirst: 11, purgeLast: 13, wantRows: 1, wantCounted: 1},
+		{name: "the purge covers the prefix", purgeEpoch: 101, purgeFirst: 11, purgeLast: 13, wantRows: 2, wantCounted: 1},
 		{name: "the purge covers the prefix, and the durable is re-created", purgeEpoch: 101, purgeFirst: 11, purgeLast: 13,
-			recreate: true, wantRows: 2, wantCounted: 2},
+			recreate: true, wantRows: 3, wantCounted: 2},
 		{name: "no purge row", wantRows: 1, wantCounted: 1},
 		{name: "the purge covers the prefix's start only", purgeEpoch: 101, purgeFirst: 11, purgeLast: 12, wantRows: 2, wantCounted: 2},
 		{name: "the purge covers the prefix's end only", purgeEpoch: 101, purgeFirst: 12, purgeLast: 13, wantRows: 2, wantCounted: 2},
@@ -216,7 +223,7 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true,
 				firstSeq: 1, lastSeq: 10, ackFloor: 10, now: now}
-			counted := 0
+			counted, copies, unknown := 0, uint64(0), 0
 			watch := func() {
 				t.Helper()
 				_, fresh, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
@@ -226,12 +233,14 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 				counted += len(fresh)
+				added, events := countedAdds(fresh)
+				copies, unknown = copies+added, unknown+events
 			}
 			watch()
 			purgeEnd := now.Add(time.Second)
 			if c.purgeEpoch != 0 {
-				if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
-					values ($1, $2, $3, $4, $5, $5, true)`, c.purgeEpoch, c.purgeFirst, c.purgeLast, now, purgeEnd); err != nil {
+				if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+					values ($1, $2, $3, $4, $5, $5, true, false)`, c.purgeEpoch, c.purgeFirst, c.purgeLast, now, purgeEnd); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -248,6 +257,17 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 				t.Fatalf("gap rows=%d, counted=%d, err=%v; want %d rows counted %d times over three readings of the prefix 11..13",
 					rows, counted, err, c.wantRows, c.wantCounted)
 			}
+			if wantUnknown := map[bool]int{true: 1, false: 0}[c.recreate]; copies != 3 || unknown != wantUnknown {
+				t.Errorf("the readings counted %d copies and %d unknown-extent events, want 3 and %d", copies, unknown, wantUnknown)
+			}
+			var prefix int
+			if err := pool.QueryRow(ctx, `select count(*) from ci_event_gaps
+				where not operator_purge and not unmeasured and stream_epoch = 101 and first_seq = 11 and last_seq = 13`).Scan(&prefix); err != nil {
+				t.Fatal(err)
+			}
+			if prefix != 1 {
+				t.Errorf("the readings wrote %d measured rows of the whole prefix 11..13 apart from the purge row, want one", prefix)
+			}
 			if c.purgeEpoch != 0 {
 				var first, last int64
 				var gapTo time.Time
@@ -261,7 +281,7 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 			if c.recreate {
 				var last int64
 				var gapTo time.Time
-				if err := pool.QueryRow(ctx, `select last_seq, gap_to from ci_event_gaps where not operator_purge`).Scan(&last, &gapTo); err != nil ||
+				if err := pool.QueryRow(ctx, `select last_seq, gap_to from ci_event_gaps where unmeasured`).Scan(&last, &gapTo); err != nil ||
 					last != 11 || !gapTo.Equal(now.Add(2*time.Minute)) {
 					t.Errorf("the re-creation's row ends at sequence %d and time %v, err=%v; want 11 and %v, as the re-creation's check wrote it",
 						last, gapTo, err, now.Add(2*time.Minute))
