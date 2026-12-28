@@ -119,7 +119,11 @@ def go_times(root, log, threshold=LIMIT):
         if not cases:
             continue
         top = cases[0].get("name", "").split("/")[0]
-        whole, longest = seconds(suite), max(map(seconds, cases))
+        try:
+            whole, longest = seconds(suite), max(map(seconds, cases))
+        except ValueError as error:
+            yield top, None, str(error)  # the other tests are still timed
+            continue
         how = ""
         if whole > threshold and whole > longest:
             if paused is None:
@@ -149,7 +153,11 @@ def bun_times(element, path=()):
         if child.tag == "testsuite":
             yield from bun_times(child, (*path, child.get("name", "")))
         elif child.tag == "testcase" and not (child.get("time") is None and child.find("skipped") is not None):
-            yield " > ".join((*path, child.get("name", ""))), seconds(child), ""  # a skipped case with no time did not run
+            name = " > ".join((*path, child.get("name", "")))  # a skipped case with no time did not run
+            try:
+                yield name, seconds(child), ""
+            except ValueError as error:
+                yield name, None, str(error)  # the other cases are still timed
 
 
 def case_times(xml, threshold=LIMIT):
@@ -291,13 +299,14 @@ def judge(dirs, rows, bep=None):
         cached_targets += bool(entry and +entry["cached"])
         slowest, by_time, problems, conflicts = {}, [], [], []  # by_time: attempts judged by their own time
         if entry:
-            keys_found = {attempt_of(report, entry["keys"]) for report in found}
+            held = Counter(attempt_of(report, entry["keys"]) for report in found)  # one per configuration
             for key, count in sorted(entry["keys"].items()):
                 if entry["wrote"][key] < count:
                     problems.append((key, f"attempt {key} ran and left no test.xml"))
-                elif key not in keys_found and None not in keys_found:
-                    problems.append((key, f"attempt {key} wrote a test.xml that the directories do not hold"))
-            if None in keys_found and len(found) < sum(entry["wrote"].values()):
+                elif None not in held and held[key] < entry["wrote"][key]:
+                    problems.append((key, f"attempt {key} wrote {entry['wrote'][key]} test.xml that the directories "
+                                          f"hold {held[key]} of"))
+            if None in held and len(found) < sum(entry["wrote"].values()):
                 problems.append((None, f"Bazel names {sum(entry['wrote'].values())} test.xml, and the directories "
                                        f"hold {len(found)}"))
             for key, statuses in sorted(entry["status"].items()):
@@ -329,6 +338,9 @@ def judge(dirs, rows, bep=None):
                 if kind == "bazel":
                     continue
                 for case, took, how in times:
+                    if took is None:
+                        problems.append((key, how))
+                        continue
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
         final = entry["final"] if entry else set()
@@ -620,12 +632,12 @@ def check(graph, base_graph, head=None, base=None):
             continue
         match = MOVED.fullmatch(note)
         source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
-        if source is None or source in moved:
+        if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
             continue
-        moved.add(source)
+        moved.add((path_of(source[0]), source[1]))
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
@@ -637,7 +649,7 @@ def check(graph, base_graph, head=None, base=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
-        elif source not in base_rows.keys() - rows.keys():
+        elif source not in base_rows or (path_of(source[0]), source[1]) in {(path_of(l), c) for l, c in rows}:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:

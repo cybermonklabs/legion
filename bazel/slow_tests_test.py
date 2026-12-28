@@ -126,7 +126,7 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"passed/pkg/go_test/test.xml": report, "failed/pkg/go_test/test.xml": report},
                                     bep=[shard(1), shard(2)], dirs=("passed", "failed"))
         self.assertEqual(status, 2)
-        self.assertIn("attempt (1, 2, 1) wrote a test.xml that the directories do not hold", output)
+        self.assertIn("attempt (1, 2, 1) wrote 1 test.xml that the directories hold 0 of", output)
 
     def test_with_a_build_event_file_an_absent_directory_is_no_error(self):
         result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
@@ -209,7 +209,7 @@ class CaseTimes(unittest.TestCase):
                 status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", **fields),
                                                                       summary("//pkg:go_test", "PASSED")])
                 self.assertEqual(status, expected)
-                self.assertIn("wrote a test.xml that the directories do not hold", output)
+                self.assertIn("wrote 1 test.xml that the directories hold 0 of", output)
 
     def test_a_row_matches_its_own_label_not_one_with_the_same_path(self):
         rows = "//pkg:nested/go_test\tTestSlow\t75\tslow\n"
@@ -307,6 +307,27 @@ class CaseTimes(unittest.TestCase):
                 status, output = self.judge({"logs/pkg/e2e_test/test.xml": report}, rows=rows)
                 self.assertEqual(status, expected)
                 self.assertIn("//pkg:e2e_test board.e2e.ts > [chromium] the board draws took 70.0 s", output)
+
+    def test_a_timed_case_beside_cases_without_a_time_is_still_judged(self):
+        report = ('<testsuites id="" name="" tests="3"><testsuite name="board.e2e.ts" tests="3">'
+                  '<testcase name="[chromium] slow" time="104.0"></testcase>'
+                  '<testcase name="[chromium] lost one"></testcase><testcase name="[chromium] lost two"></testcase>'
+                  '</testsuite></testsuites>')
+        status, output = self.judge({"logs/pkg/e2e_test/test.xml": report},
+                                    bep=[result("//pkg:e2e_test", status="FAILED"), summary("//pkg:e2e_test", "FAILED")])
+        self.assertEqual(status, 1)
+        self.assertIn("board.e2e.ts > [chromium] slow took 104.0 s", output)
+        self.assertIn("lost two", output)
+
+    def test_each_configuration_of_an_attempt_needs_its_own_report(self):
+        first = result("//pkg:go_test", testAttemptDurationMillis="3000")
+        second = result("//pkg:go_test", testAttemptDurationMillis="104000")
+        first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+        files = {f"logs/pkg/go_test/run-1-shard-1-attempt-1/{'a' * 64}/test.xml": go_report(3, ("TestFast", 3))}
+        status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "PASSED")])
+        self.assertEqual(status, 1)
+        self.assertIn("wrote 2 test.xml that the directories hold 1 of", output)
+        self.assertIn("took 104.0 s in one attempt", output)
 
     def test_a_caseless_shard_without_a_time_is_unreadable(self):
         files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
@@ -490,6 +511,15 @@ class Limits(unittest.TestCase):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")], files("bazel"), files("echo"))
         self.assertEqual(len(problems), 1)
         self.assertIn("--bazelrc=outer.rc is new or on a changed line", problems[0])
+
+    def test_a_row_kept_under_another_spelling_does_not_also_move(self):
+        base = "//pkg:nested/go_test\tTestOld\t78\tslow\n"
+        head = ("//pkg/nested:go_test\tTestOld\t78\tslow\n"
+                "//pkg:go_test\tTestNew\t78\tmoved from //pkg:nested/go_test TestOld\n")
+        problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: head},
+                              {ROWS_FILE: base})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("which is no row of the change base that this change removes", problems[0])
 
     def test_two_spellings_of_one_report_path_are_refused(self):
         rows = "//pkg:nested/go_test\tTestWait\t75\tslow\n//pkg/nested:go_test\tTestWait\t140\tmoved from //pkg:go_test TestSlow\n"
