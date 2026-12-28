@@ -772,6 +772,24 @@ describe("the count, the cost and both figures for each proof over a window's wh
       ],
     });
   });
+
+  test("a read after one that failed midway and left its temporary tables answers as the first read did, and leaves none of them", () => {
+    using model = edges([costRow(window.from, 10), toolRow("measured", window.from, 1)]);
+    const first = read(model, window);
+    for (const table of [
+      "experiment_read_sessions",
+      "experiment_read_ids",
+      "experiment_read_members",
+    ])
+      model.db.run(`CREATE TEMP TABLE ${table} (host TEXT, session_id TEXT)`);
+    const again = read(model, window);
+    const left = model.db
+      .query(
+        "SELECT name FROM sqlite_temp_master WHERE type = 'table' AND name GLOB 'experiment_read_*'"
+      )
+      .all();
+    expect([again, left]).toEqual([first, []]);
+  });
 });
 
 test("the experiment list says, for each experiment, whether its ID names a repository of its own for the grades", () => {

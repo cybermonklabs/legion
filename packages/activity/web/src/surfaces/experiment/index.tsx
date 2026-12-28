@@ -177,7 +177,8 @@ function wholeHours(selection: Selection): Selection | null {
 }
 
 function askedWindow(window: Selection["window"]) {
-  return "hours" in window ? `the last ${window.hours} h` : between(window.from, window.to);
+  if (!("hours" in window)) return between(window.from, window.to);
+  return window.hours === 168 ? "the last 7 days" : "the last 24 hours";
 }
 
 function sameScope(left: Selection | null | undefined, right: Selection | null) {

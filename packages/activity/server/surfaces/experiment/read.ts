@@ -182,10 +182,10 @@ function dropReadTables(db: Database) {
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read, and the experiments'
- * repository owner for the grades. The read builds three temporary tables once and every
- * statement of the read uses them: the scoped sessions with their role and issue, each session
- * once with one role, and the experiments' members on the sessions' hosts. It drops them at its
- * start and its end, so a read that failed midway leaves none in the next read's way.
+ * repository owner for the grades. The read builds its temporary tables once, for the statements
+ * that need them: the scoped sessions with their role and issue, each session once with one role,
+ * and, when the window's calls are read, the experiments' members on the sessions' hosts. It drops
+ * them at its start and its end, so a read that failed midway leaves none in the next read's way.
  */
 export function readExperiment(
   db: Database,

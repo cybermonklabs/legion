@@ -951,7 +951,7 @@ test("the chooser says of each experiment whose ID names no repository of its ow
   }
 });
 
-test("a window change keeps the experiment's figures, marked as the old window's, until the new window reads; a change of experiment does not keep them", async () => {
+test("a window change keeps the experiment's figures, marked as the old window's, until the new window reads, and names a rolling window as the picker does; a change of experiment does not keep them", async () => {
   const first = { from: "2026-12-21T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" };
   const second = { from: "2026-12-22T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" };
   const held: (() => void)[] = [];
@@ -1009,10 +1009,13 @@ test("a window change keeps the experiment's figures, marked as the old window's
     held.shift()?.();
     await waitFor(() => expect(shown().summary).toContain("22 Dec, 00:00 to 23 Dec"));
     const after = shown();
-    view.rerender(element({ scope: experiment("wren-two"), window: second }));
+    view.rerender(element({ scope: experiment("wren-one"), window: { hours: 168 } }));
     await waitFor(() => expect(held).toHaveLength(1));
+    const lastWeek = shown();
+    view.rerender(element({ scope: experiment("wren-two"), window: second }));
+    await waitFor(() => expect(held).toHaveLength(2));
     const otherExperiment = shown();
-    expect({ during, after, otherExperiment }).toEqual({
+    expect({ during, after, lastWeek, otherExperiment }).toEqual({
       during: {
         summary: "Window, set down to whole UTC hours: 21 Dec, 00:00 to 22 Dec, 00:00 UTC",
         loading:
@@ -1022,6 +1025,12 @@ test("a window change keeps the experiment's figures, marked as the old window's
       after: {
         summary: "Window, set down to whole UTC hours: 22 Dec, 00:00 to 23 Dec, 00:00 UTC",
         loading: null,
+        reads: [second],
+      },
+      lastWeek: {
+        summary: "Window, set down to whole UTC hours: 22 Dec, 00:00 to 23 Dec, 00:00 UTC",
+        loading:
+          "Loading the last 7 days. The figures below are for 22 Dec, 00:00 to 23 Dec, 00:00 UTC until it loads.",
         reads: [second],
       },
       otherExperiment: { summary: "", loading: "Loading the experiment…", reads: [second] },
