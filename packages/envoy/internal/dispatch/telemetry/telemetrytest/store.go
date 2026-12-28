@@ -3,6 +3,7 @@ package telemetrytest
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -360,6 +361,60 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	serviceReplicaRequest(t, name, "start", "")
 	awaitServiceReplica(t, s.server(t, name))
 	delete(s.down, name)
+}
+
+// PauseFetches stops the replicated fetches of each replicated table of events on the store's
+// server name with SYSTEM STOP FETCHES, one table at a time, and returns resume. A table counts as
+// stopped once its stop is sent, so one whose answer is lost counts too. resume runs SYSTEM START
+// FETCHES on each table stopped, tries every one, and fails the test on any error. A table stays
+// stopped until resume or a restart of name; when the test ends, a cleanup starts each table still
+// stopped.
+func (s *Store) PauseFetches(t testing.TB, name string) (resume func()) {
+	t.Helper()
+	client := s.ServerClient(t, name, Admin)
+	tables, err := client.Query(t.Context(), "SELECT table FROM system.replicas WHERE database = 'events' ORDER BY table FORMAT TabSeparated")
+	if err != nil {
+		t.Fatalf("stop the fetches of %s: list its replicated tables of events: %v", name, err)
+	}
+	var stopped []string
+	start := func(ctx context.Context) error {
+		var left []string
+		var errs []error
+		for _, table := range stopped {
+			if err := client.Exec(ctx, "SYSTEM START FETCHES events.`"+table+"`"); err != nil {
+				left = append(left, table)
+				errs = append(errs, fmt.Errorf("events.%s: %w", table, err))
+			}
+		}
+		stopped = left
+		if len(errs) > 0 {
+			return fmt.Errorf("start the fetches of %s again: %w", name, errors.Join(errs...))
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), keepAliveTimeout)
+		defer cancel()
+		if err := start(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	for table := range strings.FieldsSeq(tables) {
+		stopped = append(stopped, table)
+		if err := client.Exec(t.Context(), "SYSTEM STOP FETCHES events.`"+table+"`"); err != nil {
+			t.Fatalf("stop the fetches of %s: events.%s: %v; stopped before it: %v", name, table, err, stopped[:len(stopped)-1])
+		}
+	}
+	if len(stopped) == 0 {
+		t.Fatalf("stop the fetches of %s: it has no replicated table of events", name)
+	}
+	t.Logf("stopped the fetches of %s's %d replicated tables of events: %v", name, len(stopped), stopped)
+	return func() {
+		t.Helper()
+		if err := start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (s *Store) server(t testing.TB, name string) Server {
