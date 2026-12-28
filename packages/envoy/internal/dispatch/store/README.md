@@ -100,8 +100,9 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 Read its header first, since a down file can delete data for good, and run it only once no process serves a build that uses what it removes.
 
 **A rollback run by hand is one transaction.**
-Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, also where its header names another command, but for the `text_trees` recovery below, and again where it ends on the lock timeout.
-`psql` refuses a `DATABASE_URL` that sets `search_path`, here and in the other commands of this page: leave the parameter out there, and add `-c search_path=public` to `PGOPTIONS`.
+Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, also where its header names another command, but for the `text_trees` recovery below, and again where it ends on the lock timeout.
+For each `psql` command of this page, give the database in libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`), not as `DATABASE_URL`: every process of the host can read the password in a program's arguments, and `psql` refuses the parameter `search_path` and lets an `options` parameter replace `PGOPTIONS` without an error.
+Where the URL sets the search path, add `-c search_path=public` to `PGOPTIONS`.
 The server's role ends a statement at `RoleStatementTimeout`, and a drop that waits for its lock without a bound holds back every later read and write of the table.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
@@ -180,7 +181,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
-With the migrate step on, `Recreate` stops nothing before the migrate Job: scale the app to zero first.
+With the migrate step on, or with `roles` on `gcp:Dispatch`, `Recreate` does not stop every old pod first: scale every Deployment that runs `envoy-dispatch` to zero.
 
 **A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
 Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
@@ -379,7 +380,7 @@ create index concurrently embeddings_cosine on public.embeddings
   using hnsw (embedding vector_cosine_ops) where embedding is not null;
 ```
 
-Run each statement on its own with `PGOPTIONS='-c statement_timeout=0'`, such as one `psql "$DATABASE_URL" -c` each: the server's role would end the build at `RoleStatementTimeout` and leave an INVALID graph, and psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
+Run each statement on its own with `PGOPTIONS='-c statement_timeout=0'`, such as one `psql -c` each: the server's role would end the build at `RoleStatementTimeout` and leave an INVALID graph, and psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
 
 ### Retire the narrow Inbox indexes
 
@@ -457,7 +458,7 @@ An INVALID index that is not unique needs no drop first, unless its `indislive` 
 
 ```
 PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
-psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+psql -c 'vacuum full public.search_items'
 ```
 
 Run it as the login that owns `search_items`: for a login that may not vacuum the table, PostgreSQL only warns and skips it.

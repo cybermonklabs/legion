@@ -1676,7 +1676,9 @@ written that way is split across releases that can. At one, the default on
 the rule, and each is crossed only with every server of the earlier version stopped.
 On `gcp:Dispatch` with `migrateStep` on, or with `roles`, one replica is not enough for that: the
 migrate Job, or the first Deployment to change, runs the new version while old pods serve. So first
-scale every Dispatch Deployment to zero and wait until its pods are gone.
+scale every Deployment that runs `envoy-dispatch` to zero and wait until its pods are gone. After the
+release, scale each one that has an autoscaler to its minimum by hand, because Kubernetes stops an
+autoscaler whose target is at zero.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
@@ -1691,8 +1693,8 @@ The release that moves live updates onto one WebSocket per tab and adds keyed wr
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
-reach the other version. At one replica the Deployment's `Recreate` already stops the old pod
-first; above one replica, scale to zero before the new version starts. Releases after it roll
+reach the other version. At one replica and without `roles`, the Deployment's `Recreate` already
+stops the old pod first; otherwise, scale to zero before the new version starts. Releases after it roll
 again. Rolling it back brings the hazard back the other way: a tab still open, and every
 `dispatch` client, which sends a failed write again under its key and asks nothing first, retry a
 write whose answer was lost against the earlier server, which runs it again. So fix it forward,
@@ -1804,7 +1806,7 @@ release, run the migration's `.up.sql` by hand,
 
 ```sh
 PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
-  psql '<the database URL, with no search_path parameter>' -v ON_ERROR_STOP=1 \
+  psql '<the database URL, with no search_path or options parameter>' -v ON_ERROR_STOP=1 \
   -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
 ```
 

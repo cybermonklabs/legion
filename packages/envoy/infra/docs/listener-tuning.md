@@ -70,7 +70,7 @@ client had already replaced sent nothing, and is made at once on the current con
 up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish`
 answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same
 event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send
-landed, or one for a role send that the listener forwards to a live holder again. If another session holds the role by then, the retry stores a copy for that session too, without `duplicate`, and costs one. If the first send stored nothing, the retry stores the first copy and costs one. A role
+landed, or one for a role send that the listener forwards to a live holder again. If another live session holds the role by then, the retry stores a copy for that session too, without `duplicate`, and costs one. If the first send stored nothing, the retry stores the first copy and costs one. A role
 send's `504` costs one whether or not a forward went out, also when the window ended before the
 first forward. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs

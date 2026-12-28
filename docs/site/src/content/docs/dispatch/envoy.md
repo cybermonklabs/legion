@@ -1509,7 +1509,7 @@ nothing, and is made at once on the current connection when it is up, or answers
 when it is down. `/v1/messages/send` and `/v1/messages/publish` answer that `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same event-naming key is answered
 from the stored copy if the first send landed, with `duplicate: true`, and costs nothing, or one
-for a role send that the listener forwards to a live holder again. If another session holds the role by then, the retry stores a copy for that session too, without `duplicate`, and costs one. If the first send stored nothing, the retry stores the first copy and costs one. A message the listener
+for a role send that the listener forwards to a live holder again. If another live session holds the role by then, the retry stores a copy for that session too, without `duplicate`, and costs one. If the first send stored nothing, the retry stores the first copy and costs one. A message the listener
 refuses before any store or wake report
 costs nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
 one while it waits for NATS to reconnect among them. A repeat that the listener recognises costs

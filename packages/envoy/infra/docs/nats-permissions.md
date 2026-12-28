@@ -677,10 +677,11 @@ See the [edge grant tests](../../natsgrant/natsgrant_live_test.go),
 
 `DaemonPermissions()` is the grant of a Legion daemon's dedicated NATS user. It publishes the
 notification stream's info request, its stored-message get
-`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of each durable
-consumer's oldest waiting message, whose time is that consumer's lag; it reads one stored message
-at a time and can create, change or delete nothing), the info, create and next-message requests of
-any consumer of that stream, and their acknowledgements. The daemon also publishes its GitHub API
+`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of a durable consumer's
+oldest waiting message where the daemon does not hold that message itself, whose time is that
+consumer's lag; it reads one stored message at a time and can create, change or delete nothing), the
+info, create and next-message requests of any consumer of that stream, and their acknowledgements.
+The daemon also publishes its GitHub API
 use to `notifications.envoy.github_rate.>`, and to no other notification subject. The notification
 stream stores each message and acknowledges it on a reply inbox. The daemon subscribes to its
 role-lane delivery exceptions and to reply inboxes. The set's consumer subjects are not narrowed to
