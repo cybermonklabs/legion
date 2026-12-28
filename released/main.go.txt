@@ -1,0 +1,49 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		fmt.Println("failed", err)
+		os.Exit(1)
+	}
+	return v
+}
+
+func main() {
+	broker, hub, session, keyFile, identity := os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5]
+	block, _ := pem.Decode(must(os.ReadFile(keyFile)))
+	key := must(x509.ParsePKCS8PrivateKey(block.Bytes)).(*ecdsa.PrivateKey)
+	client := must(cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(broker), Key: key,
+		Subject: cipherclient.NewProjectedToken(identity), Session: session}))
+	option, keeper := natscred.Session(client)
+	trades := map[string]int{}
+	say := func(event string) {
+		token := must(client.Token(context.Background()))
+		if trades[token.AccessToken] == 0 {
+			trades[token.AccessToken] = len(trades) + 1
+		}
+		fmt.Printf("%s token=%d\n", event, trades[token.AccessToken])
+	}
+	conn := must(nats.Connect(hub, option, nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second),
+		nats.Timeout(10*time.Second),
+		nats.ConnectHandler(func(*nats.Conn) { say("admitted") }),
+		nats.ReconnectHandler(func(*nats.Conn) { say("admitted") }),
+		nats.ReconnectErrHandler(func(_ *nats.Conn, err error) { say("refused " + err.Error()) })))
+	fmt.Println("started")
+	keeper.Keep(context.Background(), conn)
+}

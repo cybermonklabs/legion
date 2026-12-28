@@ -153,6 +153,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "cipherd_test_native_deployed_times",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {"main.nativeGrantBuild": _NATIVE_GRANT_BUILD},
+)
+
+# keep
+go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
@@ -260,6 +269,15 @@ _CIPHERD_BINARIES = [
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_no_reserve)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD,
+                ],
+                "path": "$(rlocationpath :cipherd_test_native_deployed_times)",
             },
         ],
         "command": "cipherd-test-native",
@@ -380,10 +398,12 @@ go_test(
         "session_carry_test.go",
         "session_handover_test.go",
         "session_paths_boot_test.go",
+        "session_paths_callers_live_test.go",
         "session_paths_held_live_test.go",
         "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
         "session_paths_outage_live_test.go",
+        "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
         "signin_off_test.go",
@@ -412,6 +432,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_native",  # keep
+        ":cipherd_test_native_deployed_times",  # keep
         ":cipherd_test_native_no_reserve",  # keep
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_time_unit_in_cluster",  # keep

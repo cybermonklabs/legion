@@ -1,0 +1,61 @@
+//go:build unix
+
+package main
+
+import (
+	"crypto/x509"
+	"encoding/pem"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestScratchTheReleasedClientIsBackByItself(t *testing.T) {
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	p := s.session(t, "ses_of_the_release")
+	key, err := x509.MarshalPKCS8PrivateKey(p.proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	keyFile, identity := filepath.Join(dir, "key.pem"), filepath.Join(dir, "identity")
+	for path, content := range map[string][]byte{keyFile: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), identity: []byte(p.podToken(t))} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.movePathTables(t, true)
+	program := cmdtest.Start(t, "the released client", exec.Command(os.Getenv("RELEASED_CLIENT"), "http://"+s.brokers[0].Addr, s.hub, p.name, keyFile, identity))
+	t.Cleanup(func() { t.Logf("the released client said:\n%s", program.Output.String()) })
+	await := func(what string, have func(string) bool) {
+		t.Helper()
+		testwait.UntilChanged(t, what, func() (string, bool, <-chan struct{}) {
+			log, changed := program.Output.Snapshot()
+			return log, have(log), changed
+		})
+	}
+	await("three refusals during the outage", func(log string) bool { return strings.Count(log, "refused ") >= 3 })
+	if strings.Contains(program.Output.String(), "admitted") {
+		t.Error("the hub admitted the released client during the outage")
+	}
+	s.movePathTables(t, false)
+	back := time.Now()
+	await("an admission after the outage", func(log string) bool { return strings.Contains(log, "admitted token=1") })
+	t.Logf("the released client was in %s after the outage", time.Since(back))
+	if time.Since(back) > time.Minute {
+		t.Error("that is more than a minute")
+	}
+	if got := s.stored(t, p.name); got != "legacy" {
+		t.Errorf("the stored path is %s, want legacy", got)
+	}
+	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
+	log := program.Output.String()
+	t.Logf("after a move the released client's last line is %q", log[strings.LastIndex(strings.TrimSpace(log), "\n")+1:])
+}

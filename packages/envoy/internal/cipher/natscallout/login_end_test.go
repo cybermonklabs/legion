@@ -4,6 +4,8 @@ package natscallout
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"testing"
 	"time"
 
@@ -13,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -181,7 +185,13 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 	deployed := sessionLife
 	sessionLife = 3 * time.Second
 	t.Cleanup(func() { sessionLife = deployed })
-	for _, row := range []struct {
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.True(t, err == nil, "the test database's URL does not parse")
+	paths := sessionpath.Store{Pool: openPool(t, dsn), Schema: parsed.Query().Get("search_path")}
+	offered := sessionpath.Rules{Offer: sessionpath.Offered}
+	programs := []sessionpath.Path{sessionpath.Legacy, sessionpath.Native}
+	for i, row := range []struct {
 		name  string
 		moved time.Duration
 	}{
@@ -192,18 +202,29 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			wire := newAuthWire(t, keys)
-			server, url := testnats.StartWithCalloutServer(t, keys, wire.static)
-			wire.listen(t, url)
+			server, hub := testnats.StartWithCalloutServer(t, keys, wire.static)
+			wire.listen(t, hub)
 			moved := func() time.Time { return time.Now().Add(row.moved) }
-			s := newSession(t, "ses_a", time.Hour)
-			startService(t, url, keys, Deps{Introspect: introspector(s), Now: moved, Paths: onPath(sessionpath.Legacy)}, Decide)
+			s := newSession(t, fmt.Sprintf("ses_%d", i), time.Hour)
+			told, err := paths.Tell(t.Context(), offered, sessionpath.TokenRequest{Session: s.id,
+				Holder: sessionpath.HolderOf(s.answer.Person, s.answer.Service), Programs: programs})
+			require.NoError(t, err)
+			s.answer.Path = oauthwire.SessionPath{Path: string(told.Path), Problem: string(told.Problem), Programs: []string{"legacy", "native"}}
+			startService(t, hub, keys, Deps{Introspect: introspector(s), Now: moved,
+				Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+					return paths.Admit(ctx, offered, login)
+				}}, Decide)
 
-			nc := connectSessionAt(t, url, s, moved)
-			fromPathEnds := time.Now().Add(3 * time.Second)
+			nc := connectSessionAt(t, hub, s, moved)
+			changed, refused, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: s.id, Transfer: fmt.Sprintf("%032x", i),
+				From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+			require.NoError(t, err)
+			require.Nil(t, refused, "the move of the connected session")
+			fromPathEnds := changed.Change.FromPathEnds.Add(sessionLife - deployed)
 			cid, err := nc.GetClientID()
 			require.NoError(t, err)
 			ends := time.Unix(wire.admitted(t, nc).Expires, 0)
-			require.False(t, ends.After(fromPathEnds), "the login names its end at %s, after from_path_ends at %s", ends, fromPathEnds)
+			require.False(t, ends.After(fromPathEnds), "the login names its end at %s, after from_path_ends, which with this test's login is %s", ends, fromPathEnds)
 
 			ended := testwait.Until(t, "the server to end the login", func() (*natsserver.ConnInfo, bool) {
 				for _, connection := range server.Connections(t) {
@@ -215,6 +236,7 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 			})
 			require.Equal(t, "Authentication Expired", ended.Reason)
 			require.WithinRange(t, *ended.Stop, ends, ends.Add(serverEndsWithin), "the server ended the login away from the end that it names")
+			require.False(t, ended.Stop.After(fromPathEnds), "the server ended the login on the old path at %s, after from_path_ends, which with this test's login is %s", ended.Stop, fromPathEnds)
 		})
 	}
 }
