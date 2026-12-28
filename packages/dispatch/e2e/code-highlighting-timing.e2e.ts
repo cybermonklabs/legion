@@ -1,12 +1,23 @@
 /** @stack real the server stores each spec as its first version and serves that version to a
  *  cold load of its page, which draws its code blocks from it */
+import { type ChildProcess, spawn } from "node:child_process";
 import type { CDPSession } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
 
 type Metric = { name: string; value: number };
 
+const busy: ChildProcess[] = [];
+test.beforeAll(() => {
+  for (let one = 0; one < 8; one += 1) busy.push(spawn("sh", ["-c", "while :; do :; done"]));
+});
+test.afterAll(() => {
+  for (const child of busy.splice(0)) child.kill("SIGKILL");
+});
+
 const DRAWN_BLOCKS = 20;
+const probes: unknown[] = [];
+type Seen = { first: string; firstAt: number; live: number; version: number };
 const COUNTED_DRAWS = 3;
 const DRAWN = "the blocks are drawn";
 const DOCUMENT = "Document version 1";
@@ -34,6 +45,12 @@ async function firstDrawMs(
   blocks: string
 ): Promise<number> {
   let spent = 0;
+  let versionSpent = 0;
+  const readVersion = ({ metrics, title }: { metrics: Metric[]; title: string }) => {
+    if (title === "version drawn")
+      versionSpent = 1000 * (metrics.find(({ name }) => name === "ThreadTime")?.value ?? 0);
+  };
+  cdp.on("Performance.metrics", readVersion);
   const read = ({ metrics, title }: { metrics: Metric[]; title: string }) => {
     if (title !== DRAWN) return;
     spent = 1000 * (metrics.find(({ name }) => name === "ThreadTime")?.value ?? 0);
@@ -51,9 +68,13 @@ async function firstDrawMs(
         timeout: 0,
       })
       .toBeGreaterThan(0);
+    await expect.poll(() => versionSpent, { timeout: 0 }).toBeGreaterThan(0);
+    const seen = await page.evaluate(() => (window as unknown as { probe: Seen }).probe);
+    probes.push({ issueKey, spent, versionSpent, ...seen });
     return spent;
   } finally {
     cdp.off("Performance.metrics", read);
+    cdp.off("Performance.metrics", readVersion);
   }
 }
 
@@ -99,6 +120,24 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
     },
     { count: DRAWN_BLOCKS, document: DOCUMENT, drawn: DRAWN }
   );
+  await page.addInitScript((count) => {
+    const seen = { first: "", firstAt: 0, live: 0, version: 0 };
+    Object.assign(window, { probe: seen });
+    const look = new MutationObserver(() => {
+      const version = document.querySelectorAll('[data-testid="version-view"] pre > code').length;
+      const live = document.querySelectorAll("pre > code").length - version;
+      if (seen.firstAt === 0 && version + live >= count) {
+        seen.firstAt = performance.now();
+        seen.first = `version ${version} live ${live}`;
+      }
+      if (seen.live === 0 && live >= count) seen.live = performance.now();
+      if (seen.version === 0 && version >= count) {
+        seen.version = performance.now();
+        requestAnimationFrame(() => setTimeout(() => console.timeStamp("version drawn"), 0));
+      }
+    });
+    look.observe(document, { childList: true, subtree: true });
+  }, DRAWN_BLOCKS);
   let plainAsks = true;
   const plainRequests = new Set<string>();
   const held: string[] = [];
@@ -136,6 +175,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
   expect(await tokens.count()).toBe(0);
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
+  console.log(`PROBE ${JSON.stringify(probes.splice(0))}`);
   const reading = JSON.stringify(draws);
   test.info().annotations.push({
     description: reading,
