@@ -21,7 +21,7 @@ var declaredSteps = []Step{StepFirstHold, StepContainment}
 var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
-	"ENVOY_KEPT_NOTICES":          "JETSTREAM",
+	"ENVOY_KEPT_NOTICES":          "STORE",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
 	"KV_envoy_interests":          "LEGACY",
 	"KV_envoy_sessions":           "LEGACY",
@@ -237,6 +237,29 @@ func TestOnlyStoreAccountsHoldJetStream(t *testing.T) {
 			require.ElementsMatch(t, every, held, "each store is held once")
 			for _, stream := range every {
 				require.Equal(t, row.holder(stream), holderOf(l, stream), "the holder of %s", stream)
+			}
+		})
+	}
+}
+
+// A listener in CLIENTS stores its kept notices and its sweep's record at each step: CLIENTS
+// imports envoy.kept.notices.> from the account that holds ENVOY_KEPT_NOTICES and
+// notifications.envoy.kept.sweep from the account that holds the notification stream, so the
+// publish reaches the stream that captures it.
+func TestCLIENTSCrossesTheKeptNoticesAndTheSweepRecordFromTheirStreamsHolders(t *testing.T) {
+	t.Parallel()
+	for _, step := range declaredSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, step, Inputs{})
+			clients := mustAccount(t, l, ClientsAccount)
+			for _, want := range []ServiceImport{
+				{Subject: topology.KeptNoticesSubjects, From: holderOf(l, topology.KeptNoticesStream)},
+				{Subject: bus.KeptSweepSubject, From: holderOf(l, bus.Stream)},
+			} {
+				require.NotEmpty(t, want.From, "%s holds no stream of %s", step, want.Subject)
+				require.True(t, slices.ContainsFunc(clients.ServiceImports, func(i ServiceImport) bool { return i.Subject == want.Subject && i.From == want.From }),
+					"CLIENTS imports no %s from %s at %s", want.Subject, want.From, step)
 			}
 		})
 	}

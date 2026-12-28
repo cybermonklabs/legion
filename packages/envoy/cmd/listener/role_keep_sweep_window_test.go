@@ -451,6 +451,91 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 	}
 }
 
+// TestACursorWrittenPastThePassesEndLeavesTheCopyItPassesHeld keeps a copy on a role's lane with no
+// cursor and has a pass hold it. During the next pass, after its read of the kept end and before
+// its read of the lane's head, another listener writes the lane's cursor past the copy, at a
+// sequence past the pass's end. The pass validates what it read through its end alone, so it must
+// still hold the copy, in its state and in the index a drain reads: a restore to a snapshot that
+// keeps the message at the pass's end and drops that cursor write would otherwise leave the copy
+// named by no index and passed by no cursor, and a drain would count it covered. The control writes
+// the same cursor before the pass, at or below its end, and the pass lets the copy go.
+func TestACursorWrittenPastThePassesEndLeavesTheCopyItPassesHeld(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		during bool
+	}{
+		{name: "control: the cursor written before the pass"},
+		{name: "the cursor written during the pass, past its end", during: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, reads.URL()))
+			direct := setupPublishTestClient(t)
+			cfg := harness.config
+			const role = "sweep-cursor-past-end"
+			lane := keptLane{role: role}
+			kept := keepUnended(t, harness.client, role)
+			keepEnded(t, harness.client, role+"-other", 0)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			holds := func() (bool, bool) {
+				named := func(c walkedKeptCopy) bool { return c.seq == kept }
+				return slices.ContainsFunc(sweep.held.lanes[role][0], named), slices.Contains(cfg.keptIndex.view(lane).copies, kept)
+			}
+			if held, indexed := holds(); !held || !indexed {
+				t.Fatalf("UNKNOWN: after the first pass the sweep holds role %s's copy at %d: %t, its index names it: %t; want both, so the second pass has a copy to let go", role, kept, held, indexed)
+			}
+			type cursorWrite struct {
+				seq uint64
+				err error
+			}
+			written := make(chan cursorWrite, 1)
+			write := func() {
+				body, err := json.Marshal(bus.KeptRoleCursor{Kept: kept})
+				if err != nil {
+					written <- cursorWrite{err: err}
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				seq, err := direct.PublishCursorAt(ctx, lane.cursorSubject(), body, 0)
+				written <- cursorWrite{seq: seq, err: err}
+			}
+			if row.during {
+				var fired atomic.Bool
+				reads.Before(func(read bustest.StoredRead) {
+					if read.Kind == bustest.LastRead && read.Subject == lane.subject() && fired.CompareAndSwap(false, true) {
+						write()
+					}
+				})
+			} else {
+				write()
+			}
+			sweepAgain(t, cfg, sweep)
+			var cursor cursorWrite
+			select {
+			case cursor = <-written:
+			default:
+				t.Fatalf("UNKNOWN: the second pass never read role %s's lane head, so no cursor was written during it", role)
+			}
+			if cursor.err != nil {
+				t.Fatalf("write role %s's cursor past its copy at %d: %v", role, kept, cursor.err)
+			}
+			if past := cursor.seq > sweep.through; past != row.during {
+				t.Fatalf("UNKNOWN: role %s's cursor was written at %d and the pass read through %d; want the write past the pass's end: %t", role, cursor.seq, sweep.through, row.during)
+			}
+			held, indexed := holds()
+			t.Logf("role %s's copy at %d, its cursor written at %d, the pass through %d: held %t, indexed %t", role, kept, cursor.seq, sweep.through, held, indexed)
+			if held != row.during || indexed != row.during {
+				t.Fatalf("after the pass the sweep holds role %s's copy at %d: %t, its index names it: %t; want %t: the cursor that passed it was written at %d, the pass read through %d",
+					role, kept, held, indexed, row.during, cursor.seq, sweep.through)
+			}
+		})
+	}
+}
+
 func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithKeepInterval(time.Hour)))
