@@ -29,7 +29,9 @@
 ["TestTheCheckRowsAgreeWithSlackChannel"]	900
 ["TestTheClausesOverTheSeededCallers"]	900
 ["TestTheContentFunctionIsTheBodyGoRenders"]	900
+["TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9"]	900
 ["TestTheListRuleIsOneInGoAndSQL"]	900
+["TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath"]	900
 ["TestTheMembershipAnswerReadsTheRule"]	900
 ["TestTheReadsNameWhoHasNotSignedInYet"]	900
 ["TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath"]	900

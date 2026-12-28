@@ -83,7 +83,7 @@ func TestRefreshCopiedRowSecurityLocksMessageBeforeEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `update messages
-		set copied_project_keys = '{BETA}' where id = $1`, message)
+		set copied_project_keys = '{BETA}', copied_owner_required = true, copied_parties = '{person:carol}' where id = $1`, message)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

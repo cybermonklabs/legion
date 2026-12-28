@@ -140,6 +140,10 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
 		{"delivery_pull_requests", map[string]any{"repo": other, "number": 1, "issue_key": "KEYCASE-2"}},
+		{"pull_request_items", map[string]any{"repo": repo, "number": 1, "item_claim_issue_keys": []string{"KEYCASE-1"}}},
+		{"pull_request_items", map[string]any{"repo": repo, "number": 2, "item_claim_issue_keys": []string{"KEYCASE-2"}}},
+		{"pull_request_items", map[string]any{"repo": other, "number": 1, "item_claim_issue_keys": []string{"KEYCASE-2"}}},
+		{"pull_request_item_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared"}},
 		{"delivery_runs", map[string]any{"repo": repo, "run_id": 1, "pr_number": 1}},
 		{"delivery_runs", map[string]any{"repo": repo, "run_id": 900000001, "pr_number": 2}},
 		{"delivery_runs", map[string]any{"repo": other, "run_id": 1, "pr_number": 1}},
@@ -457,7 +461,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				}
 				before, err := read(formed, "", "text", nil)
 				if err != nil {
-					return err
+					return fmt.Errorf("read the seeded row of %s: %w", table, err)
 				}
 				if before.keys != before.want {
 					wrong = append(wrong, fmt.Sprintf("%s after %q holds %s, want %s", table, state, before.keys, before.want))

@@ -296,9 +296,7 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	}}
 	liveObservation := &relationshipSQLObservation{}
 	liveCtx := context.WithValue(baseCtx, mountKey{}, &mount{route: &liveRoute, name: relationshipRouteName(liveRoute)})
-	liveCtx = store.WithOwnerRules(liveCtx, relationshipRouteName(liveRoute), []store.OwnerRule{
-		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, delivery.OwnerReadsDeliverySettings, store.OwnerReadsRepositoryReferences,
-	})
+	liveCtx = deliveryViewContext(liveCtx)
 	liveCtx = store.WithRequestViewerObserverForTest(poolguard.WithTransactionTracking(liveCtx), liveObservation.observe)
 	settings, err := delivery.GetSettings(liveCtx, served.deps.Store.Pool)
 	if err != nil {

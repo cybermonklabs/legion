@@ -612,6 +612,34 @@ func heldRelationLockErrors(locks map[string][]string, existing, held map[string
 	return taken
 }
 
+// TestHeldRelationLockRuleAllowsOnlyOneExistingRelation: a migration that the list names may hold one held relation while
+// it touches no other relation that stood before it.
+func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
+	t.Parallel()
+	existing := map[string]bool{"comments": true, "messages": true}
+	held := map[string]bool{"comments": true}
+	for _, test := range []struct {
+		name        string
+		locks       map[string][]string
+		named, bare []string
+	}{
+		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil, []string{"comments"}},
+		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil, []string{"comments"}},
+		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, []string{"comments"}, []string{"comments"}},
+		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, []string{"comments"}, []string{"comments"}},
+		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := heldRelationLockErrors(test.locks, existing, held, true); !slices.Equal(got, test.named) {
+				t.Errorf("named in the list, the held-relation violations = %v, want %v", got, test.named)
+			}
+			if got := heldRelationLockErrors(test.locks, existing, held, false); !slices.Equal(got, test.bare) {
+				t.Errorf("not named in the list, the held-relation violations = %v, want %v", got, test.bare)
+			}
+		})
+	}
+}
+
 // readHeldAloneMigrations reads the stems of the migrations that may take ACCESS EXCLUSIVE on one held relation.
 func readHeldAloneMigrations(t *testing.T) map[string]bool {
 	t.Helper()

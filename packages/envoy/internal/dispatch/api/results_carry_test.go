@@ -306,6 +306,7 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
+					r.requireNoCarryWrite(t)
 				}
 			}
 		})
@@ -455,6 +456,37 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	control := rig.asPerson(t, http.MethodPost, "/api/v2/issues/"+targetIssue+"/result-carries",
 		carryProtectionBody(checkIssue, formerA))
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
+}
+
+func TestACarriedPassCopiesSourceTargetsAndParties(t *testing.T) {
+	t.Parallel()
+	rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
+	seedExec(t, rig.database, "protect the source's previously copied words", `
+		update check_results set copied_owner_required=true, copied_parties=array['person:alice']
+		where id=$1
+	`, sourceID)
+	written := rig.asPerson(t, http.MethodPost, "/api/v2/issues/"+targetIssue+"/result-carries", carryProtectionBody(checkIssue, formerA))
+	requireTaken(t, "copy a result with person-level protection", written, http.StatusCreated)
+	carryID := decodeBody[recordedResult](t, written).Result.ID
+	request := storetest.Request(t, rig.database)
+	for _, reader := range []struct {
+		name     string
+		viewer   store.Viewer
+		expected int
+	}{
+		{"all source protection", store.Viewer{Person: "alice", Sees: []string{brokerTestProject, privateTestProject}}, 1},
+		{"missing source project", store.Viewer{Person: "alice", Sees: []string{brokerTestProject}}, 0},
+		{"missing source party", store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}}, 0},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			var count int
+			err := request.Pool.QueryRow(store.WithViewer(t.Context(), reader.viewer),
+				`select count(*) from check_results where id=$1`, carryID).Scan(&count)
+			if err != nil || count != reader.expected {
+				t.Fatalf("carried source protection returned %d rows: %v; want %d", count, err, reader.expected)
+			}
+		})
+	}
 }
 
 func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {

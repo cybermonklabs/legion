@@ -305,8 +305,8 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 
 func deliveryViewContext(ctx context.Context) context.Context {
 	return store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{
-		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
-		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance,
+		store.OwnerReadsRepositoryReferences, delivery.OwnerReadsDeliverySettings,
 	})
 }
 

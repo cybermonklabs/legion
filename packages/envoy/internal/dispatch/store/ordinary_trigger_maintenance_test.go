@@ -511,7 +511,7 @@ func TestOrdinaryMaintenanceFunctionsAndStorageStayClosed(t *testing.T) {
 			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false), p.prosecdef
 			from pg_proc p where p.oid = $1::regprocedure`, "public."+signature).
 			Scan(&request, &limited, &reader, &public, &pinned, &definer); err != nil || request || limited || reader || public || !pinned ||
-			definer == (strings.HasPrefix(signature, "delivery_rank_advance_") || strings.HasSuffix(signature, "_relay()")) {
+			definer == strings.HasPrefix(signature, "delivery_rank_advance_") {
 			t.Fatalf("%s privileges request=%t limited=%t reader=%t public=%t pinned=%t definer=%t: %v", signature, request, limited, reader, public, pinned, definer, err)
 		}
 	}

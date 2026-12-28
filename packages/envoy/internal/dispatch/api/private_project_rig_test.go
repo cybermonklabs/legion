@@ -538,6 +538,11 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			if title != tc.wantTitle || status != tc.wantStatus {
 				t.Fatalf("the write did not commit before the query failure: title %q, status %q", title, status)
 			}
+			stored := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
+			requireTaken(t, "read the committed change as a person", stored, http.StatusOK)
+			if got := decodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
+				t.Errorf("a person reads the committed issue as title %q, status %q: %s", got.Title, got.Status, stored.Body)
+			}
 			requireTaken(t, "answer the committed write", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), parent) {
 				t.Errorf("the reply disclosed an unverified relationship: %s", answer.Body)

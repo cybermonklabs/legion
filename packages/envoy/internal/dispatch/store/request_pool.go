@@ -58,6 +58,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
+	notesItemClaimMarks(config.ConnConfig)
 	if form == asRequestRole {
 		config.ConnConfig.RuntimeParams["role"] = RequestRole
 		previousAfterConnect := config.AfterConnect
@@ -205,7 +206,12 @@ func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, set
 	if settings != nil {
 		options.BeginQuery = settings.beginQuery(options)
 	}
-	return pool.BeginTx(ctx, options)
+	tx, err := pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	takeItemClaimMarked(tx)
+	return tx, nil
 }
 
 // CallersStatements answers the statements of batch that its sender queued, without each one that

@@ -2,11 +2,13 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -249,4 +251,156 @@ func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.
 	if identity || content {
 		t.Errorf("shadow metadata passed identity=%t content=%t; public metadata must decide", identity, content)
 	}
+}
+
+func TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		create schema shadow;
+		create table shadow.route_roster_session_projects (id boolean primary key, projects jsonb not null);
+		create table shadow.session_reached_projects (session_id text, project_key text);
+	`); err != nil {
+		t.Fatalf("seed the shadow schema: %v", err)
+	}
+	connection, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("open a connection of its own: %v", err)
+	}
+	defer connection.Close(ctx)
+	if _, err := connection.Exec(ctx, `set search_path = shadow, public`); err != nil {
+		t.Fatalf("set search_path = shadow, public: %v", err)
+	}
+	if _, err := connection.Exec(ctx, `
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, '[{"session_id":"ses_listed","projects":["PRIV"]}]', now(), now() + interval '1 hour')
+	`); err != nil {
+		t.Fatalf("write the listener record under search_path shadow, public: %v", err)
+	}
+	var listed, reached, shadowed int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from public.route_roster_session_projects where projects ? 'ses_listed'),
+		       (select count(*) from public.session_reached_projects where session_id = 'ses_listed' and project_key = 'PRIV'),
+		       (select count(*) from shadow.route_roster_session_projects) + (select count(*) from shadow.session_reached_projects)
+	`).Scan(&listed, &reached, &shadowed); err != nil {
+		t.Fatalf("read the projection and the pairs: %v", err)
+	}
+	if listed != 1 || reached != 1 || shadowed != 0 {
+		t.Errorf("a listener record written under search_path shadow, public left public's projection naming ses_listed %d times, "+
+			"public's reached pair (ses_listed, PRIV) %d times and shadow's tables %d rows; want 1, 1 and 0", listed, reached, shadowed)
+	}
+}
+
+// TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9: each call reads the session's row, so a list may ask
+// once for each session, and not at all for a reader from whom nothing is hidden.
+func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
+	ctx := t.Context()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
+		select 'ses_' || n, 'PUB', true, $1, array['PUB'] from generate_series(1, 50) n`, carol); err != nil {
+		t.Fatalf("store fifty sessions: %v", err)
+	}
+	read := `select count(*) from generate_series(1, 50) as n where ` + SessionContentClause("'ses_' || n", "$1")
+	resolve := func(person string) model.Viewer {
+		t.Helper()
+		viewer, err := Resolve(ctx, database.Pool, cookie(person))
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", person, err)
+		}
+		return viewer
+	}
+	passes := func(viewer model.Viewer) (passed int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, read, viewerArg(t, viewer)).Scan(&passed); err != nil {
+			t.Fatalf("count the sessions %s reads: %v", viewer.Person, err)
+		}
+		return passed
+	}
+	for person, want := range map[string]int{alice: 50, bob: 0} {
+		viewer := resolve(person)
+		if !viewer.AnyPrivate {
+			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
+		}
+		for _, mode := range planModes {
+			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50 {
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_content_visible, want one a session", mode, person, len(calls))
+			}
+		}
+		if passed := passes(viewer); passed != want {
+			t.Errorf("%s reads the content of %d of fifty sessions of PUB that carol used, want %d", person, passed, want)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make every project public: %v", err)
+	}
+	viewer := resolve(alice)
+	if viewer.AnyPrivate || !viewer.Open {
+		t.Fatalf("alice resolves as %+v with every project public, want an open viewer of no private project", viewer)
+	}
+	for _, mode := range planModes {
+		if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 0 {
+			t.Errorf("under %s, with no private project, alice's read over fifty sessions made %d calls of session_content_visible, want none (R9)", mode, len(calls))
+		}
+	}
+	if passed := passes(viewer); passed != 50 {
+		t.Errorf("with no private project alice reads the content of %d of fifty sessions, want every one (R9)", passed)
+	}
+}
+
+var planModes = []string{"force_custom_plan", "force_generic_plan"}
+
+func functionCalls(t *testing.T, database *store.Store, mode, sql string, args ...any) []json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	config := database.Pool.Config().ConnConfig.Copy()
+	var logged []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { logged = append(logged, notice.Message) }
+	connection, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a connection for the plans: %v", err)
+	}
+	defer connection.Close(ctx)
+	for _, setting := range []string{
+		`load 'auto_explain'`,
+		`set auto_explain.log_min_duration = 0`,
+		`set auto_explain.log_nested_statements = on`,
+		`set auto_explain.log_analyze = on`,
+		`set auto_explain.log_timing = off`,
+		`set auto_explain.log_format = json`,
+		`set auto_explain.log_level = notice`,
+		`set client_min_messages = notice`,
+		`set enable_seqscan = off`,
+		`set plan_cache_mode = ` + mode,
+	} {
+		if _, err := connection.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	if _, err := connection.Exec(ctx, sql, args...); err != nil {
+		t.Fatalf("run the read: %v", err)
+	}
+	var calls []json.RawMessage
+	ranItself := false
+	for _, message := range logged {
+		start := strings.Index(message, "{")
+		if start < 0 {
+			continue
+		}
+		var entry struct {
+			Query string          `json:"Query Text"`
+			Plan  json.RawMessage `json:"Plan"`
+		}
+		if err := json.Unmarshal([]byte(message[start:]), &entry); err != nil {
+			t.Fatalf("read the plan auto_explain sent: %v\n%s", err, message)
+		}
+		if entry.Query == sql {
+			ranItself = true
+			continue
+		}
+		calls = append(calls, entry.Plan)
+	}
+	if !ranItself {
+		t.Fatalf("auto_explain sent no plan of the read itself, so the calls it names mean nothing: %q", logged)
+	}
+	return calls
 }

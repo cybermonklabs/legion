@@ -1681,6 +1681,8 @@ $$;
 revoke all on function public.ci_check_runs_row_security_stamp() from public;
 alter table "public"."pull_request_items" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
 alter table "public"."pull_request_item_heads" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
+set local lock_timeout = '500ms';
+
 drop trigger if exists projects_item_claims_update on public.projects;
 drop trigger if exists issues_item_claims_insert on public.issues;
 drop trigger if exists issues_item_claims_update on public.issues;

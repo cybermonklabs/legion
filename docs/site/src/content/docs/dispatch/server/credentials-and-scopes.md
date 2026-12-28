@@ -546,12 +546,12 @@ A project counts as private from the start of its change to private: while its n
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a signed-in browser as the gate answers any other caller while the path names a row that the browser does not see, and otherwise with its own refusal.
 
-- `sightFiltered`: the path names no row that the gate holds, and the route's statements return only what the caller sees: the lists, the Inbox, the marks, the event feeds, search and the agents' conversations among them.
+- `sightFiltered`: the path names no row that the gate holds, and the route's statements return only what the caller sees: the lists, the Inbox, the marks, the event feeds, search, the priorities, the lenses and the agents' conversations among them.
   The row security of the database holds each row to the request's viewer ([the store's README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)), and a statement whose rows that cannot decide alone binds the viewer itself.
   Each member of a batch read runs its own route's gate.
   An upload into an agent's conversation checks the session in front of the handler: a limited member who may not see it gets `404 NOT_FOUND`, as for a session that does not exist, before the file is read.
 
-- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the priorities, the lenses, the deploys, the merge window's decisions and an agent's live stream.
+- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the merge window's decisions, the plan that removes the tail of its queue, and the passes of the CI reconcile.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
   What the route's own reads hold they still hold.
   `GET /ws/live` opens to a restricted member too, and applies the rule to its `timeline`, `measures` and `pipeline` subscriptions: they answer `RESTRICTED_MEMBER` to a restricted member and end with that error if their reader becomes restricted.
@@ -565,7 +565,7 @@ A project counts as private from the start of its change to private: while its n
   Document admission also renews its viewer if access changes during the room check.
   Each query of the feed returns only the events that the renewed viewer sees.
 
-- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, the deploys, the writes of a priority, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
   So do the creates whose path names no row: an issue and a project.
   Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.

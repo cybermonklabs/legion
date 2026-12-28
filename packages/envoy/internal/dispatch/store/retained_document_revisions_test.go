@@ -172,6 +172,77 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	retainedRevisionKeys(t, database, document, "SEEDA", "")
 }
 
+// TestAnIssueIsDeletedInOneStatementWithWhatItHolds: the browser tests' reset deletes an issue and its document, question,
+// comment and message at once, so their triggers raise the revision of an issue whose row is gone. The control refuses
+// that.
+func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	const author = `{"kind":"user","id":"carol"}`
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDA-7', 'SEEDA', 7, 'A deleted issue', '00000000000000000007', $1)`, author)
+	fill := func() {
+		t.Helper()
+		contentExec(t, database, `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('SEEDA-7', 'SEEDA', 'spec', 'spec.md', 'doc', true, $1)`, author)
+		contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'Words.' from artifacts where issue_key = 'SEEDA-7'`)
+		contentExec(t, database, `insert into asks (issue_key, author, question) values ('SEEDA-7', $1, 'Ready?')`, author)
+		contentExec(t, database, `insert into comments (issue_key, author, body) values ('SEEDA-7', $1, 'A comment.')`, author)
+		contentExec(t, database, `insert into messages (issue_key, author, body) values ('SEEDA-7', $1, 'A message.')`, author)
+	}
+	revision := func() (sum int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(weight), 0)::bigint from question_owner_revisions where issue_key = 'SEEDA-7'`).Scan(&sum); err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	fill()
+	before := revision()
+	remove := func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `with documents as (delete from artifacts where issue_key = 'SEEDA-7'),
+				versions as (delete from artifact_versions where artifact_id in (select id from artifacts where issue_key = 'SEEDA-7')),
+				counts as (delete from artifact_version_counts where artifact_id in (select id from artifacts where issue_key = 'SEEDA-7')),
+				questions as (delete from asks where issue_key = 'SEEDA-7'),
+				posts as (delete from comments where issue_key = 'SEEDA-7'),
+				sent as (delete from messages where issue_key = 'SEEDA-7')
+			delete from issues where key = 'SEEDA-7'`)
+		return err
+	}
+
+	control, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := control.Exec(t.Context(), `do $control$
+		declare source text := pg_get_functiondef('public.question_owner_bump(text, uuid)'::regprocedure);
+		begin
+			execute regexp_replace(source, '(where source\.key = \$1 for key share;\s+if not found then\s+)return;', '\1raise exception ''the issue is gone'';');
+		end $control$`); err != nil {
+		t.Fatal(err)
+	}
+	var postgres *pgconn.PgError
+	if err := remove(control); !errors.As(err, &postgres) || postgres.Message != "the issue is gone" {
+		t.Fatalf("the control's delete returned %v, want its refusal", err)
+	}
+	if err := control.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pgx.BeginFunc(t.Context(), database.Pool, remove); err != nil {
+		t.Fatalf("delete the issue with what it holds: %v", err)
+	}
+	contentWant(t, database, `select count(*)::text from issues where key = 'SEEDA-7'`, "0")
+	for _, table := range retainedDocumentRevisionTables {
+		contentWant(t, database, `select count(*)::text from public.`+table+` where project_key is null and owner is null`, "0")
+	}
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDA-7', 'SEEDA', 7, 'The key taken again', '00000000000000000007', $1)`, author)
+	fill()
+	if after := revision(); before == 0 || after <= before {
+		t.Errorf("the key's revision went from %d to %d, want it higher once the key is taken again", before, after)
+	}
+}
+
 func TestUnknownDocumentRevisionCannotClaimRemoval(t *testing.T) {
 	database := openTestStore(t)
 	const unknown = "a1000000-0000-4000-8000-000000000002"
@@ -187,16 +258,12 @@ func TestUnknownDocumentRevisionCannotClaimRemoval(t *testing.T) {
 			t.Fatalf("unknown-document write %s returned %v, want missing-parent refusal", statement, err)
 		}
 	}
-	for _, statement := range []string{
-		`select question_owner_bump('UNKNOWN-1', null)`,
-		`insert into question_owner_revisions (issue_key, weight, owner, parties) values ('UNKNOWN-1', 1, 'deployment', '{}')`,
-	} {
-		_, err := database.Pool.Exec(t.Context(), statement)
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != pgerrcode.ForeignKeyViolation {
-			t.Fatalf("unknown-issue write %s returned %v, want missing-parent refusal", statement, err)
-		}
+	_, err := database.Pool.Exec(t.Context(), `insert into question_owner_revisions (issue_key, weight, owner, parties) values ('UNKNOWN-1', 1, 'deployment', '{}')`)
+	var postgres *pgconn.PgError
+	if !errors.As(err, &postgres) || postgres.Code != pgerrcode.ForeignKeyViolation {
+		t.Fatalf("a revision of an unknown issue returned %v, want missing-parent refusal", err)
 	}
+	contentExec(t, database, `select question_owner_bump('UNKNOWN-1', null)`)
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 	for _, table := range retainedDocumentRevisionTables {
 		contentWant(t, database, `select count(*)::text from public.`+table, "0")
@@ -225,8 +292,7 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	requireCounted := func(table string, weight int) {
-		t.Helper()
+	for _, table := range retainedDocumentRevisionTables {
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
 		if err != nil {
 			t.Fatal(err)
@@ -234,8 +300,8 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 		var total, incomplete, unplaced int
 		statement := `select count(*), count(*) filter (where (` + metadata.Complete + `) is not true),
 			count(*) filter (where expected.key_project_key is null and expected.key_owner is null)
-			from public.` + table + ` t left join lateral (` + metadata.ExpectedKeys + `) expected on true where t.weight = $1`
-		if err := database.Pool.QueryRow(ctx, statement, weight).Scan(&total, &incomplete, &unplaced); err != nil {
+			from public.` + table + ` t left join lateral (` + metadata.ExpectedKeys + `) expected on true`
+		if err := database.Pool.QueryRow(ctx, statement).Scan(&total, &incomplete, &unplaced); err != nil {
 			t.Fatal(err)
 		}
 		if total != 1 || incomplete != 1 || unplaced != 1 {
@@ -243,9 +309,13 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 		}
 	}
 	for _, table := range retainedDocumentRevisionTables {
-		requireCounted(table, 7)
 		contentExec(t, database, `update public.`+table+` set weight = weight + 1 where artifact_id = '`+unknown+`'`)
-		requireCounted(table, 8)
+		contentWant(t, database, `select count(*)::text from public.`+table+` where weight = 8`, "1")
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contentWant(t, database, `select count(*)::text from public.`+table+` t where weight = 8 and (`+metadata.Complete+`) is not true`, "1")
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 }

@@ -22,6 +22,7 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	dispatchSeed, dispatchKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
+	fixtureSeed, fixtureKey := testnats.User(t)
 	sessionGrant, err := natsgrant.Session("access-session")
 	require.NoError(t, err)
 	server := testnats.StartGranted(t,
@@ -29,6 +30,7 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch("access-dispatch"))},
 		testnats.GrantedUser{Public: sessionKey, Grant: streamNamesServerGrant(sessionGrant)},
 		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.Host("access-host"))},
+		testnats.GrantedUser{Public: fixtureKey, Grant: testnats.ListenerGrant(t, "access-fixture")},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -36,7 +38,6 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	require.NoError(t, err)
 	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err)
-	listener := privateProjectsClient(t, server.URL(), listenerSeed, "listener")
 	dispatch := privateProjectsClient(t, server.URL(), dispatchSeed, "dispatch")
 	stop, err := bus.ServeDispatchSessionAccess(t.Context(), dispatch, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		return bus.DispatchSessionAccessAnswer{Allowed: request.Credential != nil && request.Credential.Person == "alice@example.com", Settled: true}, nil
@@ -44,9 +45,12 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	require.NoError(t, err)
 	t.Cleanup(stop)
 	require.NoError(t, dispatch.Connection().Flush())
-	answer, err := bus.NewDispatchSessionAccess(listener).Request(testnats.Context(t), bus.DispatchSessionAccessRequest{Session: "access-session", Credential: &listenerwire.SessionCredential{Person: "alice@example.com"}})
-	require.NoError(t, err)
-	require.True(t, answer.Allowed)
+	for _, reporter := range []struct{ name, seed string }{{"listener", listenerSeed}, {"static-listener-fixture", fixtureSeed}} {
+		listener := privateProjectsClient(t, server.URL(), reporter.seed, reporter.name)
+		answer, err := bus.NewDispatchSessionAccess(listener).Request(testnats.Context(t), bus.DispatchSessionAccessRequest{Session: "access-session", Credential: &listenerwire.SessionCredential{Person: "alice@example.com"}})
+		require.NoError(t, err, reporter.name)
+		require.True(t, answer.Allowed, reporter.name)
+	}
 	intruder, refusals := streamNamesConnection(t, server.URL(), sessionSeed, "session")
 	require.NoError(t, intruder.Publish(bus.DispatchSessionAccessSubject, []byte(`{"session":"forged"}`)))
 	require.NoError(t, intruder.Flush())

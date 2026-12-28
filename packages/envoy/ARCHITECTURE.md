@@ -436,7 +436,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every login can read the names, bounds and constraints of all tables, so a project that is private, or whose privacy preparation stands, has no partition: its vectors stand in the default partition.
   `DropMeaningVectorPartition` takes the partition away before a project turns private, and `MeaningVectorNamesHoldKey` says whether a name still holds the key.
 
-- Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
+- Undelivered-role notes and their summary messages retain every source's projects and required parties, so a visible destination issue cannot disclose protected counts or references.
   Retries attach only verified source identities and retain protection already copied.
   An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
 

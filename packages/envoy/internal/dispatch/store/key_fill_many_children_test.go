@@ -245,10 +245,7 @@ var oneRowAtMost = map[string]string{
 func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 	t.Parallel()
 	classes := RowSecurityClasses
-	place := map[string]int{}
-	for index, fill := range classes.keyFills() {
-		place[fill.table] = index
-	}
+	place := firstFills(classes)
 	installed := activePropagationTables(classes)
 	used := map[string]bool{}
 	for _, parent := range installed {
@@ -274,7 +271,12 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 			case !step.above && place[step.table] > place[parent]:
 				reason = "their own fill begins later"
 			}
-			if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
+			if parent == "agent_sessions" && step.table == "graph_tuples" {
+				reason = "a session that many of them name leaves a mark, and they follow in steps"
+				if !strings.Contains(propagation, sessionTuplesPrepareSQL()) || !strings.Contains(propagation, sessionTuplesFinishSQL()) {
+					reason = ""
+				}
+			} else if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
 				reason = ""
 			}
 			if reason == "" {

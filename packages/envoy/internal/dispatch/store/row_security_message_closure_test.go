@@ -24,9 +24,14 @@ const (
 	closureFirst     = "99000000-0000-4000-8000-000000000012"
 	closureSecond    = "99000000-0000-4000-8000-000000000011"
 	closureAbsent    = "99000000-0000-4000-8000-000000000099"
+
+	// A reply that its own writer places keeps that place. One without a project takes its thread's people from the
+	// message that it answers, so a change of that message stamps it again.
+	placedReplier   = `{"kind":"user","id":"dave","project":"GAMMA"}`
+	unplacedReplier = `{"kind":"user","id":"dave"}`
 )
 
-func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
+func seedMessageClosure(t *testing.T, database *Store, reverse bool, replier string) {
 	t.Helper()
 	seedRacedChildren(t, database)
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
@@ -52,8 +57,8 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 			at = "2026-01-02T02:00:00Z"
 		}
 		changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'captured reply', $2, 'filled summary', $3)`,
-			reply, closureMessage, at)
+			values ($1, $4, 'person:erin', 'captured reply', $2, 'filled summary', $3)`,
+			reply, closureMessage, at, replier)
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureMessage),
 		`{"project_key":"ALPHA","target_project_keys":["ALPHA"],"copied_project_keys":["ALPHA"]}`)
@@ -114,7 +119,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	slices.Sort(installed)
 	installed = slices.Compact(installed)
 	installPropagation(t, database, classes, installed...)
-	seedMessageClosure(t, database, false)
+	seedMessageClosure(t, database, false, placedReplier)
 	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)
 	changeRow(t, database, `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -275,7 +280,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue"}, name)
+		// A thread takes only its home from the message, and the late protection changes the message's targets alone.
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "search_term_queue", "user_threads"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)
@@ -309,7 +315,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndRejectMissingSources(t *te
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
-			seedMessageClosure(t, database, false)
+			seedMessageClosure(t, database, false, placedReplier)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)
 
@@ -359,7 +365,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts")
-			seedMessageClosure(t, database, reverse)
+			seedMessageClosure(t, database, reverse, unplacedReplier)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)
 

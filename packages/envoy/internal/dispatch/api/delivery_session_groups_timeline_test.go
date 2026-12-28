@@ -205,6 +205,42 @@ func deliveryPRIDsOf(body groupsTimeline) []string {
 	return ids
 }
 
+// TestAFullMemberReadsEachDeliveryViewWhileAProjectIsPrivate: a private project hides rows from a full member too, so
+// the live reader then resolves priorities past hidden parents, which takes an owner rule that it has to declare.
+func TestAFullMemberReadsEachDeliveryViewWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	if !rig.deps.Store.Pool.IsRequest() {
+		t.Fatal("the test server does not read its live views on the request pool")
+	}
+	seedGroupsTimeline(t, rig.database, []string{""}, nil, nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden parent", map[string]any{"priority": 2})
+	visible := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": hidden})
+	seedExec(t, rig.database, "credit the visible issue with the pull request", `
+		update delivery_pull_requests set issue_key = $1 where repo = 'acme/widgets' and number = 1`, visible)
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	from := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+
+	var timeline groupsTimeline
+	if err := json.Unmarshal(readRelationshipDeliveryView(t, rig.handler, timelineRange(from, to, ""), "bob"), &timeline); err != nil {
+		t.Fatalf("decode the timeline: %v", err)
+	}
+	if len(timeline.PRs) != 1 || timeline.PRs[0].Issue == nil || *timeline.PRs[0].Issue != visible ||
+		timeline.PRs[0].Priority == nil || *timeline.PRs[0].Priority != "P2" || timeline.PRs[0].PriorityFrom != nil {
+		t.Errorf("the timeline holds %+v, want one pull request of %s with the inherited P2 and no source", timeline.PRs, visible)
+	}
+	var measured deliveryMeasuresResponse
+	if err := json.Unmarshal(readRelationshipDeliveryView(t, rig.handler, measuresRange(from, to, "priority=P2"), "bob"), &measured); err != nil {
+		t.Fatalf("decode the measures: %v", err)
+	}
+	if got := measured.Measures.ChangeFailureRate.PerPR.Total; got != 1 {
+		t.Errorf("the measures of the P2 work count %d pull requests, want the one whose P2 is inherited", got)
+	}
+	readRelationshipDeliveryView(t, rig.handler, livePipelineView(&to), "bob")
+}
+
 func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

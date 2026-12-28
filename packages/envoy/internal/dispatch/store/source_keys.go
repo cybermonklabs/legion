@@ -147,7 +147,8 @@ func (l RowSecurityList) sourcesOwed(ctx context.Context, q Queryer, named map[s
 }
 
 // sourcesOwedStatement reads the named rows of table that have no keys, each once alone and once beside every row
-// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it.
+// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it. What the live-source
+// stage copies has a fill of its own (liveRowSecurityKeyFills), so a row that waits for it stays without keys here.
 func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	column, kind := sourceID(table)
 	named := func(row string) string {
@@ -155,7 +156,7 @@ func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	}
 	reads := []string{"select t." + column + "::text, null::text, null::text from public." + table + " t where " + named("t")}
 	for _, parent := range l[table].edges() {
-		if above := l[parent.Table]; l.gives(parent) && above.installed() && above.FixedKeys == "" {
+		if above := l[parent.Table]; l.gives(parent) && above.installed() && above.FixedKeys == "" && !liveSource(table, parent) {
 			id, _ := sourceID(parent.Table)
 			reads = append(reads, "select t."+column+"::text, '"+parent.Table+"', p."+id+"::text from public."+table+" t join public."+parent.Table+
 				" p on ("+parent.On+") where "+named("t")+" and ("+l.unfilledRow(parent.Table, "p")+")")

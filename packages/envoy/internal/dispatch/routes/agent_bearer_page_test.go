@@ -418,11 +418,25 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		brokerPeer := sockets[2].peer
 		const marker = "Typed by the read-only broker after project loss."
 		if brokerPeer.Write(ygsync.EncodeUpdate(typedUpdate(t, brokerPeer, marker))) == nil && brokerPeer.AskForDocument() == nil {
+			var answer [][]byte
 			select {
-			case <-brokerPeer.Answers:
+			case answer = <-brokerPeer.Answers:
 			case <-brokerPeer.Ended:
+				select {
+				case answer = <-brokerPeer.Answers:
+				default:
+				}
 			case <-testwait.Context(t).Done():
 				t.Fatal("the broker token's socket neither answered nor closed after its write")
+			}
+			if answer != nil {
+				document, err := docspeer.AnswerDoc(answer)
+				if err != nil {
+					t.Fatalf("decode the room's answer to the broker token's socket: %v", err)
+				}
+				if room := renderDocument(t, document); strings.Contains(room, marker) {
+					t.Fatalf("the read-only broker's update appeared in the room's answer: %q", room)
+				}
 			}
 		}
 		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {

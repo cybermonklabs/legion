@@ -80,6 +80,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 begin
     if exists (select from inserted_marks) then
         perform pg_notify('dispatch_item_claim_marks', '');
+        raise info 'dispatch_item_claim_marks';
     end if;
     return null;
 end $$;

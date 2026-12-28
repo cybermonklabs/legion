@@ -2384,10 +2384,10 @@ window, every later note of that role there joins it, and once the hour has ende
 posts one message naming every event of the window, through the issue message route's own writer
 (`api.Background.PostSystemMessage`) under the same system actor, so it wakes no route either.
 The writer records the role and exact source event IDs before inserting that message, so its
-stored protection includes every counted source's projects, required parties and author readers.
+stored protection includes every counted source's projects and required parties.
 The note and the `role.undelivered` event retain their copied source protection too.
 A retry that attaches verified source identities to an existing message accumulates protection
-without removing projects or readers already copied, or broadening its required parties.
+without removing projects already copied, or broadening its required parties.
 An unresolved summary from the outbox's system author retains unknown source protection until
 verified source identities are attached; it cannot satisfy the canonical completeness check.
 An unresolved row keeps the canonical unfilled-row read rule; it does not block unrelated ordinary messages or events.

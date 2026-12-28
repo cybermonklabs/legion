@@ -918,6 +918,35 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	})
 }
 
+// fixedCaseArm is the one arm that a CASE over a constant can answer. The visibility test of a node names the source
+// table of every kind, and a read of one kind reaches the table of that kind alone.
+func fixedCaseArm(held map[string]any) (arm any, fixed bool) {
+	constant := func(node any) (string, bool) {
+		wrapped, _ := node.(map[string]any)
+		held, _ := wrapped["A_Const"].(map[string]any)
+		text, _ := held["sval"].(map[string]any)
+		value, ok := text["sval"].(string)
+		return value, ok
+	}
+	asked, ok := constant(held["arg"])
+	if !ok {
+		return nil, false
+	}
+	arms, _ := held["args"].([]any)
+	for _, each := range arms {
+		wrapped, _ := each.(map[string]any)
+		when, _ := wrapped["CaseWhen"].(map[string]any)
+		value, ok := constant(when["expr"])
+		if !ok {
+			return nil, false
+		}
+		if value == asked {
+			return when["result"], true
+		}
+	}
+	return held["defresult"], true
+}
+
 func sqlTables(t *testing.T, sql string) []string {
 	t.Helper()
 	raw, err := pgparser.ParseToJSON(sql)
@@ -934,6 +963,12 @@ func sqlTables(t *testing.T, sql string) []string {
 	walk = func(node any) {
 		switch v := node.(type) {
 		case map[string]any:
+			if held, ok := v["CaseExpr"].(map[string]any); ok {
+				if arm, fixed := fixedCaseArm(held); fixed {
+					walk(arm)
+					return
+				}
+			}
 			if name, ok := v["ctename"].(string); ok && name != "" {
 				ctes[strings.ToLower(name)] = true
 			}
@@ -958,6 +993,27 @@ func sqlTables(t *testing.T, sql string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func TestSQLTablesFollowsOnlyTheArmThatAConstantCaseReaches(t *testing.T) {
+	t.Parallel()
+	for _, each := range []struct {
+		name, kind string
+		want       []string
+	}{
+		{"a constant", `'ask'`, []string{"asks", "read"}},
+		{"a constant of no arm", `'lens'`, []string{"others", "read"}},
+		{"a column", `read.kind`, []string{"asks", "comments", "others", "read"}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			got := sqlTables(t, `select case `+each.kind+` when 'comment' then exists (select from comments)
+				when 'ask' then exists (select from asks) else exists (select from others) end from read`)
+			if !slices.Equal(got, each.want) {
+				t.Errorf("the tables read are %v, want %v", got, each.want)
+			}
+		})
+	}
 }
 
 func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) {

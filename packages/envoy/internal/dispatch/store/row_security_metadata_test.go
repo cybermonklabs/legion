@@ -239,18 +239,28 @@ func TestTheGraphsTuplesAreFilledAfterEveryOtherTable(t *testing.T) {
 	if last := fills[len(fills)-1].table; last != "graph_tuples" {
 		t.Errorf("the last fill is %s, want graph_tuples", last)
 	}
-	if at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == "graph_tuples" }); at != len(fills)-1 {
-		t.Errorf("graph_tuples is filled at place %d of %d: a table that is filled earlier takes its keys from it", at, len(fills))
+	at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == "graph_tuples" })
+	if after := slices.IndexFunc(fills[at:], func(fill keyFill) bool { return fill.table != "graph_tuples" }); after >= 0 {
+		t.Errorf("graph_tuples is filled at place %d of %d, before %s: a table that is filled earlier takes its keys from it", at, len(fills), fills[at+after].table)
 	}
+}
+
+// firstFills is the place of each table's first fill, the one that gives its rows their keys.
+func firstFills(classes RowSecurityList) map[string]int {
+	place := map[string]int{}
+	for index, fill := range classes.keyFills() {
+		if _, placed := place[fill.table]; !placed {
+			place[fill.table] = index
+		}
+	}
+	return place
 }
 
 // copiesFilledTooEarly are the copy edges of classes whose source is filled after the copy and does not stamp it again.
 // Such a copy keeps no keys for good: a later change of the source's keys does not reach it, and its own fill has ended by then.
+// The sources that the live-source stage added have fills of their own after these, so they are left out.
 func copiesFilledTooEarly(classes RowSecurityList) []string {
-	place := map[string]int{}
-	for index, fill := range classes.keyFills() {
-		place[fill.table] = index
-	}
+	place := firstFills(classes)
 	var early []string
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		at, filled := place[name]
@@ -259,7 +269,7 @@ func copiesFilledTooEarly(classes RowSecurityList) []string {
 		}
 		for _, source := range classes[name].edges() {
 			from, sourceFilled := place[source.Table]
-			if source.Copy && sourceFilled && source.Table != name && from > at && !classes.changeStamps(source.Table, name) {
+			if source.Copy && !liveSource(name, source) && sourceFilled && source.Table != name && from > at && !classes.changeStamps(source.Table, name) {
 				early = append(early, name+" before "+source.Table)
 			}
 		}
