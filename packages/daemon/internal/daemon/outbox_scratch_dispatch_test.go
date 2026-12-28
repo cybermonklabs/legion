@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -32,6 +34,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,6 +45,138 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestOutboxPostsDespiteAQuotedOrForeignRowMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	now := time.Now().UTC()
+	const quoted = "<!-- legion-outbox:72 -->"
+	const foreign = "<!-- legion-outbox:73 -->"
+	dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]string{"body": "A person posted this.\n\n" + foreign}, nil)
+
+	post := func(id int64, body string) {
+		t.Helper()
+		runner := &outbox{dispatchProject: "LEGION", log: quietLogger(),
+			dispatch: dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))}
+		row := record.OutboxRow{ID: id, Issue: issue, CreatedAt: now}
+		if err := runner.message(t.Context(), row, record.MessagePost{Body: body}); err != nil {
+			t.Fatalf("post fallback for row %d: %v", id, err)
+		}
+	}
+	for range 2 {
+		post(71, "The first notice quotes:\n"+quoted)
+		post(72, "The quoted notice still needs its own post.")
+		post(73, "The notice that a person named still needs its own post.")
+	}
+
+	daemonMarkers := map[string]int{}
+	personPosts := 0
+	for _, event := range postEvents(t, base, token, issue) {
+		if event.Type != "comment.created" {
+			continue
+		}
+		body := strings.TrimRight(event.Payload.Body, "\r\n")
+		marker := body[strings.LastIndexByte(body, '\n')+1:]
+		switch {
+		case event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION":
+			daemonMarkers[marker]++
+			if marker == "<!-- legion-outbox:71 -->" && !strings.Contains(body, quoted) {
+				t.Fatalf("the first comment lost its quoted marker: %q", body)
+			}
+		case event.Actor.Kind == "user" && marker == foreign:
+			personPosts++
+		}
+	}
+	if personPosts != 1 || len(daemonMarkers) != 3 || daemonMarkers["<!-- legion-outbox:71 -->"] != 1 ||
+		daemonMarkers[quoted] != 1 || daemonMarkers[foreign] != 1 {
+		t.Fatalf("person posts = %d, daemon markers = %v, want the foreign post and one daemon post for each of rows 71–73",
+			personPosts, daemonMarkers)
+	}
+}
+
+func TestOutboxRequiresProvenDaemonMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratch.acceptProofsAt(scratch.base)
+	issue := createScratchDispatchIssue(t, scratch.base)
+	now := time.Now().UTC()
+	const marker = "<!-- legion-outbox:74 -->"
+	postAs(t, scratch, issue, "comments", "The actor only named the daemon.\n\n"+marker, "")
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := dispatch.DaemonSession(issue)
+	token := sharedScratchBroker().mint(session, "LEGION", true, keyThumbprint(t, key))
+	proof := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
+	requests := &requestLog{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		request := r.Clone(r.Context())
+		request.Header.Set("Authorization", "DPoP "+token)
+		return proof.RoundTrip(request)
+	})}
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session)),
+		log:             quietLogger(),
+	}
+	row := record.OutboxRow{ID: 74, Issue: issue, CreatedAt: now}
+	payload := record.MessagePost{Body: "The daemon posted the workspace notice."}
+	for range 2 {
+		if err := runner.message(t.Context(), row, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if posts := sentPosts(t, requests); len(posts) != 1 {
+		t.Fatalf("the proved daemon made %d posts, want one despite the unproved marker", len(posts))
+	}
+	var proved, unproved int
+	for _, event := range postEvents(t, scratch.base, scratch.token, issue) {
+		if event.Type != "comment.created" || event.Actor.ID != session ||
+			!strings.HasSuffix(strings.TrimRight(event.Payload.Body, "\r\n"), marker) {
+			continue
+		}
+		if event.Actor.Proven {
+			proved++
+		} else {
+			unproved++
+		}
+	}
+	if proved != 1 || unproved != 1 {
+		t.Fatalf("the issue stored %d proved and %d unproved markers for %s, want one of each", proved, unproved, session)
+	}
+}
+
+func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	d := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, d.base)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	now := time.Now().UTC()
+	payload := record.MessagePost{Body: "Architect of " + issue + ": the workspace was kept.", NoticeFallback: true}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, now))
+	postAs(t, d, issue, "comments", "Another comment holds the same key.", messageKey("LEGION", newestRowID(t, pool)))
+	requests := &requestLog{base: dispatch.BearerTransport(d.token, nil)}
+	logs := &syncBuffer{}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records,
+		dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: slog.New(slog.NewTextHandler(logs, nil)),
+		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	for range 3 {
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+	}
+	if got := sentPosts(t, requests); len(got) != 1 || !strings.Contains(logs.String(), "KEY_REUSED") {
+		t.Fatalf("fallback posts = %q; log = %s; want one post attempt with the real Dispatch key refusal", got, logs.String())
+	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("outbox kept %d rows after a definite fallback refusal, want no retry or replacement notice", rows)
+	}
+}
 
 func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
@@ -654,8 +789,9 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 type postEvent struct {
 	Type  string `json:"type"`
 	Actor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Proven bool   `json:"proven"`
 	} `json:"actor"`
 	Payload struct {
 		Body          string `json:"body"`

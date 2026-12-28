@@ -594,6 +594,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
+		if value.NoticeFallback {
+			told = func() {
+				r.logger().Error("outbox issue notice fallback refused by Dispatch", "row", row.ID, "issue", row.Issue, "error", kept)
+			}
+			break
+		}
 		notice, err := record.NewOutboxRow(row.Issue, messagePostRefused(row.Issue, value, cause), r.now().UTC())
 		if err != nil {
 			return err
@@ -1929,7 +1935,8 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		return fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
 	for _, post := range posts {
-		if strings.Contains(post.Body, marker) {
+		body := strings.TrimRight(post.Body, "\r\n")
+		if post.ByWriter && body[strings.LastIndexByte(body, '\n')+1:] == marker {
 			r.logger().Info("outbox notice found posted already, so it is not posted again",
 				"row", row.ID, "issue", row.Issue, "event", post.Event)
 			return nil
@@ -1951,7 +1958,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		return nil
 	case dispatch.Refused:
 		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
+		if !payload.NoticeFallback && errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
 			return fmt.Errorf("post Dispatch comment for %s under %s: %v", row.Issue, key, err)
 		}
 	}
@@ -2123,7 +2130,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.keepDiskNoticeOnIssue(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",

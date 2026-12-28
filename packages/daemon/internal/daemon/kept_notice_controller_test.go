@@ -2,19 +2,23 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.T) {
+func TestAKeptPodsNoticeStaysOnItsIssueWhenNoArchitectWillHearIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -23,7 +27,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 		lingers       bool
 		absent        bool
 		failedForward bool
-		controller    int
+		issuePosts    int
 	}{
 		{"its_architect_failed", supervise.StateFailed, false, false, true, false, 1},
 		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateQueued, false, true, true, false, 1},
@@ -33,6 +37,11 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
+			base, dispatchToken := startScratchDispatch(t)
+			issue := createScratchDispatchIssue(t, base)
+			if issue != "LEGION-1" {
+				t.Fatalf("scratch Dispatch created %s, want the issue the daemon's fixture holds", issue)
+			}
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, tc.lingers)
@@ -56,9 +65,10 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			}
 			logs := &syncBuffer{}
 			runner := &outbox{log: slog.New(slog.NewTextHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+				dispatch:   dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(dispatchToken, nil)),
 				supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
-				Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
+				Reason: "The daemon kept pod pod-a. See dispatch://agent/ses_controller.\n```"}
 			if tc.failedForward {
 				report := laneReport{"evt-released", "delivery_failed", architectTopic(t, "LEGION-1"),
 					"workspace-kept on LEGION-1", kept, record.OutboxKey(78), oldSession}
@@ -80,10 +90,10 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			}
 			if tc.released {
 				if attempts, _ := publisher.snapshot(); attempts != 0 {
-					t.Fatalf("published %d times before delivering to the controller, want no publish to the project-released architect's old registration", attempts)
+					t.Fatalf("published %d times, want no publish to the project-released architect's old registration", attempts)
 				}
 				if !strings.Contains(logs.String(), `because="it stopped with its finished tree"`) {
-					t.Fatalf("notice routing log %q, want the controller handoff to name the finished tree", logs.String())
+					t.Fatalf("notice routing log %q, want the issue fallback to name the finished tree", logs.String())
 				}
 			}
 			var queued int
@@ -91,11 +101,41 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				and payload->>'kind' = 'workspace-kept'`).Scan(&queued); err != nil {
 				t.Fatalf("count the controller's rows: %v", err)
 			}
-			if queued != tc.controller {
-				t.Fatalf("workspace-kept rows for the controller = %d, want %d", queued, tc.controller)
+			if queued != 0 {
+				t.Fatalf("workspace-kept rows for the controller = %d, want none", queued)
 			}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("drain the outbox: %v", err)
+			}
+			var comments []struct {
+				ID string `json:"id"`
+			}
+			dispatchCall(t, base, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &comments)
+			if len(comments) != tc.issuePosts {
+				t.Fatalf("%s holds %d comments, want %d workspace fallback posts", issue, len(comments), tc.issuePosts)
+			}
+			for _, comment := range comments {
+				var answer struct {
+					Comment struct {
+						Mentions   []json.RawMessage `json:"mentions"`
+						Deliveries []json.RawMessage `json:"deliveries"`
+					} `json:"comment"`
+				}
+				dispatchCall(t, base, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, &answer)
+				if len(answer.Comment.Mentions) != 0 || len(answer.Comment.Deliveries) != 0 {
+					t.Fatalf("fallback created mentions or deliveries: %+v", answer.Comment)
+				}
+			}
+			for _, event := range postEvents(t, base, dispatchToken, issue) {
+				if event.Type == "comment.delivery" {
+					t.Fatal("the workspace fallback caused a mention delivery")
+				}
+				if event.Type == "comment.created" &&
+					(event.Actor.Kind != "session" || event.Actor.ID != "legion-daemon:LEGION" ||
+						!strings.Contains(event.Payload.Body, "Architect of LEGION-1") ||
+						!strings.Contains(event.Payload.Body, "\n\n    The daemon kept pod pod-a.")) {
+					t.Fatalf("issue got a fallback without the architect address and literal notice: %+v", event)
+				}
 			}
 			publisher.mu.Lock()
 			defer publisher.mu.Unlock()
@@ -113,12 +153,12 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				}
 			}
 			wantArchitect := 0
-			if tc.controller == 0 {
+			if tc.issuePosts == 0 {
 				wantArchitect = 2
 			}
-			if toController != tc.controller || toArchitect != wantArchitect {
-				t.Fatalf("the notice reached the controller %d times and the architect %d times, want %d and %d",
-					toController, toArchitect, tc.controller, wantArchitect)
+			if toController != 0 || toArchitect != wantArchitect {
+				t.Fatalf("the notice reached the controller %d times and the architect %d times, want zero and %d",
+					toController, toArchitect, wantArchitect)
 			}
 		})
 	}

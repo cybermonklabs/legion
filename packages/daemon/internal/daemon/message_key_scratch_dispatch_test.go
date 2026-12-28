@@ -146,7 +146,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	}
 	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
-		t.Fatalf("direct read after dropped reply: %q, %v", bodies, err)
+		t.Fatalf("direct read after dropped reply: %+v, %v", bodies, err)
 	}
 	now = now.Add(time.Hour)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -157,7 +157,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	}
 	bodies, err = dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
-		t.Fatalf("direct read after retry: %q, %v; want exactly one marked message", bodies, err)
+		t.Fatalf("direct read after retry: %+v, %v; want exactly one marked message", bodies, err)
 	}
 	transport.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
@@ -240,7 +240,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	transport.check(t, key)
 	bodies, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
-		t.Fatalf("messages = %q, %v; want exactly one", bodies, err)
+		t.Fatalf("messages = %+v, %v; want exactly one", bodies, err)
 	}
 }
 
@@ -437,12 +437,12 @@ func TestANoticeStoppedBeforeItsRowSettlesIsReplayedUnderItsKeyAfterARestart(t *
 	direct := dispatch.New(scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(scratch.token, nil))
 	bodies, err := direct.NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
-		t.Fatalf("before restart: posts=%q, err=%v", bodies, err)
+		t.Fatalf("before restart: posts=%+v, err=%v", bodies, err)
 	}
 	r.restart(t, id, quietLogger())
 	bodies, err = direct.NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
-		t.Fatalf("after restart: posts=%q, err=%v; want exactly one", bodies, err)
+		t.Fatalf("after restart: posts=%+v, err=%v; want exactly one", bodies, err)
 	}
 	proxy.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
@@ -604,6 +604,6 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	}
 	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(row.ID)) {
-		t.Fatalf("messages = %q, %v; want exactly one marked message", bodies, err)
+		t.Fatalf("messages = %+v, %v; want exactly one marked message", bodies, err)
 	}
 }

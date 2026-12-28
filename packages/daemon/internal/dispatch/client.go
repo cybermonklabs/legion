@@ -755,14 +755,15 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
-// it: comment.created, or message.created for a notice a daemon before comments posted.
+// NoticeBody names an issue post and whether its author matches the client that writes notices.
 type NoticeBody struct {
-	Event string
-	Body  string
+	Event    string
+	Body     string
+	ByWriter bool
 }
 
 func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
+	writer := c.actor(key)
 	before := int64(0)
 	bodies := []NoticeBody{}
 	for {
@@ -817,7 +818,9 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 				}
 				body = read
 			}
-			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
+			author := event.Actor
+			byWriter := author.actor == writer && (author.Proven || c.session == "" && author.Owner == nil)
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body, ByWriter: byWriter})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil

@@ -1846,8 +1846,15 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 			for i := range events {
 				events[i] = map[string]any{"seq": 202 - i, "type": "issue.updated", "created_at": "2026-09-23T01:01:00Z", "payload": map[string]string{"status": "testing"}}
 			}
-			events[0] = map[string]any{"seq": 202, "type": "comment.created", "created_at": "2026-09-23T01:02:00Z", "payload": map[string]string{"body": "A daemon notice posted as a comment."}}
-			events[1] = map[string]any{"seq": 201, "type": "message.created", "created_at": "2026-09-23T01:01:30Z", "payload": map[string]string{"body": "A daemon notice posted as a message before the upgrade."}}
+			events[0] = map[string]any{"seq": 202, "type": "comment.created", "created_at": "2026-09-23T01:02:00Z",
+				"actor":   map[string]string{"kind": "session", "id": "legion-daemon:LEGION"},
+				"payload": map[string]string{"body": "A daemon notice posted as a comment."}}
+			events[1] = map[string]any{"seq": 201, "type": "message.created", "created_at": "2026-09-23T01:01:30Z",
+				"actor":   map[string]string{"kind": "session", "id": "legion-daemon:OTHER"},
+				"payload": map[string]string{"body": "A notice from another project daemon."}}
+			events[2] = map[string]any{"seq": 200, "type": "comment.created", "created_at": "2026-09-23T01:01:20Z",
+				"actor":   map[string]string{"kind": "session", "id": "legion-daemon:LEGION", "owner": "person@example.invalid"},
+				"payload": map[string]string{"body": "A person named the daemon's session."}}
 			writeJSON(t, w, events)
 		case 2:
 			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "3" {
@@ -1867,11 +1874,12 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 		t.Fatalf("list posts: %v", err)
 	}
 	want := []NoticeBody{
-		{Event: "comment.created", Body: "A daemon notice posted as a comment."},
-		{Event: "message.created", Body: "A daemon notice posted as a message before the upgrade."},
+		{Event: "comment.created", Body: "A daemon notice posted as a comment.", ByWriter: true},
+		{Event: "message.created", Body: "A notice from another project daemon."},
+		{Event: "comment.created", Body: "A person named the daemon's session."},
 	}
 	if requests != 2 || !slices.Equal(bodies, want) {
-		t.Fatalf("requests=%d bodies=%#v, want the comment and the message inside the window, each with its event", requests, bodies)
+		t.Fatalf("requests=%d bodies=%#v, want all three posts and only the daemon's author", requests, bodies)
 	}
 }
 
@@ -1908,7 +1916,11 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list posts: %v", err)
 	}
-	want := []NoticeBody{{"comment.created", comment}, {"message.created", message}, {"comment.created", "A short daemon notice."}}
+	want := []NoticeBody{
+		{Event: "comment.created", Body: comment},
+		{Event: "message.created", Body: message},
+		{Event: "comment.created", Body: "A short daemon notice."},
+	}
 	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
 		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
 	}

@@ -173,6 +173,18 @@ component renders or to `oidcIssuer` (below). The cluster's own issuer, the `ser
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
 with it: do not give it as `natsAudience` either.
 
+`ownReplyInbox`, `false` by default, sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of
+Dispatch's grant, on `envoy-dispatch`, and on the migrate Job with `migrateStep`. A Dispatch image
+that reads the variable then takes the replies to its outbox's sends under Dispatch's own reply
+prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
+let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
+hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
+Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
+outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
+Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
+runs no Dispatch.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network ([A cluster and a database instance the component does
@@ -507,12 +519,13 @@ before the front door comes back, for instance — runs before the instance rest
 never reads the value and the value reaches no resource: only the resources it came from are
 used, which is what the instance's `dependsOn` takes off it. It is refused once it resolves when
 it holds an nkey seed, naming the input and never echoing the value, and `clusterOnly` refuses it
-by name with every other input that configures Dispatch. It is the way to order the instance
-after a consumer's own resource, and the only one: a consumer's `pulumi.DependsOn` on the
-component does not reach the component's children, measured rather than read off the SDK
-(`gcp/dispatch_construct_test.go`, `TestConstructComponentDependsOnDoesNotReachTheChildren`: the
-instance's recorded dependencies never hold the URN the consumer's option named). Unset, the
-instance waits for nothing of the consumer's.
+by name with every other input that configures Dispatch. Use `databaseWaitsFor` to order the
+instance after a resource in the consumer's stack. A consumer's `pulumi.DependsOn` option on
+the component applies to the component itself.
+[`TestConstructOrdersTheDatabaseInstanceAfterDatabaseWaitsFor`](../gcp/dispatch_construct_test.go)
+checks that setting `databaseWaitsFor` adds the resource to the instance's dependencies and
+keeps it out of the instance's property dependencies. With the input unset, the test checks
+that the instance has no dependency on that resource.
 
 `databaseName` and `databaseUser`, `dispatch` by default, are the database and the login that
 `DATABASE_URL` names on an instance that `existingDatabaseInstance` names. Each is a plain string
