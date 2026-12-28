@@ -72,11 +72,12 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
 	outputs := make([]*os.File, len(databases))
-	for index := range databases {
-		outputs[index] = seedOutputFile(t, index+1)
+	stores := make([]*store.Store, len(databases))
+	for index, database := range databases {
+		outputs[index], stores[index] = seedOutputFile(t, index+1), seedStoreOf(t, database)
 	}
 	var seeds sync.WaitGroup
-	for index, database := range databases {
+	for index, database := range stores {
 		seeds.Go(func() {
 			started := time.Now()
 			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
@@ -1009,6 +1010,16 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 	})
 }
 
+func seedStoreOf(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database))
+	if err != nil {
+		t.Fatalf("open the store the way the seed does: %v", err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	return opened
+}
+
 func databaseURLOf(t *testing.T, database *store.Store) string {
 	t.Helper()
 	return database.Pool.Config().ConnString()
@@ -1373,7 +1384,7 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
+	run, err := seed(ctx, seedStoreOf(t, database), newSizes(minScale), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1398,11 +1409,7 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 		}
 	}
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	seedStore, err := openSeedStore(ctx, databaseURLOf(t, database))
-	if err != nil {
-		t.Fatalf("open the store the way the seed does: %v", err)
-	}
-	t.Cleanup(seedStore.Pool.Close)
+	seedStore := seedStoreOf(t, database)
 	requireNoStatementTimeout(t, seedStore)
 	if got := statementTimeoutOn(t, storetest.SingleConnection(t, database)); got != storetest.LockWaitRoleDefault.String() {
 		t.Fatalf("a connection opened without the seed's parameter runs at statement_timeout %s, want the role's %s, so this test proves nothing", got, storetest.LockWaitRoleDefault)
