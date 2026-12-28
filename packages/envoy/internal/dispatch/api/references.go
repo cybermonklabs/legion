@@ -50,9 +50,8 @@ func (s *server) queueAskParts(
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	values, undecodable := url.ParseQuery(r.URL.RawQuery)
@@ -86,16 +85,11 @@ func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
-	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
+	who, err := s.graphReader(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	if hidden != nil {
-		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
-		return graphReferencesRead{}, false
-	}
-	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -134,42 +128,42 @@ func (s *server) readReferences(
 			return answer, true
 		}
 	} else {
-		if query.Direction == "out" && ref.Kind == "artifact" {
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", query.ID))
-					return graphReferencesRead{}, false
-				}
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-		}
 		var found bool
-		if query.Direction == "in" && ref.Kind == "artifact" {
-			if node, found, err = s.movedDocumentNode(r.Context(), who, query.ID); err != nil {
+		if query.Direction == "out" && ref.Kind == "artifact" {
+			address := query.ID
+			if node, found, err = documentAtAddress(r.Context(), s.deps.Store.Pool, who, address); err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-		}
-		if !found {
+			if !found {
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", address))
+				return graphReferencesRead{}, false
+			}
+			query.ID = node.ID
+		} else {
 			nodeCtx := r.Context()
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
-			node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
-			if err != nil {
+			if node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-		}
-		if !found {
-			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-			return graphReferencesRead{}, false
+			if !found {
+				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
+				return graphReferencesRead{}, false
+			}
+			if query.Direction == "in" && ref.Kind == "artifact" {
+				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
+					s.writeHandlerError(w, r, err)
+					return graphReferencesRead{}, false
+				}
+			}
 		}
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -251,14 +245,6 @@ func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool 
 		}
 	}
 	return true
-}
-
-func missingReferencedDocument(query refs.Query, ref text.Ref) error {
-	address, _ := documentAddressOf(ref)
-	if ref.Kind == "artifact" && query.Direction == "in" {
-		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
-	}
-	return errorf(apicode.NotFound, "no document at %s", address)
 }
 
 const graphNodeText = -1
@@ -413,9 +399,8 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -559,13 +544,19 @@ func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 }
 
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	hooks := s.questionMapHooks
+	var (
+		scope   refs.ScopeMeta
+		mapMeta refs.QuestionMapMeta
+	)
+	first := &pgx.Batch{}
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
-		scope := refs.ScopeMeta{Document: parsed.String()}
-		mapMeta, err := refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
+		scope.Document = parsed.String()
+		mapMeta, err = refs.QuestionMap(ctx, s.deps.Store.Pool, who, scope.Document, s.questionBlocksCache)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
@@ -580,24 +571,45 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
 			return scope, mapMeta, nil
 		}
-		if hooks := s.questionMapHooks; hooks != nil && hooks.beforeCopySnapshot != nil {
+		if hooks != nil && hooks.beforeCopySnapshot != nil {
 			hooks.beforeCopySnapshot()
 		}
+		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.questionBlocksCache, &mapMeta)
+	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
+		return scope, refs.QuestionMapMeta{}, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	snapshot, err := s.deps.Store.Pool.ReadSnapshot(ctx, first)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	defer snapshot.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, snapshot)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
-	if err != nil {
+	if kind != "artifact" {
+		if scope.Document == "" {
+			return scope, refs.QuestionMapMeta{}, nil
+		}
+		if hooks != nil && hooks.afterScope != nil {
+			hooks.afterScope()
+		}
+		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.questionBlocksCache); err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		}
+	}
+	last := &pgx.Batch{}
+	if mapMeta.HasPendingCopies() {
+		if hooks != nil && hooks.beforeCopy != nil {
+			hooks.beforeCopy()
+		}
+		refs.QueueQuestionMapCopies(last, who, &mapMeta)
+	}
+	if err := snapshot.Commit(ctx, last); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	return scope, mapMeta, tx.Commit(ctx)
+	scope, mapMeta = holdQuestionMapTo(viewer, kind, scope, mapMeta)
+	return scope, mapMeta, nil
 }
 
 func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
@@ -653,10 +665,10 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 	return state
 }
 
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	return s.horizon().AwaitWithin(ctx, wait)
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
@@ -803,13 +815,17 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 	return node, nil
 }
 
-func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string) (model.GraphNode, bool, error) {
+func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	reached, moved, err := graphstore.MovedTo(ctx, pool, refKey)
 	if err != nil || !moved {
-		return model.GraphNode{}, false, err
+		return document, err
 	}
-	return refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	lens, found, err := refs.Node(ctx, pool, who, graphstore.KindLens, reached.Lens, true)
+	if err != nil || !found {
+		return document, err
+	}
+	return lens, nil
 }
 
 func documentAtAddress(ctx context.Context, q store.Queryer, who model.Actor, refKey string) (model.GraphNode, bool, error) {
@@ -1097,7 +1113,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
+	reader, err := s.graphReader(r.Context(), who)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, reader, artifact.RefKey, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

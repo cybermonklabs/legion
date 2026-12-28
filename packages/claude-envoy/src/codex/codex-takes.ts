@@ -33,7 +33,13 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
   return {
     async queue(command, thread, item, transcriptPath, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-      recordQueued(codexInboxDirectory(stateDirectory, thread), argument, item, undefined, relay?.admission?.clientId)
+      recordQueued(
+        codexInboxDirectory(stateDirectory, thread),
+        argument,
+        item,
+        undefined,
+        relay?.admission?.clientId,
+      )
       if (item.take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }

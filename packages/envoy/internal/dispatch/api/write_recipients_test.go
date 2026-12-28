@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/routing"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,10 +71,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			f.subjects = append(f.subjects, subject)
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
-				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
-					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
-				})
-				if len(matched) > 0 {
+				if matched := envoystore.MatchingTopics(topics, subject); len(matched) > 0 {
 					rows = append(rows, map[string]any{"session_id": session, "topics": matched, "updated_at": time.Now().UnixMilli()})
 				}
 			}
@@ -534,14 +531,16 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	for _, id := range answer.EventIDs {
 		key := fmt.Sprint(id)
 		for _, subject := range publisher.subjects[key] {
+			if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormDispatch {
+				received[form.Session] = true
+				continue
+			}
 			if session, own := strings.CutPrefix(subject, contracts.AgentTopicPrefix); own {
 				received[session] = true
 				continue
 			}
 			for session, topics := range f.interests {
-				if session != publisher.actors[key] && slices.ContainsFunc(topics, func(topic string) bool {
-					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
-				}) {
+				if session != publisher.actors[key] && len(envoystore.MatchingTopics(topics, subject)) > 0 {
 					received[session] = true
 				}
 			}
