@@ -7,7 +7,7 @@ import {
   heartbeatStep,
   newHeartbeat,
 } from "./heartbeat";
-import type { RoleHost, RoleName } from "./host";
+import type { RoleHost, RoleName, SessionNotice } from "./host";
 import { type Definite, isGone } from "./lease";
 import { isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
@@ -23,6 +23,7 @@ function sharesOf(withinMs: number): { readonly host: number; readonly receipts:
 export interface RoleWire {
   readonly send: RoleActorOptions["send"];
   readonly beat: (end: boolean, answer: (answer: HeartbeatAnswer) => void) => () => void;
+  readonly close: () => void;
 }
 
 export interface RoleMailOptions {
@@ -46,6 +47,7 @@ export class RoleMail {
   readonly #questions = new Map<number, (holder: RoleHolder) => void>();
   readonly #watchers = new Set<() => void>();
   #up = false;
+  #hasRights = true;
   #asked = 0;
   #heartbeat = newHeartbeat();
   #dropBeat: (() => void) | undefined;
@@ -87,6 +89,7 @@ export class RoleMail {
 
   up(): void {
     this.#up = true;
+    this.#hasRights = true;
     this.#beat({ kind: "up" });
     for (const actor of this.#actors.values()) actor.on({ kind: "up" });
   }
@@ -99,8 +102,14 @@ export class RoleMail {
 
   rights(): void {
     this.#up = true;
+    this.#hasRights = true;
     this.#beat({ kind: "up" });
     for (const actor of this.#actors.values()) actor.on({ kind: "rights" });
+  }
+
+  noRights(): void {
+    this.#hasRights = false;
+    this.#tellSession({ kind: "no-rights" });
   }
 
   push(role: string, epoch: bigint): void {
@@ -114,7 +123,13 @@ export class RoleMail {
     return this.#closing;
   }
 
-  async #close(withinMs: number): Promise<void> {
+  #close(withinMs: number): Promise<void> {
+    if (this.#hasRights && this.#heartbeat.beats > 0) return this.#sayTheEnd(withinMs);
+    this.crash();
+    return Promise.resolve();
+  }
+
+  async #sayTheEnd(withinMs: number): Promise<void> {
     const { host, receipts } = sharesOf(withinMs);
     const actors = [...this.#actors.values()];
     for (const actor of actors) actor.on({ kind: "end" });
@@ -142,6 +157,15 @@ export class RoleMail {
     this.#dropBeat?.();
     this.#up = false;
     this.#heartbeat = { ...this.#heartbeat, up: false, ending: "done" };
+    this.#options.wire.close();
+  }
+
+  #tellSession(notice: SessionNotice): void {
+    try {
+      this.#options.host.tellSession(notice);
+    } catch (error) {
+      this.#options.log("error", `a word to the host failed: ${String(error)}`);
+    }
   }
 
   #actor(name: RoleName): RoleActor {
@@ -230,13 +254,7 @@ export class RoleMail {
         this.#options.log("error", `the session's heartbeat failed: ${String(error)}`);
       }
     }
-    for (const notice of tell) {
-      try {
-        this.#options.host.tellSession(notice);
-      } catch (error) {
-        this.#options.log("error", `a word to the host failed: ${String(error)}`);
-      }
-    }
+    for (const notice of tell) this.#tellSession(notice);
     if (regular) for (const actor of this.#actors.values()) actor.on({ kind: "beat" });
     this.#look();
   }

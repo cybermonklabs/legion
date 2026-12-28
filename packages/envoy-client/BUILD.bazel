@@ -88,6 +88,7 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
+    "src/__tests__/native-role-links.test.ts",
     "src/__tests__/nats-auth.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
 ]
@@ -147,7 +148,10 @@ _DELIVERY_TESTS = [
     "src/__tests__/delivery.test.ts",
 ]
 
-_ROLE_MAIL_TESTS = glob(["src/__tests__/native-*.test.ts"])
+_ROLE_MAIL_TESTS = glob(
+    ["src/__tests__/native-*.test.ts"],
+    exclude = _NATS_LIVE,
+)
 
 _DEVICE_LOGIN = ["src/__tests__/device-login.test.ts"]
 

@@ -41,6 +41,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
         waits = false;
       };
     },
+    close: () => {},
     beat: (end, answer) => {
       let waits = true;
       outside.heartbeat(end, (read) => {

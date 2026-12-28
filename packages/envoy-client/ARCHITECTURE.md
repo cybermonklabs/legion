@@ -57,7 +57,7 @@ An actor carries out what `step` (`role.ts`) says, and `step` joins three parts:
 Each part knows only the ones after it.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 A lint rule in `biome.json` holds that.
-`RoleWire` is the one way out to the services.
+`RoleWire` is the one way out to the services, and `RoleLinks` is what stands behind it: one `RoleLink` at a time, which is a connection with the rights that go with it.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
@@ -88,9 +88,20 @@ A lint rule in `biome.json` holds that.
 - No role call waits for the heartbeat, and a heartbeat that fails ends no role.
   It goes again within 30 seconds whatever longer time the service names, since a session that waits looks gone.
 
+- A connection and the rights that its calls state come from one token, so no call states the rights of another.
+  A renewed token with the same rights keeps the connection, which comes back with it.
+  One with other rights gets a connection of its own, since the subjects of a session name its rights, and the old connection ends only after the new one stands.
+
+- The role service and the read service answer only below an address of their own under the session's inbox, so each has its own `ReplyInbox`.
+  A push comes on the session's live name beside the frames of the listener, and only the header `Nats-Stream` tells them apart.
+
+- A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
+  A token that comes from a file states none.
+
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
 
+`src/__tests__/native-role-links.test.ts` runs all of it on a NATS server, against a stand-in of the services (`test/native/role-service.ts`).
 `src/__tests__/native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
 

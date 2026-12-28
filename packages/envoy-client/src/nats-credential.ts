@@ -24,6 +24,7 @@ import {
   TradeRetryingError,
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
+import type { TokenAnswer } from "@legion/contracts/envoy-native";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
@@ -61,6 +62,7 @@ export interface BrokerNatsCredential {
   needsReconnect(): boolean;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
+  authority?(): TokenAnswer | undefined;
   refused(error: unknown): BrokerTokenRefusal | undefined;
   admitted(dialedAt?: number): void;
   admissions(): NatsAdmissions;
@@ -272,6 +274,7 @@ export function brokerNatsCredential(
     needsReconnect,
     tokenGeneration,
     tokenSession,
+    authority: () => held?.token.authority ?? undefined,
     refused: refusals.refused,
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };

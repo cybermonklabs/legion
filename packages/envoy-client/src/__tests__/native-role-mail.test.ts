@@ -68,6 +68,7 @@ class Rig {
             sent.dropped = true;
           };
         },
+        close: () => {},
         beat: (end, answer) => {
           this.beats.push({ end, answer });
           this.seen.push(end ? "end" : "beat");
@@ -345,6 +346,28 @@ describe("the end of the program", () => {
     expect(rig.since()).toEqual(["receipt reviewer", "receipt reviewer"]);
     await rig.wait(MINUTE);
     expect(rig.since()).toEqual(["end", "end", "end"]);
+  });
+
+  test("a session that was never announced, or whose rights are gone, has nothing to wait for", async () => {
+    const never = new Rig();
+    never.mail.want(REVIEWER);
+    await never.mail.close();
+    expect(never.since()).toEqual([]);
+    const gone = new Rig().holds(1);
+    gone.mail.down();
+    gone.mail.noRights();
+    await gone.mail.close();
+    expect(gone.since()).toEqual(["no-rights"]);
+  });
+
+  test("E1: a connection that comes back within the bound still says the end", async () => {
+    const rig = new Rig().holds();
+    rig.mail.down();
+    void rig.mail.close();
+    await rig.wait(SECOND);
+    expect(rig.since()).toEqual([]);
+    rig.mail.up();
+    expect(rig.since()).toEqual(["end"]);
   });
 
   test("E1: it has a bound though nothing answers", async () => {

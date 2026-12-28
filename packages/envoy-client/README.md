@@ -323,6 +323,9 @@ every subscribe call, so a caller that names a followed topic again is shown its
 
 `RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
 No host uses it yet.
+`openRoleMail` (`src/native/role-links.ts`) opens it: the host gives the session, an id of this process that no other one ever has, its side of the interface below, what the session's presence says, and `signIn`.
+`brokerSignIn` (`src/native/broker-sign-in.ts`) makes that from the session's broker credential.
+A `want` before the first connection stands is kept until then.
 
 The host names a role with its project.
 `want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
@@ -363,6 +366,7 @@ Two rules are the host's:
 
 `tellSession` does the same for the heartbeat: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
 None of these ends a role.
+Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
 
 ## NATS connection
 
