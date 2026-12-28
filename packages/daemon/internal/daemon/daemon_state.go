@@ -212,7 +212,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
-		Paused: paused != nil,
+		Paused:         paused != nil,
+		SameRepository: s.repositories.same,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -353,7 +354,8 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
-		Paused: found && !pause.Ended(),
+		Paused:         found && !pause.Ended(),
+		SameRepository: s.repositories.same,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
 			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
 			entryClaims = claims

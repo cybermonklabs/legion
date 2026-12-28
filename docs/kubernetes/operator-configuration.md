@@ -139,6 +139,7 @@ each issue's pod (every role of it alike) and the image probe's.
   With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
+  Complete both [independent pass preflight checks](the-ways-back-a-rollback-runs.md#independent-pass-preflight) before changing the daemon image.
   A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses ([its way back](../rollbacks/20261205230000_launch_profile.md#rolling-back-the-release-that-records-each-launchs-role-profile)).
 
 - **The Legion machine-user sign-in.**

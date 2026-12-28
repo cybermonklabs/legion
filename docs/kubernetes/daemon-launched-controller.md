@@ -177,7 +177,8 @@ A revert that cannot be avoided goes in this order:
    The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `queued`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
-2. Stop that daemon before modifying the row: the earlier release must not run beside it for the same project, and a running daemon may reload and write the claim.
+2. Run the live [independent pass preflight](the-ways-back-a-rollback-runs.md#independent-pass-preflight).
+   Then stop every daemon on that database and run the after-stop preflight before modifying the row.
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.

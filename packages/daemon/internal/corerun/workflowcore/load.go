@@ -69,10 +69,20 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
 	lines := linesOf(stored)
+	var protected map[string]bool
+	if s.Attests {
+		protected, err = record.ProtectedAttestationTasks(ctx, tx, c.store, *issue, stored.Tasks, c.flow.LeftBehind)
+		if err != nil {
+			return workflow.State{}, err
+		}
+	}
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
 			return workflow.State{}, err
+		}
+		if s.Attests {
+			task.PullMergedToProtectedBase = protected[task.ID]
 		}
 		if task.At > 0 && task.At <= int64(len(l.phases)) {
 			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
@@ -366,7 +376,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
 		t.PullMergedToProtectedBase = record.IssueMergedOnto(pr, issue.DefaultBranch)
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
-		t.Forward = forwardOf(pr.ForwardRead)
+		t.Forward = forwardOf(pr.AttestationRead(issue.Generation))
 	}
 	return t, nil
 }
@@ -725,14 +735,7 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 }
 
 func forwardOf(read *record.ForwardRead) workflow.Forward {
-	if read == nil || read.Answer == nil {
-		return workflow.Forward{}
-	}
-	carries, decided := read.Answer.Carries()
-	if !decided {
-		return workflow.Forward{}
-	}
-	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
+	return read.AttestationForward()
 }
 
 func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {

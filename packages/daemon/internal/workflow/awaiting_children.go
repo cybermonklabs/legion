@@ -98,7 +98,9 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		return err
 	}
 	owned := s.pullRequestTask()
-	if err := e.clearForwardReads(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned }); err != nil {
+	if err := e.clearForwardReads(ctx, tx, issue.Key, func(pr record.PullRequest) bool {
+		return (waits || pr.Task == owned) && (!s.walk.TaskAttestations || !pr.DeliveredAttestationCarry(issue.Generation))
+	}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,

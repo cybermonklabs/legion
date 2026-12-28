@@ -39,6 +39,8 @@ type Inputs struct {
 	Now          time.Time
 	SlotRule     record.SlotRule
 	HolderClaims []record.HolderClaim
+
+	SameRepository func(a, b string) bool
 }
 
 type ObservedInputs struct {
@@ -200,7 +202,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		issueCount = 1
 	}
 	projected := api.State{Issues: make(map[string]api.Issue, issueCount), WakesWaiting: api.PacedWakes(in.Wakes)}
-	passesOwed := make(map[string][]string)
+	passesOwed := make(map[string][]record.IndependentPassRequirement)
 	for _, issue := range issues {
 		if !showIssue(issue.Key) {
 			continue
@@ -364,7 +366,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				if merges && task.Task == merging {
 					view.MergeWait = view.Tasks[i].MergeWait
 					if view.Tasks[i].Wait == string(record.StepWaitAttestation) {
-						owed, err := mergePassesOwed(ctx, in, issue, task.Task, prs.Tasks)
+						owed, err := mergePassesOwed(ctx, in, issue, task.Task)
 						if err != nil {
 							return api.State{}, err
 						}
@@ -985,19 +987,24 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 	return entry, given, role
 }
 
-func mergePassesOwed(ctx context.Context, in Inputs, issue record.Issue, task string, pulls map[string]*record.PullRequest) ([]api.IndependentPassView, error) {
+func mergePassesOwed(ctx context.Context, in Inputs, issue record.Issue, task string) ([]api.IndependentPassView, error) {
 	stored, err := in.Store.Plan(ctx, in.Tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil || !stored.TaskAttestations {
+	if err != nil || stored == nil || !stored.TaskAttestations || !stored.WaitsAtMergeGate(task) {
 		return nil, err
 	}
 	evidence, err := in.Store.Attestations(ctx, in.Tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, err
 	}
-	protected := make(map[string]bool, len(pulls))
-	for id, pr := range pulls {
-		protected[id] = record.IssueMergedOnto(pr, issue.DefaultBranch) &&
-			!record.LeftBehind(&issue, pr, strings.EqualFold)
+	sameRepository := in.SameRepository
+	if sameRepository == nil {
+		sameRepository = strings.EqualFold
+	}
+	protected, err := record.ProtectedAttestationTasks(ctx, in.Tx, in.Store, issue, stored.Tasks, func(issue *record.Issue, pr *record.PullRequest) bool {
+		return record.LeftBehind(issue, pr, sameRepository)
+	})
+	if err != nil {
+		return nil, err
 	}
 	var owed []api.IndependentPassView
 	for _, id := range stored.MissingIndependentPasses(task, evidence, protected) {

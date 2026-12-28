@@ -100,11 +100,7 @@ type ReadInputs struct {
 	Entry    int64
 }
 
-type Forward struct {
-	From    string
-	To      string
-	Carries bool
-}
+type Forward = core.AttestationForward
 
 type ReadForward struct {
 	Task string
@@ -113,7 +109,7 @@ type ReadForward struct {
 }
 
 func carriedTo(t Task, head string) bool {
-	return head == t.PullHead || head != "" && t.Forward == Forward{From: head, To: t.PullHead, Carries: true}
+	return t.Forward.Covers(head, t.PullHead)
 }
 
 func movedFrom(t Task, head string) bool {
@@ -598,10 +594,30 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 				continue
 			}
 		}
+		source := headOf(expected, id)
+		if verdict == VerdictPass && r.Verdict == VerdictPass && entry.Entry == r.Entry && r.Entry != 0 {
+			input, _ := taskOf(s.Tasks, id)
+			source = AttestationPassSource(source, deliveredHeadForReport(input, entry), r.Commit)
+		}
 		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry, Attempt: t.JoinAttempt,
-			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
+			SourceHead: source, ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
+}
+
+func deliveredHeadForReport(input Task, entry Run) string {
+	if entry.Given && !entry.Ended && input.PullMergedToProtectedBase {
+		return input.PullHead
+	}
+	return ""
+}
+
+// AttestationPassSource binds a valid pass to the delivered head when the report read that head.
+func AttestationPassSource(implementationHead, deliveredHead, readHead string) string {
+	if deliveredHead != "" && readHead == deliveredHead {
+		return deliveredHead
+	}
+	return implementationHead
 }
 
 func reportFails(r Report, row Row) bool {
@@ -859,17 +875,10 @@ func (st *stepping) mergeAttested(ti int) bool {
 // mergedImplementations excludes inputs already on the protected base, since their work adds
 // nothing to this delivery. The merging task still owes a pass for its own implementation.
 func mergedImplementations(tasks []Task, t Task) []string {
-	var included []string
-	for _, id := range implementationInputs(tasks, t) {
-		if input, ok := taskOf(tasks, id); ok && onProtectedBase(input) {
-			continue
-		}
-		included = append(included, id)
-	}
-	if implements(t) && !slices.Contains(included, t.ID) {
-		included = append(included, t.ID)
-	}
-	return included
+	return core.MergeImplementations(t.ID, implements(t), implementationInputs(tasks, t), func(id string) bool {
+		input, ok := taskOf(tasks, id)
+		return ok && onProtectedBase(input)
+	})
 }
 
 // taskAuthors are the agents that wrote an implementation of the task: the agent of each of its
@@ -945,8 +954,8 @@ func independentlyAttested(s State, t Task) bool {
 }
 
 func WaitsAtMergeGate(t Task) bool {
-	return t.Wait == WaitAttestation && Merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
-		t.At < int64(len(t.Line))
+	return t.At < int64(len(t.Line)) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
+		core.WaitsAtMergeGate(t.Wait == WaitAttestation, Merges(t), t.At, stepCount(t))
 }
 
 func (st *stepping) waitAttestation(ti int) {

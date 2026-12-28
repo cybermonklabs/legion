@@ -23,6 +23,7 @@ type StoredWait struct {
 	UnlistedTold           []string          `json:"unlistedTold,omitempty"`
 	Checks                 []WaitCheck       `json:"checks,omitempty"`
 	IndependentPassesOwed  []string          `json:"independentPassesOwed,omitempty"`
+	IndependentPassHeads   map[string]string `json:"independentPassHeads,omitempty"`
 	Production             *WaitProduction   `json:"production,omitempty"`
 	ProductionChecks       []WaitProduction  `json:"productionChecks,omitempty"`
 	Beneath                []WaitIssue       `json:"beneath,omitempty"`

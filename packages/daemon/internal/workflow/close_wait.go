@@ -93,37 +93,11 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return view, nil
 }
 
-func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]string, error) {
-	if issue.Phase != phase.Verifying || !issue.Merge.Merged() {
+func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.IndependentPassRequirement, error) {
+	if issue.Phase != phase.Verifying {
 		return nil, nil
 	}
-	plan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || plan == nil || !plan.TaskAttestations {
-		return nil, err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	var owed []string
-	for _, task := range plan.Tasks {
-		if task.State == record.TaskLeft || task.CarriedUnmerged() || !plan.Implements(task.Task) {
-			continue
-		}
-		head := task.PassedHead
-		scope, _ := scopeOn(issue, plan, task.Task)
-		pr, err := e.scopePullRequestRow(ctx, tx, scope)
-		if err != nil {
-			return nil, err
-		}
-		if record.IssueMerged(pr) {
-			head = pr.HeadSHA
-		}
-		if !plan.IndependentPassStandsAt(task.Task, head, evidence) {
-			owed = append(owed, task.Task)
-		}
-	}
-	return owed, nil
+	return IndependentPassesOwedAtDelivery(ctx, tx, e.store, issue, e.cfg.RepositoryRenames)
 }
 
 func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, members []record.Issue) ([]string, error) {
@@ -177,7 +151,16 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
-		Withdrawn: slices.Clone(old.Withdrawn), IndependentPassesOwed: wait.IndependentPassesOwed}
+		Withdrawn: slices.Clone(old.Withdrawn)}
+	for _, owed := range wait.IndependentPassesOwed {
+		stored.IndependentPassesOwed = append(stored.IndependentPassesOwed, owed.Task)
+		if owed.Head != "" {
+			if stored.IndependentPassHeads == nil {
+				stored.IndependentPassHeads = make(map[string]string)
+			}
+			stored.IndependentPassHeads[owed.Task] = owed.Head
+		}
+	}
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
 	}
@@ -467,7 +450,10 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
+	clearAfterMerge := func(pr record.PullRequest) bool {
+		return !s.walk.TaskAttestations || !pr.DeliveredAttestationCarry(issue.Generation)
+	}
+	if err := e.clearForwardReads(ctx, tx, issue.Key, clearAfterMerge); err != nil {
 		return err
 	}
 	return e.waitEntered(ctx, tx, issue, view, pr)

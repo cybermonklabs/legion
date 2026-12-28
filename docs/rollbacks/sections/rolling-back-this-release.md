@@ -3,6 +3,7 @@
 Rolling the image back is not a matter of re-pinning it.
 The previous release's boot census refuses an issue Sandbox that owns no volume claim template
 — the shape this release makes for every issue — reading it as the tree-volume layout, so its daemon crash-loops until the namespace holds none.
+Complete both [independent pass preflight checks](../../kubernetes/the-ways-back-a-rollback-runs.md#independent-pass-preflight) before applying the earlier daemon image to the same database.
 **Every issue Sandbox of the project is deleted before the earlier image is pinned** (`kubectl -n legion delete sandbox <name>` for each, or a tree at a time by its `legion.dev/tree` label), which takes each pod and each pod's disk, so every issue's unpushed work is gone and the earlier release provisions its volumes afresh at the next launch.
 Push first, as the cutover does; for an issue whose push you cannot confirm, carry its work out of the pod before the deletion ([Carrying unpushed work out of an issue's pod](../../kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod);
 that release's pods have a container per role and no `roles` container, so exec into the implementer's, `-c implementer`).

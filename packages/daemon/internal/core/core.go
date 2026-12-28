@@ -73,6 +73,37 @@ func CurrentAttestationPass(verdict, sourceHead, passedHead, input string, plann
 	return verdict == "pass" && sourceHead == passedHead && slices.Contains(plannedInputs(), input)
 }
 
+// AttestationForward records whether a read preserved a pass across a change of head.
+type AttestationForward struct {
+	From    string
+	To      string
+	Carries bool
+}
+
+// Covers reports whether a pass reaches the pull request's head without new implementation.
+func (f AttestationForward) Covers(from, to string) bool {
+	return from == to || from != "" && f == (AttestationForward{From: from, To: to, Carries: true})
+}
+
+// MergeImplementations keeps the merging task's own work and its inputs still owed to the protected base.
+func MergeImplementations(task string, implements bool, inputs []string, onProtectedBase func(string) bool) []string {
+	var included []string
+	for _, id := range inputs {
+		if !onProtectedBase(id) {
+			included = append(included, id)
+		}
+	}
+	if implements && !slices.Contains(included, task) {
+		included = append(included, task)
+	}
+	return included
+}
+
+// WaitsAtMergeGate identifies an attestation wait after the merging task's final numbered step.
+func WaitsAtMergeGate(attestationWait, merges bool, at, steps int64) bool {
+	return attestationWait && merges && at > 0 && at == steps
+}
+
 // AttestedPass is one pass of an implementation, as either gate reads it: the agent of the step
 // the attestation was made at, empty where that step names none, and whether the pass is current
 // for the head it attests (CurrentAttestationPass).

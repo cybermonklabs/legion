@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func closeWaitView(issue record.Issue) (*api.CloseWaitView, []string, error) {
+func closeWaitView(issue record.Issue) (*api.CloseWaitView, []record.IndependentPassRequirement, error) {
 	at := record.StandsAt(issue)
 	verifying := at == phase.Verifying
 	if len(issue.CloseWait) == 0 || !verifying && !record.AcceptedPhase(at) {
@@ -77,7 +77,11 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, []string, error) {
 	if unread := stored.Unread; unread != nil {
 		view.Unread = &api.CloseWaitUnreadView{Cause: unread.Cause, Since: unread.Since}
 	}
-	return view, stored.IndependentPassesOwed, nil
+	var owed []record.IndependentPassRequirement
+	for _, task := range stored.IndependentPassesOwed {
+		owed = append(owed, record.IndependentPassRequirement{Task: task, Head: stored.IndependentPassHeads[task]})
+	}
+	return view, owed, nil
 }
 
 func closeWaitProduction(production record.WaitProduction) api.CloseWaitProductionView {
@@ -98,14 +102,22 @@ func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
 
 const nextCloseReadReason = "It waits in verifying for the next read of its checks."
 
-func closeWaitReasonWithPasses(wait *api.CloseWaitView, owed []string) string {
+func closeWaitReasonWithPasses(wait *api.CloseWaitView, owed []record.IndependentPassRequirement) string {
 	reason := closeWaitReason(wait)
 	if len(owed) == 0 {
 		return reason
 	}
-	passes := "a current independent pass for task " + owed[0]
-	if len(owed) > 1 {
-		passes = "a current independent pass for each of the tasks " + englishIssues(owed)
+	names := make([]string, 0, len(owed))
+	for _, item := range owed {
+		name := item.Task
+		if item.Head != "" {
+			name += " at head " + item.Head
+		}
+		names = append(names, name)
+	}
+	passes := "a current independent pass for task " + names[0]
+	if len(names) > 1 {
+		passes = "a current independent pass for each of the tasks " + englishIssues(names)
 	}
 	if reason == nextCloseReadReason {
 		return closeWaitPrefix + passes + "."

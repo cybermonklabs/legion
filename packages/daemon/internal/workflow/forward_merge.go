@@ -87,7 +87,7 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
 		return err
 	}
-	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to && read.BaseBranch == own.Base {
+	if read := own.AttestationRead(issue.Generation); read != nil && read.From == from && read.BaseBranch == own.Base {
 		if answerDecided(read.Answer) {
 			return nil
 		}

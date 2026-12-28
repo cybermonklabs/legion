@@ -1,7 +1,10 @@
 package record
 
 import (
+	"context"
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -66,19 +69,76 @@ func (p *StoredPlan) IndependentPassStandsAt(task, head string, evidence []Attes
 	return core.IndependentPassStands(authors, known, passes)
 }
 
-// mergedImplementationsOf finds the task's own implementation and any joined implementations
-// that still need delivery to the protected branch.
-func (p *StoredPlan) mergedImplementationsOf(task string, onProtectedBase map[string]bool) []string {
-	var included []string
-	for _, id := range p.ImplementationInputs(task) {
-		if !onProtectedBase[id] {
-			included = append(included, id)
+// ReadStandsOnPull tests the standing joined read against the actual pull request head.
+func (p *StoredPlan) ReadStandsOnPull(task PlanTask, pr *PullRequest, evidence []Attestation) bool {
+	return p.ReadStands(task, evidence) &&
+		(pr == nil || pr.AttestationRead(task.Generation).AttestationForward().Covers(task.JoinedHead, pr.HeadSHA))
+}
+
+// IndependentPassForDelivery keeps a pass at its implementation source when its joined read
+// still covers delivery. Otherwise the task owes a pass at its own delivered pull request head.
+func (p *StoredPlan) IndependentPassForDelivery(task PlanTask, pr *PullRequest, evidence []Attestation) (head string, stands bool) {
+	head = task.PassedHead
+	stands = p.IndependentPassStandsAt(task.Task, head, evidence)
+	if IssueMerged(pr) && pr.Task == task.Task && pr.HeadSHA != head && (!stands || !p.ReadStandsOnPull(task, pr, evidence)) {
+		head = pr.HeadSHA
+		stands = p.IndependentPassStandsAt(task.Task, head, evidence)
+	}
+	return head, stands
+}
+
+// WaitsAtMergeGate distinguishes the final-step gate from waits after failed earlier steps.
+func (p *StoredPlan) WaitsAtMergeGate(task string) bool {
+	row, ok := p.TaskOf(task)
+	merging, _ := p.MergingTask()
+	return ok && row.Place.Kind == PlaceStep &&
+		core.WaitsAtMergeGate(row.StepWait == StepWaitAttestation, task == merging, int64(row.Place.Position), int64(len(p.Steps[task])))
+}
+
+// AttestationPullRequest uses the pull named by the latest run at the task's place.
+// A task without a run there uses the own-pull lookup, as it does at the merge gate.
+func AttestationPullRequest(ctx context.Context, tx pgx.Tx, store Store, issue Issue, task PlanTask,
+	leftBehind func(*Issue, *PullRequest) bool,
+) (*PullRequest, error) {
+	pr, ran, err := store.PullRequestRowOfLatestRun(ctx, tx, task.ID, task.Place)
+	if err != nil {
+		return nil, err
+	}
+	if !ran {
+		return store.PullRequestRowOfTask(ctx, tx, task.ID)
+	}
+	if pr != nil && leftBehind(&issue, pr) {
+		return nil, nil
+	}
+	return pr, nil
+}
+
+// ProtectedAttestationTasks reads the protected delivery facts the engine and state share.
+func ProtectedAttestationTasks(ctx context.Context, tx pgx.Tx, store Store, issue Issue, tasks []PlanTask,
+	leftBehind func(*Issue, *PullRequest) bool,
+) (map[string]bool, error) {
+	on := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		pr, err := AttestationPullRequest(ctx, tx, store, issue, task, leftBehind)
+		if err != nil {
+			return nil, err
 		}
+		on[task.Task] = IssueMergedOnto(pr, issue.DefaultBranch)
 	}
-	if p.Implements(task) && !slices.Contains(included, task) {
-		included = append(included, task)
-	}
-	return included
+	return on, nil
+}
+
+// IndependentPassRequirement identifies the implementation and head that lack a pass.
+type IndependentPassRequirement struct {
+	Task string
+	Head string
+}
+
+// MergeImplementations names the implementation work included in the task's delivery.
+func (p *StoredPlan) MergeImplementations(task string, onProtectedBase map[string]bool) []string {
+	return core.MergeImplementations(task, p.Implements(task), p.ImplementationInputs(task), func(id string) bool {
+		return onProtectedBase[id]
+	})
 }
 
 // EveryMergedImplementationIndependent checks the implementations included in the merge.
@@ -89,7 +149,7 @@ func (p *StoredPlan) EveryMergedImplementationIndependent(task string, evidence 
 // MissingIndependentPasses names the implementations whose current independent pass the merge lacks.
 func (p *StoredPlan) MissingIndependentPasses(task string, evidence []Attestation, onProtectedBase map[string]bool) []string {
 	var missing []string
-	for _, id := range p.mergedImplementationsOf(task, onProtectedBase) {
+	for _, id := range p.MergeImplementations(task, onProtectedBase) {
 		if !p.IndependentPassStands(id, evidence) {
 			missing = append(missing, id)
 		}

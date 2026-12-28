@@ -13,7 +13,7 @@ import (
 )
 
 func whyStates(state *api.State, own []record.Issue, running map[string]struct{},
-	rows map[string]blockers.Row, facts record.LineFacts, passesOwed map[string][]string,
+	rows map[string]blockers.Row, facts record.LineFacts, passesOwed map[string][]record.IndependentPassRequirement,
 ) {
 	inLine := make(map[string]struct{}, len(state.Admission.Waiting))
 	for _, key := range state.Admission.Waiting {

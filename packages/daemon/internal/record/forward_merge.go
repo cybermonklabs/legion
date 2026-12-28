@@ -1,11 +1,41 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/dispatch"
+import (
+	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
 
 type ForwardRead struct {
 	ForwardMergeRead
 	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`
 	Clean  bool                         `json:"clean,omitempty"`
+}
+
+// AttestationRead returns the carry read of this pull request and generation.
+func (pr *PullRequest) AttestationRead(generation uint64) *ForwardRead {
+	read := pr.ForwardRead
+	if read == nil || !read.Carry || read.Generation != generation || read.Head != pr.HeadSHA ||
+		read.Repo != pr.Repo || read.Number != pr.Number || read.Task != pr.Task || read.From == "" {
+		return nil
+	}
+	return read
+}
+
+// AttestationForward supplies the answered pair to the attestation decision.
+func (r *ForwardRead) AttestationForward() core.AttestationForward {
+	if r == nil || r.Answer == nil || r.Answer.From != r.From || r.Answer.To != r.Head {
+		return core.AttestationForward{}
+	}
+	carries, decided := r.Answer.Carries()
+	if !decided {
+		return core.AttestationForward{}
+	}
+	return core.AttestationForward{From: r.From, To: r.Head, Carries: carries}
+}
+
+// DeliveredAttestationCarry reports whether verifying still needs this pull request's carry read.
+func (pr *PullRequest) DeliveredAttestationCarry(generation uint64) bool {
+	return IssueMerged(pr) && pr.AttestationRead(generation).AttestationForward().Carries
 }
 
 // ReviewForward fences the observation to this base and head. Attestation reads can retry errors;

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -69,16 +70,7 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 }
 
 func (e *Engine) onMainTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (map[string]bool, error) {
-	on := make(map[string]bool, len(stored.Tasks))
-	for _, task := range stored.Tasks {
-		s, _ := scopeOn(issue, stored, task.Task)
-		pr, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return nil, err
-		}
-		on[task.Task] = record.IssueMergedOnto(pr, issue.DefaultBranch)
-	}
-	return on, nil
+	return record.ProtectedAttestationTasks(ctx, tx, e.store, issue, stored.Tasks, e.LeftBehind)
 }
 
 func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
@@ -95,12 +87,8 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 }
 
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if !stored.ReadStands(task, evidence) {
-		return false, nil
-	}
-	s, _ := scopeOn(issue, stored, task.Task)
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return err == nil && (pr == nil || pr.HeadSHA == task.JoinedHead), err
+	pr, err := record.AttestationPullRequest(ctx, tx, e.store, issue, task, e.LeftBehind)
+	return err == nil && stored.ReadStandsOnPull(task, pr, evidence), err
 }
 
 func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -200,8 +188,19 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 		if input.PassedHead == "" || id != task.Task && !input.State.StepsPassed() || !constructed && !read {
 			return false, nil
 		}
+		source := input.PassedHead
+		if source != head && read && run.Mark == record.RunOpen && row.HandoffCommit == head && row.HandoffRecord != "" {
+			inputScope, _ := scopeOn(s.issue, s.plan, id)
+			pr, err := e.scopePullRequestRow(ctx, tx, inputScope)
+			if err != nil {
+				return false, err
+			}
+			if record.IssueMergedOnto(pr, s.issue.DefaultBranch) {
+				source = coreworkflow.AttestationPassSource(source, pr.HeadSHA, head)
+			}
+		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
+			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: source, ReadHead: head,
 			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
 	}
 	for _, a := range approvals {

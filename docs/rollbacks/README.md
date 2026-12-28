@@ -6,6 +6,7 @@ It copies no way back and lists no migration.
 
 A procedure with no migration page of its own stays under `docs/rollbacks/sections/`.
 Several migration pages can link to one procedure.
+Complete both [independent pass preflight checks](../kubernetes/the-ways-back-a-rollback-runs.md#independent-pass-preflight) whenever a procedure starts an earlier daemon on the same database, even if there is no SQL to run.
 
 Before pinning an earlier image for a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
 Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).

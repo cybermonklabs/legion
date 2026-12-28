@@ -36,7 +36,7 @@ type CloseFacts struct {
 	NextChangeFollowsRepo string
 	Told                  []string
 	Unmerged              []UnmergedHead
-	IndependentPassesOwed []string
+	IndependentPassesOwed []IndependentPassRequirement
 }
 
 func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
@@ -110,7 +110,7 @@ type CloseWait struct {
 	OpenChange            bool
 	Tell, Told            []string
 	Unmerged              []UnmergedHead
-	IndependentPassesOwed []string
+	IndependentPassesOwed []IndependentPassRequirement
 }
 
 type UnmergedHead struct {

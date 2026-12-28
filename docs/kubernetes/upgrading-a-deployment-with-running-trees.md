@@ -21,6 +21,7 @@ A daemon at this release refuses to boot while either layout's work is still in 
 
 Nothing is written before either refusal: `store.Open` only connects and pings; the first thing after it is the project's hold ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)), a lock taken on a session of its own, which writes no row; and the first write is `Migrate`, after both checks.
 So a refused boot leaves the database as the earlier release left it, and re-pinning the earlier release's image recovers.
+Before re-pinning a daemon that will use the same database, complete both [independent pass preflight checks](the-ways-back-a-rollback-runs.md#independent-pass-preflight) with the current release.
 In the cluster a refused boot is a crash-looping Deployment: the earlier release's pods keep running, but nothing supervises them.
 
 **Every rollout of this release turns on a store that keeps sessions in a database**, since the loader accepts no other ([Selecting the store](selecting-the-store.md#selecting-the-store)), so the copy is part of this upgrade rather than an option beside it:
