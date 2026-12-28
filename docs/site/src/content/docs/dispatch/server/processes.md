@@ -36,7 +36,7 @@ An exception still to come rather than past is named under Stored documents in [
 
 **A build keeps the earlier build's requests answerable while both serve** (see [Two builds at once](#two-builds-at-once) for each surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that [Two builds at once](#two-builds-at-once), Request bodies, names.
-A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND`, or `404 NO_ROUTE` under `/api/v2`, with `no route for <METHOD> <path>` (`writeNoRoute`, `internal/dispatch/routes/router.go`), which the page retries on either code and the `dispatch` command on `404 NOT_FOUND` alone, so that the next attempt can reach the other build.
+A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND`, or `404 NO_ROUTE` under `/api/v2`, with `no route for <METHOD> <path>` (`writeNoRoute`, `internal/dispatch/routes/router.go`), on a connection the answer closes, which the page retries on either code and the `dispatch` command on `404 NOT_FOUND` alone, so that the next attempt, on a new connection, can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **The release that moves live updates to `/ws/live` and adds keyed writes deploys with no server of the earlier release running**, because of its API rather than its schema.
@@ -145,7 +145,7 @@ What the two processes share, and what each keeps to itself:
   A broadcast's copies leave from the relay too, not from work behind the request.
   So an attempt a process left pending — killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike — is relayed by whichever process takes the publisher hold next, within six seconds of the killed process's last renewal, under its own attempt number and idempotency key, so the session is handed it once.
   No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
-  So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside the relay's 24-hour bound (`model.IntentMaxRetryAge`).
+  So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside each intent's bound (`model.DeliveryIntent.RetryDeadline`, below).
   An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
   The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`), which the [delivery resume](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) runs under its own lease, `delivery-resume`, once a minute across the processes whose roles include `worker` (`api.RunDeliveryResume`), sends no delivery attempt:
   it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
@@ -160,12 +160,21 @@ What the two processes share, and what each keeps to itself:
 - A send waits out a listener take-over.
   While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet.
   A send the listener answered "no live session" for is tried again by the relay, under the attempt it holds and the same idempotency key and renewing its claim before each try, while the next try still starts within 12 seconds of the relay's first try of that intent, and only then settles `failed` (`api/relay_intent.go`, `intentShouldRetry`, `listenerTakeoverWindow`).
-  A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but for 24 hours from the intent's own commit (`model.IntentMaxRetryAge`), inside the stream's 72-hour duplicate window.
+  A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but only while the next try starts inside the intent's bound (`model.DeliveryIntent.RetryDeadline`), inside the stream's 72-hour duplicate window.
+  The bound is 24 hours from the intent's own commit for an intent the relay first tried within that day where that comes before its window bound (`model.IntentMaxRetryAge`), and 72 hours from the earlier of its commit and its attempt's creation for every other (`model.IntentSendWindow`).
+  A message meant only for a session running now, by `connected_only` or as a model or thinking switch, keeps the 24 hours also when no relay tried it.
   Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
-  An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
+
+- An intent still pending past its bound settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
   Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
-  The request waits none of that out:
+  They end when the relay reaches them and no other sender holds the attempt, once 24 hours have passed since the intent's commit or the intent is past its bound.
+  An intent whose event the outbox cannot decode, and so cannot publish, is not reached before that bound.
+  Where the relay cannot decode something else that the delivery needs, such as the comment's event, the delivery ends at the same time, with its receipt and its last failure.
+  Without a last failure, one that the relay first tried after those 24 hours ends with the decode error, and one that was already past its bound reports as above.
+  Where only a later build sends the attempt, both stay pending for it.
+
+- The request waits out none of the relay's tries:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
   A targeted message to such a session is queued instead at that moment:
@@ -219,7 +228,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop starts a pass beside another process's pass of the same loop, and the one overlap is a holder whose lease connection died: its pass can run on beside the new holder's, to its end or, in the three loops below, to its first write.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
+  A leased timer loop that runs its pass through `duty.Exclusive` (`internal/dispatch/duty/exclusive.go`) writes each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
 - A lease or a hold keeps one holder, and it does not stop the late write of a holder that lost it, such as a pass whose lease connection died while its GitHub read ran on.
@@ -240,7 +249,7 @@ What the two processes share, and what each keeps to itself:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself.
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
-- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `api`, since it pauses on the answers reads its own process serves, as the keyword fill does, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
+- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `api`, since it pauses on the answers reads its own process serves, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
   A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
 
 - The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) runs in each process whose roles include `worker`, on a lease caller of its own: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
@@ -335,7 +344,11 @@ What the two processes share, and what each keeps to itself:
   [`settings_nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_nats.go) declares the redelivery bucket's replica configuration.
   A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `/healthz` reports `nats`, `missing_streams`, `signin`, `service_tokens` and `outbox_nats`, and none of these fields fails the probe.
+  `outbox_inbox` and `outbox_inbox_refused` do until the process's first confirmation: once the outbox's subscription is sent and until its first answer settles, `/healthz` answers `503` with `outbox_inbox` `pending` and `outbox_inbox_refused` `null`; while the server refuses the inbox, `/healthz` answers `503` with `outbox_inbox` `refused` and `outbox_inbox_refused` naming the refusal, and in both states the outbox sends nothing.
+  Before that subscription is sent, as while NATS is down at start, `outbox_inbox` is `not_subscribed` and does not fail the probe.
+  A process that does not run the `worker` role opens no connection for the outbox: `outbox_nats`, `outbox_inbox`, `outbox_inbox_refused` and `outbox_one_at_a_time` are `null` there, and none of them fails its probes.
+  Once the server has confirmed the subscription, neither field fails the probe for the life of the process: a grant withdrawn later stops the outbox alone, and Dispatch writes [one line at `ERROR`](/legion/dispatch/running-dispatch/) that names the refusal.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
   The probe sends NATS no request.
   The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
@@ -361,7 +374,8 @@ Each process holds its own room for a document.
 Postgres is the only channel between the rooms (`docs/room_sync.go`), so the message bus can be down and the rooms still sync:
 
 - **Edits.**
-  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
+  Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
+  A compaction or a snapshot, which moves neither, notifies nothing.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
   The room stays open, and its browsers see the edit on the socket they already have.
 
@@ -488,6 +502,10 @@ Increase database capacity before starting processes whose combined connection d
 
 A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside the maximum connections per process, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
+The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
+
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, whatever the request's headers, and only a request whose handler hijacks the connection before it writes, as a websocket upgrade does, keeps its connection (`TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade`).
 kube-proxy and the front door spread load per connection, not per request, so while callers reuse their keep-alive connections a process that has just rolled in gets little traffic;
@@ -557,11 +575,50 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A route is added freely.
   Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`).
   A path under the server's roots (`serverRoots` in `internal/dispatch/routes/router.go`) asked with a method that no route there serves falls through to `/`, which is `staticHandler`, and is answered the same way.
+  That answer closes its connection (`Connection: close`).
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
-  no handler ran, and the next attempt can reach the other build.
+  no handler ran, and the next attempt goes on a new connection, which kube-proxy and the front door spread across every ready process, so it can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
   The GitHub proxy, `/api/github/rest/`, is mounted for every method, so it answers every method but `GET` itself: once the caller passes sign-in and the restricted-member check, it answers `405 METHOD_NOT_ALLOWED` (`proxyREST`), which neither client retries as a no-route response.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
+
+- **A comment with no issue and no document.**
+  No route of this build writes one, and this build holds no rule of who reads one, so it gives none of its text to any reader: every route whose `{id}` names a comment answers such a comment `403 THREAD_FORBIDDEN`, after the request's credential and scope checks and the early part of the route's caller gate, and before the late part of that gate, the sight gate, the project check, the delegated-write gate or the run check runs or its body, its `Idempotency-Key` or its handler is read (`refuseOwnerlessComment`, `api/ownerless_comment_guard.go`); a credential that did not resolve gets its 401 as for any other id, and the project check refuses a write of such a comment under a credential that names a project.
+  The reads of the reference graph resolve nothing of it: not its node, its blocks, their texts or its id written short (`model.OwnerlessCommentSQL`, `ItemKind.andOwned`, `refs/item_blocks.go`).
+  That build copies each message into such a comment under the message's own id at any moment, so no route's own handler reads a message's id: just around the handler, inside every layer that answers a missing id first, one read finds whether a comment or a message holds the id (`answerMessageIDAsMissing`).
+  Where no comment holds it and a message does, the handler runs on a fresh id in the requested id's form that no row holds, and its answer is written under the requested id, so the caller gets exactly the answer of an id no row has, the answer a key stores and its replay included.
+  Where the copy has committed by then, the answer is `403 THREAD_FORBIDDEN` naming no `Idempotency-Key`, which a client would take as its key's final answer, and the keyed layer keeps no answer under the request's key, so the same key sent again runs the request again.
+  A write also rechecks ownership once its body has arrived and before the keyed layer claims a key or replays an answer, so a copy that committed while the caller held the body is refused and no key keeps an answer (`refuseOwnerlessCommentAfterDecoder`, `checkCommentAfterBody`).
+  A route the `/api/v2` decoder reads rechecks after the decoder; any other route rechecks when its JSON reader has decoded the body or when the keyed layer has spooled or digested it.
+  The recheck reads no body itself: the layer that reads the body answers its limit, `Expect: 100-continue` and a failed read.
+  It reads the requested id, also on a write whose handler the read just around it runs for an id no row holds, so a copy that commits while the caller holds the body of a write the keyed layer does not take is refused too.
+  The reads after the request's first run run independently of the client's close, within the keyed layer's bookkeeping deadline, so a client's half-close does not cancel one before the keyed layer runs the write.
+  So a later build may write a post to one session as such a comment while this build serves beside it, or after a rollback to this build.
+
+- **Recovery points of a later build.**
+  A repeat under its key of a message write or a broadcast whose recovery point names a post that build wrote with no message side answers `503 RECOVERY_UNREADABLE`, with no `Idempotency-Replayed` and nothing written (`recoveredMessage`, `replayBroadcast`, `recoveryReplayAnswer`), so the caller asks again under that key until a process of that build answers it rather than send the post again under a new key.
+  That build links a broadcast's copy through `comments.broadcast_id`, a column this build's schema lacks, so the broadcast's replay reads the catalog for the column before it names it.
+
+- **Delivery rows of a later build.**
+  The delivery senders leave to the later build each row it writes for a comment with no issue and no document, or for a message it carries into comments: the sweep, the adoption, the intent pass, its claim renewal, the comment and message relays and a post's delete send, settle, fail, claim and renew none of them, and none holds back a row of this build on its lane (`model.LaterReleaseIntentSQL`, `LaterReleaseCommentAttemptSQL`, `LaterReleaseMessageAttemptSQL`).
+  Each relay reads that rule again in a statement of its own once it holds the attempt's lock, before it claims, settles or defers, so an attempt that a later build's intent comes to name after the relay's due read and before the relay's own read of the rule is neither claimed nor sent, and the relay leaves its own intent of that attempt untouched.
+  An intent names an attempt only when post id, target and attempt number match; a message attempt takes its target from the message row.
+  Another target's equal attempt number does not transfer ownership of a base delivery.
+  The two Retry routes' own reads and writes, and an attempt's addressee's own reply, accept and error callbacks, keep their existing rules.
+  The callbacks also keep the existing live-role-holder rule, and a pending attempt that names no session can take its addressee from either side's intent.
+  The publisher adds no relay copy for such an intent.
+  It sends no copy when the recipient it chooses is a session whose attempt of the post only the later build will send, holding none behind that attempt: the later build delivers the post when it relays the attempt, and no copy waits on it or is kept as a fallback copy (`selectEventDestinations`, `decidePostIntentCopy`, `model.LaterReleaseSendsAloneSQL`).
+  A copy it already kept for a role, or handed to the role's holder, goes on as it was kept, also to that session.
+  An attempt of a role that names no session decides only the copy for the holder this read resolves; copies for other sessions still go out.
+  Where that role has no holder, its own route copy is not kept beside the later build's pending delivery.
+  Leaving a copy to the later build records no historical delivery and supplies no mention dedupe key; actual sent and failed attempts keep their existing key rules.
+  A failed role-holder read retries copies that need that identity instead of treating an unreadable role as unrelated or vacant.
+  Independent owner-topic delivery and keeps for separately resolved unclaimed roles continue while that identity is unreadable, and unresolved session obligations keep later session deliveries in order.
+  A mirrored message attempt that no comment intent names stays this build's to send or adopt, so its copies keep their actual-state rules.
+  The outbox's pass over ended role copies records the end of such a comment's copy in `kept_delivery_expiries`, the row that build reads to settle the attempts the copy carried, with no owner lock and no settle of its own, and the prune keeps that row past its retention (`settleKeptDelivery`, `Outbox.pruneKeptDeliveryExpiries`, `model.LaterReleasePostSQL`).
+  A send of that build can wait untried for more than a day, while a process of this build relays or after a rollback to it, and that build bounds its sends by the same rule.
+  So an intent a relay did not try within a day of its commit stays in the relay's due read until `contracts.DeliveryDuplicateWindow` after the earlier of its commit and its attempt's creation, and past that bound it is failed with no send (`model.DeliveryIntent.WindowBound`, `RetryDeadline`).
+  Audience database preparation finishes before the relay's final bound check and listener handoff.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.
@@ -701,6 +758,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
+
+- **Stored documents: the room state row and the head notification.**
+  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in each transaction that moves the document's head or replaces its history, and marks it removed in the removal's; the build before reads nothing of it and writes nothing to it.
+  So while both serve, the build before's appends and rebuilds (a rebuild seeds one version past the head) leave the row's head behind the stored history's, and its prunes and history deletes leave it above, each with the generation unraised.
+  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which catches the build before's rebuilds and history deletes, and its prunes while the head stays below a room's.
+  One case stays: the build before prunes and appends back to exactly the row's head, and the row then reads as recording the history at a generation that is no longer the history's.
+  The bounds rule cannot see it either: for a room at that head or behind it, the head is not below the room's and the rows at and below the prune's target remain, the case no bound can tell (`historyReplaced`).
+  An append of this build keeps the generation, so it does not end the case; a prune, a rebuild or a history delete of this build raises the generation and does.
+  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
+  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
 
 - **Stored versions.**
   A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
@@ -915,6 +982,8 @@ Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds 
 Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
 Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
+Generation 11 adds the private form of a Legion run's records, `private.*.notifications.dispatch.record.>`, to the stream's subjects; ClickHouse and the sessions that follow a project's records read it, and the retention durable `keep-to-max-age-g11` keeps it.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

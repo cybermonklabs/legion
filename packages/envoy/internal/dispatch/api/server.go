@@ -433,8 +433,8 @@ type Deps struct {
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
-	// chain, as the access-log line times it (routeHandler), for the keyword fill's pause, which
-	// shares it (textversions); nil times none.
+	// chain, as the access-log line times it (routeHandler), for the BM25 counts fill's pause,
+	// which shares it (RunBM25CountsFill); nil times none.
 	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
@@ -764,7 +764,7 @@ type DepsInput struct {
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
 	Shares *accesslog.Shares
-	// AnswersLatency times the answers reads for the keyword fill's pause; see
+	// AnswersLatency times the answers reads for the BM25 counts fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
@@ -1654,7 +1654,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		served = tagAnswers(served)
 	}
 	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the keyword fill
+		// Just inside the access-log line, so the time of an answers read the BM25 counts fill
 		// pauses on is the time the line records for it, every layer of the chain included. The
 		// line is timed on the server's clock, which a test hands the Latency too, so the two read
 		// one clock.
@@ -1696,7 +1696,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1721,6 +1721,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
 	handler = s.gateCallerRuleLate(route, handler)
+	if decoder == nil {
+		handler = s.checkOwnerlessCommentAtBodyRead(route, handler)
+	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
@@ -1731,6 +1734,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
+		handler = s.refuseOwnerlessCommentAfterDecoder(route, handler)
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
@@ -3454,6 +3458,9 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 			return nil, tooLarge
 		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
 	}
 	return read.Bytes(), nil
 }

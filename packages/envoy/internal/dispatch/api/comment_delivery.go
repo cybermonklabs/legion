@@ -75,6 +75,7 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	sendMade    bool
 	destination string
 }
 
@@ -101,10 +102,10 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 }
 
-func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (resolvedDelivery, sendOutcome) {
 	target := d.target
 	if target.ResolveError != "" {
-		return sendOutcome{failure: target.ResolveError}
+		return d, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
@@ -113,9 +114,14 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", "error", err)
-		return sendOutcome{failure: "could not read the receiving session's audience"}
+		return d, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	return d, sendOutcome{}
+}
+
+func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+	target := d.target
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -130,6 +136,12 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	}
 	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
+	outcome := sendAnswer(target, routeRole(d.route), send, err)
+	outcome.sendMade = true
+	return outcome
+}
+
+func sendAnswer(target ResolvedMention, role string, send dispatchenvoy.SendResult, err error) sendOutcome {
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -140,7 +152,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	destination := "session"
 	if send.Kept {
 		destination = "role_kept"
-	} else if routeRole(d.route) != "" {
+	} else if role != "" {
 		destination = "role_forward"
 	}
 	if target.redirect != nil && queued {
@@ -227,14 +239,14 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 	})
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err)}
+		return sendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
 	destination := "role_forward"
 	if published.Kept {
 		destination = "role_kept"
 	}
 	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination}
+		sendMade: true, destination: destination}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -429,7 +441,7 @@ func (s *server) supersedeCommentDelivery(
 				update comment_deliveries set state = 'failed', error = $5, claimed_at = null
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
+				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 				returning `+inboxsql.CommentDeliveryColumns,
 				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
 			))
@@ -985,7 +997,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			if err := tx.QueryRow(r.Context(), `
 				select exists (
 					select 1 from delivery_intents
-					where post_kind = 'comment' and post_id = $1 and target = $2
+					where post_kind in ('comment', 'message', 'broadcast') and post_id = $1 and target = $2
 					  and attempt = $3 and addressee = $4
 				)
 			`, comment.ID, attempt.Target, input.Attempt, actor.ID).Scan(&intentNamesActor); err != nil {

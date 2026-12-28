@@ -95,11 +95,8 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA names the
-// issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then spend the
-// target's time and not a case's.
+// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
+// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -117,7 +114,6 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
-	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -924,10 +920,11 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
 				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
 		case "comment_deliveries", "message_deliveries":
-			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -1299,6 +1296,10 @@ type failingLoadStore struct {
 
 func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{}, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {

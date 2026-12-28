@@ -71,10 +71,12 @@ Use each process's `read_at` and warnings to distinguish an old retained size fr
 
 ### Delivery timing and clocks
 
-[`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
+[`envoy_dispatch_outbox_event_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
 `created_at` is the start of the transaction that wrote the event, so the time that transaction took to commit is in the measure.
 A send whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
 Failed sends add no observation, and `_count` counts successful destination sends, not unique events or all attempts.
+Each send of a fast batch adds its own observation; one that the batch left unanswered goes again alone and adds its own then.
+`envoy_dispatch_outbox_send_seconds`, with no `destination`, is another metric: the round trip of one publish to NATS and back.
 `envoy_dispatch_outbox_events_published_total` separately counts each event the outbox marked published.
 `created_at` is on the database's clock and the end of the send on the sending process's, so those clocks must agree.
 
