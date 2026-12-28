@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -604,11 +605,40 @@ func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want stri
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			code, out, errOut := runReleaseCommand(t, env, args...)
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+			refused := want
+			if args[0] == "migrate" {
+				refused, errOut = migrateRefusal(t, want, errOut)
+			}
+			if code != 1 || out != "" || errOut != refused {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, refused)
 			}
 		})
 	}
+}
+
+var migrateGoesOnPast = logLine("dispatch: migrate goes on past a setting this build does not know").at("WARNING")
+
+func migrateRefusal(t *testing.T, want, errOut string) (string, string) {
+	t.Helper()
+	var refused, rest strings.Builder
+	warned := map[string]bool{}
+	for line := range strings.Lines(errOut) {
+		if !migrateGoesOnPast.in(line) {
+			rest.WriteString(line)
+			continue
+		}
+		name, _ := logtest.ServerLines(line)[0].Field("setting")
+		warned[name] = true
+	}
+	for line := range strings.Lines(want) {
+		name, class, _ := strings.Cut(strings.TrimSuffix(line, "\n"), ": ")
+		if class != "unknown" {
+			refused.WriteString(line)
+		} else if !warned[name] {
+			t.Errorf("migrate named no unknown setting %s at WARN:\n%s", name, errOut)
+		}
+	}
+	return refused.String(), rest.String()
 }
 
 func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T) {
