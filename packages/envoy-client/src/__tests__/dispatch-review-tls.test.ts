@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { startStubProxy } from "../../test/stub-proxy";
 import type { ApproveRoute, RequestCredential } from "../bearer";
 import {
@@ -21,44 +21,53 @@ interface Certificate {
   readonly cert: string;
 }
 
-function selfSigned(name: string): Certificate {
-  requireHostTools("openssl");
-  const directory = mkdtempSync(join(tmpdir(), "dispatch-review-tls-"));
-  try {
-    const key = join(directory, "key.pem");
-    const cert = join(directory, "cert.pem");
-    const made = Bun.spawnSync(
-      [
-        "openssl",
-        "req",
-        "-x509",
-        "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:prime256v1",
-        "-nodes",
-        "-days",
-        "1",
-        "-subj",
-        `/CN=${name}`,
-        "-addext",
-        `subjectAltName=DNS:${name}`,
-        "-keyout",
-        key,
-        "-out",
-        cert,
-      ],
-      { stdout: "pipe", stderr: "pipe" }
-    );
-    if (made.exitCode !== 0) throw new Error(`openssl: ${made.stderr.toString()}`);
-    return { key: readFileSync(key, "utf8"), cert: readFileSync(cert, "utf8") };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+interface Certificates {
+  readonly dispatch: Certificate;
+  readonly proxyAuthority: Certificate;
 }
 
-const DISPATCH = selfSigned("localhost");
-const PROXY_AUTHORITY = selfSigned("proxy-authority.example");
+const CERTIFICATES = temporaryDirectory("dispatch-review-tls");
+let generated: Certificates | undefined;
+
+function selfSigned(name: string): Certificate {
+  const key = join(CERTIFICATES, `${name}.key.pem`);
+  const cert = join(CERTIFICATES, `${name}.cert.pem`);
+  const made = Bun.spawnSync(
+    [
+      "openssl",
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      `/CN=${name}`,
+      "-addext",
+      `subjectAltName=DNS:${name}`,
+      "-keyout",
+      key,
+      "-out",
+      cert,
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  if (made.exitCode !== 0) throw new Error(`openssl: ${made.stderr.toString()}`);
+  return { key: readFileSync(key, "utf8"), cert: readFileSync(cert, "utf8") };
+}
+
+function certificates(): Certificates {
+  requireHostTools("openssl");
+  generated ??= {
+    dispatch: selfSigned("localhost"),
+    proxyAuthority: selfSigned("proxy-authority.example"),
+  };
+  return generated;
+}
+
 const NO_WAIT: DispatchWriteRetry = {
   ...DISPATCH_WRITE_RETRY,
   pause: async () => {},
@@ -66,7 +75,7 @@ const NO_WAIT: DispatchWriteRetry = {
 };
 const ATTEMPTS = DISPATCH_WRITE_RETRY.pausesMs.length + 1;
 
-function resettingDispatch(): {
+function resettingDispatch(certificate: Certificate): {
   readonly port: number;
   readonly received: () => number;
   stop(): void;
@@ -75,7 +84,7 @@ function resettingDispatch(): {
   const listener = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
-    tls: { key: DISPATCH.key, cert: DISPATCH.cert },
+    tls: { key: certificate.key, cert: certificate.cert },
     socket: {
       data(socket, chunk) {
         received += chunk.length;
@@ -130,12 +139,13 @@ async function review(
 }
 
 test("a review whose TLS handshake refused Dispatch's certificate sent nothing, so it is never unsettled", async () => {
-  const dispatch = resettingDispatch();
+  const certificate = certificates();
+  const dispatch = resettingDispatch(certificate.dispatch);
   const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
   try {
     const ended = await review(
       dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: PROXY_AUTHORITY.cert },
+      { proxyUrl: proxy.url, caCertificate: certificate.proxyAuthority.cert },
       "localhost"
     );
     expect(proxy.connects).toEqual([]);
@@ -153,12 +163,13 @@ test("a review whose TLS handshake refused Dispatch's certificate sent nothing, 
 });
 
 test("a review that skipped Cipher's proxy names the no_proxy entry that sent it to Dispatch directly, and blames no proxy", async () => {
-  const dispatch = resettingDispatch();
+  const certificate = certificates();
+  const dispatch = resettingDispatch(certificate.dispatch);
   const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
   try {
     const ended = await review(
       dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: PROXY_AUTHORITY.cert },
+      { proxyUrl: proxy.url, caCertificate: certificate.proxyAuthority.cert },
       "example.com, .LOCALHOST"
     );
     expect(proxy.connects).toEqual([]);
@@ -178,12 +189,13 @@ test("a review that skipped Cipher's proxy names the no_proxy entry that sent it
 });
 
 test("a review through Cipher's proxy whose TLS handshake refused the certificate sent nothing, and names the proxy", async () => {
-  const dispatch = resettingDispatch();
+  const certificate = certificates();
+  const dispatch = resettingDispatch(certificate.dispatch);
   const proxy = startStubProxy(() => ({ tunnelTo: dispatch.port }));
   try {
     const ended = await review(
       dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: PROXY_AUTHORITY.cert },
+      { proxyUrl: proxy.url, caCertificate: certificate.proxyAuthority.cert },
       "other.example"
     );
     expect(proxy.connects).toEqual(Array(ATTEMPTS).fill(`localhost:${dispatch.port}`));
@@ -203,12 +215,13 @@ test("a review through Cipher's proxy whose TLS handshake refused the certificat
 });
 
 test("a review reset after its request went out may have reached Dispatch, so it is unsettled", async () => {
-  const dispatch = resettingDispatch();
+  const certificate = certificates();
+  const dispatch = resettingDispatch(certificate.dispatch);
   const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
   try {
     const ended = await review(
       dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: DISPATCH.cert },
+      { proxyUrl: proxy.url, caCertificate: certificate.dispatch.cert },
       "localhost"
     );
     expect(proxy.connects).toEqual([]);
