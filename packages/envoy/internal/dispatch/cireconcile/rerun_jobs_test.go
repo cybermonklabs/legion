@@ -37,6 +37,7 @@ type rerunAttempt struct {
 	number         int
 	started, ended string
 	jobs           []rerunJob
+	startLost      bool
 }
 
 func rerunFirst() rerunAttempt {
@@ -74,6 +75,11 @@ func (a rerunAttempt) but(name string, change func(*rerunJob)) rerunAttempt {
 			change(&a.jobs[i])
 		}
 	}
+	return a
+}
+
+func (a rerunAttempt) withoutStart() rerunAttempt {
+	a.startLost = true
 	return a
 }
 
@@ -160,10 +166,12 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 			h.t.Fatalf("record %s of attempt %d: %v", what, a.number, err)
 		}
 	}
-	fold("the start", h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
-		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite),
-		Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
-	}))
+	if !a.startLost {
+		fold("the start", h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
+			Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite),
+			Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
+		}))
+	}
 	for _, job := range a.jobs {
 		if !job.copied {
 			h.rerunJobDelivered(a.number, job)
@@ -307,6 +315,32 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 					t.Fatalf("after the settlement GitHub was asked for the run's jobs %d times, want %d", listed, row.listed)
 				}
 			})
+		})
+	}
+}
+
+func TestARerunSettlesWhereWebhooksOfItsWorkflowRunWereLost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		first  rerunAttempt
+		within time.Duration
+	}{
+		{"the re-run's", rerunFirst(), rerunSettlesIn},
+		{"both attempts'", rerunFirst().withoutStart(), 3 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, verify := range []bool{true, false} {
+				t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+					t.Parallel()
+					h := newHarnessBeforeTheListener(t, verdictAppID)
+					settlements := h.rerunHarnessSettled(verify, row.first)
+					h.rerunListed(rerunFailedJobs("failure"))
+					h.rerunDelivered(rerunFailedJobs("failure").withoutStart())
+					h.wantRerunSettled(settlements, row.within, 1, 1, 2)
+				})
+			}
 		})
 	}
 }
