@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -524,13 +525,25 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	t.Parallel()
 	index := storedTextIndex(t)
 
+	// The two OpenAPI documents are read beside the seed, which spends its time waiting on the
+	// server and the store; read after the cut, they cost the case 2-7 s on hosted runs
+	// (INFRA-9347). Only the reader writes documents, and the case reads it after the receive.
+	documents := map[apiVersion]map[string]any{}
+	reader := &recordingT{T: t}
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		for _, version := range openAPIVersions {
+			tree, _ := readOpenAPITreeOf(reader, version)
+			documents[version], _ = tree.(map[string]any)
+		}
+	}()
+	defer func() { <-read }()
+
 	world := newStoredTextWorld(t)
 	cut := world.cut(t)
-	documents := map[apiVersion]map[string]any{}
-	for _, version := range openAPIVersions {
-		tree, _ := readOpenAPITreeOf(t, version)
-		documents[version], _ = tree.(map[string]any)
-	}
+	<-read
+	reader.report()
 
 	routes := 0
 	var reads atomic.Int64
@@ -595,6 +608,68 @@ const storedTextReadsAtOnce = 4
 func failOnPanic(t *testing.T) {
 	if r := recover(); r != nil {
 		t.Errorf("panic: %v\n%s", r, debug.Stack())
+	}
+}
+
+// recordingT is the testing.TB a goroutine of a case runs a helper with: it records each failure
+// the helper reports, in the helper's own words, and ends the goroutine with runtime.Goexit on a
+// fatal one, since FailNow must run on the test goroutine. report, on the test goroutine, then
+// fails the case with each recorded text, and stops it if one was fatal.
+type recordingT struct {
+	*testing.T
+	mu       sync.Mutex
+	failures []string
+	fatal    bool
+}
+
+func (r *recordingT) record(text string, fatal bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failures = append(r.failures, text)
+	r.fatal = r.fatal || fatal
+}
+
+func (r *recordingT) Fail() {
+	r.record("", false)
+}
+
+func (r *recordingT) Error(args ...any) {
+	r.record(fmt.Sprintln(args...), false)
+}
+
+func (r *recordingT) Errorf(format string, args ...any) {
+	r.record(fmt.Sprintf(format, args...), false)
+}
+
+func (r *recordingT) FailNow() {
+	r.record("", true)
+	runtime.Goexit()
+}
+
+func (r *recordingT) Fatal(args ...any) {
+	r.record(fmt.Sprintln(args...), true)
+	runtime.Goexit()
+}
+
+func (r *recordingT) Fatalf(format string, args ...any) {
+	r.record(fmt.Sprintf(format, args...), true)
+	runtime.Goexit()
+}
+
+func (r *recordingT) report() {
+	r.T.Helper()
+	r.mu.Lock()
+	failures, fatal := r.failures, r.fatal
+	r.mu.Unlock()
+	for _, text := range failures {
+		if text == "" {
+			r.T.Fail()
+			continue
+		}
+		r.T.Errorf("%s", text)
+	}
+	if fatal {
+		r.T.FailNow()
 	}
 }
 
