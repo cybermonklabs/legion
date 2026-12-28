@@ -534,7 +534,7 @@ func (c *Counter) record(key window, answer Bucket, now time.Time) {
 			c.resets[k] = held
 		}
 	}
-	if answer.Used == 0 || !now.Before(answer.Reset) {
+	if answer.Used <= 0 || !now.Before(answer.Reset) {
 		return
 	}
 	r := ownReset(c.resets[key], answer.Reset)
