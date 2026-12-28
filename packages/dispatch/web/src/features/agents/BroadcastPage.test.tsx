@@ -388,7 +388,7 @@ test("Retry hands the focus on when an earlier read of the broadcast was paused 
       broadcast([first, attempt({ attempt: 2, envelope_id: "e2", state: "sent" })])
     );
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(page.createMessageDelivery).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createCommentDelivery).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(button).toHaveFocus();
