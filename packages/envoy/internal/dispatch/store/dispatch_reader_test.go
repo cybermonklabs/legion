@@ -434,8 +434,8 @@ var operatorsReads = []string{
 	"select pg_database_size(current_database())",
 	"select max(version), max(applied_at) from public.schema_migrations",
 	"select type, count(*) from public.events group by type limit 1",
-	"select * from public.issues limit 1",
-	"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+	"select key, project_key, number, title, status, labels, parent_key, created_at, updated_at, closed_at, last_seq, search, rank, priority, assignee, claimed_at, tasks_done, tasks_total, tasks_version, title_lexemes, repo, last_event_at, last_event_at_seq, due_date from public.issues limit 1",
+	"select attname from pg_catalog.pg_attribute where attrelid = 'public.issues'::regclass and attnum > 0 and not attisdropped and has_column_privilege(attrelid, attnum, 'select')",
 	"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
 	"select email, name, sub, member_kind, signed_in_at, confirmed_at, signin_epoch from public.people limit 1",
 	"select issuer, subject, state, github_user_id, github_login, access_expires_at, refresh_expires_at from public.github_connections limit 1",
@@ -449,8 +449,19 @@ var operatorsReads = []string{
 	"select issue_key, verdict, created_at from public.check_results order by created_at desc limit 5",
 	"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
 	"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
-	"select * from public.answer_agreements limit 1",
+	"select login, ask_id, answer_event_id, answer_at, agreed_at, token_id, project_key, owner, parties, reader_person, copied_reader_people from public.answer_agreements limit 1",
 	"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
+}
+
+// refusedReads are granted by the migrations and refused by the login's rules: each asks for every column of a table that
+// has a closed one, or for a table of the server's own work.
+var refusedReads = []string{
+	"select * from public.issues limit 1",
+	"select * from public.answer_agreements limit 1",
+	"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+	"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+	"select id, type, actor from public.events limit 1",
+	"select id, type, payload from public.events limit 1",
 }
 
 func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
