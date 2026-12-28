@@ -63,7 +63,7 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 // default after.
 func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := withHeldViewer(context.Background(), everyProjectViewer)
 	database := storetest.Open(t)
 	atCut := asof.WithCut(ctx, databaseCut(t, database))
 	bound := store.StatementTimeoutSetting(issueReadAtCutStatementTimeout)

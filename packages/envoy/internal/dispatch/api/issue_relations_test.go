@@ -529,6 +529,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	s := &server{}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
+	request = request.WithContext(withHeldViewer(request.Context(), everyProjectViewer))
 	replayRecovered(s, s.replayStatusChange)(response, request, heldRequestKey{recovery: point}, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())

@@ -158,7 +158,10 @@ func (s *server) seesEveryProject(ctx context.Context, viewer model.Viewer) (boo
 
 func callerMissesProject(ctx context.Context, q store.Queryer) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held {
+		return false, errNoRequestViewer
+	}
+	if viewerSeesEveryRow(viewer) {
 		return false, nil
 	}
 	every, err := readSeesEveryProject(ctx, q, viewer)

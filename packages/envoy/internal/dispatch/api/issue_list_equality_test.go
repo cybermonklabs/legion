@@ -367,7 +367,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	ctx := context.Background()
+	ctx := withHeldViewer(context.Background(), everyProjectViewer)
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {
@@ -457,7 +457,11 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read main's delivery facts: %v", err)
 	}
-	facts, err := fixture.server.deliveryIssueFacts(asRequest(fixture.server), fixture.keys)
+	request := asRequest(fixture.server)
+	if _, err := fixture.server.requestViewer(request); err != nil {
+		t.Fatalf("read the request's reader: %v", err)
+	}
+	facts, err := fixture.server.deliveryIssueFacts(request, fixture.keys)
 	if err != nil {
 		t.Fatalf("read the delivery facts: %v", err)
 	}

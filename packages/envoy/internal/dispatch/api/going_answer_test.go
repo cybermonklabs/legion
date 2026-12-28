@@ -280,7 +280,7 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		!strings.Contains(asked, frame) || strings.Contains(asked, href) {
 		t.Fatalf("the model was asked %q, want the question and the issue named as reference 1 (%q), with no href", asked, frame)
 	}
-	stored, err := goingItemText(context.Background(),
+	stored, err := goingItemText(withHeldViewer(context.Background(), everyProjectViewer),
 		rig.database.Pool, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)

@@ -128,6 +128,11 @@ type keptChecks struct {
 	noMarkCheck, noPendingCheck, noStorageCheck, noDefinitionCheck bool
 }
 
+// keptCountReader is true of the server's own work and of a reader of every project: a kept count
+// holds the references of all of them.
+const keptCountReader = `(not (select public.dispatch_request_role())
+				or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())))`
+
 func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []string, skip keptChecks) (string, []any, error) {
 	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
 	if err != nil {
@@ -144,7 +149,7 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}
-	checks := []string{`c.target_kind = 'ask'`, keyed}
+	checks := []string{`c.target_kind = 'ask'`, keyed, keptCountReader}
 	if !skip.noDefinitionCheck {
 		checks = append(checks, `c.definition = '`+keptAskCountDefinition()+`'`)
 	}

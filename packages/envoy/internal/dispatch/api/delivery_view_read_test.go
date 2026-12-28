@@ -34,7 +34,7 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 	}
 	hub := newDeliveryHub(directServer(Deps{Store: database}), t.Context(), now)
 	var read deliveryViewRead
-	body, err := spec.classes().read(hub, poolguard.WithTransactionTracking(t.Context()), spec, now.Now(), &read)
+	body, err := spec.classes().read(hub, withHeldViewer(poolguard.WithTransactionTracking(t.Context()), everyProjectViewer), spec, now.Now(), &read)
 	if err != nil {
 		t.Fatalf("read the %s view of %q: %v", kind, query, err)
 	}
