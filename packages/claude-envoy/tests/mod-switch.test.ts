@@ -165,8 +165,9 @@ test("a message that waits when the session is switched never shows its words in
   expect(await shown("prompt")).toContain(WORDS)
 })
 
-test("a row whose hook Claude Code runs before it answers the append carries its message's id in the first event", async () => {
+test("a row whose hook Claude Code runs before it answers the append is reported once, with its message's id, and not where another plugin refuses it", async () => {
   const uuid = "row-of-the-message"
+  let deny: string | undefined
   const { directory, events, run, server } = await startMod({
     version: "2.1.332",
     append: async ({ message }, hooks) => {
@@ -181,21 +182,29 @@ test("a row whose hook Claude Code runs before it answers the append carries its
         row,
         async (e: unknown) => e,
       )
-      return row as unknown as SessionAppendResult
+      return (deny === undefined ? row : { deny }) as unknown as SessionAppendResult
     },
   })
   await run("session.start", { cwd: directory, isInteractive: true })
   await run("turn.start", { text: "go", turnId: "turn" })
-  const answer = await server.request("session.message", {
-    content: [{ type: "text", text: WORDS }],
-    message: { kind: "person", messageId: "m1", text: WORDS },
+  const send = async (messageId: string) =>
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "person", messageId, text: WORDS },
+    })
+  expect(await send("m1")).toEqual({ as: "row", uuid, waits: true })
+  deny = "another plugin refused the row"
+  expect(await send("m2")).toEqual({ as: "row", deny })
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
   })
-  expect(answer).toEqual({ as: "row", uuid, waits: true })
-  const rows = () => events.filter((event) => event.kind === "append" && event.uuid === uuid)
-  await until("both events of the row", () => rows().length === 2)
-  expect(rows()).toMatchObject([
-    { wrote: "message", dispatchMessageId: "m1" },
-    { wrote: "message", dispatchMessageId: "m1" },
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "append")).toMatchObject([
+    { uuid, wrote: "message", dispatchMessageId: "m1" },
   ])
 })
 
@@ -228,6 +237,8 @@ test("a message is handed back only while its session is the one that Claude Cod
   await run("session.start", { cwd: directory, isInteractive: true })
 
   await leaveFor("another")
+  expect(await send(SESSION_ID)).toBe("answered")
+  await leaveFor("a third")
   expect(await send(SESSION_ID)).toBe("answered")
   expect(submits).toEqual([])
   await leaveFor(SESSION_ID)

@@ -116,8 +116,6 @@ export type ShownCard = (
   | { readonly as: "prompt" }
 ) & { readonly end?: Promise<MessageEnd> }
 
-/** `let go` is a card that no request carried yet and that the mod waits for no longer, since too
- *  many newer ones wait. */
 export type MessageEnd = "taken" | "withdrawn" | "let go"
 
 export interface DeliveredMessage {

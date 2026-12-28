@@ -193,6 +193,7 @@ function createLink(): SessionLink {
   let lastEnded:
     | { readonly sessionId: string | undefined; readonly followed: PromiseWithResolvers<void> }
     | undefined
+  const endedSessions = new Set<string>()
   let claudeVersion: string | undefined
   let startsForeignTurn = false
   let effort: ModEffort | null = null
@@ -305,8 +306,8 @@ function createLink(): SessionLink {
     sleep,
     sessionId: () => currentSessionId,
     isSessionOver: async (sessionId) => {
-      if (sessionId !== lastEnded?.sessionId) return false
-      await lastEnded.followed.promise
+      if (!endedSessions.has(sessionId)) return false
+      await lastEnded?.followed.promise
       return sessionId !== currentSessionId
     },
   })
@@ -701,6 +702,7 @@ function createLink(): SessionLink {
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }): void => {
+    if (arrived.door === "note" && writer.appends(arrived.message.content)) return
     if (arrived.door === "response") writer.responded()
     const armed = composer
     const recovery = armed?.recovery
@@ -740,7 +742,7 @@ function createLink(): SessionLink {
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
     const stamp = isOwnPrompt(arrived.door, arrived.origin)
       ? writer.claimRow(arrived.message.content, arrived.uuid)
-      : writer.appending(arrived.message.content)
+      : undefined
     send({
       kind: "append",
       at: Date.now(),
@@ -764,6 +766,7 @@ function createLink(): SessionLink {
     sessionEnded(reason) {
       send({ kind: "session-end", reason })
       writer.sessionEnded()
+      if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
       lastEnded?.followed.resolve()
       lastEnded = { sessionId: currentSessionId, followed: Promise.withResolvers<void>() }
     },

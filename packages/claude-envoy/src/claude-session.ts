@@ -38,10 +38,6 @@ export function claudeSessionId(environment: ClaudeSessionEnvironment): string {
   )
 }
 
-/**
- * The session whose transcript Claude Code writes while this process serves `sessionId`. Claude Code
- * does not read ENVOY_SESSION_ID, which names the session to Envoy and the `dispatch` command.
- */
 export function transcriptSessionId(
   sessionId: string,
   environment: ClaudeSessionEnvironment,

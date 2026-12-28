@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { claudeTimelineRow } from "./claude-transcript-events"
 
 const ROW_POLL_MS = 50
 const ROW_POLL_LONGEST_MS = 1_000
@@ -22,12 +23,11 @@ function heldRowId(row: Record<string, unknown>): unknown {
     : undefined
 }
 
-/**
- * Whether the conversation that Claude Code resumes from the transcript at `path` holds one of
- * `rows`. A turn that Claude Code took back can leave its rows in the file, off the chain of parents
- * that leads to the newest row.
- */
-export async function conversationHolds(path: string, rows: ReadonlySet<string>): Promise<boolean> {
+export async function conversationHolds(
+  path: string,
+  sessionId: string,
+  rows: ReadonlySet<string>,
+): Promise<boolean> {
   const parents = new Map<string, unknown>()
   const wanted = new Set<unknown>(rows)
   let newest: unknown
@@ -36,16 +36,16 @@ export async function conversationHolds(path: string, rows: ReadonlySet<string>)
     for await (const line of lines) {
       const row = transcriptRow(line)
       const uuid = row?.["uuid"]
-      if (row === undefined || typeof uuid !== "string" || row["isSidechain"] === true) continue
+      if (row === undefined || typeof uuid !== "string") continue
       if (wanted.has(heldRowId(row))) wanted.add(uuid)
       parents.set(uuid, row["parentUuid"] ?? row["logicalParentUuid"])
-      newest = uuid
+      if (claudeTimelineRow(row, sessionId) !== undefined) newest = uuid
     }
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) return false
     throw error
   }
-  for (let at = newest; typeof at === "string"; ) {
+  for (let at = newest; typeof at === "string" && parents.has(at); ) {
     if (wanted.has(at)) return true
     const parent = parents.get(at)
     parents.delete(at)
@@ -54,28 +54,34 @@ export async function conversationHolds(path: string, rows: ReadonlySet<string>)
   return false
 }
 
-async function searchFrom(
-  path: string,
-  texts: readonly string[],
-  from: number,
-): Promise<{ readonly found: boolean; readonly end: number }> {
-  const overlap = Math.max(...texts.map((text) => text.length)) - 1
-  let end = from
-  let tail = Buffer.alloc(0)
-  for await (const chunk of createReadStream(path, { start: from })) {
-    const bytes = Buffer.concat([tail, chunk as Buffer])
-    if (texts.some((text) => bytes.includes(text))) return { found: true, end }
-    end += (chunk as Buffer).length
-    tail = bytes.subarray(-overlap)
-  }
-  return { found: false, end: end - tail.length }
+function isRowOf(line: Buffer, rows: readonly string[]): boolean {
+  if (!rows.some((uuid) => line.includes(uuid))) return false
+  const row = transcriptRow(line.toString("utf8"))
+  return row !== undefined && rows.some((uuid) => uuid === row["uuid"] || uuid === heldRowId(row))
 }
 
-/**
- * Waits until the transcript that `find` answers holds one of `rows`, for `timeoutMs` at most, and
- * answers whether it does. Claude Code writes a row on its own time, up to about 0.1 seconds after
- * the request that carried it.
- */
+async function searchFrom(
+  path: string,
+  rows: readonly string[],
+  from: number,
+): Promise<{ readonly found: boolean; readonly end: number }> {
+  let end = from
+  let begun: Buffer[] = []
+  for await (const chunk of createReadStream(path, { start: from })) {
+    const bytes = chunk as Buffer
+    let start = 0
+    for (let at = bytes.indexOf("\n"); at !== -1; at = bytes.indexOf("\n", start)) {
+      const line = Buffer.concat([...begun, bytes.subarray(start, at)])
+      if (isRowOf(line, rows)) return { found: true, end }
+      end += line.length + 1
+      begun = []
+      start = at + 1
+    }
+    if (start < bytes.length) begun.push(bytes.subarray(start))
+  }
+  return { found: false, end }
+}
+
 export async function rowReachesDisk(
   find: () => Promise<string | undefined>,
   rows: readonly string[],

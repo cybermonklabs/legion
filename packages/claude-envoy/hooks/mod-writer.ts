@@ -59,7 +59,6 @@ interface WatchedRow {
   readonly eventId?: string
   readonly id?: string
   readonly message: ModUnreadMessage
-  readonly stamp: RowStamp
   isHeld: boolean
   isOpen: boolean
   isStored: boolean
@@ -113,7 +112,6 @@ export interface MessageWriterOptions {
   readonly send: (event: ModEvent) => void
   readonly sleep: (ms: number) => Promise<void>
   readonly sessionId: () => string | undefined
-  /** Whether Claude Code has left the session for another one. */
   readonly isSessionOver: (sessionId: string) => Promise<boolean>
 }
 
@@ -135,8 +133,7 @@ export interface MessageWriter {
   readonly stepRequested: () => void
   readonly sessionEnded: () => void
   readonly claimRow: (content: readonly ModContentBlock[], uuid: string) => RowStamp | undefined
-  /** The stamp of a row that the writer appends at this moment, by the row's content. */
-  readonly appending: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly appends: (content: readonly ModContentBlock[]) => boolean
   readonly claimForeignRow: (content: readonly ModContentBlock[]) => boolean
   readonly turn: () => string | undefined
   readonly idle: () => boolean
@@ -161,7 +158,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let interrupted = false
   let responded = false
   let requested = false
-  let held = 0
   let arrivals = 0
   const watched = new Map<string, WatchedRow>()
   const turnPrompts = new Set<TurnPrompt>()
@@ -174,7 +170,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const writtenEvents = new Set<string>()
   const storedPrompts = new Map<string, { turnId?: string; readonly eventId?: string }>()
   const enteredEvents = new Set<string>()
-  const appendedRows = new Set<{ readonly text: string; readonly stamp: RowStamp }>()
+  const appendedRows = new Set<{ readonly text: string }>()
 
   const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
 
@@ -352,7 +348,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row"; readonly uuid?: undefined }
   > => {
-    const row = { text: contentText(content), stamp }
+    const row = { text: contentText(content) }
     appendedRows.add(row)
     const answer = await engine
       .append({ message: { type: "user", content } })
@@ -383,7 +379,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     content: message.kind === "person" ? [{ type: "text", text: rowText(message) }] : content,
     isOpen: true,
     message,
-    stamp: messageStamp(message),
     ...(eventId === undefined ? {} : { eventId }),
   })
 
@@ -404,7 +399,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   ): Promise<ModCallResults["session.message"]> => {
     const session = sessionsEnded
     const row = rowOf(message, content, eventId, dropped?.arrival ?? arrived())
-    const written = await appendRow(engine, row.content, row.stamp)
+    const written = await appendRow(engine, row.content, messageStamp(message))
     if (written.deny !== undefined) return written
     if (session === sessionsEnded) {
       watch(written.uuid, {
@@ -428,8 +423,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     eventId: string | undefined,
     arrival = arrived(),
   ): string => {
-    held += 1
-    const key = `held-${Date.now().toString(36)}-${held}`
+    const key = `held-${arrival.at.toString(36)}-${arrival.order}`
     watch(key, {
       ...rowOf(message, content, eventId, arrival),
       isHeld: true,
@@ -447,7 +441,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       .sort(([, one], [, other]) => one.arrival.order - other.arrival.order)
     for (const [key, row] of rows) {
       const during = turn
-      const written = await appendRow(engine, row.content, row.stamp).catch(() => undefined)
+      const written = await appendRow(engine, row.content, messageStamp(row.message)).catch(
+        () => undefined,
+      )
       if (session !== sessionsEnded) return
       if (written === undefined || written.deny !== undefined || !watched.delete(key)) continue
       watched.set(written.uuid, {
@@ -838,8 +834,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       return claimed?.stamp
     },
-    appending: (content) =>
-      [...appendedRows].find(({ text }) => text === contentText(content))?.stamp,
+    appends: (content) => [...appendedRows].some(({ text }) => text === contentText(content)),
     claimForeignRow: (content) => claimAwaited(content, true) !== undefined,
     turn: () => turn,
     idle: () =>

@@ -415,7 +415,6 @@ export interface ModCallArguments {
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage | ModStatusMessage
     readonly serverVerifiedAbsent?: true
-    /** The session that the message is for. The server can learn of a switch after the mod. */
     readonly sessionId?: string
   }
   "session.state": undefined

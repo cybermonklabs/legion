@@ -685,7 +685,7 @@ async function findDurableEventInTranscript(
               if (
                 timeline !== undefined &&
                 pluginDeliveryContainsText(data, needle, CARD_HEAD) &&
-                (await conversationHolds(path, new Set([timeline.uuid])))
+                (await conversationHolds(path, sessionId, new Set([timeline.uuid])))
               ) {
                 const answer: DeliveryReceiptAnswer =
                   timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
@@ -735,16 +735,11 @@ export async function claudeConversationHolds(
 ): Promise<boolean> {
   if (rows.length === 0) return false
   const path = await findClaudeTranscript(configDir, sessionId, true)
-  return path !== undefined && (await conversationHolds(path, new Set(rows)))
+  return path !== undefined && (await conversationHolds(path, sessionId, new Set(rows)))
 }
 
 const SENT_ROW_MS = 30_000
 
-/**
- * Waits until the transcript of `sessionId` holds one of `rows`, a person's message that a request
- * carried. A session that ends before it holds none has not kept the message. The wait has a bound,
- * after which the message counts as kept: to enter it again would say a person's words twice.
- */
 export async function claudeRowOnDisk(
   configDir: string,
   sessionId: string,
@@ -752,7 +747,11 @@ export async function claudeRowOnDisk(
   timeoutMs = SENT_ROW_MS,
 ): Promise<void> {
   try {
-    await rowReachesDisk(() => findClaudeTranscript(configDir, sessionId), rows, timeoutMs)
+    const find = () => findClaudeTranscript(configDir, sessionId)
+    if (rows.length === 0 || (await rowReachesDisk(find, rows, timeoutMs))) return
+    process.stderr.write(
+      `envoy-channel: the transcript of ${sessionId} does not hold a person's message ${timeoutMs / 1000} s after a request carried it; Envoy is answered done\n`,
+    )
   } catch (error) {
     process.stderr.write(
       `envoy-channel: could not read whether the transcript of ${sessionId} holds a message — ${messageFor(error)}\n`,
@@ -820,7 +819,6 @@ export interface TakenWithReceipt {
   readonly receipt: Promise<void>
 }
 
-/** A message that waits for a request of the model, and the check of the transcript that follows. */
 export interface WaitingMessage {
   readonly settlement: Promise<MessageEnd>
   readonly receipt?: () => Promise<void>
@@ -877,7 +875,6 @@ interface UserTurnRouting {
 interface ChannelDeliveryLifetime {
   readonly isOpen: () => boolean
   readonly started: () => void
-  /** Takes `started` back: the handoff ended before it wrote anything. */
   readonly notWritten?: () => void
   readonly replyOnClose: (reply: ReplyOnClose) => void
 }

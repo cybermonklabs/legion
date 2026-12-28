@@ -228,7 +228,6 @@ export interface UserTurnMod<Effort> {
   }) => Promise<DeliveredMessage>
   readonly waitingEnd: (messageId: string) => Promise<MessageEnd> | undefined
   readonly holdsRow: (sessionId: string, rows: readonly string[]) => Promise<boolean>
-  /** Ends once the session's conversation on disk holds one of `rows`, or after a bound. */
   readonly rowOnDisk: (sessionId: string, rows: readonly string[]) => Promise<void>
   readonly turnRefused: (error: unknown) => error is Error
   readonly fork: (question: string) => Promise<string>
@@ -405,6 +404,16 @@ export function createModUserTurnRouter<Effort>(
     )
   }
 
+  const onDisk = async (
+    end: Promise<MessageEnd>,
+    sessionId: string,
+    messageId: string,
+  ): Promise<MessageEnd> => {
+    const as = await end
+    if (as === "taken") await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+    return as
+  }
+
   const waitingPost = (rendered: RenderInboundResult): AcceptedUserTurnDelivery | undefined => {
     if (!isUserTurnCandidate(rendered)) return undefined
     const { delivery } = rendered
@@ -521,10 +530,7 @@ export function createModUserTurnRouter<Effort>(
         else {
           const key = handledAttemptKey(delivery.id, delivery.attempt)
           void writes.track(state.wait(key, turn).catch((error: unknown) => warn(notKept(error))))
-          settlement = end.then(async (as) => {
-            if (as === "taken") {
-              await mod.rowOnDisk(acceptingSessionId, state.rowsOf(turn.messageId))
-            }
+          settlement = onDisk(end, acceptingSessionId, turn.messageId).then((as) => {
             endWait(turn.messageId)
             return as
           })
@@ -676,15 +682,14 @@ export function createModUserTurnRouter<Effort>(
           },
         }
       }
-      const waiting = isUserTurnCandidate(rendered)
-        ? mod.waitingEnd(rendered.delivery.id)
-        : undefined
-      if (waiting !== undefined) {
+      const own = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
+      const waiting = own === undefined ? undefined : mod.waitingEnd(own.id)
+      if (own !== undefined && waiting !== undefined) {
         return {
           acceptedKind: "plain",
           handoff: async () => {
             startHandoff()
-            return { settlement: waiting }
+            return { settlement: onDisk(waiting, acceptingSessionId, own.id) }
           },
         }
       }

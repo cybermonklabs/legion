@@ -23,6 +23,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Claude Code holds a message that waits for the running turn in memory, a person's prompt and a row of the mod alike, so its frame stays open until a request of the model carried it or Claude Code says that the conversation kept it, and the transcript holds it, or until a Stop withdraws it.
+  Of the cards of other agents, the newest eight wait so, and an older one closes at once.
   For a person's message `turns/<session>.json` keeps the text that `acceptUserTurn` returned until then.
   `src/mod-session.ts` decides from the mod's events when a request carried it, the transcript then has to hold its row, and the frame of a session that ended or was switched away from goes back to Envoy.
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.

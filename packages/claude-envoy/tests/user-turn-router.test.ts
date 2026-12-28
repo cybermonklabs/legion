@@ -1833,7 +1833,16 @@ test.each(["read", "withdrawn"] as const)(
   "a Retry of a message that still waits joins it: one message, and both attempts end once it is %s",
   async (end) => {
     const mod = fakeMod({ "session.message": () => ({ as: "prompt", waits: true }) })
-    const session = await harness({ link: mod.link, accept: () => accepted("continue") })
+    const disk = Promise.withResolvers<void>()
+    let looks = 0
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("continue"),
+      rowOnDisk: async () => {
+        looks += 1
+        await disk.promise
+      },
+    })
     const ends: unknown[] = []
     try {
       for (const attempt of [1, 2]) {
@@ -1870,7 +1879,12 @@ test.each(["read", "withdrawn"] as const)(
               stop: { token: "stop", withdrawn: [MESSAGE] },
             },
       )
-      if (end === "read") session.observe({ kind: "rows-read", uuids: ["entered"] })
+      if (end === "read") {
+        session.observe({ kind: "rows-read", uuids: ["entered"] })
+        await until("both looks at the transcript", () => looks === 2)
+        expect(ends).toEqual([])
+      }
+      disk.resolve()
       await session.close()
       const as = end === "read" ? "taken" : "withdrawn"
       expect(ends).toHaveLength(2)

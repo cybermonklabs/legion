@@ -6,8 +6,10 @@ import { conversationHolds, rowReachesDisk } from "../src/claude-conversation"
 
 const directory = temporaryDirectories("claude-conversation")
 
+const SESSION = "session"
 const row = (uuid: string, parentUuid: string | null, extra: object = {}) => ({
   type: "user",
+  sessionId: SESSION,
   uuid,
   parentUuid,
   ...extra,
@@ -59,24 +61,53 @@ test.each([
     ],
     holds: false,
   },
+  {
+    name: "a row that the newest one only names as its parent is not in the file",
+    rows: [row("newest", "waiting")],
+    holds: false,
+  },
+  {
+    name: "a last line of a subagent or of another session is not the newest row",
+    rows: [
+      row("waiting", null),
+      row("newest", "waiting"),
+      row("agent", null, { agentId: "a1" }),
+      row("other", null, { sessionId: "another" }),
+    ],
+    holds: true,
+  },
+  {
+    name: "a row that the live view does not know still links the chain",
+    rows: [
+      row("waiting", null),
+      row("between", "waiting", { type: "progress" }),
+      row("newest", "between"),
+    ],
+    holds: true,
+  },
   { name: "a row that is not in the file is not in the conversation", rows: [row("a", null)], holds: false },
 ])("$name", async ({ rows, holds }) => {
   const path = join(directory(), "session.jsonl")
   await writeFile(path, `${rows.map((each) => JSON.stringify(each)).join("\n")}\nnot json\n`)
 
-  expect(await conversationHolds(path, new Set(["waiting", "another"]))).toBe(holds)
+  expect(await conversationHolds(path, SESSION, new Set(["waiting", "another"]))).toBe(holds)
 })
 
 test("a session with no transcript holds nothing", async () => {
-  expect(await conversationHolds(join(directory(), "none.jsonl"), new Set(["waiting"]))).toBe(false)
+  expect(await conversationHolds(join(directory(), "none.jsonl"), SESSION, new Set(["waiting"]))).toBe(false)
 })
 
 test("a row that Claude Code writes later is waited for, in the file that the session has by then", async () => {
   const path = join(directory(), "session.jsonl")
   const waiting = "0c1d8a52-6a0e-4f0b-9d0e-3d1b7f1f7a11"
   const line = `${JSON.stringify(row(waiting, "first"))}\n`
+  const mentions = [
+    row("first", null),
+    { type: "file-history-snapshot", messageId: waiting },
+    { type: "last-prompt", leafUuid: waiting },
+  ]
   const steps = [
-    async () => await writeFile(path, `${JSON.stringify(row("first", null))}\n`),
+    async () => await writeFile(path, mentions.map((each) => `${JSON.stringify(each)}\n`).join("")),
     async () => await appendFile(path, line.slice(0, 40)),
     async () => await appendFile(path, line.slice(40)),
   ]
@@ -90,6 +121,14 @@ test("a row that Claude Code writes later is waited for, in the file that the se
 
   expect(await rowReachesDisk(find, ["another", waiting], 60_000)).toBe(true)
   expect({ finds, left: steps.length }).toEqual({ finds: 4, left: 0 })
+})
+
+test("a row that Claude Code saved under another id is known by its own", async () => {
+  const path = join(directory(), "session.jsonl")
+  const saved = row("saved", null, { type: "attachment", attachment: { rowUuid: "waiting" } })
+  await writeFile(path, `${JSON.stringify(saved)}\n`)
+
+  expect(await rowReachesDisk(async () => path, ["waiting"], 60_000)).toBe(true)
 })
 
 test("the wait for a row ends at its bound, and at once where no row is known", async () => {
