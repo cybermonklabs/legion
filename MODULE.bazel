@@ -413,9 +413,9 @@ bun_checkout(
     install = "@codegraph_cli_deps//:package.json",
 )
 
-proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_offline_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_offline_repository")
 
-proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+proof_sdk_offline_repository(name = "proof_sdk_offline_fetch")
 
 quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl", "npm_cache")
 
