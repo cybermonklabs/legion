@@ -62,7 +62,6 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 	case !admission.Path.Known():
 		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 	case admission.TwoSubscribes:
-		// The hub reads an empty allow list as every subject, so a deny takes the publishes away.
 		today.PublishDeny = []string{">"}
 		return today, nil
 	case admission.Path == sessionpath.Legacy:

@@ -108,7 +108,6 @@ func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReque
 	case transfer.elsewhere:
 		return Changed{}, &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}, false, nil
 	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
-		// Without a change of its own such a legacy path would read as native again once it lapsed.
 		return Changed{}, &ChangeRefused{Code: RefusedInvalid}, false, nil
 	case r.Transfer == "" && path == to && found:
 		return Changed{Path: r.To}, nil, false, nil
@@ -204,8 +203,6 @@ func (s Store) lockAndTakeTheTime(ctx context.Context, tx pgx.Tx, session string
 		if tag.RowsAffected() == 1 {
 			break
 		}
-		// A session without a row gets one to lock that does not count as a path. The change either
-		// stores its path there or rolls it back.
 		if _, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` (session, path, link, set_at, used_at)
 			values ($1, 'legacy', '', '-infinity', '-infinity') on conflict (session) do nothing`, session); err != nil {
 			return time.Time{}, fmt.Errorf("sessionpath: lock the session: %w", err)

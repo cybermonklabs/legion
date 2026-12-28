@@ -289,7 +289,6 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 		refusePathRequest(w, fault)
 		return
 	}
-	// The move tool has made no change from any, so this refuses no repeat.
 	if body.From == sessionpath.FromAny && !who.operator {
 		code := sessionpath.RefusedNotOperator
 		if paths.Rules.Offer != sessionpath.Restoring {
@@ -363,7 +362,6 @@ func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, _ pathC
 const changedSessionsPage = 500
 
 func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, _ pathCaller) {
-	// A misspelt after would answer the first page again, for ever.
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	known := err == nil
 	for name, values := range query {
