@@ -266,7 +266,36 @@ test("Stop before resolution, stale turns and disconnect do not grant or blame a
   expect(h.responses).toEqual([]);
 });
 
-test("the managed socket keeps R10 and forwards a single response over the original connection", async () => {
+for (const variant of [
+  "distinct",
+  "reuse",
+  "missing",
+  "truncated",
+  "stale",
+  "wrong-session",
+  "no-yield-result",
+  "different-end",
+  "retired-turn",
+  "malformed",
+  "unreadable-at-stop",
+  "rewritten",
+  "short-prelude",
+  "unflushed-result",
+  "incomplete-turn",
+  "mismatched-process",
+  "synthetic-clock",
+  "early-abort",
+  "reused-handle",
+  "prior-large-item",
+  "parallel",
+  "terminal-changed",
+  "late-append",
+  "fresh-after-unknown",
+  "write-stdin",
+  "foreign-stdin",
+  "late-yield",
+  "unknown-result",
+]) test(`the managed socket keeps Stop bound to its own foreground command (${variant})`, async () => {
   const directory = mkdtempSync(join(tmpdir(), "codex-decisions-"));
   const backend = join(directory, "backend.sock");
   const catalog = join(directory, "models.json");
@@ -285,7 +314,42 @@ test("the managed socket keeps R10 and forwards a single response over the origi
   const starts: unknown[] = [];
   const queued = { id: crypto.randomUUID(), clientUserMessageId: Bun.randomUUIDv7() };
   const foreground = { itemId: "running", processId: "80456" };
-  const background = { itemId: "yielded", processId: "84222" };
+  const background = { itemId: variant === "reuse" ? foreground.itemId : "yielded", processId: "84222" };
+  const rollout = join(directory, "rollout.jsonl");
+  const turnId = variant === "stale" ? "previous-turn" : turn;
+  const session = variant === "wrong-session" ? other : thread;
+  const event = (type: string, payload: object) => JSON.stringify({ type, payload }) + "\n";
+  const task = (type: string, fields = {}) => event("event_msg", { type, turn_id: turnId, ...fields });
+  const commandEvent = (id: string, type: string, output?: string) => event("response_item", {
+    output,
+    type,
+    name: "exec_command",
+    call_id: id,
+    internal_chat_message_metadata_passthrough: {
+      turn_id: turnId,
+      create_time: (performance.timeOrigin + performance.now()) / 1000 +
+        (variant === "synthetic-clock" && id === "yielded" ? 60 : 0),
+    },
+  });
+  const running = (variant === "incomplete-turn" ? "" : task("task_started")) +
+    (variant === "malformed" ? "{not json}\n" : "") +
+    task("item_completed", { thread_id: session }) +
+    (variant === "prior-large-item" ? event("response_item", { type: "message", content: "x".repeat(1100000) }) : "") +
+    commandEvent(background.itemId, "function_call") +
+    (variant === "no-yield-result" ? "" : commandEvent(background.itemId, "function_call_output",
+      "Chunk ID: 00221a\nWall time: 0.3001 seconds\nProcess running with session ID 84222\nOriginal token count: 0\nOutput:\n")) +
+    commandEvent(foreground.itemId, "function_call");
+  const abort = () => commandEvent(foreground.itemId, "function_call_output", "Wall time: 0.4 seconds\naborted by user");
+  const wait = variant === "write-stdin" || variant === "foreign-stdin";
+  const yielded = () => commandEvent(foreground.itemId, "function_call_output",
+    "Chunk ID: 99218f\nWall time: 0.3016 seconds\nProcess running with session ID 80456\nOriginal token count: 0\nOutput:\n");
+  const prefix = running + (variant === "early-abort" ? abort() : wait ? yielded() + event("response_item", {
+    type: "function_call", name: "write_stdin", call_id: "wait",
+    arguments: JSON.stringify({ session_id: variant === "foreign-stdin" ? 88111 : 80456, chars: "" }),
+    internal_chat_message_metadata_passthrough: { turn_id: turnId },
+  }) : "");
+  let checks = 0;
+  let append: (() => void) | undefined;
   const terminated: unknown[] = [];
   const terminalGone = Promise.withResolvers<void>();
   const verifying = Promise.withResolvers<void>();
@@ -339,7 +403,7 @@ test("the managed socket keeps R10 and forwards a single response over the origi
           threadConfigs.push(params.config);
           result = { thread: { id: thread, cwd: directory, status: { type: "idle" } } };
         } else if (method === "thread/resume") {
-          resume.resolve(() => send({ id, result: { thread: { id: thread, cwd: directory } } }));
+          resume.resolve(() => send({ id, result: { thread: { id: thread, cwd: directory, path: rollout } } }));
           return;
         } else if (method === "thread/queue/add") {
           expect(params.clientUserMessageId).toBe(queued.clientUserMessageId);
@@ -352,9 +416,13 @@ test("the managed socket keeps R10 and forwards a single response over the origi
         } else if (method === "thread/backgroundTerminals/list") {
           expect(params.threadId).toBe(thread);
           if (params.cursor === undefined) {
+            checks++;
+            if (variant === "late-append" && checks === 2) append?.();
             result = { data: [background], nextCursor: "second" };
           } else if (terminated.length === 0) {
-            result = { data: [foreground], nextCursor: null };
+            const changed = variant === "terminal-changed" && checks >= 2;
+            const item = changed || variant === "mismatched-process" ? { ...foreground, itemId: "other" } : foreground;
+            result = { data: [item], nextCursor: null };
           } else {
             verifying.resolve();
             void terminalGone.promise.then(() => send({ id, result: { data: [], nextCursor: null } }));
@@ -369,19 +437,35 @@ test("the managed socket keeps R10 and forwards a single response over the origi
           send({ id, result: {} });
           interrupted.resolve();
           void complete.promise.then(() => {
+            // The foreground tool returns during cancellation. Its command can still be alive.
+            const output = wait ? commandEvent("wait", "function_call_output", "aborted by user after 0.7s") :
+              variant === "early-abort" ? "" : variant === "late-yield" ? yielded() :
+              variant === "unknown-result" ? commandEvent(foreground.itemId, "function_call_output", "?") : abort();
+            const finished = prefix + output +
+              task("turn_aborted", { reason: "interrupted", duration_ms: variant === "different-end" ? 7 : 6 });
+            if (variant === "late-append") append = () => writeFileSync(rollout, finished);
+            else if (variant !== "missing" && variant !== "fresh-after-unknown") {
+              writeFileSync(rollout, variant === "truncated" ? finished.slice(0, -4) :
+                variant === "retired-turn" ? finished + task("task_started", { turn_id: "later" }) : finished);
+            }
             send({ method: "thread/status/changed", params: { threadId: thread, status: { type: "idle" } } });
-            send({ method: "turn/completed", params: { threadId: thread, turn: { id: turn, status: "interrupted" } } });
+            send({ method: "turn/completed", params: { threadId: thread, turn: { id: turn, status: "interrupted", durationMs: 6 } } });
           });
           return;
         } else if (method === "turn/start") {
           send({ method: "turn/started", params: { threadId: thread, turn: { id: turn } } });
-          for (const { itemId, processId } of [background, foreground]) {
+          if (variant !== "missing" && variant !== "fresh-after-unknown" && variant !== "unreadable-at-stop") {
+            const beforeStop = variant === "rewritten" ? running.replace("yielded", "changed") :
+              variant === "short-prelude" ? running.slice(0, -3) :
+              variant === "unflushed-result" ? running.split("\n").slice(0, 3).join("\n") + "\n" : prefix;
+            writeFileSync(rollout, beforeStop);
+          }
+          const order = variant === "parallel" ? [foreground, background] : [background, foreground];
+          if (variant === "reused-handle") order.unshift({ ...foreground, itemId: "previous" });
+          for (const { itemId, processId } of order) {
             const item = { type: "commandExecution", source: "unifiedExecStartup", id: itemId, processId };
             const base = { threadId: thread, turnId: turn };
             send({ method: "item/started", params: { ...base, item: { ...item, status: "inProgress" } } });
-            if (itemId === background.itemId) {
-              send({ method: "item/completed", params: { ...base, item: { ...item, status: "completed" } } });
-            }
           }
           send({ id: 0, method: command, params: { threadId: thread, turnId: turn, ...cmd } });
         }
@@ -633,11 +717,22 @@ test("the managed socket keeps R10 and forwards a single response over the origi
     }
     expect(await Promise.race([answer, call(14, "thread/read", {})])).toBeUndefined();
     complete.resolve();
-    expect(await Promise.race([answer, verifying.promise])).toBeUndefined();
-    expect(terminated).toEqual([{ threadId: thread, processId: foreground.processId }]);
-    terminalGone.resolve();
-    expect(await answer).toBe(204);
-    expect(readFileSync(join(registry, "second-answer"), "utf8")).toBe("204");
+    if (["distinct", "reuse", "prior-large-item", "parallel", "late-append", "write-stdin"].includes(variant)) {
+      expect(await Promise.race([answer, verifying.promise])).toBeUndefined();
+      expect(terminated).toEqual([{ threadId: thread, processId: foreground.processId }]);
+      terminalGone.resolve();
+      expect(await answer).toBe(204);
+      expect(readFileSync(join(registry, "second-answer"), "utf8")).toBe("204");
+    } else {
+      terminalGone.resolve();
+      const status = await answer;
+      expect(terminated).toEqual([]);
+      expect(status).toBe(503);
+      expect(readFileSync(join(registry, "second-answer"), "utf8")).toBe("503");
+      expect(interruptCount).toBe(1);
+      expect(starts).toHaveLength(0);
+      if (variant !== "fresh-after-unknown") return;
+    }
     expect(interruptCount).toBe(1);
     expect(await respond(stop)).toBe(409);
     expect(starts).toHaveLength(0);

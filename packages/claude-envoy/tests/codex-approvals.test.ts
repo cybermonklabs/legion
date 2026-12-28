@@ -141,6 +141,27 @@ test("a blocked native question keeps its arguments without offering another for
   }
 })
 
+test("an interrupted turn can leave a command running", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "codex-stop-"))
+  const path = join(directory, "rollout.jsonl")
+  writeFileSync(path, rollout([started, called]))
+  const relay = Bun.serve({
+    unix: join(directory, "relay.sock"),
+    fetch: () => new Response(null, { status: 503, headers: { "X-Codex-Turn": "interrupted" } }),
+  })
+  const live = open(directory, path)
+  try {
+    await live.follower.read()
+    const result = await live.ask<{ outcome: string; reason: string }>({ v: 1, type: "interrupt", turnId: pending.turnId })
+    expect(result.outcome).toBe("cannot_stop")
+    expect(result.reason).toMatch(/interrupt.*command.*running/i)
+  } finally {
+    relay.stop(true)
+    await live.stop()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test("a relay refusal while the same Codex turn runs leaves Stop unconfirmed", async () => {
   const directory = mkdtempSync(join(tmpdir(), "codex-stop-"))
   const path = join(directory, "rollout.jsonl")

@@ -156,7 +156,7 @@ export function followCodexApprovals(
     if (record !== undefined) consume(record)
   }, { name: "Codex approval", warn })
 
-  const submit = async (instruction: object): Promise<number> => {
+  const submit = async (instruction: object): Promise<Response> => {
     const nonce = randomBytes(12).toString("hex")
     let consumed = false
     const responder = Bun.serve({
@@ -183,7 +183,7 @@ export function followCodexApprovals(
         signal: AbortSignal.any([signal, AbortSignal.timeout(AGENT_STREAM_INTERRUPT_ANSWER_MS)]),
         body: JSON.stringify({ thread: sessionId, pid: process.pid, nonce }),
       })
-      return response.status
+      return response
     } finally {
       await responder.stop(true)
     }
@@ -212,7 +212,14 @@ export function followCodexApprovals(
         if (request.turnId !== turn) return { v, outcome: "nothing_to_stop" }
         if (signal.aborted || relay.transcript() !== transcript)
           return { v, outcome: "cannot_stop", reason: "The Codex session changed. Check the terminal." }
-        const status = await submit(request)
+        const response = await submit(request)
+        const { status } = response
+        if (status === 503 && response.headers.get("X-Codex-Turn") === "interrupted") {
+          return {
+            v, outcome: "cannot_stop",
+            reason: "Codex interrupted the turn. A command may still be running. Check the terminal.",
+          }
+        }
         if (status === 204) return { v, outcome: "stopped", withdrawn: [] }
         if (status === 409) {
           if (request.turnId !== turn) return { v, outcome: "nothing_to_stop" }
@@ -221,7 +228,7 @@ export function followCodexApprovals(
       } catch (error) {
         if (!signal.aborted) warn(`Codex did not confirm Stop: ${messageFor(error)}`)
       }
-      return { v, outcome: "cannot_stop", reason: "Codex did not confirm the turn ended." }
+      return { v, outcome: "cannot_stop", reason: "Codex did not confirm Stop. A command may still be running. Check the terminal." }
     },
     async decide(decision: AgentStreamApprovalDecision): Promise<AgentStreamApprovalAck> {
       const request = current.get(decision.requestId)?.approval
@@ -231,7 +238,7 @@ export function followCodexApprovals(
         await relay.requireActive()
         if (signal.aborted || relay.transcript() !== transcript) return "unavailable"
         if (current.get(request.id)?.approval !== request) return "refused"
-        const status = await submit({ ...decision, v: AGENT_STREAM_PROTOCOL, type: "tool-approval" })
+        const { status } = await submit({ ...decision, v: AGENT_STREAM_PROTOCOL, type: "tool-approval" })
         if (status === 204) return "submitted"
         return status === 409 ? "refused" : "unavailable"
       } catch (error) {
