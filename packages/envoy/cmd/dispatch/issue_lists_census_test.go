@@ -78,7 +78,7 @@ func TestTheCensusPrintsNoPartOfTheDatabasePassword(t *testing.T) {
 		"an @ in the password": {"postgres://dispatch:madeuphead" + "@" + "zqtail0123" + "@" + "127.0.0.1:1/dispatch",
 			`DATABASE_URL cannot be read: it holds an "@" after its user name and password`},
 		"a password that is not valid UTF-8": {"postgres://dispatch:madeuphead%FFzqtail0123" + "@" + "127.0.0.1:1/dispatch?sslmode=disable",
-			"connect to Postgres at 127.0.0.1:1: the driver's error is not printed: the password in DATABASE_URL is not valid UTF-8"},
+			"connect to Postgres at 127.0.0.1:1: the driver's error is not printed: the password of this connection is not valid UTF-8"},
 	} {
 		for _, form := range []string{"--issue-lists", "--store"} {
 			t.Run(form+" "+name, func(t *testing.T) {

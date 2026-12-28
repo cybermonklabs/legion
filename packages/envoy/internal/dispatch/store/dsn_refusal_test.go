@@ -25,7 +25,7 @@ func TestTheStorePrintsNoPartOfTheDatabasePassword(t *testing.T) {
 		},
 		"a password that is not valid UTF-8": {
 			"postgres://dispatch:madeuphead%FFzqtail0123" + at + testport.Refused(t) + "/dispatch",
-			"the password in DATABASE_URL is not valid UTF-8",
+			"the password of this connection is not valid UTF-8",
 		},
 		"a database nothing answers for": {
 			"postgres://dispatch:zqtail0123" + at + testport.Refused(t) + "/dispatch",
