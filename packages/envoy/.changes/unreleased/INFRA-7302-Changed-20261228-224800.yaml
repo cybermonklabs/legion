@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A create's near-copy check and related-item check take less time after the commit. The two read
+  the create's text into its words once, and the related-item check takes the word counts that the
+  near-copy check has read. The related-item check matches items by keyword as before, up to 3,000
+  of them, and now reads from their live rows only those that can stand among the first 100 of
+  their kind. Its answer is the same: where a match was deleted meanwhile and leaves fewer than 100,
+  the check reads all of them again.
+time: 2026-12-28T22:48:00Z
+custom:
+  Issue: INFRA-7302
