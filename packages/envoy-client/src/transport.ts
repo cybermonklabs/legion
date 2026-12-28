@@ -26,6 +26,7 @@ import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt"
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
+import { tradeFailureReason } from "./trade-failure";
 
 export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
 
@@ -218,7 +219,7 @@ export function withoutCredentialOncePerSession(
 }
 
 function unmintedText(error: unknown): string {
-  return `this machine's Envoy credential could not be minted: ${messageFor(error)}`;
+  return `this machine's Envoy credential could not be minted: ${tradeFailureReason(error)}`;
 }
 
 export type Interest = z.infer<typeof InterestWireSchema>;
@@ -841,10 +842,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
+      // Keep the mint error out of the cause: it can quote a setting's value.
       return {
         notSent: new Error(
-          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`,
-          { cause: unminted }
+          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`
         ),
       };
     }

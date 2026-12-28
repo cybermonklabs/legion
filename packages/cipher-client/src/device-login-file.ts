@@ -25,7 +25,7 @@ import {
 
 export { loginLockHeldBy } from "./device-login-lock";
 
-import { messageOf, readErrorCode } from "./error-text";
+import { messageOf, readErrorCode, SettingError } from "./error-text";
 import { DEVICE_LOGIN_COMMAND } from "./token-errors";
 
 export const DEVICE_LOGIN_FILE_VAR = "AGENT_SECRETS_DEVICE_LOGIN_FILE";
@@ -41,7 +41,7 @@ export function deviceLoginFile(env: Readonly<Record<string, string | undefined>
   if (named !== "") return named;
   const home = (env["HOME"] ?? "").trim();
   if (home === "") {
-    throw new Error(
+    throw new SettingError(
       `${DEVICE_LOGIN_FILE_VAR} names no file and HOME names no home directory, so this machine has nowhere to keep its device login`
     );
   }
@@ -82,7 +82,7 @@ function scopesMember(
     new Set(value).size !== value.length ||
     value.some((scope) => !consentable.includes(scope))
   ) {
-    throw new Error(
+    throw new SettingError(
       `${DEVICE_LOGIN_FILE_NAMED}: ${name}, where it is given, is a list of distinct Dispatch scopes a sign-in may hold (${DISPATCH_SIGN_IN_SCOPES.join(", ")}); make the Dispatch sign-in again with: ${DEVICE_LOGIN_COMMAND} --scope <list>`
     );
   }
@@ -98,11 +98,13 @@ function checkPrivate(
 ): void {
   const mode = info.mode & 0o777;
   if ((mode & forbidden) !== 0) {
-    throw new Error(`${what} is mode ${mode.toString(8).padStart(4, "0")}, which ${opens}`);
+    throw new SettingError(`${what} is mode ${mode.toString(8).padStart(4, "0")}, which ${opens}`);
   }
   const uid = process.getuid?.();
   if (uid !== undefined && info.uid !== uid) {
-    throw new Error(`${what} is owned by uid ${info.uid}, not this user (uid ${uid}); ${notOwned}`);
+    throw new SettingError(
+      `${what} is owned by uid ${info.uid}, not this user (uid ${uid}); ${notOwned}`
+    );
   }
 }
 
@@ -190,7 +192,7 @@ async function checkOnTheWay(info: Stats, what: string): Promise<void> {
   const shown = mode.toString(8).padStart(4, "0");
   const uid = process.getuid?.();
   if ((mode & STICKY) === 0 && (mode & 0o002) !== 0) {
-    throw new Error(
+    throw new SettingError(
       `${onTheWay} is mode ${shown}, which lets others replace what is in it; remove their write access (chmod go-w) or set its sticky bit (chmod +t), or keep the login elsewhere`
     );
   }
@@ -199,12 +201,12 @@ async function checkOnTheWay(info: Stats, what: string): Promise<void> {
     (mode & 0o020) !== 0 &&
     (uid === undefined || !(await privateGroup(info.gid, uid)))
   ) {
-    throw new Error(
+    throw new SettingError(
       `${onTheWay} is mode ${shown}, and its group, gid ${info.gid}, is not one that /etc/passwd and /etc/group show this user alone is in, so another member may replace what is in it; remove the group's write access (chmod g-w) or set its sticky bit (chmod +t), or keep the login elsewhere`
     );
   }
   if (uid !== undefined && !(await safeOwner(info.uid, uid))) {
-    throw new Error(
+    throw new SettingError(
       `${onTheWay} is owned by uid ${info.uid}, neither this user (uid ${uid}) nor root; keep the login under directories of this user's own`
     );
   }
@@ -213,7 +215,7 @@ async function checkOnTheWay(info: Stats, what: string): Promise<void> {
 async function checkLinkOnTheWay(info: Stats, what: string): Promise<void> {
   const uid = process.getuid?.();
   if (uid !== undefined && !(await safeOwner(info.uid, uid))) {
-    throw new Error(
+    throw new SettingError(
       `a link on the way to ${what} is owned by uid ${info.uid}, neither this user (uid ${uid}) nor root; keep the login under directories and links of this user's own`
     );
   }
@@ -341,7 +343,7 @@ function notARegularFile(there: Stats | string): Error {
             : there.isCharacterDevice() || there.isBlockDevice()
               ? "a device"
               : "something";
-  return new Error(
+  return new SettingError(
     `${DEVICE_LOGIN_FILE_NAMED} is ${what}, not a regular file, so no login can be kept in its place; remove it, or set ${DEVICE_LOGIN_FILE_VAR} to a file's path`
   );
 }
@@ -351,11 +353,11 @@ function refusedBy(error: unknown, doing: string): Error {
   if (code === "ENXIO") return notARegularFile("a socket or a device");
   if (code === "ELOOP") return notARegularFile("a loop of links");
   if (code === "ENOTDIR") {
-    return new Error(
+    return new SettingError(
       `${DEVICE_LOGIN_FILE_NAMED} has a file, not a directory, in its path, so no login can be kept there; set ${DEVICE_LOGIN_FILE_VAR} to a path in a directory`
     );
   }
-  return new Error(`${doing}: ${code}`);
+  return new SettingError(`${doing}: ${code}`);
 }
 
 export async function deviceLoginDirectory(path: string): Promise<void> {
@@ -375,7 +377,7 @@ export async function deviceLoginPlace(path: string): Promise<void> {
     await access(dir, constants.W_OK | constants.X_OK);
   } catch (error) {
     const code = readErrorCode(error);
-    throw new Error(
+    throw new SettingError(
       `this user cannot enter and write to the directory of ${DEVICE_LOGIN_FILE_NAMED}: ${code}${code === "EACCES" ? "; run chmod 700 on it" : ""}`
     );
   }
@@ -428,11 +430,11 @@ async function checkLinkDirectories(path: string, absent: () => Error): Promise<
 
 export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
   const absent = () =>
-    new Error(
+    new SettingError(
       `this machine has no device login: ${DEVICE_LOGIN_FILE_NAMED} is not there; log this machine in with: ${DEVICE_LOGIN_COMMAND}`
     );
   const failed = (error: unknown) =>
-    new Error(`read ${DEVICE_LOGIN_FILE_NAMED}: ${readErrorCode(error)}`);
+    new SettingError(`read ${DEVICE_LOGIN_FILE_NAMED}: ${readErrorCode(error)}`);
   await checkLoginDirectory(dirname(path), absent);
   await checkLinkDirectories(path, absent);
   let handle: FileHandle;
@@ -457,7 +459,7 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
       `remove it and log in again with: ${DEVICE_LOGIN_COMMAND}`
     );
     if (info.size > DEVICE_LOGIN_MOST_BYTES) {
-      throw new Error(
+      throw new SettingError(
         `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`
       );
     }
@@ -477,7 +479,7 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error();
     json = parsed as Record<string, unknown>;
   } catch {
-    throw new Error(
+    throw new SettingError(
       `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it does not read as one JSON object of the login's fields`
     );
   }
@@ -491,7 +493,7 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
     broker === "" ||
     Number.isNaN(expiresAt.getTime())
   ) {
-    throw new Error(
+    throw new SettingError(
       `${DEVICE_LOGIN_FILE_NAMED}: credential_id, refresh_token, broker and an RFC 3339 expires_at are all required`
     );
   }
@@ -503,10 +505,10 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
       type: "pkcs8",
     });
   } catch {
-    throw new Error(`${DEVICE_LOGIN_FILE_NAMED}: key is not a base64 PKCS#8 key`);
+    throw new SettingError(`${DEVICE_LOGIN_FILE_NAMED}: key is not a base64 PKCS#8 key`);
   }
   if (key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
-    throw new Error(`${DEVICE_LOGIN_FILE_NAMED}: key is not a P-256 key`);
+    throw new SettingError(`${DEVICE_LOGIN_FILE_NAMED}: key is not a P-256 key`);
   }
   const dispatchScopes = scopesMember(json, "dispatch_scopes");
   const accessToken = member(json, "access_token");
