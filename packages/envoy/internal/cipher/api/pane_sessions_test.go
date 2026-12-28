@@ -347,7 +347,7 @@ func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(
 		return ts.column(t, `select expires_at::text from oauth_pane_sessions where machine = $1 and session = $2`, daemon, session)
 	}
 	ts.registersPane(t, "the registration at generation 2", token, session, k2, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
-	if tag, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1`, session); err != nil || tag.RowsAffected() != 1 {
+	if tag, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1 || '-absent'`, session); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %d rows, %v; want 1 row", session, tag.RowsAffected(), err)
 	}
 	before := expiry()
