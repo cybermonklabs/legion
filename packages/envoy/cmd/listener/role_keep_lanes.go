@@ -408,7 +408,10 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
-		s.pause = bus.KeptRoleClaimWindow
+		s.waitOut()
+		if s.pause < roleKeepDrainRetryCap {
+			return false
+		}
 	case roleKeepWorkLeft, roleKeepHolderMoved:
 		s.pause = 0
 	}

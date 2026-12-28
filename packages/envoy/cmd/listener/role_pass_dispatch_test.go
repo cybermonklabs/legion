@@ -631,12 +631,41 @@ func (r *passRig) waitsBehindKept(t *testing.T, request native.RolePassRequest) 
 	return answered
 }
 
+func (r *passRig) triesAgain(t *testing.T, request native.RolePassRequest) <-chan passedResult {
+	t.Helper()
+	delivery := *r.deps.delivery
+	now := delivery.now
+	var reads atomic.Int64
+	secondTry := make(chan struct{})
+	delivery.now = func() time.Time {
+		if reads.Add(1) == 3 {
+			close(secondTry)
+		}
+		return now()
+	}
+	r.deps.delivery = &delivery
+	answered := r.start(t, request)
+	testwait.Receive(t, "the send's second try, after it looked at the lane", secondTry)
+	return answered
+}
+
 func (r *passRig) awaitDrains(t *testing.T, what string, count int64) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
 		started, begun := r.deps.delivery.roleKeepDrains.started.Load(passRole)
 		return begun && started.(*atomic.Int64).Load() == count
 	})
+}
+
+func (r *passRig) requireDrains(t *testing.T, starters string, count int64) {
+	t.Helper()
+	var underWay int64
+	if started, begun := r.deps.delivery.roleKeepDrains.started.Load(passRole); begun {
+		underWay = started.(*atomic.Int64).Load()
+	}
+	if underWay != count {
+		t.Fatalf("%d drains of the lane are under way, want %d: %s", underWay, count, starters)
+	}
 }
 
 func (r *passRig) awaitLaneDrained(t *testing.T) {
@@ -709,8 +738,9 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			agents := passEnvelope(passRole, "agent", passSender, "agents-"+id.New(), "an agent's message")
 			sent := rig.send(t, passOf(t, passSession(passSender, "INFRA"), agents)).require(t, "an agent's message, which waits for no event", http.StatusOK)
 			agents.EventID = sent.taken.EventID
-			answered := rig.waitsBehindKept(t, passOf(t, passDispatch(), second))
+			answered := rig.start(t, passOf(t, passDispatch(), second))
 			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			rig.requireDrains(t, "the holder's registration alone", 1)
 			release()
 			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), agents, first, second)
@@ -719,9 +749,10 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			rig.otherListenerClaims(t)
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
-			answered := rig.waitsBehindKept(t, passOf(t, passDispatch(), second))
+			answered := rig.start(t, passOf(t, passDispatch(), second))
 			release()
 			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			rig.requireDrains(t, "the holder's registration alone", 1)
 			rig.otherListenerHandsOver(t, first)
 			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
@@ -731,13 +762,24 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			release := rig.holdDrains(t)
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
-			answered := rig.waitsBehindKept(t, request)
+			answered := rig.triesAgain(t, request)
 			release()
 			rig.requireWindowEnds(t, "the second event", answered)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
 			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first)
 			rig.otherListenerHandsOver(t, first)
 			rig.send(t, request).require(t, "the second event again", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		},
+		"the second event is sent again while the lane's drain cannot run": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			release := rig.holdDrains(t)
+			rig.comesBack(t)
+			request := passOf(t, passDispatch(), second)
+			rig.requireWindowEnds(t, "the second event", rig.waitsBehindKept(t, request))
+			rig.requireWindowEnds(t, "the second event again", rig.triesAgain(t, request))
+			rig.requireDrains(t, "the holder's registration and the first of the two sends", 2)
+			release()
+			rig.send(t, request).require(t, "the second event once more", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 		},
 		"the first event is sent again before the lane's drain can run": func(t *testing.T, rig *passRig, first, _ contracts.Envelope) {
@@ -810,18 +852,9 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			readable := rig.deps.delivery
 			delivery := *readable
 			delivery.client = unread
-			var clockReads atomic.Int64
-			secondTry := make(chan struct{})
-			delivery.now = func() time.Time {
-				if clockReads.Add(1) == 3 {
-					close(secondTry)
-				}
-				return readable.now()
-			}
 			rig.deps.delivery = &delivery
 			request := passOf(t, passDispatch(), second)
-			answered := rig.start(t, request)
-			testwait.Receive(t, "the send's second try, after it could not read the lane", secondTry)
+			answered := rig.triesAgain(t, request)
 			rig.requireWindowEnds(t, "the second event", answered)
 			if logged := logLines(rig.harness.logs.String(), "listener role send ended because it could not read its role's kept messages"); len(logged) != 1 {
 				t.Fatalf("the log has %d lines that say why the second event was not sent, want 1: %v", len(logged), logged)

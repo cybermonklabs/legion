@@ -182,8 +182,9 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 }
 
 type olderKept struct {
-	stored bus.StoredMessage
-	err    error
+	stored  bus.StoredMessage
+	claimed bool
+	err     error
 }
 
 func (s *roleSend) behindKept(ctx context.Context) bool {
@@ -205,8 +206,8 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		return false
 	}
 	s.older = older
-	if !s.handingOver {
-		s.handingOver = startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
+	if !s.handingOver && !older.claimed {
+		s.handingOver, _ = startOneHandover(*s.d.delivery, &s.d.delivery.roleKeepDrains.older, s.role, runKeptRoleDrain)
 	}
 	return true
 }
@@ -224,7 +225,7 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
-	return &olderKept{stored: stored}, nil
+	return &olderKept{stored: stored, claimed: head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)}, nil
 }
 
 func (s *roleSend) passUnreadKept(err error) {

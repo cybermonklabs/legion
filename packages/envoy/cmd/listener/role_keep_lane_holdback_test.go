@@ -46,7 +46,7 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
-	clk := newClaimPauseClock()
+	clk := newSleepClock()
 	claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, stored.Sequence))
 	if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), claim, 0); err != nil {
 		t.Fatalf("write the claim role %s's killed drain left: %v", role, err)
@@ -59,10 +59,10 @@ func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T)
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
 	ended := startDrain(heldCtx, cfg, role, clk.Now)
-	end := endedOrClaimPaused(t, clk, ended)
+	_, end := endedOrAsleep(t, clk, ended)
 	cancelHeld()
 	if !end.paused {
-		t.Fatalf("the handover ended (%v) without its pause of %s before walking the default lane again; a finished 3-hour lane took the default lane's claim retry away", end.err, bus.KeptRoleClaimWindow)
+		t.Fatalf("the handover ended (%v) without a pause before it walks the default lane again; a finished 3-hour lane took the default lane's claim retry away", end.err)
 	}
 	if err := testwait.Receive(t, "the paused handover to end", ended); err != nil {
 		t.Fatalf("the paused handover: %v", err)

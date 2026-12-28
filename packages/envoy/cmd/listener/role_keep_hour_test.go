@@ -65,7 +65,7 @@ type hourListener struct {
 	cfg     listenerDeliveryHandlerConfig
 	route   *listenerDeps
 	lane    natsgo.MsgHandler
-	clock   *clocktest.Fake
+	clock   *sleepClock
 	sweep   *keptRoleSweep
 }
 
@@ -99,10 +99,10 @@ func (l *hourListener) rewire(t *testing.T) {
 
 func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 	t.Helper()
-	l.clock = clocktest.New(time.Now())
+	l.clock = newSleepClock()
 	l.cfg.clock = l.clock
 	l.rewire(t)
-	return l.clock
+	return l.clock.Fake
 }
 
 func (r *hourRig) driveClocks() {
@@ -171,8 +171,8 @@ func (r *hourRig) sweepTogether() {
 		passes[i] = r.startPass(i)
 	}
 	for i, l := range r.listeners {
-		for endedOrPaused(r.t, l.clock, bus.KeptRoleClaimWindow, passes[i]).paused {
-			l.clock.Advance(bus.KeptRoleClaimWindow)
+		for wakes, end := endedOrAsleep(r.t, l.clock, passes[i]); end.paused; wakes, end = endedOrAsleep(r.t, l.clock, passes[i]) {
+			l.clock.Advance(wakes.Sub(l.clock.Now()))
 		}
 	}
 }

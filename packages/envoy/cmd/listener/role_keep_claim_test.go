@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -171,40 +172,40 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
-	clk := newClaimPauseClock()
 	claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, stored.Sequence))
 	if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), claim, 0); err != nil {
 		t.Fatalf("write the claim role %s's killed drain left: %v", role, err)
 	}
+	clk := newSleepClock()
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	var handed []string
+	handed := make(chan string, 1)
 	cfg := harness.config
+	cfg.clock = clk
 	cfg.forwardRole = inlineForward(func(_ string, forwarded contracts.Envelope, _ string, _ time.Duration) error {
-		handed = append(handed, forwarded.DedupeKey)
+		handed <- forwarded.DedupeKey
 		return nil
 	})
-	held := cfg
-	held.clock = clk
-	heldCtx, cancelHeld := context.WithCancel(ctx)
-	defer cancelHeld()
-	ended := startDrain(heldCtx, held, role, clk.Now)
-	if end := endedOrClaimPaused(t, clk, ended); !end.paused {
-		t.Fatalf("the drain ended (%v) without pausing for the outstanding claim", end.err)
+	ended := startDrain(ctx, cfg, role, clk.Now)
+	met, first := clk.Now(), time.Duration(0)
+	for clk.Now().Sub(met) < bus.KeptRoleClaimWindow {
+		wakes, end := endedOrAsleep(t, clk, ended)
+		if !end.paused {
+			t.Fatalf("the drain ended (%v) %s after it met another drain's claim, which stands for %s", end.err, clk.Now().Sub(met), bus.KeptRoleClaimWindow)
+		}
+		if len(handed) != 0 {
+			t.Fatalf("a drain forwarded %s while another drain's claim of that copy could still be forwarding it; a kept copy reaches exactly one holder", <-handed)
+		}
+		first = cmp.Or(first, wakes.Sub(met))
+		clk.Advance(wakes.Sub(clk.Now()))
 	}
-	cancelHeld()
-	if err := testwait.Receive(t, "the drain that found the claim outstanding to end", ended); err != nil {
-		t.Fatalf("the drain that found the claim outstanding: %v", err)
+	if first > 2*time.Second {
+		t.Fatalf("the drain that met another drain's claim looked again after %s, and most claims end within milliseconds", first)
 	}
-	if len(handed) != 0 {
-		t.Fatalf("a drain forwarded %v while another drain's claim of that copy could still be forwarding it; a kept copy reaches exactly one holder", handed)
-	}
-
-	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
-	if err := drainKeptRole(ctx, cfg, role, past); err != nil {
+	if err := testwait.Receive(t, "the drain that took the abandoned claim over to end", ended); err != nil {
 		t.Fatalf("the drain that took the abandoned claim over: %v", err)
 	}
-	if !slices.Equal(handed, []string{key}) {
-		t.Fatalf("the drain past the claim's window handed over %v, want the copy under %s the killed drain claimed and never forwarded", handed, key)
+	if got := testwait.Receive(t, "the copy that the killed drain claimed and never forwarded", handed); got != key {
+		t.Fatalf("the drain past the claim's window handed over %s, want %s", got, key)
 	}
 }

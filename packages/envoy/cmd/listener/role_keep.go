@@ -415,6 +415,7 @@ type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
 	unread    sync.Map
+	older     sync.Map
 	handovers context.Context
 	cancel    context.CancelFunc
 	running   inflight
@@ -773,12 +774,7 @@ func endKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error)
 }
 
 func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
-	retried := &cfg.roleKeepDrains.unread
-	if _, already := retried.LoadOrStore(role, true); already {
-		return true
-	}
-	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
-		defer retried.Delete(role)
+	started, underWay := startOneHandover(cfg, &cfg.roleKeepDrains.unread, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
 		var err error
@@ -793,10 +789,21 @@ func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
 		}
 		reportKeptRoleDrain(cfg, role, err)
 	})
-	if !started {
-		retried.Delete(role)
+	return started || underWay
+}
+
+func startOneHandover(cfg listenerDeliveryHandlerConfig, perRole *sync.Map, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) (started, underWay bool) {
+	if _, underWay = perRole.LoadOrStore(role, true); underWay {
+		return false, true
 	}
-	return started
+	started = startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+		defer perRole.Delete(role)
+		run(ctx, cfg, role)
+	})
+	if !started {
+		perRole.Delete(role)
+	}
+	return started, false
 }
 
 func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) (admitted bool) {

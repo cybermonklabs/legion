@@ -1,0 +1,5 @@
+kind: Fixed
+body: A listener that meets another listener's hand-over of a role's kept messages looks again after pauses that grow from 1 second to 30, where it waited a full minute with its own hand-overs of that role held up. A message of Dispatch that waits for an older kept one starts no hand-over beside one that is under way.
+time: 2026-12-28T08:33:00Z
+custom:
+    Issue: INFRA-9913

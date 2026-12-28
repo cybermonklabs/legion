@@ -1938,8 +1938,8 @@ handover drains only the default lane, and a sweep's handover the lanes on which
 found copies left, and the default lane),
 under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
-read or a walk that failed, on its own widening pauses, or the default lane under another walk's
-claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
+read or a walk that failed, or the default lane under another walk's claim, each on the lane's own
+widening pauses (`roleKeepDrainBackoff`), which outlast that claim - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. In a sweep, each read of the handover and of the wake after it starts at the next
 copy of the lane that the pass's walk found (`nextKeptCopyOn`): from one copy of a lane to its next,
