@@ -458,19 +458,25 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 // request frees no claim and marks none handed back, and again in each compare-and-swap of the
 // removal, which stores the larger of the two orders. A newer write that lands between the two
 // gets the refusal after the release ran, which the process the request states and its holder
-// epochs fence on their own (RoleReleaseAuthority).
+// epochs fence on their own (RoleReleaseAuthority). A read that fails ends the request with its
+// error before any release, as a refusal does, while a key that holds no row and a row this build
+// cannot decode store no order and refuse nothing.
 func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics []string, order uint64, release RoleReleaseAuthority, sent kvchunk.Sent) (InterestRemoval, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
 	}
-	if len(topics) == 0 {
-		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
+	var record Interest
+	if len(topics) == 0 || order > 0 {
+		var err error
+		record, _, err = r.getWithRevision(ctx, sessionID, readBucket)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 			return InterestRemoval{}, err
 		}
 		if refused := SupersededOrder(sessionID, record.InterestOrder, order); refused != nil {
 			return InterestRemoval{}, refused
 		}
+	}
+	if len(topics) == 0 {
 		weighed, superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
 		if err != nil {
 			return InterestRemoval{}, err
@@ -479,13 +485,6 @@ func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics [
 			return InterestRemoval{}, err
 		}
 		return InterestRemoval{Superseded: superseded}, nil
-	}
-	if order > 0 {
-		if record, _, err := r.getWithRevision(ctx, sessionID, readBucket); err == nil {
-			if refused := SupersededOrder(sessionID, record.InterestOrder, order); refused != nil {
-				return InterestRemoval{}, refused
-			}
-		}
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)

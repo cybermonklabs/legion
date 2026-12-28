@@ -199,6 +199,55 @@ func TestARemovalFromASessionWithNoRowStoresNone(t *testing.T) {
 	}
 }
 
+// An unsubscribe that names its topics and carries an interest order judges that order on a read
+// of its session's row from the bucket before it releases any role claim, so a read that fails
+// stops it with that read's failure and the claim it names stands, not handed back. Control: with
+// the read answering, the same unsubscribe above the order the row stores frees the claim.
+func TestAnOrderedUnsubscribeWhoseRowReadFailsFreesNoClaim(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "held-unsubscribe-role"
+		holder = "ses_unsubscribe_held_on_failed_read"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	for _, tc := range []struct {
+		name  string
+		fails bool
+		order uint64
+	}{
+		{name: "the row read fails, at order 4 below the row's 5", fails: true, order: 4},
+		{name: "control: the row read answers, at order 6 above the row's 5", order: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRepairRig(t, nil)
+			if _, err := rig.reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 5}, []string{releaseKeptTopic}); err != nil {
+				t.Fatalf("register %s at order 5: %v", holder, err)
+			}
+			claimRoleAs(t, rig.reg, holder, "m1", role, roleClaimInstance)
+			claimed := storedRoleClaim(t, rig.reg, role)
+			interests := countInterestReads(t, rig.reg)
+			interests.failGets.Store(tc.fails)
+
+			_, err := rig.reg.RemoveOrdered(t.Context(), holder, []string{lane}, tc.order, releasedByItsProcess, nil)
+			interests.failGets.Store(false)
+			stored := storedRoleClaim(t, rig.reg, role)
+			if !tc.fails {
+				if err != nil || stored.Revision != 0 {
+					t.Fatalf("with the row read answering, the unsubscribe of %s at order %d answered %v and left the claim %+v; want no error and the claim released", lane, tc.order, err, stored)
+				}
+				assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic)
+				return
+			}
+			if !errors.Is(err, errClaimReadFailed) || !reflect.DeepEqual(stored, claimed) {
+				t.Fatalf("the unsubscribe of %s at order %d whose read of %s's row failed answered %v and left the claim %+v; want the read's failure (%v) and the claim as it stood, %+v",
+					lane, tc.order, holder, err, stored, errClaimReadFailed, claimed)
+			}
+			assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic, lane)
+		})
+	}
+}
+
 // A role claim merges its lane topic only into an interest row of the claimant the bucket holds
 // and this build can decode: a claimant whose key holds no row, or a row this build cannot decode,
 // keeps that key as it was, logged at WARN naming the session and which of the two it is, and the

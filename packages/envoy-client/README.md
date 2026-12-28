@@ -686,11 +686,17 @@ Each `subscribe` and each `unsubscribe` (a hand-back included) carries `interest
 An `unsubscribe` draws a new number when it is sent, from one generator per process:
 the clock in microseconds, or one above the last number issued where that is higher,
 so the numbers rise within the process and order two processes of one session by when they sent.
-A `subscribe` whose body equals the last `subscribe` body of its session,
-with no `unsubscribe` or hand-back of that session sent since,
-sends that call's number again;
-any other `subscribe` draws a new one.
-So a heartbeat that changes nothing is a replay the listener applies without writing the row,
+A `subscribe` sends the number of the last `subscribe` of its session again,
+unless a field that makes the listener take its full path changed since that call,
+or an `unsubscribe` or hand-back of that session was sent since;
+then it draws a new one.
+Those fields are the listener's full-path fields (`subscribeFieldClasses` in `packages/envoy/cmd/listener/registration_memory.go`) less `interest_order` itself:
+`dir`, `topics`, `title`, `capabilities`, `client_instance_id`, `delivery.consumer` and `delivery.epoch`.
+The client's one list of them is `SUBSCRIBE_FIELD_TAKES_FULL_PATH` in `transport.ts`,
+which classes every field the client sends, so a field added to the body does not compile until it is classed there.
+So a heartbeat that changes only its resume point (`delivery.resume`), its `registration_proof`,
+or a field such as `host`, `port`, `tmux_place` or `plugin_version`,
+sends the same number, which leaves the listener free to take its unchanged path and write no row,
 and a number above the stored one takes the listener's full path, which stores it.
 Every attempt of one call sends the same body, and so the same number.
 The listener stores the newest number its session's interest row applied,
@@ -701,9 +707,17 @@ as after a restart on a host whose clock is behind,
 the client raises its generator past it,
 logs a WARN through the config's `warn` naming the number it sent and `stored_order`,
 and sends the call once more with a body built again.
-Any other such `409` is thrown, since a newer call of this process stands,
+Any other such `409` means a newer call of the session reached the listener first,
 and the next `subscribe` of the session draws a new number.
-`registerWithRelay` throws it with no topic dropped and no outage told.
+A `subscribe` throws that `409`.
+An `unsubscribe` and a hand-back (`stopHandBack`) send their removal once more instead, under a new number and with no WARN,
+for each of their topics that this process does not follow now, and each short key they carry whose topic this process does not follow.
+This process follows a topic when its newest `subscribe` of the session was sent after the refused removal and names that topic,
+after the client's own wildcard expansion,
+so the removal leaves out each topic that a newer `subscribe` named again.
+Where that `subscribe` named every topic again, the call sends nothing more and returns.
+The removal sent once more is the last: a `409` it gets that is not the restart case is thrown, as is any other error.
+`registerWithRelay` throws a registration refused that way with no topic dropped and no outage told.
 The ordering holds while a new process's host clock lags the old one's
 by less than the time between the old process's last call and the new one's first.
 

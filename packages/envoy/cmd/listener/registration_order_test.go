@@ -177,17 +177,37 @@ func TestAStaleUnsubscribeRemovesNothingAndACurrentOneRemoves(t *testing.T) {
 
 func TestAStaleUnsubscribeOfARoleLaneFreesNoClaim(t *testing.T) {
 	t.Parallel()
-	const a, role = "notifications.team.lane-a", "order-lane-role"
-	lane := contracts.RoleTopicPrefix + role
-	rig := newInterestRig(t)
-	requireApplied(t, rig.register(t, 5, a), "the registration at order 5")
-	requireApplied(t, postInterestRequest(t, rig.mux, "/v1/roles/set", map[string]any{"session_id": interestSession, "role": role}), "the claim of "+role)
-	requireOrderSuperseded(t, rig.unsubscribe(t, 4, lane), "the unsubscribe of "+lane+" at order 4", 5)
-	if claim := storedRoleClaim(t, rig.deps.registry, role); claim.HolderSessionID != interestSession || claim.HandedBack {
-		t.Fatalf("after the stale unsubscribe %s's claim is held by %q, handed back %t; want it still held by %s and not handed back",
-			role, claim.HolderSessionID, claim.HandedBack, interestSession)
+	const a = "notifications.team.lane-a"
+	for _, tc := range []struct {
+		name, role, instance string
+		everyTopic           bool
+	}{
+		{name: "an unsubscribe of the lane that names no process", role: "order-lane-role"},
+		{name: "an unsubscribe of every topic that names the claim's process", role: "order-every-topic-role", instance: "instance-a", everyTopic: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lane := contracts.RoleTopicPrefix + tc.role
+			rig := newInterestRig(t)
+			requireApplied(t, rig.registerAs(t, tc.instance, 5, a), "the registration at order 5")
+			claim := map[string]any{"session_id": interestSession, "role": tc.role}
+			unsubscribe := map[string]any{"session_id": interestSession, "topics": []string{lane}, "interest_order": 4}
+			if tc.everyTopic {
+				unsubscribe["topics"] = []string{}
+			}
+			if tc.instance != "" {
+				claim["client_instance_id"] = tc.instance
+				unsubscribe["client_instance_id"] = tc.instance
+			}
+			requireApplied(t, postInterestRequest(t, rig.mux, "/v1/roles/set", claim), "the claim of "+tc.role)
+			requireOrderSuperseded(t, postInterestRequest(t, rig.mux, "/v1/interests/unsubscribe", unsubscribe), tc.name+" at order 4", 5)
+			if claim := storedRoleClaim(t, rig.deps.registry, tc.role); claim.HolderSessionID != interestSession || claim.HandedBack {
+				t.Fatalf("after %s at order 4, %s's claim is held by %q, handed back %t; want it still held by %s and not handed back",
+					tc.name, tc.role, claim.HolderSessionID, claim.HandedBack, interestSession)
+			}
+			rig.requireTopics(t, "after "+tc.name+" at order 4", a, lane)
+		})
 	}
-	rig.requireTopics(t, "after the stale unsubscribe", a, lane)
 }
 
 func TestTheFenceHoldsAfterARoleClaimRewritesTheRow(t *testing.T) {

@@ -5,14 +5,20 @@ body: |-
   optional `interest_order`, which envoy-client draws from its clock when it sends; the session's
   interest row stores the newest one applied, in the compare-and-swap that writes its topics, and
   a call below it is refused `409` with reason `interest_order_superseded` and the stored number in
-  `stored_order`, leaving the row, the session's consumer and its role claims as they were. An
-  equal number is a retry of the same call and is applied, and a call with no number, as every Go
-  client sends, is applied as before. A registration whose number is above the stored one takes
-  the full path, which stores it; envoy-client sends a heartbeat's number again while nothing
-  changed, so such a heartbeat still writes nothing. `envoy_registrations_refused_total` counts the
-  refusal under the cause `interest_order_superseded`. A listener of an earlier release keeps the
-  stored number when it rewrites the row but neither checks nor raises it, so the fence holds once
-  every listener that writes the bucket runs this release.
+  `stored_order`. A registration is judged before it writes the row or calls the session's
+  consumer, so a refused one leaves both as they were; under an edge or private-project hold, a
+  role claim of a project the token no longer lists is released before that judgement, as before
+  this change. An unsubscribe that carries a number is judged on a read of the row before it
+  releases any role claim, and a read that gets no answer is answered `503` with `Retry-After: 1`
+  before any release. An equal number is a retry of the same call and is applied, and a call with
+  no number, as every Go client sends, is applied as before. A registration whose number is above
+  the stored one takes the full path, which stores it. envoy-client sends a heartbeat's number
+  again unless a field that takes the full path changed, or an unsubscribe or hand-back was sent,
+  since the call that drew it, so a heartbeat after mail, or of a session bound to a key, still
+  writes nothing. `envoy_registrations_refused_total` counts the refusal under the cause
+  `interest_order_superseded`. A listener of an earlier release keeps the stored number when it
+  rewrites the row but neither checks nor raises it, so the fence holds once every listener that
+  writes the bucket runs this release.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

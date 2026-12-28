@@ -3,13 +3,18 @@ body: |-
   Each registration, heartbeat, unsubscribe and role hand-back carries `interest_order`, a number
   drawn from the clock that rises within the process, so a listener of this release refuses an
   older call that arrives after a newer one of the session (`409 interest_order_superseded`) rather
-  than putting back a topic the session removed. A heartbeat that changes nothing since the last
-  registration, with no unsubscribe or hand-back between, sends that registration's number again,
-  so the listener applies it without a write; any other call draws a new number, which the
-  listener stores. A retry resends the same number. Where the listener stores a number above every
-  one this process issued, as after a restart on a host whose clock is behind, the call is sent
-  once more above it and a WARN names both numbers; a heartbeat refused this way tells no Envoy
-  outage and drops no topic.
+  than putting back a topic the session removed. A heartbeat sends the last registration's number
+  again unless its topics, directory, title, capabilities, process or consumer changed, or an
+  unsubscribe or hand-back was sent, since that registration, so the listener applies a heartbeat
+  after mail, or of a session bound to a key, without a write; any other call draws a new number,
+  which the listener stores. A retry resends the same number. An unsubscribe or hand-back refused
+  because a newer call of the session landed first is sent once more, under a new number, for each
+  topic the newer registration does not name. Where the listener stores a number above every one
+  this process issued, as after a restart on a host whose clock is behind, the call is sent once
+  more above it and a WARN names both numbers; a heartbeat refused this way tells no Envoy outage
+  and drops no topic. A heartbeat refused because a newer call of the session landed first drops no
+  topic, shows the warning `envoy: registry heartbeat failed (…)`, and the next heartbeat draws a
+  new number.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

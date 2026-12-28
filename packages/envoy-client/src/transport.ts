@@ -459,6 +459,67 @@ export function expandSubscriptionTopics(
   return [...expanded];
 }
 
+function subscribeBody(input: SubscribeInput, order: number) {
+  return {
+    session_id: input.sessionID,
+    dir: input.directory,
+    ...(input.registrationProof === undefined
+      ? {}
+      : { registration_proof: input.registrationProof }),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
+    port: input.port,
+    title: input.title,
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+    driving: input.driving,
+    ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
+    delivery: input.delivery,
+    ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    host: machineID(),
+    machine_label: machineLabel(),
+    ...(input.place === undefined ? {} : { tmux_place: input.place }),
+    plugin: input.plugin.name,
+    plugin_version: input.plugin.version,
+    interest_order: order,
+  };
+}
+
+type SubscribeField =
+  | Exclude<keyof ReturnType<typeof subscribeBody>, "delivery" | "interest_order">
+  | `delivery.${keyof DeliveryRequest}`;
+
+const SUBSCRIBE_FIELD_TAKES_FULL_PATH = {
+  session_id: false,
+  dir: true,
+  registration_proof: false,
+  topics: true,
+  port: false,
+  title: true,
+  capabilities: true,
+  driving: false,
+  self_subscribed: false,
+  client_instance_id: true,
+  host: false,
+  machine_label: false,
+  tmux_place: false,
+  plugin: false,
+  plugin_version: false,
+  "delivery.consumer": true,
+  "delivery.epoch": true,
+  "delivery.resume": false,
+} as const satisfies { readonly [Field in SubscribeField]: boolean };
+
+function subscribeFullPath(input: SubscribeInput): string {
+  const body = subscribeBody(input, 0);
+  const fields = new Map<string, unknown>(Object.entries(body));
+  for (const [field, value] of Object.entries(body.delivery))
+    fields.set(`delivery.${field}`, value);
+  return JSON.stringify(
+    Object.entries(SUBSCRIBE_FIELD_TAKES_FULL_PATH).flatMap(([field, fullPath]) =>
+      fullPath ? [fields.get(field)] : []
+    )
+  );
+}
+
 export type MessageSource = "agent" | "human";
 
 export type AgentSourceInput = {
@@ -1000,7 +1061,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       options
     );
 
-  const lastSubscribe = new Map<string, { readonly body: string; readonly order: number }>();
+  const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
+  const newestSubscribe = new Map<
+    string,
+    { readonly order: number; readonly topics: ReadonlySet<string> }
+  >();
 
   const ordered = async <T>(
     call: "subscribe" | "unsubscribe" | "handBack",
@@ -1025,28 +1090,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     }
   };
 
-  const subscribeBody = (input: SubscribeInput, order: number) => ({
-    session_id: input.sessionID,
-    dir: input.directory,
-    ...(input.registrationProof === undefined
-      ? {}
-      : { registration_proof: input.registrationProof }),
-    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
-    port: input.port,
-    title: input.title,
-    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
-    driving: input.driving,
-    ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
-    delivery: input.delivery,
-    ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
-    host: machineID(),
-    machine_label: machineLabel(),
-    ...(input.place === undefined ? {} : { tmux_place: input.place }),
-    plugin: input.plugin.name,
-    plugin_version: input.plugin.version,
-    interest_order: order,
-  });
-
   const removeTopics = async (
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
@@ -1063,14 +1106,16 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    await ordered(call, input.sessionID, nextInterestOrder(), (order) => {
+    let lastOrder = 0;
+    const remove = (named: readonly string[]) => (order: number) => {
+      lastOrder = order;
       lastSubscribe.delete(input.sessionID);
       return post(
         call,
         "/v1/interests/unsubscribe",
         {
           session_id: input.sessionID,
-          topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
+          topics: named,
           ...(input.clientInstanceID === undefined
             ? {}
             : { client_instance_id: input.clientInstanceID }),
@@ -1078,18 +1123,38 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         },
         { actingSession: input.sessionID, busUnansweredStands: true }
       );
-    });
+    };
+    const named = shortKeys === undefined ? topics : [...topics, ...shortKeys];
+    try {
+      await ordered(call, input.sessionID, nextInterestOrder(), remove(named));
+    } catch (error) {
+      if (!isInterestOrderSuperseded(error)) throw error;
+      const newer = newestSubscribe.get(input.sessionID);
+      const followed =
+        newer !== undefined && newer.order > lastOrder ? newer.topics : new Set<string>();
+      const unfollowed = named.filter((topic) => !followed.has(normalizeSubscriptionTopic(topic)));
+      if (unfollowed.length > 0) {
+        await ordered(call, input.sessionID, nextInterestOrder(), remove(unfollowed));
+      }
+    }
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
-      const unordered = JSON.stringify(subscribeBody(input, 0));
+      const fullPath = subscribeFullPath(input);
       const last = lastSubscribe.get(input.sessionID);
-      const first = last?.body === unordered ? last.order : nextInterestOrder();
+      const first = last?.fullPath === fullPath ? last.order : nextInterestOrder();
       const body = answerJson(
         await ordered("subscribe", input.sessionID, first, (order) => {
-          lastSubscribe.set(input.sessionID, { body: unordered, order });
-          return post("subscribe", "/v1/interests/subscribe", subscribeBody(input, order), {
+          const sent = subscribeBody(input, order);
+          lastSubscribe.set(input.sessionID, { fullPath, order });
+          if ((newestSubscribe.get(input.sessionID)?.order ?? 0) < order) {
+            newestSubscribe.set(input.sessionID, {
+              order,
+              topics: new Set(sent.topics.map(normalizeSubscriptionTopic)),
+            });
+          }
+          return post("subscribe", "/v1/interests/subscribe", sent, {
             actingSession: input.sessionID,
             busUnansweredStands: true,
             ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
