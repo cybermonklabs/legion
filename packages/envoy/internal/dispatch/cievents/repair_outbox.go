@@ -247,7 +247,7 @@ func (s *RepairStep) publishOutbox(ctx context.Context) (int64, error) {
 				s.log().Warn("dispatch ci loss recovery: stored answers wait for the next pass", "failures_in_a_row", inARow)
 				break
 			}
-			continue
+			break
 		}
 		inARow = 0
 		s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", r.id,
