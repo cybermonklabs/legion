@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -66,7 +67,10 @@ type scanPace struct {
 }
 
 func (p *scanPace) seams(c *clocktest.Fake) roleScanSeams {
-	return roleScanSeams{clock: c, watch: p.counted, run: p.began}
+	watch := func(kv bus.KeyValue) bus.KeyValue {
+		return p.counted(bus.NewKeyValue(kv.Legacy(), kvwatchtest.MarkerFirst(kv), kv.Streams()))
+	}
+	return roleScanSeams{clock: c, watch: watch, run: p.began}
 }
 
 func (p *scanPace) began(n int, started time.Time) {

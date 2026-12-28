@@ -36,7 +36,7 @@ func TestAVerifyRequestStoredAsTheReadStartsIsListedOnceTheReadCompletes(t *test
 	t.Cleanup(func() { requests.End(ended) })
 
 	kv := s.watcher.KV()
-	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	window := kvwatchtest.NewWindowWatch(kvwatchtest.MarkerFirst(kv))
 	handle := bus.NewKeyValue(kv.Legacy(), window, kv.Streams())
 	watcher, err := requests.watcherOn(handle)
 	if err != nil {

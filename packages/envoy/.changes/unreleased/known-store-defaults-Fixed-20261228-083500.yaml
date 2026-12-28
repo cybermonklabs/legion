@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Two tests again catch a known-session store that is given no clock, as the listener gives none, and
+  loses a default length: the 30 seconds that end an attempt to open or move its bucket, and the hourly
+  sweep of its copy.
+time: 2026-12-28T08:35:00Z
+custom:
+  Issue: INFRA-8445

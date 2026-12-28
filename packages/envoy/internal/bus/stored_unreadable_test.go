@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -227,7 +228,7 @@ func TestAStoredReadThatCannotReadTheEndAnswersThatError(t *testing.T) {
 		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := newUnreadableStream(t)
+			s := newUnreadableStream(t, bus.WithStoredReadsAskedOnce(t))
 			subject := unreadableSubject()
 			stored := s.store(t, subject, 1)
 			s.reads.Fail(row.kind, subject, -1)
@@ -404,6 +405,80 @@ func directSendWait(t *testing.T, wait time.Duration) (context.Context, *clockte
 	return ctx, fake, end
 }
 
+type passedWithItsTimerUnfired struct {
+	context.Context
+	at time.Time
+}
+
+func (c passedWithItsTimerUnfired) Deadline() (time.Time, bool) { return c.at, true }
+
+type tryClock struct {
+	clock.Clock
+	timerUnfired atomic.Bool
+	tries        atomic.Int64
+	secondTry    atomic.Pointer[context.CancelFunc]
+}
+
+func (c *tryClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if n, end := c.tries.Add(1), c.secondTry.Load(); n > 1 && end != nil {
+		(*end)()
+	}
+	if c.timerUnfired.CompareAndSwap(true, false) {
+		return passedWithItsTimerUnfired{Context: ctx, at: time.Now()}, func() {}
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestAStoredReadJudgesATryByTheClockItsFlushReads(t *testing.T) {
+	t.Parallel()
+	open := func(t *testing.T) (*bus.Client, *tryClock, *testnats.UnansweredRelay, string, uint64) {
+		tries := &tryClock{Clock: clock.Real()}
+		relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+		client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(tries))
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(client.Close)
+		subject := unreadableSubject()
+		stored, err := client.JS().Publish(subject, []byte(`{"n":1}`), natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("store on %s: %v", subject, err)
+		}
+		tries.tries.Store(0)
+		relay.Arm(0)
+		return client, tries, relay, subject, stored.Sequence
+	}
+	t.Run("a try past its deadline is asked again before its timer fires", func(t *testing.T) {
+		t.Parallel()
+		client, tries, _, subject, stored := open(t)
+		tries.timerUnfired.Store(true)
+		message, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
+		if tries.timerUnfired.Load() {
+			t.Fatal("no try took the deadline that had passed")
+		}
+		if err != nil || message.Sequence != stored {
+			t.Fatalf("the read whose first try had passed its deadline answered %+v, %v; want the message at %d, from the read asked again within the caller's time", message, err, stored)
+		}
+	})
+	t.Run("a caller past its deadline is answered after one try", func(t *testing.T) {
+		t.Parallel()
+		client, tries, relay, subject, _ := open(t)
+		caller, end := context.WithCancel(testwait.Context(t))
+		defer end()
+		tries.secondTry.Store(&end)
+		_, err := client.NextStoredMessage(passedWithItsTimerUnfired{Context: caller, at: time.Now()}, subject, 1)
+		if n := tries.tries.Load(); n != 1 || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the read whose caller had passed its deadline tried %d times and answered %v; want one try and the deadline's error", n, err)
+		}
+		if err := client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("flush behind the read: %v", err)
+		}
+		if sent := relay.Sent(); sent != 0 {
+			t.Fatalf("the read whose caller had passed its deadline sent %d requests; want none", sent)
+		}
+	})
+}
+
 const unansweredReadDeadline = 20 * time.Second
 
 func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
@@ -424,7 +499,8 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), row.api)
-			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour))
+			fake := clocktest.New(time.Now())
+			client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithKeepInterval(time.Hour), bus.WithClock(fake))
 			if err != nil {
 				t.Fatalf("connect through the relay: %v", err)
 			}
@@ -434,10 +510,17 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 				t.Fatalf("store on %s: %v", subject, err)
 			}
 			relay.Arm(1)
-			ctx, cancel := context.WithTimeout(context.Background(), unansweredReadDeadline)
+			ctx, cancel := fake.WithTimeout(testwait.Context(t), unansweredReadDeadline)
 			defer cancel()
 			started := time.Now()
-			err = row.read(ctx, client, subject)
+			answered := make(chan error, 1)
+			go func() { answered <- row.read(ctx, client, subject) }()
+			testwait.UntilBeforeAnswer(t, "the relay to drop the read's first request", "the read", answered, func() (int, bool) {
+				sent := relay.Sent()
+				return sent, sent == 1
+			})
+			fake.Advance(bus.LeaderReadTry)
+			err = testwait.Receive(t, "the read's answer, from the request asked again once its first try had ended", answered)
 			if err != nil {
 				t.Fatalf("the read whose first %s went unanswered answered %v after %s; want the leader's answer to the request asked again, well inside the caller's %s", row.name, err, time.Since(started).Round(time.Millisecond), unansweredReadDeadline)
 			}
@@ -556,7 +639,8 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	url := testnats.URL(t)
 	gets := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
 	reads := bustest.StartUnreadableReads(t, gets.URL())
-	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour))
+	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour),
+		bus.WithStoredReadsAskedOnce(t))
 	if err != nil {
 		t.Fatalf("connect the time reader through its miss relay: %v", err)
 	}

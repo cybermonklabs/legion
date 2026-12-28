@@ -188,7 +188,8 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 			logger := slog.New(slog.NewJSONHandler(logs, nil))
 			consumers, err := bus.ConnectSessionConsumers([]string{s.reads.URL()}, 0, logger,
 				bus.WithConsumerNames(mode), bus.WithLogger(logger),
-				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener"))
+				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener"),
+				bus.WithStoredReadsAskedOnce(t))
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}
