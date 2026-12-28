@@ -354,9 +354,9 @@ Webhook `attempts` include failed dials; `deliveries`/event `sent` count complet
 
 ## The limits the judge holds
 
-`loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured; *REPORT.md* adds `(reported)` for a measure not deciding the verdict, *report.json*'s `gated` false), its value, its limit, its reason and, for a percentile or a share, the counts it was decided on.
-*REPORT.md*'s `PostgreSQL:` line and *report.json*'s `run` give the server's, dump's and copy's versions (`postgres_version`, `dump_server_version`, `copy_server_version`), from *meta.json* and its `copy.postgres`.
-Each `replay-mix`/`tenfold --report-note TEXT`, repeatable, is a line under *REPORT.md*'s header and an entry of *report.json*'s `notes`, in order; a note decides nothing.
+`loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured; *REPORT.md* adds `(reported)` for a measure not deciding the verdict, *report.json*'s `gated` false), value, limit, reason and, for a percentile or share, the counts behind it.
+*REPORT.md*'s `PostgreSQL:` line and *report.json*'s `run` give the versions (`postgres_version`, `dump_server_version`, `copy_server_version`), from *meta.json* and its `copy.postgres`.
+Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) and applied `-mix-change` with its numbers is a line under *REPORT.md*'s header, in order, as in *report.json*'s `notes` or `run.mix_changes`.
 
 | Measures | Limit |
 | --- | --- |

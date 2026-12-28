@@ -448,3 +448,87 @@ func TestTheReportSaysHowListProjectsAreDrawn(t *testing.T) {
 		}
 	}
 }
+
+// TestTheReportGivesEachMixChangeOnALine: REPORT.md gives each change of report.json's
+// run.mix_changes on a line of its own, in order, with the same numbers; each entry gives its
+// record's numbers: a move's or an add's share and callers, a redraw's N and whether it was given or
+// measured, a measured N's B, project, bytes, issues and read time, and an unmeasured one's reason.
+// A run with no change has no such line.
+func TestTheReportGivesEachMixChangeOnALine(t *testing.T) {
+	t.Parallel()
+	judged := func(changes []mixChange) (judgedStep, []string) {
+		dir := judgeInputFixture(t)
+		b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum summary
+		if err := json.Unmarshal(b, &sum); err != nil {
+			t.Fatal(err)
+		}
+		sum.Mix.Changes = changes
+		writeJudgeStepJSON(t, dir, summaryFileName, sum)
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		var lines []string
+		for l := range strings.SplitSeq(md, "\n") {
+			if strings.HasPrefix(l, "Mix change: ") {
+				lines = append(lines, l)
+			}
+		}
+		return rep, lines
+	}
+	readAt := time.Date(2026, 12, 28, 4, 2, 40, 0, time.UTC)
+	const reason = "a dry plan lists no project of the copy"
+	cases := []struct {
+		change mixChange
+		want   []string
+	}{
+		{mixChange{Text: "move 0.5 GET /api/v1/issues/{key} -> GET /api/v2/issues/{key} callers=session", Op: "move", Share: 0.5,
+			Source: "GET /api/v1/issues/{key}", Target: "GET /api/v2/issues/{key}", Callers: "session"}, []string{"0.5", "session"}},
+		{mixChange{Text: "add GET /api/v2/issues/{key}?exclude=artifacts like GET /api/v1/issues/{key} share=0.25", Op: "add", Share: 0.25,
+			Source: "GET /api/v1/issues/{key}", Target: "GET /api/v2/issues/{key}?exclude=artifacts"}, []string{"0.25"}},
+		{mixChange{Text: "redraw GET /api/v2/issues max-issues=2000", Op: mixRedrawOp, Target: "GET /api/v2/issues", MaxIssues: 2000,
+			Redraw: &mixRedraw{N: 2000, Source: mixRedrawGiven}}, []string{"2000", mixRedrawGiven}},
+		{mixChange{Text: "redraw GET /api/v1/issues max-bytes=5000000", Op: mixRedrawOp, Target: "GET /api/v1/issues", MaxBytes: 5000000,
+			Redraw: &mixRedraw{N: 19607, Source: mixRedrawMeasured, Project: "CHARLIE", Bytes: 1530000, Issues: 6000, BytesPerIssue: 255, ReadAt: readAt}},
+			[]string{"19607", mixRedrawMeasured, "255", "CHARLIE", "1530000", "6000", readAt.Format(time.RFC3339)}},
+		{mixChange{Text: "redraw GET /api/v1/asks/open max-bytes=100000", Op: mixRedrawOp, Target: "GET /api/v1/asks/open", MaxBytes: 100000,
+			Redraw: &mixRedraw{Source: mixRedrawUnmeasured, Reason: reason}}, []string{mixRedrawUnmeasured, reason}},
+	}
+	changes := make([]mixChange, len(cases))
+	for i, c := range cases {
+		changes[i] = c.change
+	}
+	numbers := regexp.MustCompile(`\d+(?:\.\d+)?`)
+	number := regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+	rep, lines := judged(changes)
+	if len(rep.Run.MixChanges) != len(cases) {
+		t.Fatalf("report.json's run.mix_changes holds %q, want the %d changes of summary.json", rep.Run.MixChanges, len(cases))
+	}
+	for i, c := range cases {
+		entry := rep.Run.MixChanges[i]
+		given, ok := strings.CutPrefix(entry, c.change.Text)
+		if !ok {
+			t.Errorf("report.json's change %d is %q, want it to open with %q", i, entry, c.change.Text)
+			continue
+		}
+		for _, w := range c.want {
+			if number.MatchString(w) && !slices.Contains(numbers.FindAllString(given, -1), w) || !number.MatchString(w) && !strings.Contains(given, w) {
+				t.Errorf("report.json's change %q does not give its record's %s", entry, w)
+			}
+		}
+	}
+	if len(lines) != len(rep.Run.MixChanges) {
+		t.Fatalf("REPORT.md gives the changes on %d lines, want one for each of report.json's %d: %q", len(lines), len(rep.Run.MixChanges), lines)
+	}
+	for i, line := range lines {
+		entry := rep.Run.MixChanges[i]
+		if got, want := numbers.FindAllString(line, -1), numbers.FindAllString(entry, -1); !strings.Contains(line, cases[i].change.Text) || !slices.Equal(got, want) {
+			t.Errorf("REPORT.md's line %d is %q, numbers %q; want report.json's change %q, numbers %q", i, line, got, entry, want)
+		}
+	}
+	if rep, lines := judged(nil); len(rep.Run.MixChanges) != 0 || len(lines) != 0 {
+		t.Errorf("a run with no change gives report.json %q and REPORT.md %q, want neither a change", rep.Run.MixChanges, lines)
+	}
+}

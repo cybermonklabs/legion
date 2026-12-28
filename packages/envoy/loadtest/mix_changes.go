@@ -349,15 +349,23 @@ func (s *mixSetup) listProject(r *rand.Rand, mount string) string {
 }
 
 func (c mixChange) reportText() string {
+	callers := "every caller kind"
+	if c.Callers != "" {
+		callers = "callers of kind " + c.Callers
+	}
 	b := c.Redraw
 	switch {
+	case c.Op == "move":
+		return fmt.Sprintf("%s: share %g of %s's requests from %s moved to %s", c.Text, c.Share, c.Source, callers, c.Target)
+	case c.Op == "add":
+		return fmt.Sprintf("%s: %s added at share %g of %s's requests from %s", c.Text, c.Target, c.Share, c.Source, callers)
 	case b == nil:
 		return c.Text
 	case b.Source == mixRedrawGiven:
 		return fmt.Sprintf("%s: N %d, given", c.Text, b.N)
 	case b.Source == mixRedrawUnmeasured:
-		return fmt.Sprintf("%s: no N, as the measurement was not made: %s", c.Text, b.Reason)
+		return fmt.Sprintf("%s: no N, unmeasured: %s", c.Text, b.Reason)
 	}
-	return fmt.Sprintf("%s: N %d from B %g bytes an issue: %s listed %d issues in %d bytes at %s",
+	return fmt.Sprintf("%s: N %d, measured: B %g bytes an issue, from %s's %d issues in %d bytes read at %s",
 		c.Text, b.N, b.BytesPerIssue, b.Project, b.Issues, b.Bytes, b.ReadAt.Format(time.RFC3339))
 }

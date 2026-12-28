@@ -849,6 +849,9 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintln(&b)
 	}
+	for _, change := range r.Run.MixChanges {
+		fmt.Fprintf(&b, "Mix change: `%s`.\n\n", change)
+	}
 	renderNamedChangesMarkdown(&b, r.Run.NamedChanges)
 	fmt.Fprintln(&b, "| measure | state | value | limit | basis | reason |")
 	fmt.Fprintln(&b, "| --- | --- | --- | --- | --- | --- |")
