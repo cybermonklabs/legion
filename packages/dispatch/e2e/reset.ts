@@ -194,6 +194,10 @@ const tables = [
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
   "outbox_role_copy_expiries",
+  "event_recipients",
+  "event_recipients_written",
+  "event_recipients_catch_up",
+  "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
@@ -342,6 +346,8 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_fields_fill: keptRetiredFill,
   priority_members_order_fill: keptRetiredFill,
   issue_resolved_fill: keptRetiredFill,
+  agent_sessions:
+    "the record of each session's first use (migration 20261225163100), which no process writes yet",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill: keptRetiredFill,
