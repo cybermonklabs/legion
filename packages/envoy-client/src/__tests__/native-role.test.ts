@@ -55,7 +55,7 @@ class Rig {
         } else if (act.kind === "give") {
           const name = act.item.kind === "gap" ? `gap ${act.item.at}` : act.item.mail.copy;
           this.#given.set(name, act.call);
-          this.#seen.push(`give ${name} with ${act.putOffs}`);
+          this.#seen.push(`give ${name}`);
         } else if (act.kind === "tell") {
           this.#seen.push(`told ${act.notice.kind}`);
         } else if (act.kind === "line") {
@@ -160,8 +160,8 @@ describe("a role from its claim to a receipt", () => {
       "claim soft",
       "told held",
       "catchup 7 after 0",
-      "give m1 with 0",
-      "give m2 with 0",
+      "give m1",
+      "give m2",
     ]);
     rig.word("m2", "handled").answer("receipt", DONE).word("m1", "handled-before");
     expect(
@@ -206,7 +206,7 @@ describe("a role from its claim to a receipt", () => {
     rig.answer("catchup", page([], true, 5));
     expect(rig.since()).toEqual([]);
     expect(rig.wait(5 * SECOND).since()).toEqual(["catchup 7 after 5"]);
-    expect(rig.answer("catchup", page([6], false)).since()).toEqual(["give m6 with 0"]);
+    expect(rig.answer("catchup", page([6], false)).since()).toEqual(["give m6"]);
   });
 
   test("R9 and R10: a newer message is told once, and a broken one is refused with its reason", () => {
@@ -219,7 +219,7 @@ describe("a role from its claim to a receipt", () => {
     expect(rig.answer("catchup", page([1, 2, 3])).since()).toEqual([
       "told newer",
       "refuse 7 m2",
-      "give m3 with 0",
+      "give m3",
     ]);
   });
 });
@@ -236,15 +236,14 @@ test("one step gives one item, so that a not now for it is taken in before the n
 });
 
 describe("what the host has put off", () => {
-  test("R19: each call carries how many of them were taken in when it started", () => {
+  test("R19: the 17th starts at the first answer, and all that is put off comes again in order", () => {
     const seqs = Array.from({ length: 17 }, (_, i) => i + 1);
     const rig = new Rig().holds(...seqs);
-    expect(rig.word("m1", "handled").since()).toEqual(["receipt 7 m1", "give m17 with 0"]);
+    expect(rig.word("m1", "handled").since()).toEqual(["receipt 7 m1", "give m17"]);
     for (const seq of seqs.slice(1)) rig.word(`m${seq}`, "not-now");
-    expect(rig.role.mail.putOffs).toBe(16);
     rig.since();
     rig.answer("receipt", DONE).wait(5 * SECOND);
-    expect(rig.since()).toEqual(seqs.slice(1).map((seq) => `give m${seq} with 16`));
+    expect(rig.since()).toEqual(seqs.slice(1).map((seq) => `give m${seq}`));
   });
 });
 
@@ -276,7 +275,7 @@ describe("a call without an answer", () => {
     expect(rig.since()).toEqual(["claim soft", "told held", "catchup 7 after 0"]);
     rig.wait(5 * SECOND).answer("catchup", page([1]), 1);
     expect(rig.since()).toEqual(["catchup 7 after 0"]);
-    expect(rig.answer("catchup", page([1])).since()).toEqual(["give m1 with 0"]);
+    expect(rig.answer("catchup", page([1])).since()).toEqual(["give m1"]);
   });
 
   test("P11: one lost request is no error, and the host hears nothing", () => {
@@ -441,7 +440,7 @@ describe("a new hold", () => {
     expect(rig.wait(9 * SECOND).since()).toEqual([]);
     expect(rig.wait(SECOND).since()).toEqual(["catchup 8 after 0"]);
     rig.answer("catchup", page([1])).word("m1", "handled-before");
-    expect(rig.since()).toEqual(["give m1 with 0"]);
+    expect(rig.since()).toEqual(["give m1"]);
     expect(rig.wait(39 * SECOND).since()).toEqual([]);
     expect(rig.wait(SECOND).since()).toEqual(["receipt 8 m1"]);
   });

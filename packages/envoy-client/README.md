@@ -335,14 +335,11 @@ The host answers each one through `answer`, once:
 
 A `give` that throws counts as `not-now`.
 
-Three rules are the host's:
+Two rules are the host's:
 
 - It never shows an item before an earlier one of the role that is open or that it put off.
-  So it answers `not-now` for every later one that is open too, and takes items back from its queue from the end.
-
-- `answer` returns the number of `not-now`s that the library has taken in for the role, and each call carries that number as `putOffs`.
-  The host puts off a call that carries a lower number than the last one it was given back: the library started it before it knew.
-  It compares nothing else and counts nothing itself.
+  So with a `not-now` it answers `not-now` for every later one that is open too, and it takes items back from its queue from the end.
+  What it is given after that is a fresh start.
 
 - It drops what it has not shown of a role once `tell` says that the role is lost, pending or not allowed, and answers `not-now` for it.
 

@@ -28,8 +28,7 @@ export interface RoleName {
 export interface RoleGiven {
   readonly role: RoleName;
   readonly item: RoleItem;
-  readonly putOffs: number;
-  readonly answer: (word: RoleWord) => number;
+  readonly answer: (word: RoleWord) => void;
 }
 
 export type SessionNotice =

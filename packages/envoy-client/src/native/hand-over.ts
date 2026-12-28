@@ -31,7 +31,6 @@ export interface HandOver {
   readonly toldNewer: ReadonlySet<string>;
   readonly savedGap: number;
   readonly calls: number;
-  readonly putOffs: number;
   readonly answeredAt: number;
   readonly paused: boolean;
   readonly reading: boolean;
@@ -54,7 +53,6 @@ export function newHandOver(): HandOver {
     toldNewer: NONE,
     savedGap: 0,
     calls: 0,
-    putOffs: 0,
     answeredAt: 0,
     paused: false,
     reading: false,
@@ -193,7 +191,7 @@ export function giveNext(
   now: number
 ): {
   readonly state: HandOver;
-  readonly give?: { readonly call: number; readonly item: RoleItem; readonly putOffs: number };
+  readonly give?: { readonly call: number; readonly item: RoleItem };
   readonly at?: number;
 } {
   if (!state.held) return { state };
@@ -224,7 +222,7 @@ export function giveNext(
       calls: call,
       paused: false,
     },
-    give: { call, item: entry.item, putOffs: state.putOffs },
+    give: { call, item: entry.item },
   };
 }
 
@@ -255,7 +253,7 @@ export function takeAnswer(
   const answered = { ...state, answeredAt: now };
   if (word === "not-now") {
     const row = replaced(state.row, index, { ...entry, place: PUT_OFF });
-    const putOff = { ...answered, putOffs: state.putOffs + 1, paused: true };
+    const putOff = { ...answered, paused: true };
     const kept =
       item.kind === "gap" ||
       (!entry.place.old && !state.row.slice(0, index).some(({ place }) => place.kind === "gone"));

@@ -90,7 +90,6 @@ export type RoleAct =
       readonly kind: "give";
       readonly call: number;
       readonly item: RoleItem;
-      readonly putOffs: number;
     }
   | { readonly kind: "tell"; readonly notice: RoleNotice }
   | {

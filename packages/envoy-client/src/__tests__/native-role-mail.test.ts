@@ -37,7 +37,7 @@ class Rig {
     const host: RoleHost = {
       give: (given) => {
         const name = given.item.kind === "gap" ? "gap" : given.item.mail.copy;
-        this.seen.push(`give ${name} with ${given.putOffs}`);
+        this.seen.push(`give ${name}`);
         this.given.push(given);
         this.onGive(given);
       },
@@ -179,14 +179,12 @@ describe("the roles of a session", () => {
 describe("a host", () => {
   test("that answers inside give is heard before the next item starts", () => {
     const rig = new Rig();
-    const numbers: number[] = [];
-    rig.onGive = ({ answer }) => numbers.push(answer("not-now"));
+    rig.onGive = ({ answer }) => answer("not-now");
     rig.holds(1, 2);
     expect(rig.given.map(({ item }) => item.kind === "copy" && item.mail.copy)).toEqual(["m1"]);
-    expect(numbers).toEqual([1]);
   });
 
-  test("whose give throws has not got the item, and gets it again with the next number", async () => {
+  test("whose give throws has not got the item, and gets it again", async () => {
     const rig = new Rig();
     rig.onGive = () => {
       throw new Error("the queue is closed");
@@ -197,7 +195,7 @@ describe("a host", () => {
       "error: role reviewer of ACME: give failed: Error: the queue is closed",
     ]);
     await rig.wait(5 * SECOND);
-    expect(rig.since()).toEqual(["give m1 with 1", "give m2 with 1"]);
+    expect(rig.since()).toEqual(["give m1", "give m2"]);
   });
 
   test("that throws at a word of the session does not stop the heartbeat", async () => {

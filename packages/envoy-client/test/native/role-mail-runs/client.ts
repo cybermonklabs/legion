@@ -28,6 +28,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
   const { names } = outside;
   const letterOf = ({ project }: RoleName): Letter => (names.a.project === project ? "a" : "b");
   let rights: Rights = env.rights;
+  const putOffs: Record<Letter, number> = { a: 0, b: 0 };
   let isOver = false;
   const wire: RoleWire = {
     send: (request, answer) => {
@@ -51,14 +52,20 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     },
   };
   const host: RoleHost = {
-    give: ({ role, item, putOffs, answer }) => {
-      const say = (word: Answer) => answer(WORDS[word]);
+    give: ({ role, item, answer }) => {
       const l = letterOf(role);
+      const say = (word: Answer) => {
+        if (word === "not now") putOffs[l] += 1;
+        answer(WORDS[word]);
+        return putOffs[l];
+      };
       const given =
         item.kind === "gap"
-          ? outside.gap(l, item.at, putOffs, say)
-          : outside.handle(l, item.mail, putOffs, say);
-      if (!given) throw new Error("the host has nothing");
+          ? outside.gap(l, item.at, putOffs[l], say)
+          : outside.handle(l, item.mail, putOffs[l], say);
+      if (given) return;
+      putOffs[l] += 1;
+      throw new Error("the host has nothing");
     },
     tell: (role, notice) => {
       const told = toldOf(notice);

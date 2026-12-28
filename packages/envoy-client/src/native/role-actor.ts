@@ -1,5 +1,5 @@
 import type { NativeClock } from "./clock";
-import type { RoleHost } from "./host";
+import type { RoleGiven, RoleHost } from "./host";
 import {
   newRole,
   openCalls,
@@ -106,13 +106,11 @@ export class RoleActor {
         });
         break;
       case "give": {
-        const { call, item, putOffs } = act;
-        const answer = (word: Parameters<Parameters<RoleHost["give"]>[0]["answer"]>[0]) => {
-          this.on({ kind: "word", call, word });
-          return this.#role.mail.putOffs;
-        };
-        const given = this.#attempt("give", () => host.give({ role: name, item, putOffs, answer }));
-        if (!given) this.on({ kind: "word", call, word: "not-now" });
+        const { call, item } = act;
+        const answer: RoleGiven["answer"] = (word) => this.on({ kind: "word", call, word });
+        if (!this.#attempt("give", () => host.give({ role: name, item, answer }))) {
+          answer("not-now");
+        }
         break;
       }
       case "tell":

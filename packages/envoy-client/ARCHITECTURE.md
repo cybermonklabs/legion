@@ -71,12 +71,12 @@ A lint rule in `biome.json` holds that.
 - After a lost connection, a change of rights or a new hold, nothing is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
   A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
 
-- Each call of the host carries the number of "not now"s that were taken in when it started, and each "not now" gives the new number back.
-  By it the host knows a call that started before its answer was known.
-  The number never starts again while the object lives: a host that compares two counts would put everything off for ever.
-
 - One step gives the host one item at most, and the actor takes in every event that has come before it asks for the next.
-  Else an item could start behind one that the host has just put off, with a number that is too high to tell.
+  Else an item could start behind one that the host has just put off.
+
+- The host's calls and its answers are plain function calls, and an answer is taken in before `answer` returns.
+  So whatever the host is given after its "not now" was started with that answer known.
+  The Go library, whose host answers from another thread, gives a number for this; here a host has nothing to compare.
 
 - A claim can reach the service up to 11 minutes after it was sent, since a connection of the service lives 10 minutes at most.
   So for that long the session looks at each heartbeat for a lease that it does not know of, and keeps or releases it.
