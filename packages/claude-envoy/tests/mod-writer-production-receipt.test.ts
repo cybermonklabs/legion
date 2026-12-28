@@ -90,7 +90,8 @@ test("attachment row with matching event ID — returns row answer", async () =>
     await writeFile(transcript, attachmentRow(UUID_DURABLE, EVENT_A, "hello") + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toEqual({ as: "row", uuid: UUID_DURABLE })
+    expect(result.answer).toEqual({ as: "row", uuid: UUID_DURABLE })
+    expect(result.scannedBytes).toBeGreaterThan(0)
   })
 })
 
@@ -99,34 +100,37 @@ test("user row with matching event ID — returns prompt answer", async () => {
     await writeFile(transcript, userRow("prompt-uuid", EVENT_A, "hello") + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toEqual({ as: "prompt" })
+    expect(result.answer).toEqual({ as: "prompt" })
   })
 })
 
-test("no matching event — returns undefined", async () => {
+test("no matching event — answer is undefined, scannedBytes covers file", async () => {
   await withTranscript(async (configDir, transcript) => {
-    await writeFile(transcript, attachmentRow(UUID_DURABLE, EVENT_B, "hello") + "\n")
+    const content = attachmentRow(UUID_DURABLE, EVENT_B, "hello") + "\n"
+    await writeFile(transcript, content)
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
+    expect(result.scannedBytes).toBe(Buffer.byteLength(content))
   })
 })
 
-test("empty transcript — returns undefined", async () => {
+test("empty transcript — answer is undefined, scannedBytes is 0", async () => {
   await withTranscript(async (configDir, transcript) => {
     await writeFile(transcript, "")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
+    expect(result.scannedBytes).toBe(0)
   })
 })
 
-test("transcript not yet created — returns undefined", async () => {
+test("transcript not yet created — answer is undefined, scannedBytes is 0", async () => {
   await withTranscript(async (configDir, _transcript) => {
-    // Don't write the transcript file — it doesn't exist
     const find = claudeFindDurableEvent(configDir, "ses-nonexistent")
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
+    expect(result.scannedBytes).toBe(0)
   })
 })
 
@@ -140,7 +144,7 @@ test("NEGATIVE: same text different event IDs — does not match wrong event", a
     await writeFile(transcript, attachmentRow(UUID_DURABLE, EVENT_B, "hello") + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -163,7 +167,7 @@ test("NEGATIVE: sidechain row with matching event ID does not match", async () =
     await writeFile(transcript, sc + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -182,7 +186,7 @@ test("NEGATIVE: agentId row with matching event ID does not match", async () => 
     await writeFile(transcript, agent + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -200,7 +204,7 @@ test("NEGATIVE: wrong session ID does not match", async () => {
     await writeFile(transcript, wrong + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -214,7 +218,7 @@ test("NEGATIVE: held-only row (system type) does not match", async () => {
     await writeFile(transcript, held + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -227,7 +231,7 @@ test("NEGATIVE: malformed JSONL line is skipped", async () => {
     await writeFile(transcript, `{bad json with ${EVENT_A} in it\n`)
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -256,7 +260,7 @@ test("NEGATIVE: in_reply_to contains the event ID but id field does not — no m
     await writeFile(transcript, wrongIdRow + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -269,7 +273,7 @@ test("NEGATIVE: id prefix matches but full id differs — no match", async () =>
     await writeFile(transcript, attachmentRow(UUID_DURABLE, "evt-prod-a-extra", "hello") + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
-    expect(result).toBeUndefined()
+    expect(result.answer).toBeUndefined()
   })
 })
 
@@ -284,8 +288,8 @@ test("terminalNotifier skips show when findDurable finds existing row", async ()
     showStatus: async () => {},
   }
   const findDurable: FindDurableEvent = async (eventId) => {
-    if (eventId === EVENT_A) return { as: "row", uuid: UUID_DURABLE }
-    return undefined
+    if (eventId === EVENT_A) return { answer: { as: "row", uuid: UUID_DURABLE }, scannedBytes: 100 }
+    return { scannedBytes: 100 }
   }
   const notifier = terminalNotifier(claude, async () => {}, findDurable)
   const outcome = await notifier.notification({
@@ -305,7 +309,7 @@ test("terminalNotifier passes serverVerifiedAbsent when findDurable returns unde
     },
     showStatus: async () => {},
   }
-  const findDurable: FindDurableEvent = async () => undefined
+  const findDurable: FindDurableEvent = async () => ({ scannedBytes: 50 })
   const receipt = async () => {}
   const notifier = terminalNotifier(claude, receipt, findDurable)
   const outcome = await notifier.notification({
@@ -337,7 +341,7 @@ test("terminalNotifier calls show when no eventId", async () => {
     show: async () => { showCalled = true; return { as: "row" as const, uuid: "new" } },
     showStatus: async () => {},
   }
-  const findDurable: FindDurableEvent = async () => ({ as: "row", uuid: "oops" })
+  const findDurable: FindDurableEvent = async () => ({ answer: { as: "row", uuid: "oops" }, scannedBytes: 100 })
   const notifier = terminalNotifier(claude, async () => {}, findDurable)
   const outcome = await notifier.notification({ content: "text" })
   expect(showCalled).toBe(true)
@@ -451,4 +455,122 @@ test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight ded
   // Store entry trusted: no append, cached UUID returned
   expect(result.uuid).toBe(CACHED_UUID)
   expect(appendCalls).toHaveLength(0)
+})
+
+// ---------------------------------------------------------------------------
+// Same-ID coalescing: second serverVerifiedAbsent does not clear first's entry
+// ---------------------------------------------------------------------------
+
+test("writeOnce with serverVerifiedAbsent does not clear entry written by prior in-flight call", async () => {
+  const SES = "ses-coalesce"
+  const EVT = "evt-coalesce"
+  const FIRST_UUID = "first-uuid"
+
+  const store = new Map<string, unknown>()
+  let appendCount = 0
+  const engine: WriterHost = {
+    async append(args) {
+      appendCount++
+      return { uuid: appendCount === 1 ? FIRST_UUID : `dup-${appendCount}`, message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: async () => {},
+    sessionId: () => SES,
+  })
+
+  writer.turnStarted("turn-1")
+  // First call: serverVerifiedAbsent, no prior in-flight → clears store (empty) and writes
+  const r1 = await writer.writeOnce(engine, EVT, {
+    content: [{ type: "text", text: "msg" }],
+    message: { kind: "card", text: "msg" },
+    serverVerifiedAbsent: true,
+  })
+  expect(r1.uuid).toBe(FIRST_UUID)
+  expect(appendCount).toBe(1)
+
+  // Second call: also serverVerifiedAbsent, but the writing map had a prior call
+  // for this event → behind !== undefined → does NOT clear the store
+  const r2 = await writer.writeOnce(engine, EVT, {
+    content: [{ type: "text", text: "msg" }],
+    message: { kind: "card", text: "msg" },
+    serverVerifiedAbsent: true,
+  })
+  // Returns the first call's cached entry — no duplicate write
+  expect(r2.uuid).toBe(FIRST_UUID)
+  expect(appendCount).toBe(1)
+})
+
+// ---------------------------------------------------------------------------
+// NEGATIVE: compact summary with matching event ID is excluded
+// ---------------------------------------------------------------------------
+
+test("NEGATIVE: compact summary row with matching event ID does not match", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const content = renderedEnvoy(EVENT_A, "hello")
+    const summary = JSON.stringify({
+      sessionId: SESSION,
+      type: "user",
+      uuid: "summary-uuid",
+      isCompactSummary: true,
+      timestamp: new Date().toISOString(),
+      message: { content },
+      pluginPrompt: { text: content },
+    })
+    await writeFile(transcript, summary + "\n")
+    const find = claudeFindDurableEvent(configDir, SESSION)
+    const result = await find(EVENT_A)
+    expect(result.answer).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// NEGATIVE: user-typed text containing the id line does not match
+// ---------------------------------------------------------------------------
+
+test("NEGATIVE: user message.content containing id line does not match", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    // A user row where message.content contains the id line but
+    // pluginPrompt and attachment do NOT — user typed the id line
+    const userTyped = JSON.stringify({
+      sessionId: SESSION,
+      type: "user",
+      uuid: "user-typed-uuid",
+      timestamp: new Date().toISOString(),
+      message: { content: `\n  id: ${EVENT_A}\n`, role: "user" },
+    })
+    await writeFile(transcript, userTyped + "\n")
+    const find = claudeFindDurableEvent(configDir, SESSION)
+    const result = await find(EVENT_A)
+    expect(result.answer).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// NEGATIVE: assistant row with matching event ID does not match
+// ---------------------------------------------------------------------------
+
+test("NEGATIVE: assistant row with matching event ID does not match", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const content = renderedEnvoy(EVENT_A, "hello")
+    const assistant = JSON.stringify({
+      sessionId: SESSION,
+      type: "assistant",
+      uuid: "asst-uuid",
+      timestamp: new Date().toISOString(),
+      message: { content: [{ type: "text", text: content }] },
+    })
+    await writeFile(transcript, assistant + "\n")
+    const find = claudeFindDurableEvent(configDir, SESSION)
+    const result = await find(EVENT_A)
+    expect(result.answer).toBeUndefined()
+  })
 })

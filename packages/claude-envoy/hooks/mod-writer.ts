@@ -308,7 +308,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           // When the server has checked the JSONL and confirmed this event is
           // absent, any store entry is stale (kill between in-memory accept
           // and JSONL flush).  Clear it so writeMessage actually appends.
-          if (recorded !== undefined && args.serverVerifiedAbsent === true) {
+          // But only when no prior in-flight write for this event completed
+          // in this session — if behind was set, the store entry is from an
+          // earlier call in the same session and is not stale.
+          if (
+            recorded !== undefined &&
+            args.serverVerifiedAbsent === true &&
+            behind === undefined
+          ) {
             await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
             recorded = undefined
           }

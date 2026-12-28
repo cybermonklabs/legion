@@ -304,9 +304,17 @@ export type DeliveryReceiptAnswer =
 export type DeliveryReceipt = (
   answer: DeliveryReceiptAnswer,
   content: string,
+  startOffset?: number,
 ) => Promise<void>
 
-export type FindDurableEvent = (eventId: string) => Promise<DeliveryReceiptAnswer | undefined>
+export interface DurableScanResult {
+  readonly answer?: DeliveryReceiptAnswer
+  readonly scannedBytes: number
+}
+
+export type FindDurableEvent = (
+  eventId: string,
+) => Promise<DurableScanResult>
 
 export function terminalNotifier(
   claude: Pick<ModSession, "show" | "showStatus">,
@@ -320,9 +328,11 @@ export function terminalNotifier(
         return "taken"
       }
       let verified = false
+      let scannedBytes: number | undefined
       if (eventId !== undefined && findDurable !== undefined) {
-        const existing = await findDurable(eventId)
-        if (existing !== undefined) return "taken"
+        const scan = await findDurable(eventId)
+        if (scan.answer !== undefined) return "taken"
+        scannedBytes = scan.scannedBytes
         verified = true
       }
       const answer = await claude.show({
@@ -333,7 +343,7 @@ export function terminalNotifier(
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
       if (receipt === undefined) return "taken"
-      return { taken: "taken", receipt: receipt(answer, content) }
+      return { taken: "taken", receipt: receipt(answer, content, scannedBytes) }
     },
   }
 }
@@ -422,11 +432,12 @@ async function scanTranscript(
   answer: DeliveryReceiptAnswer,
   content: string,
   signal: AbortSignal,
+  startOffset = 0,
 ): Promise<ScanResult> {
   const handle = await open(path, "r")
   try {
     const baseline = await handle.stat()
-    let offset = 0
+    let offset = startOffset
     let partial = ""
 
     const scanChunk = (raw: Buffer): boolean => {
@@ -488,14 +499,19 @@ export function claudeDeliveryReceipt(
   signal: AbortSignal,
 ): DeliveryReceipt {
   let cachedPath: string | undefined
-  return async (answer, content) => {
+  return async (answer, content, startOffset) => {
+    let skipTo = startOffset
     for (;;) {
       signal.throwIfAborted()
       const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
       if (path !== undefined) {
         cachedPath = path
-        const result = await scanTranscript(path, sessionId, answer, content, signal)
+        const result = await scanTranscript(
+          path, sessionId, answer, content, signal, skipTo,
+        )
         if (result === "found") return
+        // After first attempt, do not skip on retry (transcript may have moved)
+        skipTo = undefined
       }
       cachedPath = undefined
       await delay(RECEIPT_POLL_MS, undefined, { signal })
@@ -505,20 +521,58 @@ export function claudeDeliveryReceipt(
 
 
 /**
+ * Checks whether the YAML id line appears in plugin-delivery content fields
+ * only: attachment.content, pluginPrompt.text, or rendered[].content.
+ * Does NOT check message.content (user-typed text that could contain
+ * a matching id line by coincidence).
+ */
+function pluginDeliveryContainsId(data: Record<string, unknown>, needle: string): boolean {
+  const attachment = data["attachment"]
+  if (typeof attachment === "object" && attachment !== null) {
+    if (fieldContainsText((attachment as Record<string, unknown>)["content"], needle)) return true
+  }
+  const pp = data["pluginPrompt"]
+  if (typeof pp === "object" && pp !== null) {
+    const t = (pp as Record<string, unknown>)["text"]
+    if (typeof t === "string" && t.includes(needle)) return true
+  }
+  const rendered = data["rendered"]
+  if (Array.isArray(rendered)) {
+    for (const item of rendered as unknown[]) {
+      if (typeof item === "object" && item !== null) {
+        if (fieldContainsText((item as Record<string, unknown>)["content"], needle)) return true
+      }
+    }
+  }
+  return false
+}
+
+/**
  * One-shot scan: does the transcript already hold a main-timeline row whose
- * rendered content carries the given Envoy event ID in its `id:` YAML field?
+ * plugin-delivery content carries the given Envoy event ID in its `id:`
+ * YAML field?
  *
  * Returns the answer type so the caller can skip a duplicate write, or
  * undefined when no match exists.  Unlike scanTranscript this never polls;
  * it reads only the bytes already on disk and returns.
+ *
+ * Excludes assistant rows, system rows, compact summaries, held rows and
+ * metadata rows.  Only attachment (card) and user (prompt) rows with the
+ * id line in plugin-delivery fields qualify.
  */
+
 async function findDurableEventInTranscript(
   path: string,
   sessionId: string,
   eventId: string,
-): Promise<DeliveryReceiptAnswer | undefined> {
+): Promise<DurableScanResult> {
   const needle = `\n  id: ${eventId}\n`
-  const handle = await open(path, "r")
+  let handle: FileHandle
+  try {
+    handle = await open(path, "r")
+  } catch {
+    return { scannedBytes: 0 }
+  }
   try {
     const { size } = await handle.stat()
     let offset = 0
@@ -540,10 +594,26 @@ async function findDurableEventInTranscript(
           if (line.includes(eventId)) {
             const data = parseLine(line)
             if (data !== undefined) {
+              const type = data["type"]
+              if (type !== "attachment" && type !== "user") {
+                from = nl + 1
+                continue
+              }
+              if (data["isCompactSummary"] === true) {
+                from = nl + 1
+                continue
+              }
               const timeline = claudeTimelineRow(data, sessionId)
-              if (timeline !== undefined && entryContainsText(data, needle)) {
-                if (timeline.type === "user") return { as: "prompt" }
-                return { as: "row", uuid: timeline.uuid }
+              if (
+                timeline !== undefined &&
+                timeline.compaction === undefined &&
+                pluginDeliveryContainsId(data, needle)
+              ) {
+                const answer: DeliveryReceiptAnswer =
+                  timeline.type === "user"
+                    ? { as: "prompt" }
+                    : { as: "row", uuid: timeline.uuid }
+                return { answer, scannedBytes: offset + chunk.length }
               }
             }
           }
@@ -552,10 +622,10 @@ async function findDurableEventInTranscript(
       }
       offset += chunk.length
     }
+    return { scannedBytes: size }
   } finally {
     await handle.close()
   }
-  return undefined
 }
 
 /**
@@ -570,14 +640,14 @@ export function claudeFindDurableEvent(
   let cachedPath: string | undefined
   return async (eventId) => {
     const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
-    if (path === undefined) return undefined
+    if (path === undefined) return { scannedBytes: 0 }
     cachedPath = path
-    const found = await findDurableEventInTranscript(path, sessionId, eventId)
-    if (found !== undefined) return found
+    const result = await findDurableEventInTranscript(path, sessionId, eventId)
+    if (result.answer !== undefined) return result
     // Transcript may have moved; retry with a fresh lookup.
     cachedPath = undefined
     const fresh = await findClaudeTranscript(configDir, sessionId)
-    if (fresh === undefined || fresh === path) return undefined
+    if (fresh === undefined || fresh === path) return result
     cachedPath = fresh
     return findDurableEventInTranscript(fresh, sessionId, eventId)
   }
