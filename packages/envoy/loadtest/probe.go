@@ -25,16 +25,11 @@ type probeStep struct {
 	lg      *log.Logger
 }
 
-type probedWrite struct {
-	marker int64
-	kind   string
-}
-
 func (p probeStep) run(ctx context.Context, nonce int64) []string {
 	var failed []string
 	w := newWriter(p.a, p.sf, nil, nonce, p.lg)
 	is := p.sf.Issues[0]
-	var written []probedWrite
+	written := map[int64]string{}
 	var marker int64
 	for _, kind := range eventKinds {
 		if p.mix.Weights[kind] <= 0 {
@@ -54,24 +49,26 @@ func (p probeStep) run(ctx context.Context, nonce int64) []string {
 			failed = append(failed, fmt.Sprintf("the %s write on %s was answered %d %s %s", kind, is.Key, rec.Status, rec.Code, rec.TransportErr))
 			continue
 		}
-		written = append(written, probedWrite{marker: marker, kind: kind})
+		written[marker] = kind
 	}
 	if restore := p.restoreRevision(ctx, w); restore != "" {
 		failed = append(failed, restore)
 	}
 	if len(written) > 0 {
-		markers := make([]int64, len(written))
-		for index, sent := range written {
-			markers[index] = sent.marker
+		markers := make([]int64, 0, len(written))
+		for m := range written {
+			markers = append(markers, m)
 		}
 		rows, err := p.commits(ctx, nonce, markers)
 		if err != nil {
 			failed = append(failed, fmt.Sprintf("the commit rows of the probe's writes could not be read: %v", err))
 		} else {
 			byMarker := commitsByMarker(rows)
-			for _, sent := range written {
-				if primaryCommit(byMarker[sent.marker], primaryEventType[sent.kind]) == nil {
-					failed = append(failed, fmt.Sprintf("the %s write was answered 2xx and its %s event (marker %s) has no row in public.loadtest_event_commits", sent.kind, primaryEventType[sent.kind], markerTag(nonce, sent.marker)))
+			for _, kind := range eventKinds {
+				for m, k := range written {
+					if k == kind && primaryCommit(byMarker[m], primaryEventType[kind]) == nil {
+						failed = append(failed, fmt.Sprintf("the %s write was answered 2xx and its %s event (marker %s) has no row in public.loadtest_event_commits", kind, primaryEventType[kind], markerTag(nonce, m)))
+					}
 				}
 			}
 		}
@@ -133,12 +130,8 @@ func runProbe(args []string) error {
 	if *seedPath == "" {
 		*seedPath = filepath.Join(loadtestRoot(), "seed.json")
 	}
-	ep, err := ef.resolve()
-	if err != nil {
-		return err
-	}
-	if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
-		return err
+	if *tokensPath == "" {
+		*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
 	}
 	mix, err := parseEventMix(*mixFlag)
 	if err != nil {
@@ -152,6 +145,10 @@ func runProbe(args []string) error {
 		return err
 	}
 	tokens, err := readTokens(*tokensPath)
+	if err != nil {
+		return err
+	}
+	ep, err := ef.resolve()
 	if err != nil {
 		return err
 	}

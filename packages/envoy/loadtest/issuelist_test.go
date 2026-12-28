@@ -1310,14 +1310,14 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 
 // TestTheIssueListMixRefusesAWrongWordByItsLine: a form's line takes an encoding of identity or
 // gzip and then trees alone, and a fixed person's identity a login as the stack's people are
-// named; any other word, trees before an encoding, a word past trees, person: with no login or a
+// named; any other word, trees with no encoding, a word past trees, person: with no login or a
 // malformed one and a placeholder the issue list does not fill are refused by their line. A corpus
 // that holds no value of a placeholder a line uses is refused naming it, and so is a pinned=true
 // line whose person is not the one who pins the corpus's issues, or is drawn, naming both.
 func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	for name, line := range map[string]string{
 		"an unknown encoding":      "1 v1-x token GET /api/v1/issues br",
-		"trees before an encoding": "1 v1-x token GET /api/v1/issues trees identity",
+		"trees with no encoding":   "1 v1-x token GET /api/v1/issues trees",
 		"a word other than trees":  "1 v1-x token GET /api/v1/issues gzip tree",
 		"a word past trees":        "1 v1-x token GET /api/v1/issues gzip trees again",
 		"an unknown placeholder":   "1 v1-x token GET /api/v1/issues?project={il_huge_project} identity",
@@ -2573,13 +2573,14 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 		t.Fatal("cannot load the harness functions")
 	}
 	for _, tc := range []struct {
-		name, elapsed, status, lost, verdict, referred string
+		name, elapsed, status, lost, verdict, referred, form string
 	}{
-		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass", "1"},
-		{"a median at the referral line", "400 230 235 240", "200", "", "pass", "0"},
-		{"the median over the bound", "250 250 305 320", "200", "", "fail", "1"},
-		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail", "1"},
-		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail", "0"},
+		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass", "1", "json"},
+		{"a median at the referral line", "400 230 235 240", "200", "", "pass", "0", "json"},
+		{"the median over the bound", "250 250 305 320", "200", "", "fail", "1", "json"},
+		{"the median over the bound, in a base build's text lines", "250 250 305 320", "200", "", "fail", "1", "text"},
+		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail", "1", "json"},
+		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail", "0", "json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2610,8 +2611,12 @@ curl() {
     elapsed=${times[n]}
     [ "$n" != 2 ] || status=$TEST_STATUS
   fi
-  [ "$form" = "$TEST_LOST" ] ||
+  [ "$form" != "$TEST_LOST" ] || return 0
+  if [ "$TEST_FORM" = text ]; then
     printf 'level=INFO msg="dispatch: request" method=GET user_agent=%s status=%s elapsed_ms=%s db_ms=1 db_calls=1\n' "$agent" "$status" "$elapsed" >>"$log"
+  else
+    printf '{"severity":"INFO","message":"dispatch: request","method":"GET","user_agent":"%s","status":%s,"elapsed_ms":%s,"db_ms":1,"db_calls":1}\n' "$agent" "$status" "$elapsed" >>"$log"
+  fi
 }
 log=$out/explain-dispatch.log
 v2_gate_reads "$out/explain"
@@ -2626,7 +2631,7 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost)
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost, "TEST_FORM="+tc.form)
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("harness: %v\n%s", err, output)

@@ -14,8 +14,7 @@
 #                 routes-INFRA-7548.txt, one at a time, as loadgen issue-list-forms renders it over the
 #                 seeded corpus (the load client's own code: its path, identity, encoding and trees
 #                 header), and reads the statements each sent from the stack Postgres's own log: for
-#                 that phase alone log_min_duration_statement = 0, log_parameter_max_length = -1 and
-#                 log_destination adds jsonlog.
+#                 that phase alone log_min_duration_statement = 0 and log_destination adds jsonlog.
 #                 A form's statements are the "execute" lines of database dispatch the log gained
 #                 from the request's start to 2 s after its answer (the bytes between the files'
 #                 sizes then) that are reads (after leading whitespace and comments the text starts
@@ -108,7 +107,7 @@
 #                 the side, the commits, the PostgreSQL version, the
 #                 container's CPUs and kernel (gVisor's or the node's), the snapshots' times and
 #                 span, the write requests (POST, PUT, PATCH and DELETE) and the read requests of
-#                 the access log's msg="dispatch: request" lines between them, the WAL bytes (the
+#                 the access log's request lines between them, the WAL bytes (the
 #                 LSN difference) and records, each per write request too, its full-page images
 #                 and all its records by record type (null without pg_walinspect), for each table
 #                 its updates, its heap-only (HOT) updates and their share, its measured
@@ -1077,6 +1076,13 @@ doc_base_verdict() {
 }
 
 
+request_lines() {
+  jq -R -r 'if startswith("{") then
+      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
+    else select(contains("msg=\"dispatch: request\"")) end' "$1"
+}
+
 field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
 
 
@@ -1104,7 +1110,7 @@ measure_block() {
     fi
 
 
-    lines=$(awk 'index($0, "msg=\"dispatch: request\"") && index($0, " method=GET ") && index($0, " route=/api/v1/issues ") { print; if (++n == 2) exit }' "$heap_log")
+    lines=$(request_lines "$heap_log" | awk 'index($0, " method=GET ") && index($0, " route=/api/v1/issues ") && ++n <= 2')
     [ "$(grep -c . <<<"$lines")" = 2 ] || fail "the heap run at B=$b logged no two GET /api/v1/issues request lines ($(basename -- "$heap_log"))"
     line=$(sed -n 1p <<<"$lines")
     small=$(field "$line" bytes) large=$(field "$(sed -n 2p <<<"$lines")" bytes)
@@ -1738,7 +1744,7 @@ explain_forms() {
       printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
     fi
     printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
-    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 and log_parameter_max_length = -1 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
+    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
     cat -- "$dir/table.md"
     printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
   } >"$out/explain.md"
@@ -1759,7 +1765,7 @@ explain_pass() {
   shift 2
   mkdir -p -- "$dir"
   stack_psql postgres -c "alter system set log_destination = 'stderr,jsonlog'" -c 'alter system set log_min_duration_statement = 0' \
-    -c 'alter system set log_parameter_max_length = -1' -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
+    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
   for _ in $(seq 1 40); do
     stack_psql postgres -c 'select 1' >/dev/null
     [ -z "$(jsonlog_files)" ] || break
@@ -1788,7 +1794,7 @@ explain_pass() {
     fi
   done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$@")
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
-    -c 'alter system reset log_parameter_max_length' -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
+    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
 
 
 
@@ -1854,17 +1860,17 @@ capture_fixture() {
     file=$out/issue-list-base-advances.txt
     pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
     [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    grep -m 20 -E "msg=\"dispatch: request\".* user_agent=loadgen-issue-list/($pages)( |$)" "$step/dispatch.log" >"$file.raw" || true
+    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent=loadgen-issue-list\/[^ ]+/) && substr($0, RSTART + 31, RLENGTH - 31) ~ pages && ++n <= 20' >"$file.raw"
   else
     file=$out/issue-list-stack.txt
-    awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
+    request_lines "$step/dispatch.log" | awk 'index($0, " user_agent=loadgen-issue-list/") {
         keep = 0
         if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
         if (index($0, " stream_end=") && ended++ < 5) keep = 1
         if (index($0, " status=499 ") && left++ < 5) keep = 1
         if (index($0, " query_keys=") && keys++ < 5) keep = 1
         if (keep) print
-      }' "$step/dispatch.log" >"$file.raw"
+      }' >"$file.raw"
   fi
   sed -E 's/ host=[^ ]+/ host=<name>.<tailnet>.ts.net/; s/ address=[^ ]+/ address=192.0.2.1/; s/ peer=[^ ]+/ peer=192.0.2.1/' "$file.raw" >"$file"
   rm -f -- "$file.raw"
@@ -2178,7 +2184,7 @@ v2_gate_reads() {
 
 
 v2_server_lines() {
-  awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
+  request_lines "$1" | awk 'index($0, " user_agent=loadgen-issue-list/") {
       form = elapsed = db = calls = status = ""
       for (i = 1; i <= NF; i++) {
         if (index($i, "user_agent=loadgen-issue-list/") == 1) form = substr($i, 31)
@@ -2188,7 +2194,7 @@ v2_server_lines() {
         else if (index($i, "status=") == 1) status = substr($i, 8)
       }
       print form "\t" elapsed "\t" db "\t" calls "\t" status
-    }' "$1" |
+    }' |
     jq -R -c 'split("\t") | {form: .[0], elapsed_ms: (.[1] | tonumber? // null), db_ms: (.[2] | tonumber? // null), db_calls: (.[3] | tonumber? // null),
       status: (.[4] | tonumber? // null)}' \
       >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
@@ -3239,7 +3245,7 @@ heap_only_claims() {
 
 claims_report() {
   local dir=$out/claims
-  grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' "$out/kinds-dispatch.log" |
+  request_lines "$out/kinds-dispatch.log" | grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' |
     awk '{ split($1, u, "claims-"); split($3, e, "="); print u[2] "\t" e[2] }' >"$dir/server.tsv" ||
     fail "the kinds phase's dispatch.log holds no request line of the claims phase (kinds-dispatch.log)"
   jq -n --slurpfile readings "$dir/readings.jsonl" --rawfile writes "$dir/writes.tsv" --rawfile server "$dir/server.tsv" \
@@ -3398,7 +3404,7 @@ heap_only_summary() {
       method = substr($0, i + length(key)); sub(/ .*/, "", method)
       if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") writes++; else reads++
     }
-    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' "$3") || return 1
+    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' < <(request_lines "$3")) || return 1
   jq -n --slurpfile before "$1" --slurpfile after "$2" --slurpfile kinds "$4" --slurpfile walstats "$5" --argjson requests "$requests" \
     --arg run "$run" --arg side "$side" --arg head "$head_commit" --arg base "$base_commit" --arg dispatch "$dispatch_commit" --arg postgres "$pg" \
     --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$(uname -sr)" "$heap_only_lsn"'

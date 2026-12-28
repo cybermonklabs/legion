@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 
 	"github.com/jackc/pgx/v5"
 
@@ -37,11 +38,11 @@ func runSeedLists(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
+	if *tokensOut == "" {
+		*tokensOut = filepath.Join(loadtestRoot(), tokensFileName)
+	}
 	ep, err := ef.resolve()
 	if err != nil {
-		return err
-	}
-	if *tokensOut, err = personalTokenPath(ep, ef.allowForeign, *tokensOut, "-tokens-out"); err != nil {
 		return err
 	}
 	if ep.pg == "" {

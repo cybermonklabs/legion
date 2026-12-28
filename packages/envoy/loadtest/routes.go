@@ -11,11 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
 const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
@@ -29,7 +26,6 @@ type route struct {
 	Caller      string
 	Identity    identity
 	Conditional bool
-	Trees       bool
 	Group       int
 	person      string
 	Template    string
@@ -41,7 +37,6 @@ type route struct {
 	cursor      *changedAfterLine
 	cycle       *formCycle
 	value       string
-	clock       clock.Clock
 }
 
 type identity string
@@ -117,7 +112,7 @@ func pollsSourceOf(name string) *pollsSource {
 }
 
 var routePlaceholders = func() []string {
-	names := []string{"key", "project", "artifact_id", "key_ref", "event_head", "roster_middle", "roster_end",
+	names := []string{"key", "project", "artifact_id", "key_ref", "event_head",
 		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
 		"search_term", "status_term"}
 	for _, p := range pollsPlaceholders {
@@ -127,15 +122,6 @@ var routePlaceholders = func() []string {
 }()
 
 const eventHeadHole = "event_head"
-
-const (
-	rosterMiddleHole = "roster_middle"
-	rosterEndHole    = "roster_end"
-	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
-	rosterEndBack    = (rosterFrontFixtureLagMs + rosterFrontSpreadMs) * time.Millisecond
-)
-
-const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 var loopPlaceholders = map[string]loopNeed{
 	"artifact_id":              loopNeedPart,
@@ -182,7 +168,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			group, f = g, f[:last]
 		}
 		if len(f) < 5 || len(f) > 8 {
-			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
 		}
 		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
 			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
@@ -214,18 +200,13 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		options := f[5:]
-		trees := len(options) == 1 && options[0] == treesWord
-		if trees {
-			options = nil
-		}
-		form, err := parseRouteForm(f[1], options)
+		form, err := parseRouteForm(f[1], f[5:])
 		if err != nil {
 			return fail("%v", err)
 		}
 		conditional := f[3] == conditionalMethod
 		if conditional && form != nil {
-			return fail("%s cannot use an issue-list form. Use GET for explicit encoding and value cycles.", conditionalMethod)
+			return fail("%s cannot use an issue-list form. Use GET for explicit encoding, trees and value cycles.", conditionalMethod)
 		}
 		if conditional {
 			if at := slices.IndexFunc(holes, isPagingHole); at >= 0 {
@@ -233,7 +214,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			}
 		}
 		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, person: person,
-			Conditional: conditional, Trees: trees, Template: f[4], holes: holes, lits: lits, need: need, form: form}
+			Conditional: conditional, Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if err := r.initCycle(); err != nil {
 			return fail("%v", err)
 		}
@@ -379,23 +360,11 @@ func (r route) render(is seedIssue, project, eventHead string) string {
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
-		case rosterMiddleHole:
-			b.WriteString(r.rosterPosition(rosterMiddleBack))
-		case rosterEndHole:
-			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			r.writeIssueList(&b, hole)
 		}
 	}
 	return b.String()
-}
-
-func (r route) rosterPosition(back time.Duration) string {
-	clk := r.clock
-	if clk == nil {
-		clk = clock.Real()
-	}
-	return clk.Now().Add(-back).UTC().Format(rosterPositionLayout) + ","
 }
 
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
@@ -418,10 +387,6 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
-		case rosterMiddleHole:
-			b.WriteString(r.rosterPosition(rosterMiddleBack))
-		case rosterEndHole:
-			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			if pollsSourceOf(name) == nil {
 				r.writeIssueList(&b, name)
@@ -472,10 +437,6 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 			b.WriteString(status)
 		case eventHeadHole:
 			b.WriteString(eventHead)
-		case rosterMiddleHole:
-			b.WriteString(r.rosterPosition(rosterMiddleBack))
-		case rosterEndHole:
-			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			r.writeIssueList(&b, r.holes[i])
 		}
