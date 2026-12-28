@@ -7,7 +7,7 @@ The optional `--real-hosts` run below needs live model credentials.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  bash scripts/e2e/nats-callout-sessions.sh [--packed | --real-hosts] [--binaries <dir>]     # → "nats-callout-sessions: 23 of 23 checks passed (hosts: plugins)", exit 0
+  bash scripts/e2e/nats-callout-sessions.sh [--packed | --real-hosts] [--wss] [--binaries <dir>]     # → "nats-callout-sessions: 23 of 23 checks passed (hosts: plugins)", exit 0
 ```
 
 The live proof of the NATS auth service's `r-kinds` and `r-refusal` with sessions: its verification's check `c-callout-kinds-plugins` in the default mode, and `c-callout-kinds` with `--real-hosts`.
@@ -27,6 +27,11 @@ The stand-in starts the plugin's MCP server from the installed manifest with onl
 `--packed`, for a change of the plugins' connections, runs the same stand-ins on every plugin as its release holds it:
 pi-envoy's `dist/envoy.js` out of the tarball `lib/pack-plugin.sh` packs, claude-envoy's `dist/envoy-channel.js` out of `scripts/build.ts`, and codex-envoy as in the default.
 Each session token then lives 60 s, so a renewal falls inside the run, and it adds the `token-renewed` and `receives-after-renewal` checks (`31 of 31 checks passed (hosts: plugins)`).
+
+`--wss`, in the default mode or with `--packed`, has every session dial the hub at `wss://localhost:<port>`, as one outside the hub's network does.
+natsd then listens for WebSocket clients too, with a certificate that the run makes and that the plugins' processes trust through `NODE_EXTRA_CA_CERTS`; the stand-in `codex` hands the plugin that one variable beside the manifest's.
+The listener, Dispatch and `natsprobe` keep the plain address.
+A check that wants the session admitted then also wants its connection to be a WebSocket over TLS.
 
 `--real-hosts`, run by hand on a Legion pod or any box given the pins and the model routes, is the hosts themselves:
 the Oh My Pi binary in RPC mode with this checkout's pi-envoy packed as the release packs it, the pinned Claude Code under `legion claude-bridge` (built from this checkout) with this checkout's claude-envoy,
@@ -54,15 +59,16 @@ Each trades the stack's pod identity for a token naming its own session, which t
 | `transcript-in-evidence (codex-env)`, `(codex-file)` | `--real-hosts` only, read after the teardown: the `sessions/` the teardown left in the evidence holds the Codex session's own transcript, the file its receives read, whose first line names the session's id; the row copies nothing itself |
 
 A receive that fails says where it stopped: `not admitted` when the hub lists no connection admitted as that session; `not acked` when the host shows the message but its consumer acked nothing new.
-Four negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
+Five negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
 `seedless` starts every session with no credential named, so the auth service admits no connection and every receive FAILs `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting no credential; the Oh My Pi probe row, which trades with the broker variables alone, passes;
 `withhold-ack` (default mode) has the Claude Code stand-in take each delivery and never answer it, so the listener acks nothing: the first Claude Code receive FAILs `not acked` (the host shows it, its consumer acked nothing), the later ones FAIL `not acked` or held behind it, and the others, every probe row among them, pass;
 `withhold-ack-codex` (default mode) has each Codex stand-in take each message the plugin's `codex queue` hands it and never answer, so that command does not return while the session runs and the listener acks nothing: the first receive of each Codex session FAILs `not acked`, the later ones FAIL `not acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe row pass;
-`manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its probe row FAILs, presenting none, and the others pass.
+`manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its probe row FAILs, presenting none, and the others pass;
+`untrusted-certificate` (`--wss` alone) leaves `NODE_EXTRA_CA_CERTS` out, so no plugin trusts the hub's certificate and every receive FAILs `not admitted`; the probe rows, on the plain address, pass.
 Each exits 1.
 
 In plugins mode, Claude startup normally waits for a successful `envoy_whoami` response before the driver emits `ready:true`.
-The `seedless` control instead requests `--startup-stage transport-initialized` and waits for the separate `transportInitialized:true` signal after the MCP handshake succeeds.
+The `seedless` and `untrusted-certificate` controls instead request `--startup-stage transport-initialized` and wait for the separate `transportInitialized:true` signal after the MCP handshake succeeds.
 That signal never includes `ready:true` and does not assert an admitted identity.
 The driver still handles local `clear`, `deliveries` and inbox operations, so all control rows execute and retain their documented failures.
 A failed MCP handshake still refuses startup.
@@ -70,10 +76,11 @@ A failed MCP handshake still refuses startup.
 | input | default | meaning |
 | :--- | :--- | :--- |
 | `--database-url`, else `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the loopback Postgres server `dev-stack.sh` creates and drops its two databases on; the final forwarded `--database-url` option wins when nonempty, otherwise selection falls back to the environment. The effective value is checked with `require_loopback_env --reject-sslpassword` after clearing `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, before host setup or starting `dev-stack.sh`. Prefer an environment variable when the URL holds a password. |
-| `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `withhold-ack`, `withhold-ack-codex` or `manifest-drops-nats-auth`, the negative controls |
+| `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `withhold-ack`, `withhold-ack-codex`, `manifest-drops-nats-auth` or `untrusted-certificate`, the negative controls |
 | `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `dev-stack.log`, `stack-logs/` (every server's log, each restarted one's earlier log beside it), `client-logs/` (each client's stdout and stderr and the channel server's stderr), `answers/` (each send's answer, each acking consumer's state and the probe's output) and, with `--real-hosts`, `sessions/` (each host's transcript and logs) |
 
 The default needs `go` (unless `--binaries` names the stack's binaries), Bun with the checkout's dependencies, `psql`, `curl`, `jq` and `python3`.
+`--wss` also needs `openssl`.
 `--real-hosts` also needs `npm` and `tmux`.
 No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*` or `OPENAI_*` variable of the caller reaches anything the run starts; with `--real-hosts` each model key reaches its hosts' environments alone, never an argv.
 Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, a pin does not match, or the stack or a client did not start).

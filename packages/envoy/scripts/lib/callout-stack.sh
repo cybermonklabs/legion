@@ -21,6 +21,9 @@ if [ "$CALLOUT" = true ]; then
   callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token")
   callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token")
   callout_natsd_args=(-callout-keys "$callout_dir" -m -1)
+  if [ -n "${DEV_STACK_WSS_PORT:-}" ]; then
+    callout_natsd_args+=(-wss-port "$DEV_STACK_WSS_PORT" -wss-cert "$DEV_STACK_WSS_CERT" -wss-key "$DEV_STACK_WSS_KEY")
+  fi
 fi
 
 callout_monitor_url=""

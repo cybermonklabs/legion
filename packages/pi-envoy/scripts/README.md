@@ -173,7 +173,7 @@ runs `natsprobe` for the script's Codex probe rows in the environment a Codex pl
 (its `/proc/<pid>/environ`), presenting the credential the plugin's own settings resolve there.
 
 The Claude driver normally emits `ready:true` only after `envoy_whoami` succeeds.
-The `seedless` control alone requests `--startup-stage transport-initialized` and waits for `transportInitialized:true` after the MCP handshake.
+The `seedless` and `untrusted-certificate` controls alone request `--startup-stage transport-initialized` and wait for `transportInitialized:true` after the MCP handshake.
 That signal never includes `ready:true`.
 Local `clear`, `deliveries` and inbox handling remain available without identity readiness.
 The control can therefore reach its expected `not admitted` rows and exit 1.

@@ -9,6 +9,7 @@ evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
 control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
 hosts=plugins
 packed=false
+wss=false
 stack_args=()
 if [ -n "${LEGION_CALLOUT_BIN:-}" ]; then
   stack_args+=(--binaries "${TEST_SRCDIR:?}/$LEGION_CALLOUT_BIN")
@@ -17,6 +18,7 @@ for argument in "$@"; do
   case $argument in
     --real-hosts) hosts=real ;;
     --packed) packed=true ;;
+    --wss) wss=true ;;
     *) stack_args+=("$argument") ;;
   esac
 done
@@ -64,18 +66,24 @@ declare -A told_by=([omp]=env [claude]=file [codex-env]=env [codex-file]=file)
 told_nothing=false
 withheld=()
 manifest_drops=()
+certificate_trusted=true
 case $control in
   "") ;;
   seedless) told_nothing=true ;;
   withhold-ack) withheld=(claude) ;;
   withhold-ack-codex) withheld=("${codex_labels[@]}") ;;
   manifest-drops-nats-auth) manifest_drops=(NATS_AUTH) ;;
-  *) refuse "NATS_CALLOUT_SESSIONS_CONTROL is \"$control\"; the controls are seedless, withhold-ack, withhold-ack-codex and manifest-drops-nats-auth" ;;
+  untrusted-certificate) certificate_trusted=false ;;
+  *) refuse "NATS_CALLOUT_SESSIONS_CONTROL is \"$control\"; the controls are seedless, withhold-ack, withhold-ack-codex, manifest-drops-nats-auth and untrusted-certificate" ;;
 esac
 [ "${#withheld[@]}" = 0 ] || [ "$hosts" = plugins ] ||
   refuse "the $control control runs in the default mode alone: a real host answers what it is handed"
 [ "$packed" = false ] || [ "$hosts" = plugins ] ||
   refuse "--packed is for the default mode: --real-hosts runs every plugin as packed already"
+[ "$certificate_trusted" = true ] || [ "$wss" = true ] ||
+  refuse "the $control control is of --wss alone"
+[ "$wss" = false ] || [ "$hosts" = plugins ] ||
+  refuse "--wss is for the default mode and --packed: a real host gets no certificate of the run"
 told() {
   told_env=()
   told_file=false
@@ -320,6 +328,16 @@ wait_for() {
   done
 }
 
+if [ "$wss" = true ]; then
+  command -v openssl >/dev/null || refuse "--wss needs openssl for the hub's certificate"
+  wss_dir=$scratch/wss
+  mkdir "$wss_dir"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=localhost \
+    -addext 'subjectAltName=DNS:localhost' -keyout "$wss_dir/key.pem" -out "$wss_dir/cert.pem" 2>/dev/null ||
+    refuse "openssl made no certificate"
+  DEV_STACK_WSS_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  export DEV_STACK_WSS_PORT DEV_STACK_WSS_CERT="$wss_dir/cert.pem" DEV_STACK_WSS_KEY="$wss_dir/key.pem"
+fi
 stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
@@ -342,6 +360,8 @@ for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR 
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
 command -v natsprobe >/dev/null || refuse "natsprobe is not among the stack's binaries"
+probe_urls=$NATS_URLS
+if [ "$wss" = true ]; then NATS_URLS=wss://localhost:$DEV_STACK_WSS_PORT; fi
 
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 declare -A codex_session=()
@@ -386,6 +406,9 @@ broker_env=(
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$DEV_STACK_EXCHANGE_TOKEN_FILE"
 )
+if [ "$wss" = true ] && [ "$certificate_trusted" = true ]; then
+  broker_env+=(NODE_EXTRA_CA_CERTS="$DEV_STACK_WSS_CERT")
+fi
 heartbeat_ms=5000
 client_reply_timeout=60
 # shellcheck source=packages/pi-envoy/scripts/role-takeover/clients.sh
@@ -442,7 +465,7 @@ client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
 claude_startup=client_ready
-if [ "$told_nothing" = true ]; then
+if [ "$told_nothing" = true ] || [ "$certificate_trusted" = false ]; then
   claude_flags+=(--startup-stage transport-initialized)
   claude_transport_initialized() {
     grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
@@ -544,7 +567,7 @@ failed() {
 
 admitted_as() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -e --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u)] | length > 0' >/dev/null
+    jq -e --arg u "session/$1" --arg wss "$wss" '[.connections[]? | select(.authorized_user == $u and ($wss == "false" or (.type == "websocket" and .tls_version != null)))] | length > 0' >/dev/null
 }
 
 # shellcheck disable=SC2016 # jq's variables, not the shell's
@@ -798,10 +821,10 @@ probe() {
   shift
   probe_rc=0
   if [ -n "$probe_in" ]; then
-    probe_out=$(codex_probe "$probe_in" "$as" --servers "$NATS_URLS" "$@" 2>&1) || probe_rc=$?
+    probe_out=$(codex_probe "$probe_in" "$as" --servers "$probe_urls" "$@" 2>&1) || probe_rc=$?
   else
     probe_out=$(env -i PATH="$PATH" HOME="$work/probe-home" "${broker_env[@]}" AGENT_SECRETS_SESSION="$as" \
-      natsprobe --servers "$NATS_URLS" "$@" 2>&1) || probe_rc=$?
+      natsprobe --servers "$probe_urls" "$@" 2>&1) || probe_rc=$?
   fi
   printf '%s\n' "$probe_out" >>"$evidence/answers/probe.txt"
 }

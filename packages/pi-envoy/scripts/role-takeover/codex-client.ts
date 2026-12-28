@@ -27,6 +27,8 @@ const CODEX_DEFAULT_ENV = [
   "USER",
 ] as const;
 
+const TEST_CERTIFICATE_ENV = "NODE_EXTRA_CA_CERTS";
+
 const QUEUE_POLL_MS = 50;
 
 const QUEUE_EXIT_FLUSH_MS = 5_000;
@@ -153,7 +155,7 @@ if (declared === undefined) {
 }
 
 const serverEnv: Record<string, string> = {};
-for (const name of [...CODEX_DEFAULT_ENV, ...(declared.env_vars ?? [])]) {
+for (const name of [...CODEX_DEFAULT_ENV, TEST_CERTIFICATE_ENV, ...(declared.env_vars ?? [])]) {
   const value = process.env[name];
   if (value !== undefined) serverEnv[name] = value;
 }

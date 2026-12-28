@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -39,6 +40,9 @@ func run(args []string) error {
 	clickHouseDurable := flags.Bool("clickhouse-durable", false, "with -envoy-stream, create ClickHouse's consumer on the stream, as a listener does; a Dispatch that stops waits 5 s for a consumer that is missing")
 	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
+	wssPort := flags.Int("wss-port", 0, "also listen for WebSocket clients over TLS on this port of 127.0.0.1")
+	wssCert := flags.String("wss-cert", "", "the certificate file of -wss-port")
+	wssKey := flags.String("wss-key", "", "the key file of -wss-port")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
 	if err != nil {
@@ -68,6 +72,15 @@ func run(args []string) error {
 		}
 	}
 	testnats.ListenOn(opts, host)
+	if *wssPort != 0 {
+		pair, err := tls.LoadX509KeyPair(*wssCert, *wssKey)
+		if err != nil {
+			return err
+		}
+		opts.Websocket.Host = "127.0.0.1"
+		opts.Websocket.Port = *wssPort
+		opts.Websocket.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	}
 	opts.JetStream = true
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
