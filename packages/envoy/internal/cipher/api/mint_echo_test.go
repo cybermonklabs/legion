@@ -182,7 +182,9 @@ func TestAFailedKMSReleaseQuotesNeitherCloudKMSNorItsLibrary(t *testing.T) {
 				if row.absent {
 					client = kmssigntest.UnmakeableClient(path)
 				}
-				client.Timeout = row.timeout
+				if row.timeout > 0 {
+					client.Timeout = row.timeout
+				}
 				g := grant(t, client)
 				kms.AddVersion(g.version, key)
 				status, body := g.session(t, g.key, g.id, http.MethodPost, "/v1/grants/"+g.grantID+"/values", nil)
