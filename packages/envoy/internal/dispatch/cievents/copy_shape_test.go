@@ -122,7 +122,7 @@ var copyTimes = map[string]string{
 // their writes, and the parked payload, which is the copy or the body as stored.
 var recordClockColumns = map[string][]string{
 	"applied_deliveries":   {"applied_at"},
-	"ci_event_parked":      {"parked_at", "not_before", "payload"},
+	"ci_event_parked":      {"parked_at", "not_before", "payload", "error"},
 	"ci_event_held":        {"held_at"},
 	"ci_event_gaps":        {"detected_at"},
 	"ci_event_projections": {"applied_at"},
@@ -211,6 +211,11 @@ func TestACopyWritesTheRecordItsWholeBodyWrites(t *testing.T) {
 				t.Errorf("only %d of the %d rows applied a copy", applied, cases)
 			}
 			t.Logf("RECORDDUMP fixture=%s %s", fixture.name, dump(copiedPool))
+			var parked string
+			if err := wholePool.QueryRow(t.Context(), `select coalesce(jsonb_agg((to_jsonb(p) - array['parked_at','not_before','payload']) order by (to_jsonb(p) - array['parked_at','not_before','payload'])::text), '[]')::text from ci_event_parked p`).Scan(&parked); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("PARKEDFINAL fixture=%s %s", fixture.name, parked)
 		})
 	}
 }
