@@ -101,11 +101,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if len(lags) != len(consumers) {
 			t.Fatalf("lag under the daemon grant = %+v, want each of the four consumers", lags)
 		}
-		for _, lag := range lags {
-			if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-				t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
-			}
-		}
+		requireDaemonGrantLag(t, lags)
 
 		handler := &failFirstOfEachDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
@@ -247,11 +243,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if len(lags) != len(currents) {
 			t.Fatalf("lag on fresh names under the daemon grant = %+v, want each of the four consumers", lags)
 		}
-		for _, lag := range lags {
-			if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-				t.Fatalf("lag of %s on fresh names under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
-			}
-		}
+		requireDaemonGrantLag(t, lags)
 		handler := &failFirstOfEachDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
@@ -564,6 +556,20 @@ func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, s
 	}
 	if _, err := js.Publish(t.Context(), subject, data); err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
+	}
+}
+
+func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag) {
+	t.Helper()
+	for _, lag := range lags {
+		first, unavailable := lag.Name == dispatchGrantConsumer, intake.OldestNotHeld
+		if first {
+			unavailable = ""
+		}
+		if lag.Waiting != 1 || lag.OldestAt.IsZero() == first || lag.Unavailable != unavailable {
+			t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, with its time for %s, whose event is the stream's first, and %q for the others",
+				lag.Name, lag, dispatchGrantConsumer, intake.OldestNotHeld)
+		}
 	}
 }
 
