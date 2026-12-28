@@ -110,7 +110,8 @@ func TestAnExecutorThatLosesItsRecordDirExits(t *testing.T) {
 	if !errors.Is(err, executor.ErrRecordDirLost) {
 		t.Errorf("Reconcile answered %v, want ErrRecordDirLost", err)
 	}
-	testwait.Receive(t, "the executor's exit after it lost its record directory", p.done)
+	testwait.ReceiveWithin(t, 15*time.Second, "the executor's exit after it lost its record directory",
+		"the executor gives its HTTP server 5 s to shut down and must then exit", p.done)
 	if p.cmd.ProcessState.ExitCode() != 1 || !strings.Contains(p.stderr(), records) || !strings.Contains(p.stderr(), "start it again") {
 		t.Fatalf("exit %v, stderr %q; want exit 1 naming the record directory and restart", p.err, p.stderr())
 	}
