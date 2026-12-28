@@ -508,13 +508,14 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- send("held", false) }()
 	<-running
+	holder := attempt("held")
 	refusedAs("a refused run under a key whose first request still runs", send("held", true), http.StatusConflict, contracts.IdempotencyKeyInFlight)
 	if _, err := rig.database.Pool.Exec(context.Background(), `update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
 		t.Fatalf("lapse the lease: %v", err)
 	}
 	refusedAs("a refused run under a key whose holder's lease lapsed with nothing committed", send("held", true), http.StatusNotFound, apicode.GoingRequestNotFound.V1Name())
-	if held := attempt("held"); held != 1 {
-		t.Errorf("a refused run took over the key its holder's lapsed lease left: it holds attempt %d, want the holder's 1", held)
+	if held := attempt("held"); held != holder {
+		t.Errorf("a refused run took over the key its holder's lapsed lease left: it holds attempt %d, want the holder's %d", held, holder)
 	}
 	releaseOnce()
 	first := awaitResponse(t, answered)
