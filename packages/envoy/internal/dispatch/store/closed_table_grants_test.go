@@ -7,13 +7,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const closedToRequests = `(c.relrowsecurity
+const closedToRequests = `(c.relrowsecurity and not ` + servesRequests + `
 	and exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
-		and to_regrole('dispatch_app')::oid = any(rule.polroles))
-	and not exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
-		and to_regrole('dispatch_app')::oid = any(rule.polroles)
-		and (pg_get_expr(rule.polqual, rule.polrelid) is distinct from 'false'
-			or coalesce(pg_get_expr(rule.polwithcheck, rule.polrelid), 'false') <> 'false')))`
+		and to_regrole('dispatch_app')::oid = any(rule.polroles)))`
 
 const withClosedRelations = `with recursive closed as (
 	select c.oid from pg_catalog.pg_class c

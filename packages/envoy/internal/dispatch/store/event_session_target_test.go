@@ -58,13 +58,13 @@ func eventSessionRequestCount(t *testing.T, database *Store, viewer Viewer, quer
 	return count
 }
 
-func insertSessionTargetEvent(t *testing.T, database *Store, session, kind string) int64 {
+func insertSessionTargetEvent(t *testing.T, database *Store, project, session, kind string) int64 {
 	t.Helper()
 	var id int64
-	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq)
-		values ($1, '{"kind":"user","id":"carol","project":"EVENTHOME"}',
-			jsonb_build_object('login', 'carol', 'session_id', $2::text), false, 1)
-		returning id`, kind, session).Scan(&id); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (project_key, type, actor, payload, notify, seq)
+		values (nullif($1, ''), $2, '{"kind":"user","id":"carol","project":"EVENTHOME"}',
+			jsonb_build_object('login', 'carol', 'session_id', $3::text), false, 1)
+		returning id`, project, kind, session).Scan(&id); err != nil {
 		t.Fatalf("append %s naming %s: %v", kind, session, err)
 	}
 	return id
@@ -81,9 +81,9 @@ func TestAgentStateEventsRequireTheirNamedSessionsProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hidden := insertSessionTargetEvent(t, database, "private-event-session", "user_agent_state.updated")
-	visible := insertSessionTargetEvent(t, database, "visible-event-session", "user_agent_state.updated")
-	otherType := insertSessionTargetEvent(t, database, "private-event-session", "user_state.updated")
+	hidden := insertSessionTargetEvent(t, database, "", "private-event-session", "user_agent_state.updated")
+	visible := insertSessionTargetEvent(t, database, "", "visible-event-session", "user_agent_state.updated")
+	otherType := insertSessionTargetEvent(t, database, "EVENTHOME", "private-event-session", "user_state.updated")
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t where id=$1`, hidden),
 		`{"subject_project":"EVENTHOME","target_project_keys":["EVENTPRIV"],"copied_project_keys":[],"target_owner_required":false}`)
 	for _, reader := range []struct {
@@ -112,8 +112,8 @@ func TestAgentStateEventsRequireTheirNamedSessionsProject(t *testing.T) {
 			t.Errorf("visible-session or unrelated-type control %d reads %d events, want 1", id, got)
 		}
 	}
-	changeRow(t, database, `insert into events (type, actor, payload, notify, seq)
-		values ('user_state.updated', '{"kind":"user","id":"carol","project":"EVENTPRIV"}', '{"login":"carol"}', false, 1)`)
+	changeRow(t, database, `insert into events (project_key, type, actor, payload, notify, seq)
+		values ('EVENTPRIV', 'user_state.updated', '{"kind":"user","id":"carol","project":"EVENTPRIV"}', '{"login":"carol"}', false, 1)`)
 	writer := Viewer{Person: "carol", Open: true, Sees: []string{"EVENTHOME"}}
 	if got := eventSessionRequestCount(t, database, writer,
 		`select count(*) from events where type='user_state.updated' and actor->>'project'='EVENTPRIV'`); got != 0 {
@@ -184,7 +184,7 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 			case "unfilled", "unfilled before fill":
 				plant(t, database, "agent_sessions", map[string]any{"id": session, "person": "carol"})
 			}
-			id := insertSessionTargetEvent(t, database, session, "user_agent_state.updated")
+			id := insertSessionTargetEvent(t, database, "", session, "user_agent_state.updated")
 			if initial == "unplaced" {
 				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t where id=$1`, id),
 					`{"target_project_keys":[],"target_owner_required":true,"target_parties":[]}`)

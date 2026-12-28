@@ -70,13 +70,13 @@ func TestOnlyARequestAndTheOwnerRunTheAgentStandingFunctions(t *testing.T) {
 			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
 			has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			array(select distinct case when granted.grantee = 0 then 'PUBLIC' else granted.grantee::regrole::text end
-				from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+				from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = $1::text::regprocedure`, function, LimitedReaderRole).
 			Scan(&definer, &pinned, &limited, &grantees); err != nil {
 			t.Fatal(err)
 		}
-		if !definer || !pinned || limited || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, pinned %t, read login %t, granted to %v; want true, true, false and the request role alone", function, definer, pinned, limited, grantees)
+		if !definer || !pinned || limited || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, pinned %t, read login %t, granted to %v; want true, true, false and the two request roles alone", function, definer, pinned, limited, grantees)
 		}
 	}
 }

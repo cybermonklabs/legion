@@ -33,6 +33,7 @@
 -- neither. The function reads events and session_owners, and no table that a later release drops, so
 -- the trigger stays when session_reached_projects goes.
 set local lock_timeout = '500ms';
+lock table public.agent_sessions, public.session_reached_projects in exclusive mode nowait;
 
 create function public.agent_sessions_mark_seen_before() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -45,8 +46,6 @@ begin
 end
 $$;
 revoke all on function public.agent_sessions_mark_seen_before() from public;
-
-lock table public.agent_sessions, public.session_reached_projects in exclusive mode nowait;
 
 create trigger agent_sessions_seen_before_insert before insert on public.agent_sessions
   for each row execute function public.agent_sessions_mark_seen_before();
