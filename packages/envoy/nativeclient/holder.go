@@ -512,7 +512,8 @@ func (h *holder) releaseEnds() {
 func (h *holder) keep() {
 	h.releaseEnds()
 	h.releaseMode = native.RoleReleaseModeRelease
-	if h.hasLease() {
+	if h.hasLease() && !h.ending {
+		h.tell(Word{Kind: WordHeld})
 		h.flow()
 	}
 }

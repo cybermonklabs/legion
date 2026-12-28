@@ -2439,6 +2439,9 @@ func TestASecondReleaseLeavesNoLease(t *testing.T) {
 					if l := r.svc.leaseOf(reviewer); !l.free {
 						t.Errorf("a minute after the host's last word, which gave the role up, the lease is %+v, want a free one", l)
 					}
+					if sent := r.svc.sent(native.RoleCallVerbRelease, reviewer); how.answer != nil && (len(sent) != 2 || sent[1].At.Sub(sent[0].At) < 20*time.Second) {
+						t.Errorf("the releases went at %+v, want two, and the second after the 20 seconds that the service named", sent)
+					}
 				})
 			})
 		}
@@ -2547,5 +2550,37 @@ func TestTheReadAfterALossEndsAnOlderLook(t *testing.T) {
 		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
 		after(10 * time.Second)
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordPending)
+	})
+}
+
+func TestCase_K5_TheReleaseIsToldToWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.treat = func(q request, n int) *treatment {
+			switch {
+			case q.Verb == native.RoleCallVerbRelease:
+				return &treatment{answer: unavailable(q.Verb, time.Minute)}
+			case q.Verb == native.RoleCallVerbClaim && n == 2:
+				return &treatment{delay: 2 * time.Second}
+			}
+			return nil
+		}
+		r.start(t)
+		after(5 * time.Second)
+		old := r.svc.leaseOf(reviewer).epoch
+		r.Release(reviewer)
+		after(time.Second)
+		r.svc.store(reviewer, "one")
+		tenureClaim(t, r, reviewer, false)
+		after(5 * time.Minute)
+		tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 1)
+		wantHeld(t, r, reviewer, old)
+		wantTexts(t, r, reviewer, "one")
+		held := wordsOf(r, reviewer, nativeclient.WordHeld)
+		if given := r.host.of(reviewer); len(held) != 2 || len(given) != 1 || !held[1].At.Before(given[0].At) {
+			t.Errorf("the host heard that it holds the role at %+v and got the message at %+v, want the word first", held, given)
+		}
 	})
 }
