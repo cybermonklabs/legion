@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` runs affected small tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 After a build that let no test start, `bep.json` holds the build's records.
@@ -16,7 +16,8 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
-After a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
+A pull request's first build has no record, because `bazel test` builds a failed part again and reports it.
+On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.

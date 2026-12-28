@@ -14,14 +14,14 @@ ci_bazel_prepare() {
 }
 
 ci_bazel_run() {
-  local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS))
+  local command=${ci_bazel_phase:-$1} status=0 remaining=$((ci_bazel_deadline - SECONDS))
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
     timeout --kill-after=5s "${remaining}s" "$ci_bazel_binary" "$@" || status=$?
+    printf '%s\n' "$status" > "$state/$command.exit" || return
   else
     status=124
   fi
-  printf '%s\n' "$status" > "$state/$command.exit" || return
   return "$status"
 }
 
@@ -54,14 +54,10 @@ record_phase() {
 record() {
   local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json status=0
   mkdir -p "$BEP_DIR"
-  if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then
-    mv -- "$build_bep" "$test_bep"
-    build_bep=$BEP_DIR/bep.json
-    test_bep=$BEP_DIR/build.json
-  fi
-  # After a build that let no test start, the one record is the build's.
+  # After a build that let no test start, the one record and the one event file are the build's.
   if [[ ! -s "$state/test.exit" && -s "$state/command" && $(<"$state/command") == build ]]; then
-    record_phase build "$build_bep" "$BEP_DIR/ci-failed-targets.json" "$@"
+    if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then mv -- "$build_bep" "$test_bep"; fi
+    record_phase build "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@"
     return
   fi
   record_phase test "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@" || status=$?
