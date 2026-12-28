@@ -65,8 +65,8 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			if at, noDecision := treeClearRowState(t, pool, claim.RoleReviewer); at.IsZero() || noDecision {
 				t.Fatalf("premise: review completed_at %v, decision null %t; want a completed review with a decision", at, noDecision)
 			}
-			applyFact(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: tcRoot, ResolvedRepo: "acme/widgets", Seq: 2,
-				Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed})
+			applyFact(t, pool, admission, "root-backlog", withRootHistory(t, pool, intake.DispatchIssue{Key: tcRoot, ResolvedRepo: "acme/widgets", Seq: 2,
+				Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}))
 			if root := issue(t, pool, tcRoot); !root.Lingers() || root.Status != "backlog" {
 				t.Fatalf("premise: the parked %s = %+v, want it lingering in backlog", tcRoot, root)
 			}
@@ -76,8 +76,8 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			}
 			top := treeClearOutboxTop(t, pool)
 			mergerStartsBefore := treeClearMergerStarts(t, pool, 0)
-			applyFact(t, pool, admission, "root-todo", intake.DispatchIssue{Key: tcRoot, ResolvedRepo: "acme/widgets", Seq: 3,
-				Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed})
+			applyFact(t, pool, admission, "root-todo", withRootHistory(t, pool, intake.DispatchIssue{Key: tcRoot, ResolvedRepo: "acme/widgets", Seq: 3,
+				Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}))
 
 			root := issue(t, pool, tcRoot)
 			if root.Generation != 2 {

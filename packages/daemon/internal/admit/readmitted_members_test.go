@@ -57,8 +57,8 @@ func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim
 func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, cleaned bool) {
 	t.Helper()
 	runningTree(t, pool, cleaned)
-	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "root-backlog", withRootHistory(t, pool, intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}), admission.engine)
 	if got := issue(t, pool, rmRoot); !got.Lingers() || got.Status != "backlog" {
 		t.Fatalf("the parked %s = %#v, want it lingering in backlog", rmRoot, got)
 	}
@@ -73,8 +73,8 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 		})
 	}
 
-	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "root-todo", withRootHistory(t, pool, intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3,
+		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}), admission.engine)
 	if got := issue(t, pool, rmRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
 		t.Fatalf("the re-admitted %s = %#v, want generation 2 at admitted and todo: the fixture must leave the root waiting in the line", rmRoot, got)
 	}
@@ -82,6 +82,17 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 		t.Fatalf("the re-admitted %s holds a slot or stands outside the line (%v), want it waiting there behind %s's slot",
 			rmRoot, waitingLine(t, pool, testProject, nil), rmActive)
 	}
+}
+
+// withRootHistory adds to a handed-over root's status event the read of its Dispatch history since its last
+// recorded event, as the daemon's task path does before it hands the event to the workflow (task_admission.go).
+// A handed-over root that has run takes a park or a todo only with that read (Engine.TaskRootStatusWaitsForHistory).
+func withRootHistory(t *testing.T, pool *pgxpool.Pool, fact intake.DispatchIssue) intake.DispatchIssue {
+	t.Helper()
+	if recorded := issue(t, pool, fact.Key); fact.Parent == "" && fact.HandedOver && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+	}
+	return fact
 }
 
 func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
