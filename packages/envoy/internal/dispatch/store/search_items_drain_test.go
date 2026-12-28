@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,21 +39,25 @@ func TestTheSearchItemsDrainSizesItsBatchesByTheirTime(t *testing.T) {
 	}
 }
 
-func slowSearchItems(t *testing.T, slow time.Duration, comments ...string) (database, bounded *Store) {
+func searchItemsTheLimitEnds(t *testing.T, most int, comments ...string) *Store {
 	t.Helper()
-	database = openTestStore(t)
+	database := openTestStore(t)
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	drainSearchItems(t, database)
-	seedSearchItemsExec(t, database, "the slow write", fmt.Sprintf(`
-		create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(%f); return new; end';
-		create trigger slow_search_item before insert on search_items for each row when (new.text like 'slow%%') execute function slow_search_item()`, slow.Seconds()))
+	seedSearchItemsExec(t, database, "the limit", fmt.Sprintf(`
+		create function limit_ends_a_batch() returns trigger language plpgsql as $$
+		begin
+			if (select count(*) from written where text like 'slow%%') > %d then
+				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			end if;
+			return null;
+		end $$;
+		create trigger limit_ends_a_batch after insert on search_items
+			referencing new table as written for each statement execute function limit_ends_a_batch()`, most))
 	seedSearchItemsExec(t, database, "the comments", `insert into comments (issue_key, author, body)
 		select 'SRCH-1', $1, body from unnest($2::text[]) with ordinality as c (body, n) order by n`, searchItemsAlice, comments)
-	bounded = storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["statement_timeout"] = "500ms"
-	})
-	return database, bounded
+	return database
 }
 
 func queuedSearchItems(t *testing.T, store *Store) (texts []string) {
@@ -111,14 +113,16 @@ func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T)
 	}
 }
 
-// Twelve rows of 60 ms each cannot be written in one statement of 500 ms. A batch of the most rows
-// fails however often it runs, and the drain that begins with such a batch empties the queue.
+// The limit ends a batch of twelve rows, and no batch of eight. A batch of the most rows fails however
+// often it runs, and the drain that begins with such a batch empties the queue. A trigger raises the
+// limit's error (searchItemsTheLimitEnds), since a real limit short enough for a test also ends other
+// statements on a busy machine.
 func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database, bounded := slowSearchItems(t, 60*time.Millisecond, strings.Split(strings.Repeat("slow,", 11)+"slow", ",")...)
+	database := searchItemsTheLimitEnds(t, 8, strings.Split(strings.Repeat("slow,", 11)+"slow", ",")...)
 	for attempt := range 2 {
-		tx, err := bounded.Pool.Begin(ctx)
+		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,8 +136,8 @@ func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testi
 		t.Fatalf("control: after two full batches the queue holds %d rows, want 12", len(queued))
 	}
 
-	bounded.searchItemsQueueRows.Store(SearchItemsQueueBatch)
-	if drained, err := bounded.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || drained != 12 {
+	database.searchItemsQueueRows.Store(SearchItemsQueueBatch)
+	if drained, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || drained != 12 {
 		t.Fatalf("the drain took %d rows (%v), want 12", drained, err)
 	}
 	if queued := queuedSearchItems(t, database); len(queued) != 0 {
@@ -148,24 +152,24 @@ func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testi
 func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database, bounded := slowSearchItems(t, time.Minute, "slow", "first", "second")
+	database := searchItemsTheLimitEnds(t, 0, "slow", "first", "second")
 	slow := searchItemsComment(t, database, "slow")
 	for _, step := range []struct {
 		drained int
 		queue   []string
 	}{{0, []string{"first", "second", "slow"}}, {2, []string{"slow"}}, {0, []string{"slow"}}} {
-		drained, err := bounded.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		drained, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		requireOnlySlowRowEnded(t, ctx, err, slow)
 		if queued := queuedSearchItems(t, database); drained != step.drained || fmt.Sprint(queued) != fmt.Sprint(step.queue) {
 			t.Fatalf("the drain took %d rows and left the queue %v, want %d and %v", drained, queued, step.drained, step.queue)
 		}
-		if size := bounded.searchItemsQueueRows.Load(); size != 1 {
+		if size := database.searchItemsQueueRows.Load(); size != 1 {
 			t.Errorf("after the limit ended the row alone the next batch asks for %d rows, want 1", size)
 		}
-		bounded.searchItemsQueueRows.Store(SearchItemsQueueBatch)
+		database.searchItemsQueueRows.Store(SearchItemsQueueBatch)
 	}
-	seedSearchItemsExec(t, database, "the end of the slow write", `drop trigger slow_search_item on search_items`)
-	if drained, err := bounded.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || drained != 1 {
+	seedSearchItemsExec(t, database, "the end of the limit", `drop trigger limit_ends_a_batch on search_items`)
+	if drained, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || drained != 1 {
 		t.Fatalf("once the row can be written the drain took %d rows (%v), want 1", drained, err)
 	}
 	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
@@ -173,14 +177,16 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 
 // Two processes drain one queue, and the second waits for the search items lock while the limit ends
 // the first one's batch of the row that cannot be written. The first moves the row before it lets
-// the lock go, so the second takes the rows behind it. A move reaches the row 100 ms after it starts.
+// the lock go, so the second takes the rows behind it. The test holds that lock until both wait for
+// it, and PostgreSQL gives it to them in the order they came. A move reaches the row 100 ms after it
+// starts.
 //
 // Negative control: in those 100 ms of a move after the batch's transaction, the second process's
 // batch takes the row that cannot be written, and that process writes neither row behind it.
 func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database, bounded := slowSearchItems(t, time.Minute, "slow", "first", "second")
+	database := searchItemsTheLimitEnds(t, 0, "slow", "first", "second")
 	seedSearchItemsExec(t, database, "the slow move", `
 		create function slow_queue_move() returns trigger language plpgsql as 'begin perform pg_sleep(0.1); return null; end';
 		create trigger slow_queue_move before update on search_items_queue for each statement execute function slow_queue_move()`)
@@ -189,27 +195,31 @@ func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T)
 		rows int
 		err  error
 	}
-	start := func(process *Store) <-chan drain {
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := lockSearchItems(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	startBehindTheLock := func() <-chan drain {
+		t.Helper()
+		process, pid := singleConnection(t, database)
 		ended := make(chan drain, 1)
 		go func() {
 			rows, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			ended <- drain{rows, err}
 		}()
+		if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+			t.Fatalf("a drain answered %+v while another transaction held the search items lock", early)
+		}
 		return ended
 	}
-	firstProcess, firstPID := singleConnection(t, bounded)
-	secondProcess, secondPID := singleConnection(t, bounded)
-	first := start(firstProcess)
-	testwait.Until(t, "the first process's batch to hold the search items lock", func() (bool, bool) {
-		var held bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and locktype = 'advisory' and granted)`, int32(firstPID)).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		return held, held
-	})
-	second := start(secondProcess)
-	if early, answered := awaitBlockedBy(t, database, firstPID, secondPID, second); answered {
-		t.Fatalf("the second process's drain answered %+v before it waited for the first one's batch", early)
+	first := startBehindTheLock()
+	second := startBehindTheLock()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 
 	moved := testwait.Receive(t, "the first process's drain", first)

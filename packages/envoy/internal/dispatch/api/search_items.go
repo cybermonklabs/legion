@@ -55,8 +55,8 @@ const (
 // A read or a batch that fails is logged and the queue rows stay, since they go only with a
 // batch's commit, and the worker tries again after a wait that starts at searchItemsWorkerRetry and
 // doubles with each failure up to searchItemsWorkerRetryMax. A pass refused between two failures leaves
-// that wait as it was, so two workers do not take turns on a row that cannot be written while nothing
-// is written. A wake still starts a pass searchItemsWorkerGap after the last one, whatever the wait.
+// that wait as it was, so the wait keeps growing while two workers fail on the same row and nothing
+// else is written. A wake still starts a pass searchItemsWorkerGap after the last one, whatever the wait.
 // ctx ending is how the loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))

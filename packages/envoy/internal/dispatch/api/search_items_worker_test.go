@@ -300,29 +300,36 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 }
 
 // A queue of rows that one full batch cannot write inside the statement_timeout is empty after one
-// pass of the worker, which ends in a rest. A trigger sleeps 150 ms for each row, and the worker's
-// sessions have 500 ms. So the pass writes one row and then two, the limit ends its batch of four,
-// and it goes on with fewer at once and arms no retry.
+// pass of the worker, which ends in a rest. The limit ends every batch of more than one row here, so
+// the pass goes on with one row at once and arms no retry. The store's clock stands still, so the
+// batches grow however slow the machine is. A trigger raises the limit's error
+// (seedSearchItemsTheLimitEnds), since a real limit short enough for a test also ends other
+// statements on a busy machine.
 //
 // Negative control: a worker that always takes a full batch has its first batch ended, keeps the
 // seven rows queued and arms its retry.
 func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	database.SetClockForTest(clocktest.New(time.Unix(0, 0).UTC()))
 	const rows = 7
-	seedSlowSearchItems(t, database, rows)
-	bounded := &store.Store{Pool: storetest.Traced(t, database.Pool, &storetest.StatementCounter{}, map[string]string{"statement_timeout": "500ms"})}
+	seedSearchItemsTheLimitEnds(t, database, 1, strings.Split("slow"+strings.Repeat(",slow", rows-1), ",")...)
 	wake := make(chan struct{}, 1)
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return searchItemsWorker(bounded, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
+		return searchItemsWorker(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
 		t.Errorf("after its boot pass the worker waits %+v, want a rest after one pass and no retry", rest)
 	}
 	var queued, written int
-	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from search_items_queue), (select count(*) from search_items where kind = 'comment')`).Scan(&queued, &written); err != nil {
+	var ended bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from search_items_queue), (select count(*) from search_items where kind = 'comment'),
+		(select is_called from batches_the_limit_ended)`).Scan(&queued, &written, &ended); err != nil {
 		t.Fatal(err)
+	}
+	if !ended {
+		t.Error("the limit ended no batch of the pass, want one of two rows ended")
 	}
 	if queued != 0 || written != rows {
 		t.Errorf("after one pass the queue holds %d rows and search_items %d comments, want 0 and %d", queued, written, rows)
@@ -339,17 +346,9 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	seedSearchItemsParent(t, database)
-	drainSearchItems(t, ctx, database)
-	searchItemsCommit(t, database, "queue a comment that cannot be written and two behind it", []searchItemsStatement{
-		searchItemsSQL(`create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(60); return new; end'`),
-		searchItemsSQL(`create trigger slow_search_item before insert on search_items for each row when (new.text = 'slow') execute function slow_search_item()`),
-		searchItemsSQL(`insert into comments (issue_key, author, body)
-			select 'SRCH-1', $1, body from unnest('{slow,first,second}'::text[]) with ordinality as c (body, n) order by n`, searchItemsAuthorJSON),
-	})
+	seedSearchItemsTheLimitEnds(t, database, 0, "slow", "first", "second")
 	var leaseAtMove []bool
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["statement_timeout"] = "500ms"
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
 			if !strings.HasPrefix(sql, "update search_items_queue set id = default") {
 				return
@@ -379,14 +378,25 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 	}
 }
 
-func seedSlowSearchItems(t *testing.T, database *store.Store, rows int) {
+func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int, comments ...string) {
 	t.Helper()
 	seedSearchItemsParent(t, database)
 	drainSearchItems(t, testwait.Context(t), database)
-	searchItemsCommit(t, database, "seed comments whose rows of search_items each take 150 ms to write", []searchItemsStatement{
-		searchItemsSQL(`create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(0.15); return new; end'`),
-		searchItemsSQL(`create trigger slow_search_item before insert on search_items for each row execute function slow_search_item()`),
-		searchItemsSQL(`insert into comments (issue_key, author, body) select 'SRCH-1', $2, 'comment ' || n from generate_series(1, $1::int) as n`, rows, searchItemsAuthorJSON),
+	searchItemsCommit(t, database, "seed comments and the limit on their batches", []searchItemsStatement{
+		searchItemsSQL(`create sequence batches_the_limit_ended`),
+		searchItemsSQL(fmt.Sprintf(`
+			create function limit_ends_a_batch() returns trigger language plpgsql as $$
+			begin
+				if (select count(*) from written where text like 'slow%%') > %d then
+					perform nextval('batches_the_limit_ended');
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+				end if;
+				return null;
+			end $$`, most)),
+		searchItemsSQL(`create trigger limit_ends_a_batch after insert on search_items
+			referencing new table as written for each statement execute function limit_ends_a_batch()`),
+		searchItemsSQL(`insert into comments (issue_key, author, body)
+			select 'SRCH-1', $1, body from unnest($2::text[]) with ordinality as c (body, n) order by n`, searchItemsAuthorJSON, comments),
 	})
 }
 

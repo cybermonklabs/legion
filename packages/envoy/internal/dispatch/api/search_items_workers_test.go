@@ -291,8 +291,8 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	}
 }
 
-// A refused pass between two failed ones leaves the wait after a failure to grow, or two workers that
-// no write wakes would take turns on a row that cannot be written.
+// A refused pass between two failed ones leaves the wait after a failure to grow, so two workers that
+// fail on the same row wait longer each time.
 //
 // Negative control: a refused pass that starts the wait again makes the second failure wait as the first.
 func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
@@ -499,8 +499,8 @@ func (c *commitDuringEachBatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Tr
 // the stop, a steady stream of writes would keep the pass sending batches. Here a comment commits at
 // the start of every batch's write: the pass makes two batches, writes the comment queued before it
 // and the one that came in during its first batch, and leaves the one that came in during its second.
-// The worker's Store drains the parent issue first, so its first batch here asks for two rows and is
-// not full.
+// The worker's Store drains the parent issue first and its clock stands still, so each batch here asks
+// for two rows and is not full, however slow the machine is.
 //
 // Negative controls: a pass that drains again only after a full batch leaves the second comment
 // without its row; a pass that drains on while any batch took a row makes six batches.
@@ -513,6 +513,7 @@ func TestASearchWorkerPassDrainsWhatCameInDuringItsBatch(t *testing.T) {
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, during)
 	})
+	worker.SetClockForTest(clocktest.New(time.Unix(0, 0).UTC()))
 	drainSearchItems(t, ctx, worker)
 	first := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "queue the first batch's own comment", []searchItemsStatement{insertSearchComment(first.id, "The batch's own comment.")})

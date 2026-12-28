@@ -668,8 +668,8 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	if queued := queuedChanges(t, fixture.database); queued != 2000 {
 		t.Fatalf("search_term_queue holds %d changes before upkeep, want the 2000 committed comments", queued)
 	}
-	if !drainSearchItemsQueue(ctx, fixture.database) {
-		t.Fatal("the search items worker could not drain its queue")
+	if drain := drainSearchItemsQueue(ctx, fixture.database); drain != searchItemsDrained {
+		t.Fatalf("the search items worker's pass ended %d, want its queue drained (%d)", drain, searchItemsDrained)
 	}
 	var itemsQueued, indexed int
 	if err := fixture.database.Pool.QueryRow(ctx, `
