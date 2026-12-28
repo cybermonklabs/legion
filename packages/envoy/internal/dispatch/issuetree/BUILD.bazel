@@ -46,6 +46,10 @@ go_test(
     embed = [":issuetree"],
     services = ["postgres"],
     shared_inner = True,  # keep
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -70,5 +74,8 @@ go_test_part(
         anchored(_FIXTURE_BOUNDS),
     ],
     shared = True,
-    tags = ["cpu:3"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
