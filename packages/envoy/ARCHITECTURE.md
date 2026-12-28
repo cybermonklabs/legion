@@ -170,6 +170,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer the daemon's public body bridge exposes for acceptance.
+  Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
+  Generated source uses the ordinary comment transaction and is checked for delivering parties and decision blocks before any write.
+  The escapes and the refusal sentence come after the raw text is checked, so a stored notice can exceed the ordinary block count and block size, and no reader of a stored comment may rest on either.
+  An edit of a stored notice keeps the ordinary limits of every comment, so its author can shorten or delete one that exceeds them.
+  The route's caller rule and the project check admit only the daemon of the issue's project, before the request key is claimed: keys belong to a person, and the daemon's token names one, so a check in the handler would answer that person's other sessions from the kept answer.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.

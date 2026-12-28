@@ -193,6 +193,7 @@ go_test(
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
@@ -319,6 +320,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],

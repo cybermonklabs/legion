@@ -280,6 +280,10 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus) &&
 			call.proves() == legionDaemonSessionPrefix+project && call.project() == project, true)
 	},
+	callerNoticeDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		project := call.project()
+		return callerExpect(project != "" && call.proves() == legionDaemonSessionPrefix+project, false)
+	},
 	callerAdmin:        callerAdminRule,
 	callerAdminApprove: callerAdminRule,
 	callerSettings:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },

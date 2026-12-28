@@ -57,6 +57,7 @@ const (
 	callerSignInApprove
 	callerReportSession
 	callerReportDaemon
+	callerNoticeDaemon
 )
 
 type callerKindFacts struct {
@@ -229,6 +230,17 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerReportDaemon:
 		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
+	case callerNoticeDaemon:
+		return callerKindFacts{name: "callerNoticeDaemon", auth: "any", code: apicode.NoticeDaemonRequired,
+			message: "only the credential-proven daemon of this issue's project can post a notice",
+			refuses: func(s *server, r *http.Request, _ model.Actor, _ bool) bool {
+				project, scoped, err := s.callerProject(r)
+				if err != nil || !scoped {
+					return true
+				}
+				session, _, err := s.callerSession(r)
+				return err != nil || session != legionDaemonSessionPrefix+project
+			}}
 	}
 	return callerKindFacts{}
 }

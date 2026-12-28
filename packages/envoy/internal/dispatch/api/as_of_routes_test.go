@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -204,11 +205,25 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
+	const daemonToken = "notice-daemon"
+	broker, daemon := ciphertokentest.NewStubBroker(t), newBrokerCaller(t)
+	broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, "TEST"))
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		exclusionRosterReaders: map[string]string{"x": exclusionRosterService},
+		brokerTokens:           stubBrokerTokens(t, broker),
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
+	probeOf := func(route apiRoute, query string) *http.Request {
+		request := asOfProbe(route, query, reader)
+		if route.Caller.Kind == callerNoticeDaemon {
+			request.Header.Del("X-Dispatch-User")
+			signed := daemon.presenting(t, route.Method, request.URL.Path, daemonToken, nil)
+			request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+			request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+		}
+		return request
+	}
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
@@ -225,7 +240,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()
-		chain.ServeHTTP(response, asOfProbe(route, query, reader))
+		chain.ServeHTTP(response, probeOf(route, query))
 		if route.decoded() && !rowAnswersAsOf(route) {
 			unknownKey, _ := renderCode(route.Version, apicode.QueryKeyUnknown, 0)
 			invalidQuery, _ := renderCode(route.Version, apicode.InvalidQuery, 0)
@@ -235,7 +250,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
+				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
 				if refusal := gateRefusalOf(refusedRaw); len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.runs), invalidQuery)
@@ -256,7 +271,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 			}
 			for _, raw := range malformed {
 				refusedRaw := httptest.NewRecorder()
-				chain.ServeHTTP(refusedRaw, asOfProbe(route, raw, reader))
+				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
 				refusal := gateRefusalOf(refusedRaw)
 				if len(recorder.runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != asOfNotServedMessage(name) {
 					t.Errorf("%s holds no history, and the query %q answered %d %s with %d handler runs, want 400 %s %q and none",
@@ -273,7 +288,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		}
 		recorder.runs = nil
 		present := httptest.NewRecorder()
-		chain.ServeHTTP(present, asOfProbe(route, "", reader))
+		chain.ServeHTTP(present, probeOf(route, ""))
 		if present.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) {
 			t.Errorf("%s answers as_of, and a request with none answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut",
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.runs)

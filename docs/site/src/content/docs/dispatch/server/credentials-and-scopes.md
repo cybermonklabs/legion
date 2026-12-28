@@ -443,6 +443,10 @@ The bind and the retirement of a run's launch, and the return and the applicatio
 The handler then takes a report only from the launch's own worker, or from the issue's daemon that forwards that worker's report, and shows a receipt only to its worker or to the issue's daemon.
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`stepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
+`POST /api/v2/issues/{key}/notice-comments` has a rule of its own (`callerNoticeDaemon`, `403 NOTICE_DAEMON_REQUIRED`), which takes only a token that proves `legion-daemon:<PROJECT>` for the project it names and asks for no `legion-status`.
+That rule reads the credential alone, so its refusal is the same for an issue that the caller does not see, a missing one and any other.
+The project check then holds the token to the issue's own project, and both run before the request key is claimed, so none of their answers is stored.
+The handler then takes only that session as the body's actor (`403 ACTOR_SESSION_MISMATCH`).
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 ## Project scope
@@ -472,6 +476,7 @@ It fails closed, so a target that resolves to no project at all (an object belon
 A `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
 An object of a private project that the credential does not name gets the same refusal, with the same message.
 A project's delivery rank (`POST /api/v1` and `/api/v2/projects/{key}/delivery-rank`) declares that a credential scoped to one project reaches it for that project alone (`routeRow.OwnProjectOnly`), so another project's key gets that refusal, a public project's included.
+The daemon's notice route (`POST /api/v2/issues/{key}/notice-comments`) declares the same.
 A write whose path names a document by its id is the one write where the check also reads the caller's own projects: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential the project check judges, a delegated token's included.
 Every such credential but a delegated token gets that same answer for an id no document has.
 Every other write that the credential's list covers passes the project check, whatever its person reads.

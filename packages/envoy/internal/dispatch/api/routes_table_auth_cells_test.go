@@ -70,8 +70,8 @@ import (
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
 //   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
-//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession and
-//     callerPrivacyStore refuse the cookie, the shared token and the person's tokens with their
+//     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore
+//     and callerNoticeDaemon refuse the cookie, the shared token and the person's tokens with their
 //     code: none is a proven session's broker token, none is a listed service account's token,
 //     none is the service-account token or the account entry's broker token the covered
 //     repositories admit, none is a session's own box sign-in token, and the walk's server lists
@@ -254,7 +254,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
-				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore:
+				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore, callerNoticeDaemon:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}

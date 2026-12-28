@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
@@ -54,7 +56,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	first := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -67,7 +69,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	restarted := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		pool:            pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
@@ -109,7 +111,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 
 	first := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -118,7 +120,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 	restarted := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
@@ -140,6 +142,188 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	if !truncated || strings.Contains(cut, record.MessageMarker(id)) {
 		t.Fatalf("the comment.created event carries %d characters (truncated=%v), want a cut body with no marker in it", len(cut), truncated)
 	}
+	fullCore := strings.Repeat(strings.Repeat("x", 30000)+"\n\n", 34) + "y"
+	for index, row := range []struct {
+		name, body, escaped string
+		artifact            bool
+	}{
+		{"dense parties and astral text", strings.Repeat("dispatch://role/a ", 1760) + strings.Repeat("😀", 160), strings.Repeat(`dispatch\://role/a `, 1760) + strings.Repeat("😀", 160), false},
+		{"generated extra block", strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), true},
+		{"open fence", "```\n" + strings.Repeat("dispatch://role/a ", 1700), "```\n" + strings.Repeat(`dispatch\://role/a `, 1700), false},
+		{"full canonical base plus refusal", fullCore, fullCore, true},
+		{"193 CRLF pairs at the canonical base", "", "", true},
+	} {
+		for _, kind := range []string{"notice", "status"} {
+			var created struct {
+				Key string `json:"key"`
+			}
+			body, escaped := row.body, row.escaped
+			dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": fmt.Sprintf("Legacy %d %s", index, kind)}, &created)
+			observedStatus, targetStatus := "done", "done"
+			if row.name == "193 CRLF pairs at the canonical base" && kind == "status" {
+				observedStatus, targetStatus = "todo", "in_progress"
+				setDispatchStatus(t, baseURL, created.Key, observedStatus)
+			} else {
+				setDispatchStatus(t, baseURL, created.Key, "done")
+			}
+			var raw []byte
+			var rowKind record.OutboxKind
+			if kind == "notice" {
+				payload := map[string]any{"body": body}
+				if row.artifact {
+					payload["artifact"] = map[string]string{"name": "legacy-full-list", "content": "A full list."}
+				}
+				raw, _ = json.Marshal(payload)
+				rowKind = record.OutboxKindDispatchMessage
+			} else {
+				raw, _ = json.Marshal(map[string]any{"kind": "ordinary", "status": targetStatus, "observedStatus": observedStatus, "reason": body})
+				rowKind = record.OutboxKindDispatchStatus
+			}
+			var legacyID int64
+			createdAt := now.Truncate(time.Microsecond)
+			if err := pool.QueryRow(context.Background(), `insert into outbox(issue,kind,payload,attempts,next_at,last_error,created_at) values($1,$2,$3::jsonb,0,$4,'',$4) returning id`, created.Key, string(rowKind), raw, createdAt).Scan(&legacyID); err != nil {
+				t.Fatal(err)
+			}
+			if row.name == "full canonical base plus refusal" {
+				marker := "\n\n" + record.MessageMarker(legacyID)
+				probe, _ := json.Marshal(map[string]any{"body": fullCore + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				body = strings.Repeat("z", (1<<20)-len(probe)-4) + "\n\n" + fullCore
+				escaped = body
+				canonical, _ := json.Marshal(map[string]any{"body": body + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				if len(canonical) != 1<<20 {
+					t.Fatalf("%s canonical request = %d bytes, want 1048576", kind, len(canonical))
+				}
+				if kind == "notice" {
+					raw, _ = json.Marshal(map[string]any{"body": body, "artifact": map[string]string{"name": "legacy-full-list", "content": "A full list."}})
+				} else {
+					raw, _ = json.Marshal(map[string]any{"kind": "ordinary", "status": "done", "observedStatus": "done", "reason": body})
+				}
+				if _, err := pool.Exec(context.Background(), `update outbox set payload=$1::jsonb where id=$2`, raw, legacyID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.name == "193 CRLF pairs at the canonical base" {
+				digits := strconv.FormatInt(legacyID, 10)
+				body = strings.Repeat(strings.Repeat("x", 8000)+"\r\n"+strings.Repeat("y", 8000)+"\r\n\r\n", 64) + strings.Repeat("z", 24087-len(digits)) + "\r\n"
+				escaped = strings.Repeat(strings.Repeat("x", 8000)+"\n"+strings.Repeat("y", 8000)+"\n\n", 64) + strings.Repeat("z", 24087-len(digits)) + "\n"
+				marker := "\n\n<!-- legion-outbox:" + digits + " -->"
+				canonical, err := json.Marshal(map[string]any{"body": escaped + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rawRequest, err := json.Marshal(map[string]any{"body": body + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Count(body, "\r\n") != 193 || len(body) != 1048473-len(digits) || len(escaped+marker) != 1048305 || len(canonical) != 1048576 || len(rawRequest) != 1048962 {
+					t.Fatalf("%s CRLF fixture has %d pairs, %d raw bytes, %d LF post bytes and %d/%d canonical/raw JSON bytes", kind, strings.Count(body, "\r\n"), len(body), len(escaped+marker), len(canonical), len(rawRequest))
+				}
+				if kind == "notice" {
+					raw, _ = json.Marshal(map[string]any{"body": body, "artifact": map[string]string{"name": "legacy-full-list", "content": "A full list."}})
+				} else {
+					raw, _ = json.Marshal(map[string]any{"kind": "ordinary", "status": targetStatus, "observedStatus": observedStatus, "reason": body})
+				}
+				if _, err := pool.Exec(context.Background(), `update outbox set payload=$1::jsonb where id=$2`, raw, legacyID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var original string
+			if err := pool.QueryRow(context.Background(), "select payload::text from outbox where id=$1", legacyID).Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			var statusBefore dispatch.Issue
+			if row.name == "193 CRLF pairs at the canonical base" && kind == "status" {
+				var err error
+				statusBefore, err = runner.dispatch.IssueRow(context.Background(), created.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if statusBefore.Status != "todo" {
+					t.Fatalf("CRLF status starts at %s, want todo", statusBefore.Status)
+				}
+			}
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				t.Fatalf("%s/%s sent keys %q, want the original legacy row's key", row.name, kind, keys)
+			}
+			var retained string
+			var retainedAt time.Time
+			if err := pool.QueryRow(context.Background(), "select payload::text,created_at from outbox where id=$1", legacyID).Scan(&retained, &retainedAt); err != nil {
+				t.Fatal(err)
+			}
+			if retained != original || !retainedAt.Equal(createdAt) {
+				t.Fatal("the first attempt changed the legacy row's identity or raw intent")
+			}
+			if row.name == "193 CRLF pairs at the canonical base" {
+				var payload struct {
+					Body   string `json:"body"`
+					Reason string `json:"reason"`
+				}
+				if err := json.Unmarshal([]byte(retained), &payload); err != nil {
+					t.Fatal(err)
+				}
+				retainedBody := payload.Body
+				if kind == "status" {
+					retainedBody = payload.Reason
+					after, err := runner.dispatch.IssueRow(context.Background(), created.Key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if after.Status != "in_progress" || after.LastSeq <= statusBefore.LastSeq {
+						t.Fatalf("CRLF status moved from %s/%d to %s/%d, want in_progress past its first reading", statusBefore.Status, statusBefore.LastSeq, after.Status, after.LastSeq)
+					}
+				}
+				if retainedBody != body || strings.Count(retainedBody, "\r\n") != 193 {
+					t.Fatal("the first attempt did not preserve all 193 CRLF pairs in the raw payload")
+				}
+			}
+			runner.records = records
+			runner.now = func() time.Time { return now.Add(outboxLease + time.Second) }
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				t.Fatalf("%s/%s recovery sent keys %q, want only the original attempt under its row's key", row.name, kind, keys)
+			}
+			var comments []struct {
+				ID   string `json:"id"`
+				Body string `json:"body"`
+			}
+			dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+created.Key+"/comments", nil, &comments)
+			want := escaped
+			if row.artifact && kind == "notice" {
+				want += "\n\nDispatch refused the full list that this comment links, with status 409 and code ISSUE_CLOSED."
+			}
+			want += "\n\n" + record.MessageMarker(legacyID)
+			if len(comments) != 1 || comments[0].Body != want {
+				t.Fatalf("%s/%s did not store the complete independent source once", row.name, kind)
+			}
+			if strings.Count(comments[0].Body, record.MessageMarker(legacyID)) != 1 {
+				t.Fatal("legacy retry duplicated its marker")
+			}
+			if row.artifact && kind == "notice" && strings.Count(comments[0].Body, "Dispatch refused the full list that this comment links, with status 409 and code ISSUE_CLOSED.") != 1 {
+				t.Fatal("legacy notice did not store its artifact refusal sentence exactly once")
+			}
+			if row.name == "generated extra block" {
+				rawBlocks := strings.Count(body+"\n\n"+record.MessageMarker(legacyID), "\n\n") + 1
+				finalBlocks := strings.Count(comments[0].Body, "\n\n") + 1
+				wantBlocks := 32768
+				if kind == "notice" {
+					wantBlocks++
+				}
+				if rawBlocks != 32768 || finalBlocks != wantBlocks {
+					t.Fatalf("%s block counts raw=%d final=%d, want 32768/%d", kind, rawBlocks, finalBlocks, wantBlocks)
+				}
+			}
+			if remaining := outboxRows(t, pool); remaining != 0 {
+				t.Fatalf("%s/%s left %d rows", row.name, kind, remaining)
+			}
+		}
+	}
 }
 
 func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *testing.T) {
@@ -148,7 +332,7 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	requests := &requestLog{base: dispatch.BearerTransport(token, nil)}
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), requests)
 	now := time.Now().UTC()
 	run := func(store record.Store) {
@@ -192,6 +376,14 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	if remaining := outboxRows(t, pool); remaining != 0 {
 		t.Fatalf("outbox rows after the runs = %d, want the notice, the status write and the set-back finished", remaining)
 	}
+	if _, err := client.SetStatusAtKeyed(context.Background(), reading, "todo", "stale-after-row-fence"); err == nil {
+		t.Fatal("the status read before the row fence still wrote after it")
+	} else {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+			t.Fatalf("stale row-fence write = %v, want ISSUE_CHANGED", err)
+		}
+	}
 
 	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: fenced.LastSeq, Status: "todo", Requester: claim.RoleController}
 	if err := intake.FenceOwnWrite(context.Background(), client, held); err != nil {
@@ -199,6 +391,14 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	}
 	if after := read(); after.LastSeq != fenced.LastSeq+1 {
 		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, fenced.LastSeq, after.LastSeq)
+	}
+	if _, err := client.SetStatusAtKeyed(context.Background(), fenced, "todo", "stale-after-intake-fence"); err == nil {
+		t.Fatal("the status read before the fixed intake fence still wrote after it")
+	} else {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+			t.Fatalf("stale intake-fence write = %v, want ISSUE_CHANGED", err)
+		}
 	}
 
 	var posts []postEvent
@@ -229,19 +429,109 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 			t.Errorf("post %d = %+v, want %s as a comment.created of the daemon's session %s", i, post, want.what, dispatch.DaemonSession(issue))
 		}
 	}
+	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
 	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
-	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comments, comments, comments, comments}) {
-		t.Errorf("the daemon's client posted %q, want one comment post for each of the four, none after the restart", posts)
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, noticeRoute, comments}) {
+		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
+	}
+	if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", notice), messageKey("LEGION", reason), messageKey("LEGION", setBack)}) {
+		t.Errorf("the daemon's row-based keys = %q, want the notice, reason and set-back keys in order", keys)
+	}
+	if keys := requests.commentKeys(); !slices.Equal(keys, []string{""}) {
+		t.Errorf("the fixed intake fence's keys = %q, want one request with no Idempotency-Key", keys)
 	}
 }
 
 func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	baseURL, token := startScratchDispatch(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/ses_notice_control":
+			_, _ = w.Write([]byte(`{"session_id":"ses_notice_control","title":"Notice control","capabilities":["btw","steer"]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(`[{"session_id":"ses_notice_control","title":"Notice control","capabilities":["btw","steer"]}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			_, _ = w.Write([]byte(`{"event_id":"notice-control-envelope","recipient":"ses_notice_control"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer listener.Close()
+	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
+	if err := os.WriteFile(accountFile, []byte("scratch-notice-dispatch-account"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"ENVOY_URL=" + listener.URL, "ENVOY_ACCOUNT_TOKEN_FILE=" + accountFile}})
+	baseURL, token := scratch.base, scratch.token
+	database, err := pgxpool.New(context.Background(), scratch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "cases", "body-parties.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture []struct {
+		Name    string `json:"name"`
+		Body    string `json:"body"`
+		Escaped string `json:"escaped"`
+		Parties []struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"parties"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture) == 0 {
+		t.Fatal("the body-party fixture is empty")
+	}
+	people := map[string]struct{}{"alice@example.com": {}}
+	for _, row := range fixture {
+		for _, party := range row.Parties {
+			if party.Kind == "person" {
+				people[party.ID] = struct{}{}
+			}
+		}
+	}
+	logins := make([]string, 0, len(people))
+	for login := range people {
+		logins = append(logins, login)
+		if _, err := database.Exec(context.Background(), "insert into public.people(email) values($1) on conflict(email) do nothing", login); err != nil {
+			t.Fatal(err)
+		}
+	}
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	var control struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "Independent notice audience controls"}, &control)
+	var personControl struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments", map[string]string{"body": "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now."}, &personControl)
+	var named, enrolled bool
+	if err := database.QueryRow(context.Background(), `select exists(select from item_person_mentions where comment_id=$1 and login=$2),exists(select from user_threads where thread_id=$1 and login=$2)`, personControl.ID, "o'connor@example.co.uk").Scan(&named, &enrolled); err != nil {
+		t.Fatal(err)
+	}
+	if !named || !enrolled {
+		t.Fatalf("independent apostrophe control: mention=%t inbox=%t, want both", named, enrolled)
+	}
+	var sessionControl struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments", map[string]string{"body": "Ask dispatch://agent/ses_notice_control."}, &sessionControl)
+	var attempts int
+	if err := database.QueryRow(context.Background(), "select count(*) from comment_deliveries where comment_id=$1 and target='session:ses_notice_control'", sessionControl.ID).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("independent routed-session control: %d attempts, want one", attempts)
+	}
 	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read %s: %v", issue, err)
@@ -345,6 +635,82 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 				t.Errorf("%s's comment renders without %q as the agent wrote it:\n%s", what, address, html.String())
 			}
 		}
+		var personRows int
+		if err := database.QueryRow(context.Background(), `select (select count(*) from item_person_mentions where comment_id=$1)+(select count(*) from user_threads where thread_id=$1 and login=any($2))`, thread.ID, logins).Scan(&personRows); err != nil {
+			t.Fatal(err)
+		}
+		if personRows != 0 {
+			t.Errorf("%s enrolled a person in Inbox", what)
+		}
+	}
+	type fixtureNotice struct {
+		name, issue, escaped string
+		row                  int64
+	}
+	queued := make([]fixtureNotice, 0, len(fixture))
+	for _, row := range fixture {
+		var created struct {
+			Key string `json:"key"`
+		}
+		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": row.Name}, &created)
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, created.Key, record.MessagePost{Body: row.Body}, now))
+		queued = append(queued, fixtureNotice{name: row.Name, issue: created.Key, escaped: row.Escaped, row: newestRowID(t, pool)})
+	}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := outboxRows(t, pool); remaining != 0 {
+		t.Fatalf("fixture leaves %d unfinished rows", remaining)
+	}
+	for _, row := range queued {
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+row.issue+"/comments", nil, &threads)
+		if len(threads) != 1 {
+			t.Errorf("%s's issue %s holds %d comments, want exactly one", row.name, row.issue, len(threads))
+		}
+		found := 0
+		suffix := "\n\n" + record.MessageMarker(row.row)
+		for _, thread := range threads {
+			var read struct {
+				Comment struct {
+					Body       string            `json:"body"`
+					Mentions   []json.RawMessage `json:"mentions"`
+					Deliveries []json.RawMessage `json:"deliveries"`
+				} `json:"comment"`
+			}
+			dispatchCall(t, baseURL, http.MethodGet, "/api/v1/comments/"+thread.ID, nil, &read)
+			if !strings.HasSuffix(read.Comment.Body, suffix) {
+				continue
+			}
+			found++
+			if got := strings.TrimSuffix(read.Comment.Body, suffix); got != row.escaped {
+				t.Errorf("%s stored %q, want %q", row.name, got, row.escaped)
+			}
+			if len(read.Comment.Mentions) != 0 || len(read.Comment.Deliveries) != 0 {
+				t.Errorf("%s reached an agent", row.name)
+			}
+			var recipients int
+			if err := database.QueryRow(context.Background(), `select (select count(*) from item_person_mentions where comment_id=$1)+(select count(*) from user_threads where thread_id=$1 and login=any($2))`, thread.ID, logins).Scan(&recipients); err != nil {
+				t.Fatal(err)
+			}
+			if recipients != 0 {
+				t.Errorf("%s enrolled a person in Inbox", row.name)
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s has %d stored comments, want exactly one under row %d", row.name, found, row.row)
+		}
+		created := 0
+		for _, event := range postEvents(t, baseURL, token, row.issue) {
+			if event.Type == "comment.created" {
+				created++
+			}
+			if event.Type == "comment.delivery" {
+				t.Errorf("%s's issue %s holds a comment.delivery event, want no delivery", row.name, row.issue)
+			}
+		}
+		if created != 1 {
+			t.Errorf("%s's issue %s holds %d comment.created events, want exactly one", row.name, row.issue, created)
+		}
 	}
 	for _, event := range postEvents(t, baseURL, token, issue) {
 		if event.Type == "comment.delivery" {
@@ -364,7 +730,7 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, over, now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -415,7 +781,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 		record.OrdinaryStatusWrite("done", before.Status, reason), now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}

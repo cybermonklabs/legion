@@ -1452,6 +1452,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
 	s.goingRunEvents = deps.GoingRunEvents
+	s.escapeNoticeParties = text.EscapeNoticeParties
 	if s.goingRunEvents == nil {
 		s.goingRunEvents = NewGoingRunEventSignal()
 	}
