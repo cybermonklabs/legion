@@ -128,6 +128,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/versions/pass.go", "Pass"}, Reason: "the version pass's own work, which only its test hook runs inside a request: it repacks each document in a transaction of its own under the document's room lock and deletes the document's owed mark only once the document has no change left, so work a crash cuts short stays owed for a later call of the pass, whatever the request's key answers"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},

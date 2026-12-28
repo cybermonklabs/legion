@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -154,6 +157,31 @@ func TestAReplacementOverNewerContentIsRefusedAndKeepsTheElement(t *testing.T) {
 	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocNewerContent) {
 		t.Fatalf("read after the refused replacements: %v, want ErrDocNewerContent", err)
 	}
+	t.Run("declared", func(t *testing.T) {
+		database := storetest.Open(t)
+		artifactID := createDocument(t, database, "before\n")
+		reads := pmdoc.SchemaVersion()
+		number := newestVersionNumber(t, database, artifactID)
+		stored := declareVersion(t, database, artifactID, number, backgroundVariant{name: "an unknown element declaring a newer schema version", unknown: true, declares: reads + 1, newer: true})
+		service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+		replaced := "replaced\n"
+		_, _, err := rebuildDocument(t, service, artifactID, &replaced)
+		declares := fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", reads+1, reads)
+		var newer *NewerContentError
+		element, versions := strings.Index(fmt.Sprint(err), UnknownElementForTest), strings.Index(fmt.Sprint(err), declares)
+		if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrDocSchema) || !errors.As(err, &newer) || !slices.Contains(newer.Elements, UnknownElementForTest) || element < 0 || versions < element {
+			t.Fatalf("a replacement over a version declaring schema version %d: %v, want ErrDocNewerContent naming %q as data and in its message, and then %q", reads+1, err, UnknownElementForTest, declares)
+		}
+		var after string
+		if err := service.store.Pool.QueryRow(context.Background(),
+			`select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, artifactID, number).Scan(&after); err != nil || after != stored {
+			t.Fatalf("version %d after the refused replacement holds %q (%v), want it as stored: %q", number, after, err, stored)
+		}
+		if newest := newestVersionNumber(t, service.store, artifactID); newest != number {
+			t.Fatalf("the refused replacement left version %d, want %d the newest", newest, number)
+		}
+	})
 }
 
 func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T) {
