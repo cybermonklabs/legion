@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Shared listeners that read the private-project bucket return `503 private_projects_unknown`
+  with `Retry-After: 1` for requests that need the list while the bucket is missing or has no
+  `synced` marker, including on the first read after startup. While the list is unknown,
+  a broker-authenticated registration renews only claims for the projects its token names
+  and for roles of no project. Existing claims stay in place. Upgrade note: a new installation
+  or a lost bucket answers 503 for what needs the list until the bucket holds a finished list
+  again (Dispatch writes it, or a restore brings it back).
+time: 2026-12-27T21:08:39Z
+custom:
+    Issue: INFRA-9386
