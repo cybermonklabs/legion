@@ -395,3 +395,13 @@ func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 	require.Equal(t, natsversion.HubBuild{Version: build.Version}, read, "the build read through the relay")
 	require.ErrorIs(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return stripped }).Serving(testwait.Context(t)), natsversion.ErrHubNotFixed)
 }
+
+// NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
+// until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
+// out of a service's own code.
+func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
+	t.Helper()
+	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
+		return rule.Refusal(ctx, service, read)
+	}, connections)
+}
