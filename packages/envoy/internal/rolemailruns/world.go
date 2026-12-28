@@ -267,6 +267,7 @@ func (w *world) Named(l string) Role {
 
 type at struct {
 	call string
+	when time.Duration
 	due  At
 	can  map[string]bool
 }
@@ -293,7 +294,7 @@ func (w *world) fault(kind, l string) *at {
 	key := strings.TrimSpace(kind + " " + l)
 	w.count[key]++
 	n := w.count[key]
-	a := &at{call: fmt.Sprintf("%s %d", key, n), can: map[string]bool{}}
+	a := &at{call: fmt.Sprintf("%s %d", key, n), when: time.Since(w.begin), can: map[string]bool{}}
 	w.went = append(w.went, a)
 	if key == w.run.Stuck {
 		a.due = At{Call: key, Fault: Fault{Name: "request_lost"}}

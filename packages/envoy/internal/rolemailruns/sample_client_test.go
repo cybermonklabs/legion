@@ -442,6 +442,9 @@ func (h *held) sendClaim() {
 			h.asked = h.asked && h.force
 			switch {
 			case a.Result == native.RoleClaimResultHeld:
+				if h.force && !c.breaks("claims by force what it has just got") {
+					h.force, h.claim = false, false
+				}
 				h.gotHold(a.HolderEpoch, h.want && !lost)
 			case a.Reason == native.RoleClaimRefusalNotAllowed:
 				h.notAllowed()
@@ -597,6 +600,9 @@ func (h *held) notAllowed() {
 	epoch := h.epoch
 	h.drop()
 	h.claim = false
+	if !h.c.breaks("keeps the wish by force after not_allowed") {
+		h.force, h.seen = false, nil
+	}
 	h.dropWaitingClaim()
 	if !h.barred && !h.c.breaks("does not look for a claim that came late") {
 		h.barred, h.who = true, "barred"
@@ -692,6 +698,11 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 	own := a.Holder != nil && a.Holder.Session == c.env.Session && !a.Holder.HandedBack
 	mine := own && a.Holder.ClientInstanceID == c.env.Process
 	if why == "force" {
+		if a.Result == native.LeaseResultNotAllowed {
+			h.barred = !c.breaks("asks for the holder again after not_allowed")
+			h.notAllowed()
+			return
+		}
 		h.seen = new(uint64)
 		if a.Result != native.LeaseResultLease {
 			h.force, h.seen = false, nil
@@ -1171,6 +1182,9 @@ func (c *sample) Claim(r rolemailruns.Role, byForce bool) {
 		h.told = ""
 	}
 	h.want, h.asked, h.claim, h.claimAfter, h.lastBack = true, true, true, time.Time{}, false
+	if !c.breaks("repeats a claim by force after a softer word") {
+		h.dropWaitingClaim()
+	}
 	h.step()
 	if c.breaks("sends a claim beside another call on the holder") && h.asking != nil && h.asking.verb != native.RoleCallVerbClaim {
 		h.sendClaim()
@@ -1186,6 +1200,9 @@ func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 	h.want, h.asked, h.claim, h.lastBack = false, false, false, handBack
 	h.told = ""
 	h.dropWaitingClaim()
+	if h.held && c.breaks("says held after the host gave the role up") {
+		c.later(time.Millisecond, func() { h.tell(rolemailruns.ToldHeld) })
+	}
 	if h.held {
 		h.read, h.leaving = false, true
 		reading := h.reading

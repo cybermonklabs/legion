@@ -24,13 +24,18 @@ func base(t *testing.T, runs rolemailruns.Runs, how string) func(rolemailruns.Sc
 	}
 }
 
-func read(t *testing.T) rolemailruns.Runs {
+func readFile(t *testing.T) []byte {
 	t.Helper()
 	raw, err := os.ReadFile("../../../contracts/fixtures/envoy-native/role-mail-runs.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := rolemailruns.Read(raw)
+	return raw
+}
+
+func read(t *testing.T) rolemailruns.Runs {
+	t.Helper()
+	runs, err := rolemailruns.Read(readFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
