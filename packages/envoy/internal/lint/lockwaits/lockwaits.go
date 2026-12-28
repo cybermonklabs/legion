@@ -217,6 +217,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/docs/room_appends.go":                         {"appendRoomTx"},
 	"internal/dispatch/docs/settlement.go":                           {"lockSettlementFence"},
 	"internal/dispatch/embedqueue/counts.go":                         {"countsLock", "lockCounts"},
+	"internal/dispatch/githubapp/repair_meter.go":                    {"lockRepairCount", "repairCountLock"},
 	"internal/dispatch/goingrun/lease.go":                            {"instanceLock", "lockInstanceRuns"},
 	"internal/dispatch/goingrun/run.go":                              {"lockPersonRuns", "personLock"},
 	"internal/dispatch/graphcensus/backfill_asks.go":                 {"askRowsLock", "lockOwedAsks"},
