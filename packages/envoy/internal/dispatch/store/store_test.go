@@ -65,7 +65,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
-	s.SetLockingDeadlineForTest(testDeadline(t))
+	s.locking.Deadline = testDeadline(t)
 	return s
 }
 
@@ -359,6 +359,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
+		"event_recipients",
+		"event_recipients_written",
+		"event_recipients_catch_up",
 		"user_issue_state",
 		"user_agent_state",
 		"document_blocks",
@@ -459,6 +462,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"delivery_intents_dedupe_id",
 		"delivery_intents_pending",
 		"delivery_intents_event_id",
+		"delivery_intents_session_target",
+		"event_recipients_key",
+		"event_recipients_session",
+		"event_recipients_unlisted",
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",
@@ -470,6 +477,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
+		"events_person_words_published",
+		"events_delivery_receipts",
 		"events_backlog_moves",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
@@ -603,6 +612,13 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"delivery_intents_post_kind_check",
 		"delivery_intents_reason_check",
 		"delivery_intents_state_check",
+		"event_recipients_addressee_kind_check",
+		"event_recipients_reason_check",
+		"event_recipients_published_check",
+		"event_recipients_role_check",
+		"event_recipients_written_pkey",
+		"event_recipients_catch_up_pkey",
+		"event_recipients_catch_up_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -1527,7 +1543,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
-	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
+	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
