@@ -575,3 +575,45 @@ func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *
 		})
 	}
 }
+
+const ownWriteWaitLine = "waits for the daemon's status write of it at sequence"
+
+func TestAPersonsStopMadeWhileTheDaemonWasDownAppliesAfterTheBootOverAnOwnWriteThatNeverLanded(t *testing.T) {
+	t.Parallel()
+	for _, unlanded := range []bool{false, true} {
+		name := "with no status write of the daemon's own"
+		if unlanded {
+			name = "after a status write of the daemon's own never landed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Ledger export retries", map[string]any{"labels": []string{"legion"}})
+			r.admit(root.Key)
+			r.d.stop()
+			rebindHeldPorts(t, &r.cfg)
+			reading := r.issue(root.Key).LastSeq
+			if unlanded {
+				recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: root.Key, ReadingSeq: reading, Status: "backlog", Requester: claim.RoleController,
+					Operation: "legion:set_status:" + root.Key + ":never-landed"})
+			}
+			r.comment(root.Key, "Hold this until the ledger freeze ends.")
+			moved := r.setStatus(root.Key, "backlog")
+			if moved.LastSeq != reading+2 {
+				t.Fatalf("the person's backlog of %s is at sequence %d, want %d: the comment and then the move after the reading at %d", root.Key, moved.LastSeq, reading+2, reading)
+			}
+			r.boot()
+			stopped := testwait.Holds(testwait.Bounded(t, 60*time.Second, 30*time.Second), 50*time.Millisecond, func() bool {
+				return r.record(root.Key).StoppedBy == root.Key
+			})
+			if !stopped {
+				t.Fatalf("the record of %s after the boot is stopped by %q, want %s: the person's backlog at sequence %d did not apply; the own writes %q; %d log lines wait for the daemon's status write",
+					root.Key, r.record(root.Key).StoppedBy, root.Key, moved.LastSeq, ownWriteRowsIn(t, r.pool, root.Key), strings.Count(r.logs.String(), ownWriteWaitLine))
+			}
+			if left := ownWriteRowsIn(t, r.pool, root.Key); len(left) != 0 {
+				t.Fatalf("the own writes of %s after its stop applied = %q, want none", root.Key, left)
+			}
+		})
+	}
+}

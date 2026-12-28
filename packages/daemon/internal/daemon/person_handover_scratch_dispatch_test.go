@@ -1443,3 +1443,51 @@ func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratc
 	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",
 		parked.Key, review.Version)
 }
+
+func TestAPersonsResumeMadeWhileTheDaemonWasDownClearsTheStopAfterTheBootAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		restarted bool
+		mover     scratchIdentity
+		cleared   bool
+	}{
+		{name: "the person's todo with the daemon running", mover: asPerson, cleared: true},
+		{name: "the person's todo while the daemon was down", restarted: true, mover: asPerson, cleared: true},
+		{name: "a session's todo while the daemon was down", restarted: true, mover: asSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Ledger export retries", map[string]any{"labels": []string{"legion"}})
+			r.admit(root.Key)
+			stopped := r.setStatus(root.Key, "backlog")
+			testwait.Eventually(t, "the person's backlog at sequence "+fmt.Sprint(stopped.LastSeq)+" to stop "+root.Key, func() bool {
+				return r.record(root.Key).StoppedBy == root.Key
+			})
+			if tc.restarted {
+				r.d.stop()
+				rebindHeldPorts(t, &r.cfg)
+			}
+			resumed := r.patch(root.Key, tc.mover, map[string]any{"status": "todo"})
+			if resumed.Status != "todo" {
+				t.Fatalf("Dispatch answered the todo of %s by %s with %s", root.Key, tc.mover, resumed.Status)
+			}
+			if tc.restarted {
+				r.boot()
+			}
+			bound := testwait.Bounded(t, 60*time.Second, 30*time.Second)
+			if !tc.cleared {
+				bound = testwait.Bounded(t, 20*time.Second, 30*time.Second)
+			}
+			cleared := testwait.Holds(bound, 50*time.Millisecond, func() bool {
+				return r.record(root.Key).StoppedBy == ""
+			})
+			if held := r.record(root.Key); cleared != tc.cleared {
+				t.Fatalf("the record of %s after the todo by %s at sequence %d is stopped by %q at %s, status %s, Dispatch sequence %d; want the stop cleared: %t",
+					root.Key, tc.mover, resumed.LastSeq, held.StoppedBy, held.Phase, held.Status, held.LastDispatchSeq, tc.cleared)
+			}
+		})
+	}
+}
