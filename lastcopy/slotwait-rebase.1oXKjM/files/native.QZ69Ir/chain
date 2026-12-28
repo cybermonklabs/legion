@@ -1,0 +1,14 @@
+//patches:rules_go-action-memory.patch
+//patches:rules_go-case-cap.patch
+//patches:rules_go-sdk-test-srcs.patch
+//patches:rules_go-nogo-facts-decoder.patch
+//patches:rules_go-nogo-no-nolint.patch
+//patches:rules_go-nogo-vet-files.patch
+//patches:rules_go-nogo-read-file.patch
+//patches:rules_go-nogo-xtest-path.patch
+//patches:rules_go-nogo-cgo-line-paths.patch
+//patches:rules_go-tool-gc-goopts.patch
+//patches:rules_go-nogo-list-analyzers.patch
+//patches:rules_go-test-archive-nogo.patch
+//patches:rules_go-sdk-license.patch
+//bazel/patches:rules_go-test-binary.patch

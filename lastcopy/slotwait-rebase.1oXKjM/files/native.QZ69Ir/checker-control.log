@@ -1,0 +1,10 @@
+--- FAIL: TestGoCaseCap (0.29s)
+    --- FAIL: TestGoCaseCap/slot_wait (0.11s)
+        check_test.go:46: exit 2, want 0; diagnostics "//packages/example:test: case cap instrumentation: /work/.tmp/TestGoCaseCapslot_wait3763571481/001/records: line 1: malformed Go record\n", want substring ""
+    --- FAIL: TestGoCaseCap/only_a_slot_wait (0.10s)
+        check_test.go:46: exit 2, want 0; diagnostics "//packages/example:test: case cap instrumentation: /work/.tmp/TestGoCaseCaponly_a_slot_wait3814919946/001/records: line 1: malformed Go record\n", want substring ""
+    --- FAIL: TestGoCaseCap/own_work_beside_a_slot_wait (0.08s)
+        check_test.go:46: exit 2, want 1; diagnostics "//packages/example:test: case cap instrumentation: /work/.tmp/TestGoCaseCapown_work_beside_a_slot_wait1450642601/001/records: line 1: malformed Go record\n", want substring "[\"TestA\"] took 111 s, 50 s of it waiting for a slot other tests share, 61 s of its own; cap 60 s (default)"
+FAIL
+FAIL	command-line-arguments	0.436s
+FAIL

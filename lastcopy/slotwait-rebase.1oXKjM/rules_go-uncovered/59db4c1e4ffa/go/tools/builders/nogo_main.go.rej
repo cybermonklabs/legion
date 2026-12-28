@@ -1,0 +1,43 @@
+--- go/tools/builders/nogo_main.go
++++ go/tools/builders/nogo_main.go
+@@ -525,14 +525,27 @@
+ 		return nil, errors.New("no filenames")
+ 	}
+ 	var syntax []*ast.File
+ 	for _, file := range filenames {
+-		s, err := parser.ParseFile(imp.fset, file, nil, parser.ParseComments)
++		name := file
++		var source any
++		if strings.HasSuffix(file, ".cgo1.go") {
++			// cgo's -trimpath makes its line directives relative to the execution root.
++			// The parser otherwise resolves them relative to the generated file in bazel-out,
++			// and cgocall cannot open the raw source at that position.
++			data, err := os.ReadFile(file)
++			if err != nil {
++				return nil, err
++			}
++			name = filepath.Base(file)
++			source = data
++		}
++		s, err := parser.ParseFile(imp.fset, name, source, parser.ParseComments)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 		syntax = append(syntax, s)
+ 	}
+-	pkg := &goPackage{fset: imp.fset, syntax: syntax}
++	pkg := &goPackage{fset: imp.fset, syntax: syntax, sourcePaths: filenames}
+ 
+ 	config := types.Config{
+ 		GoVersion: goVersion,
+@@ -569,9 +582,10 @@
+ 	// fset provides position information for types, typesInfo, and syntax.
+ 	// It is set only when types is set.
+ 	fset *token.FileSet
+ 	// syntax is the package's syntax trees.
+ 	syntax []*ast.File
++	sourcePaths []string
+ 	// otherFiles are the declared non-Go sources the build constraints select.
+ 	otherFiles []string
+ 	// ignoredFiles are the declared sources the build constraints exclude.
+ 	ignoredFiles []string

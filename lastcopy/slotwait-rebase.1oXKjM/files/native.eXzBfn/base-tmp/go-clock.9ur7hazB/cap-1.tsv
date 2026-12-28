@@ -1,0 +1,4 @@
+["TestCaseCapLiveClock"]	1
+["TestCaseCapSlotWait"]	1
+["TestCaseCapWorkAfterASlotWait"]	1
+["TestCaseCapWorkBesideASlotWait"]	1
