@@ -112,6 +112,9 @@ func passReason(reason string) string {
 	case model.ReasonComparisonBudgetSpent:
 		return model.PassStandsReasonComparisonBudgetSpent
 	}
+	if refusedReason(reason) {
+		return ""
+	}
 	return model.PassStandsReasonReadFailed
 }
 
