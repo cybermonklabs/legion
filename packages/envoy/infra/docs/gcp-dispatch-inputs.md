@@ -519,12 +519,13 @@ before the front door comes back, for instance — runs before the instance rest
 never reads the value and the value reaches no resource: only the resources it came from are
 used, which is what the instance's `dependsOn` takes off it. It is refused once it resolves when
 it holds an nkey seed, naming the input and never echoing the value, and `clusterOnly` refuses it
-by name with every other input that configures Dispatch. It is the way to order the instance
-after a consumer's own resource, and the only one: a consumer's `pulumi.DependsOn` on the
-component does not reach the component's children, measured rather than read off the SDK
-(`gcp/dispatch_construct_test.go`, `TestConstructComponentDependsOnDoesNotReachTheChildren`: the
-instance's recorded dependencies never hold the URN the consumer's option named). Unset, the
-instance waits for nothing of the consumer's.
+by name with every other input that configures Dispatch. Use `databaseWaitsFor` to order the
+instance after a resource in the consumer's stack. A consumer's `pulumi.DependsOn` option on
+the component applies to the component itself.
+[`TestConstructOrdersTheDatabaseInstanceAfterDatabaseWaitsFor`](../gcp/dispatch_construct_test.go)
+checks that setting `databaseWaitsFor` adds the resource to the instance's dependencies and
+keeps it out of the instance's property dependencies. With the input unset, the test checks
+that the instance has no dependency on that resource.
 
 `databaseName` and `databaseUser`, `dispatch` by default, are the database and the login that
 `DATABASE_URL` names on an instance that `existingDatabaseInstance` names. Each is a plain string
@@ -934,11 +935,6 @@ An image predating the setting ignores it, so deploying the input alone does not
 `issueCreateOutageProjects` renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container in every mode that runs Dispatch. It lists project keys separated by spaces.
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
 The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
-
-`nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
-The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
-An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
-`clusterOnly` refuses it, since that mode runs no Dispatch.
 
 ### Pod priority and disruption budgets
 
