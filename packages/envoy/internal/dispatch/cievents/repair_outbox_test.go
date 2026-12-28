@@ -294,7 +294,8 @@ func TestAStoredAnswerOfAReplacedCopyStreamIsNotPublished(t *testing.T) {
 //     the claim and reads the object again.
 //   - The answer is published and its stored row lost, as a claim whose lease a pass ended on
 //     finding its answer in the stream is: the next pass finds the answer and records it, and the
-//     look 30 minutes later finds it again, so the claim stays.
+//     look 30 minutes later finds it again, so the claim stays. The look allows the clocks 1 µs of
+//     skew, so the answer is older than that when the look starts: it looks from the claim's time.
 //   - The same, and the stream then loses the answer: the look 30 minutes later releases the claim
 //     and reads the object again.
 //   - The answer is published and applied, and the stream loses it: no pass reads the object again.
@@ -309,8 +310,8 @@ func TestAStoredAnswerOfAReplacedCopyStreamIsNotPublished(t *testing.T) {
 // The control: a repair with no sweep of answered claims leaves the claim of a lost answer at
 // 'infinity', and one that stops looking once it found an answer in the stream, or that counts a
 // set-aside row as an answer, does so once the stream loses it: no pass reads the object again. One
-// that releases a claim whose answer the stream holds, or whose message the intake applied, reads the
-// object again.
+// that releases a claim whose answer the stream holds, or whose message the intake applied, or that
+// looks for the answer of a claim with no row from the time of its look, reads the object again.
 func TestAnAnsweredClaimWhoseAnswerIsNowhereIsReleased(t *testing.T) {
 	t.Parallel()
 	pass := func(rig *budgetRig) { rig.step.Run(rig.t.Context(), time.Now().Add(reconcileInterval)) }
@@ -326,6 +327,7 @@ func TestAnAnsweredClaimWhoseAnswerIsNowhereIsReleased(t *testing.T) {
 	}
 	stopBeforePublish := func(rig *budgetRig) { rig.step.stopBeforePublish = func() bool { return true } }
 	stopAfterStore := func(rig *budgetRig) { rig.step.stopAfterStore = func() bool { return true } }
+	smallSkew := func(rig *budgetRig) { rig.step.AnswerClockSkew = time.Microsecond }
 	for _, row := range []struct {
 		name    string
 		first   func(rig *budgetRig)
@@ -346,7 +348,7 @@ func TestAnAnsweredClaimWhoseAnswerIsNowhereIsReleased(t *testing.T) {
 			rig.purgeAnswers("acme")
 			later(rig)
 		}, 2},
-		{"the stored row of a published answer is lost", nil, func(rig *budgetRig) {
+		{"the stored row of a published answer is lost", smallSkew, func(rig *budgetRig) {
 			rig.exec(`delete from ci_repair_outbox`)
 			pass(rig)
 			later(rig)

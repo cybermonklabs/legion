@@ -331,11 +331,12 @@ func (s *RepairStep) dropStoredAnswers(ctx context.Context, copyStream string, c
 // looks for answers on the notification stream (checkAnswer), for at most outboxLookupsPerPass
 // claims: of the published rows whose look is due (retry_at), at most half of them, the earliest due
 // first; and of the claims at 'infinity' with a lease of their own (lease_through) of an uncovered
-// receipt of the copy stream with no row but a set-aside one. Where the stream holds the answer, the
-// row's next look comes outboxCheckAfter later, or, for a claim with no row, a published row is
-// recorded for it, as it has no message id the intake's records name; where it does not, the claim
-// is released, so its receipt is owed again, and the row deleted. A claim whose look is not over, or
-// fails, or whose write fails, is left for the next pass. The looks start only in the first
+// receipt of the copy stream with no row but a set-aside one, each from its answerStart, the earliest
+// time its read's answer can have been stored. Where the stream holds the answer, the row's next look
+// comes outboxCheckAfter later, or, for a claim with no row, a published row is recorded for it,
+// stored at that start, as it has no message id the intake's records name; where it does not, the
+// claim is released, so its receipt is owed again, and the row deleted. A claim whose look is not
+// over, or fails, or whose write fails, is left for the next pass. The looks start only in the first
 // 1/receiptAnswerSearchShare of the time to ctx's deadline, and end at the first that lost the NATS
 // connection. A pass under the delivery-reconcile lease runs it before publishOutbox, so a pending
 // row the intake took is marked before a pass may drop it.
@@ -359,7 +360,10 @@ func (s *RepairStep) checkAnsweredClaims(ctx context.Context) error {
 	}
 	stream := s.Publisher.CopyStream()
 	claims, err := collect(ctx, s.Pool, `select distinct d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt,
-			d.stream_epoch, d.claimed_through
+			d.stream_epoch, d.claimed_through, coalesce((select `+answerStart+` from ci_receipt_debts e
+				where (e.repo, e.head_sha, e.kind, e.object_id, e.context, e.attempt, e.stream_epoch, e.raw_stream,
+					e.claimed_through) = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch,
+					d.raw_stream, d.claimed_through) and e.claimed_through > e.answered_through), $3)
 		from ci_receipt_debts d
 		where d.raw_stream = $1 and d.claimed_at = 'infinity' and d.lease_through = d.claimed_through
 			and d.claimed_through > d.answered_through
@@ -369,15 +373,15 @@ func (s *RepairStep) checkAnsweredClaims(ctx context.Context) error {
 			and not exists (select 1 from ci_repair_outbox o where `+claimOfRow+` and o.state <> 'set_aside')
 		order by 1, 2, 3, 4, 5, 6, 7, 8 limit $2`, func(c *storedAnswer) []any {
 		return []any{&c.object.Repo, &c.object.HeadSHA, &c.object.Kind, &c.object.ID, &c.object.Name, &c.object.Attempt,
-			&c.epoch, &c.through}
-	}, stream, outboxLookupsPerPass-len(looks))
+			&c.epoch, &c.through, &c.storedAt}
+	}, stream, outboxLookupsPerPass-len(looks), answeredLongAgo)
 	if err != nil {
 		return err
 	}
 	for _, c := range claims {
 		o := c.object
 		owner, repo, _ := strings.Cut(o.Repo, "/")
-		c.stream, c.subject, c.storedAt = stream, contracts.GithubCIRepairSubject(owner, repo), answeredLongAgo
+		c.stream, c.subject = stream, contracts.GithubCIRepairSubject(owner, repo)
 		c.id = fmt.Sprintf("answered:%s:%d:%s:%s:%s:%d:%d:%q:%d", c.stream, c.epoch, o.Kind, o.Repo, o.HeadSHA, o.ID,
 			o.Attempt, o.Name, c.through)
 		looks = append(looks, c)
@@ -413,16 +417,17 @@ func (s *RepairStep) checkAnsweredClaims(ctx context.Context) error {
 	return errs
 }
 
-// answeredLongAgo is when the look for the answer of a claim with no row starts (checkAnswer): its
-// read's time is not recorded, so the look reads the repository's repair subject from its start.
+// answeredLongAgo is where the look for the answer of a claim with no row starts where its
+// answerStart is unknown (checkAnsweredClaims): the look reads the repository's repair subject from
+// its first message.
 var answeredLongAgo = time.Unix(0, 0).UTC()
 
 // checkAnswer goes on with the look for the answer of r's claim on the notification stream
-// (searchStoredAnswer over s.answerLooks), from receiptAnswerClockSkew before r was stored, until
-// bound. Where the stream holds it, r's row, a published one, is looked for again outboxCheckAfter
-// later, and is recorded so where it has none, as stored answeredLongAgo; where it does not, it
-// releases the claim, where its lease ended, and deletes r's row. A look not over waits for the next
-// pass. It answers an error that lost the NATS connection.
+// (searchStoredAnswer over s.answerLooks), from s.answerClockSkew() before r was stored, until bound.
+// Where the stream holds it, r's row, a published one, is looked for again outboxCheckAfter later,
+// and is recorded so where it has none; where it does not, it releases the claim, where its lease
+// ended, and deletes r's row. A look not over waits for the next pass. It answers an error that lost
+// the NATS connection.
 func (s *RepairStep) checkAnswer(ctx context.Context, r storedAnswer, bound time.Time) error {
 	o := r.object
 	search, cancel := context.WithDeadline(ctx, bound)
@@ -452,7 +457,7 @@ func (s *RepairStep) checkAnswer(ctx context.Context, r storedAnswer, bound time
 				now() + $12::bigint * interval '1 microsecond', $13)
 			on conflict (message_id) do update set retry_at = excluded.retry_at where ci_repair_outbox.state = 'published'`,
 			r.id, r.subject, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, r.epoch, r.stream, r.through,
-			outboxCheckAfter.Microseconds(), answeredLongAgo)
+			outboxCheckAfter.Microseconds(), r.storedAt)
 		return err
 	}
 	if err := s.retireStoredAnswer(ctx, r, `delete from ci_repair_outbox where message_id = $1`, true); err != nil {
@@ -488,7 +493,7 @@ func (s *RepairStep) retireStoredAnswer(ctx context.Context, r storedAnswer, row
 			return err
 		}
 		released, err := collect(write, tx, `update ci_receipt_debts set claimed_through = 0, claimed_at = null,
-			lease_through = null `+claim+` returning raw_seq, coalesce(receipt_seq, 0), delivery_guid`,
+			lease_through = null, answer_after = null `+claim+` returning raw_seq, coalesce(receipt_seq, 0), delivery_guid`,
 			func(p *lossPosition) []any { return []any{&p.raw, &p.receipt, &p.guid} }, args...)
 		if err != nil {
 			return err
