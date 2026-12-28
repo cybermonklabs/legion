@@ -29,6 +29,7 @@ import {
   writeStandinProfile,
 } from "../../pi-shared/test/omp-harness";
 import { DELIVER_SUBJECT_PREFIX } from "../src/consumer-delivery";
+import { hasErrnoCode } from "../src/errors";
 import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
@@ -217,7 +218,8 @@ export interface ProxyHolds {
  * `http://127.0.0.1:<port>`, and records it with the status the server answered. The forwarded
  * request names the server's own address as its `Host`, which a cookie stack requires of every
  * request, and carries no forwarding header. An answer passes back as the server sent it, gzip and
- * all, so the client decodes it once. `holds` keeps a request back.
+ * all, so the client decodes it once. While that server does not run, the proxy answers 502, as the
+ * proxy in front of a stopped Dispatch does. `holds` keeps a request back.
  */
 export function startRecordingProxy(
   upstream: (request: ProxiedRequest) => string,
@@ -262,6 +264,9 @@ export function startRecordingProxy(
           ...(body === "" ? {} : { body }),
           redirect: "manual",
           decompress: false,
+        }).catch((error: unknown) => {
+          if (hasErrnoCode(error, "ECONNREFUSED")) return new Response(null, { status: 502 });
+          throw error;
         });
         record(answer.status);
         return answer;
