@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/runfiles/_main/bazel/go" "$work/runfiles/_main/packages/envoy/scripts"
 ln -s "$test2json" "$work/runfiles/_main/bazel/go/test2json"
-ln -s "$scripts/database-skips-check.sh" "$work/runfiles/_main/packages/envoy/scripts/"
+ln -s "$scripts/database-skips-check.sh" "$scripts/pinned-jq" "$work/runfiles/_main/packages/envoy/scripts/"
 # The real EXPECTED_SKIPS holds no line of the API package, so the allowed skip is this test's own
 # line, which the checker reads in place of the table (--expected-skips).
 allowed=TestAnAllowedSkip
