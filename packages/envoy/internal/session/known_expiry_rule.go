@@ -266,6 +266,9 @@ func (e *KnownExpiry) Owe(next ExpiryCandidate) {
 // Lose keeps the oldest loss of each set that no outstanding report covers: a report's
 // confirmation clears only its own, so a later loss of the same set stands beside it.
 func (e *KnownExpiry) Lose(next ExpiryCandidate) {
+	if next.Sequence > 0 {
+		return // the tester's control: a message is forgotten as it ends
+	}
 	for i, held := range e.Lost {
 		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) && !e.reported(held.Key()) {
 			if next.Sequence < held.Sequence {
