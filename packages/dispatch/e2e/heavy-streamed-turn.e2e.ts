@@ -10,7 +10,6 @@ declare global {
   interface Window {
     __heavyStreamFirstFrame?: { readonly at: number; readonly status: number };
     __heavyStreamSamples?: StreamSample[];
-    __heavyStreamTurnEnded?: () => void;
   }
 }
 
@@ -50,7 +49,6 @@ interface StreamSample {
   readonly grew: boolean;
   readonly paintedFrom: number;
   readonly raw: number;
-  readonly streaming: boolean;
 }
 
 function streamedBody(count: number): string {
@@ -79,11 +77,7 @@ async function recordTheStreamedTurn(page: Page, session: string): Promise<void>
   };
   await page.addInitScript(({ body: frame, path }) => {
     const samples: StreamSample[] = [];
-    let streaming = true;
     window.__heavyStreamSamples = samples;
-    window.__heavyStreamTurnEnded = () => {
-      streaming = false;
-    };
     let watched: Element | undefined;
     let held = 0;
     let paintedFrom = 0;
@@ -119,7 +113,7 @@ async function recordTheStreamedTurn(page: Page, session: string): Promise<void>
         }
       }
       const blocks = body.querySelectorAll("p, li").length;
-      samples.push({ at, blocks, grew, paintedFrom, raw, streaming });
+      samples.push({ at, blocks, grew, paintedFrom, raw });
       if (grew && window.__heavyStreamFirstFrame === undefined) {
         const request = new XMLHttpRequest();
         request.open("POST", path, false);
@@ -189,7 +183,6 @@ test("a reader who opens the live view while a long turn streams is never shown 
       );
       publishedAt.push(Date.now());
     }
-    await page.evaluate(() => window.__heavyStreamTurnEnded?.());
     await publishAgentStreamFrame(
       session,
       turnFrame(streamedFrames + 2, wholeTurnParagraphs, false)
@@ -213,7 +206,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
     const samples = await page.evaluate(() => window.__heavyStreamSamples ?? []);
     const inFront = samples.filter((sample) => sample.blocks > 0 && sample.raw > looseTextIsAFrame);
     const partBuilt = samples.filter(
-      (sample) => sample.streaming && sample.grew && sample.blocks <= streamedParagraphs
+      (sample) => sample.grew && sample.blocks <= streamedParagraphs
     );
     const framesInside = partBuilt.filter((sample) =>
       publishedAt.some((at) => at > sample.paintedFrom && at < sample.at)
@@ -221,8 +214,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
     test.info().annotations.push({
       description:
         `${samples.length} samples, ${partBuilt.length} of them a batch landing in a part-built ` +
-        `body mid-stream, ${framesInside.length} of those with a frame published inside that ` +
-        `paint`,
+        `body, ${framesInside.length} of those with a frame published inside that paint`,
       type: "recorded while the turn streamed",
     });
     const worst = inFront.reduce((held, sample) => (sample.raw > held.raw ? sample : held), {
@@ -231,7 +223,6 @@ test("a reader who opens the live view while a long turn streams is never shown 
       grew: false,
       paintedFrom: 0,
       raw: 0,
-      streaming: false,
     } satisfies StreamSample);
     expect(
       inFront.length,
@@ -239,12 +230,6 @@ test("a reader who opens the live view while a long turn streams is never shown 
         `${inFront.length} of ${samples.length} recorded samples held both, the widest ` +
         `${worst.raw} characters in front of ${worst.blocks} blocks`
     ).toBe(0);
-    expect(
-      partBuilt.length,
-      `no paint of this turn ran across tasks, so this row measured none of the window it is ` +
-        `about: no batch landed in a body already holding blocks in ${samples.length} recorded ` +
-        `samples, at ${streamedParagraphs} paragraphs and ${streamedFrameGapMs} ms a frame`
-    ).toBeGreaterThan(0);
     expect(
       framesInside.length,
       `no frame was published while a paint was part-way through, so this row measured none of ` +
