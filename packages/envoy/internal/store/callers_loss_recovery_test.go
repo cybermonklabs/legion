@@ -76,7 +76,7 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 // If this test fails because it is brittle, delete it.
 func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
+	for _, name := range []string{"ReapRoleClaims", "ReapRoleClaims' scan", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoreLossRig(t)
@@ -99,6 +99,12 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				call = func() error {
 					var err error
 					sweep, err = reg.ReapRoleClaims(r.ctx, func(string) bool { return true }, 0, time.Minute)
+					return err
+				}
+			case "ReapRoleClaims' scan":
+				prefix = "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
+				call = func() error {
+					_, err := reg.ReapRoleClaims(r.ctx, func(string) bool { return true }, 0, time.Minute)
 					return err
 				}
 			case "RoleClaim":
@@ -160,6 +166,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				if err != nil || sweep.Skipped != 1 || !strings.Contains(r.logs.String(), bus.ErrRequestLostWithConnection.Error()) {
 					t.Fatalf("lost reaper delete: sweep %+v, error %v, log %s", sweep, err, r.logs)
 				}
+			case "ReapRoleClaims' scan":
+				if !errors.Is(err, bus.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "role claims: read the bucket's stream state") {
+					t.Fatalf("the reaper pass whose scan lost its read of the stream answered %v, want the loss naming that read", err)
+				}
 			default:
 				if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 					t.Fatalf("caller answered %v, want the loss", err)
@@ -211,7 +221,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 
 func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"first read", "second read", "purged stream read", "purge"} {
+	for _, name := range []string{"first read", "scan's stream read", "second read", "purged stream read", "purge"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -221,7 +231,8 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			reg := openRegistry(t, bustest.Fixture(client.Connection()))
+			records, logger := ownJSONLogs(t)
+			reg := openRegistry(t, bustest.Fixture(client.Connection()), WithLogger(logger))
 			reg.StopWatch()
 			kv := reg.interests()
 			seedMarkers(t, kv.Legacy(), 1)
@@ -232,7 +243,7 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			var afterScan func(*interestPass)
 			gates := make(chan *testnats.Withheld, 1)
 			switch name {
-			case "first read":
+			case "first read", "scan's stream read":
 				gate = proxy.Withhold(streamRead, "")
 			case "purge":
 				gate = proxy.Withhold("$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "")
@@ -244,8 +255,8 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			if gate == nil {
 				gate = testwait.Receive(t, "the pass's scan to end", gates)
 			}
-			if name == "purged stream read" {
-				testwait.Receive(t, "the pass's second read of the stream", gate.Held())
+			if name == "purged stream read" || name == "scan's stream read" {
+				testwait.Receive(t, "the read of the stream before the selected one", gate.Held())
 				next := proxy.Withhold(streamRead, "")
 				gate.Release()
 				gate = next
@@ -253,7 +264,10 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			testwait.Receive(t, "the selected collector request", gate.Held())
 			proxy.Cut()
 			gate.Release()
-			if err := testwait.Receive(t, "the collector pass to fail before reconnect", answered); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+			err = testwait.Receive(t, "the collector pass to answer before reconnect", answered)
+			if name == "scan's stream read" {
+				requireScanLossRefused(t, err, records())
+			} else if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 				t.Fatalf("collector answered %v, want the loss", err)
 			}
 			proxy.Restore()
@@ -266,5 +280,26 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 				t.Fatalf("after the next pass: %+v, %v; want the live key alone", state, err)
 			}
 		})
+	}
+}
+
+func requireScanLossRefused(t *testing.T, err error, records []map[string]any) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("the pass whose scan lost its read of the stream answered %v, want no error: a scan short of the bucket is no reading of it", err)
+	}
+	var refused []map[string]any
+	for _, record := range records {
+		if record["msg"] == "interest marker collection refused" {
+			refused = append(refused, record)
+		}
+	}
+	if len(refused) != 1 {
+		t.Fatalf("the pass logged %d refusals, want one: %v", len(refused), records)
+	}
+	text, _ := refused[0]["error"].(string)
+	if refused[0]["level"] != "WARN" || refused[0]["reason"] != "its scan of the bucket did not complete" ||
+		!strings.Contains(text, "interest markers: read the bucket's stream state") || !strings.Contains(text, bus.ErrRequestLostWithConnection.Error()) {
+		t.Fatalf("the pass logged %v, want a WARN that its scan did not complete, naming the scan's read of the stream's state and %q", refused[0], bus.ErrRequestLostWithConnection)
 	}
 }
