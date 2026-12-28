@@ -257,3 +257,66 @@ func TestPrivateProjectKeyAllocationStopsWhenCandidatesAreTaken(t *testing.T) {
 	}
 	t.Fatal("the bounded project-key allocator did not report exhaustion")
 }
+
+func TestPrivateIdentifierAllocationReportsExhaustion(t *testing.T) {
+	t.Parallel()
+	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{}}
+	for extra := range 9 {
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			candidate := ids.imageCandidate("Q"+strings.Repeat("0", extra+1), attempt)
+			ids.taken[strings.ToLower(candidate)] = true
+		}
+	}
+	if image, err := ids.image("Q0"); err == nil {
+		t.Fatalf("exhausted private identifier allocation returned %q without an error", image)
+	}
+}
+
+func TestPrivateIdentifierHeldRetriesReportExhaustion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ('Q7', 'Held session', now())`); err != nil {
+		t.Fatal(err)
+	}
+	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{}, words: map[string]string{"Q0": "Q7"}, keys: map[string]string{}}
+	for extra := range 9 {
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			ids.taken[strings.ToLower(ids.imageCandidate("Q"+strings.Repeat("0", extra+1), attempt))] = true
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	err = ids.avoidHeld(ctx, tx, []copyIDTable{{name: "session_titles", columns: []copyRepoColumn{{table: "session_titles", name: "session_id", typ: "text"}}}})
+	if err == nil || !strings.Contains(err.Error(), "allocation limit") {
+		t.Fatalf("a held identifier whose replacements are exhausted = %v, want the allocation-limit refusal", err)
+	}
+}
+
+func TestCopyAllocatesAllShortPrivateHolderSessions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "SHORT", 1)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'SHORT';
+		insert into issue_role_session_holders (issue_key, role, session)
+		select 'SHORT-1', 'tester', 'Q' || n from generate_series(0, 5) n`); err != nil {
+		t.Fatal(err)
+	}
+	record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count, distinct, leaked int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(distinct session),
+		count(*) filter (where session ~ '^Q[0-5](-r1)?$') from issue_role_session_holders
+		where issue_key like $1 || '-%'`, record.PrivateProjects[0]).Scan(&count, &distinct, &leaked); err != nil {
+		t.Fatal(err)
+	}
+	if count != 12 || distinct != 12 || leaked != 0 {
+		t.Fatalf("short private holder sessions: rows=%d distinct=%d source=%d; want 12,12,0", count, distinct, leaked)
+	}
+}

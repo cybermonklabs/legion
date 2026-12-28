@@ -392,7 +392,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	for _, word := range private {
 		if !privateKeys[word] {
-			x.words[word] = x.image(word)
+			image, err := x.image(word)
+			if err != nil {
+				return nil, err
+			}
+			x.words[word] = image
 		}
 	}
 	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
@@ -508,14 +512,22 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string) string {
-	for attempt := uint64(0); ; attempt++ {
-		image := x.imageCandidate(word, attempt)
-		if !x.taken[strings.ToLower(image)] {
-			x.taken[strings.ToLower(image)] = true
-			return image
+func (x *copyPrivateIDs) image(word string) (string, error) {
+	for extra := range 9 {
+		candidate := word
+		if extra > 0 {
+			last, _ := utf8.DecodeLastRuneInString(word)
+			candidate += strings.Repeat(string(last), extra)
+		}
+		for attempt := uint64(0); attempt < 128; attempt++ {
+			image := x.imageCandidate(candidate, attempt)
+			if !x.taken[strings.ToLower(image)] {
+				x.taken[strings.ToLower(image)] = true
+				return image, nil
+			}
 		}
 	}
+	return "", fmt.Errorf("no unused private identifier was found within the allocation limit")
 }
 
 func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
@@ -599,7 +611,11 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				x.words[word] = x.image(word)
+				replacement, err := x.image(word)
+				if err != nil {
+					return err
+				}
+				x.words[word] = replacement
 			}
 		}
 	}
@@ -698,6 +714,24 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	}
 	out, err := json.Marshal(value)
 	return string(out), true, err
+}
+
+func copyOriginColumn(table, column string) bool {
+	if table == "events" && column == "payload" {
+		return true
+	}
+	rule := copyRules[table]
+	_, kept := rule.KeptCols[column]
+	return !kept && !slices.Contains(rule.TextCols, column) && !slices.Contains(rule.RepoCols, column)
+}
+
+func copyOriginRewrite(expr, udt string) (rewrite, held string) {
+	value, cast := expr, ""
+	if udt == "json" {
+		value, cast = expr+"::jsonb", "::json"
+	}
+	held = value + " @? '$.**.origin'"
+	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s)%s else %s end", held, value, cast, expr), held
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {

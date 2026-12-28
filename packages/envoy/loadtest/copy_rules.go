@@ -974,12 +974,15 @@ var copyRules = map[string]copyTableRule{
 		Why:           "Legion intake reads per project, read by the Legion board and issue routes; a private project's read errors are replaced",
 	},
 	"route_roster": {
-		Table: copyRuleGlobal,
-		Why:   "the listener's session roster the agents and route-status routes read (api/agents.go, api/issue_route_status.go)",
+		Table: copyRuleOmit,
+		Why: "the listener's last answer of its live sessions, each with its title, directory, host and tmux place, the actor metadata an " +
+			"actor's origin holds, which the origin scrub cannot read; its answer serves reads only until its expires_at, a TTL past production's " +
+			"answer, and the copy's server stores its own listener's answer at its first read of the roster (api/issue_route_status.go)",
 	},
 	"route_roster_session_projects": {
-		Table: copyRuleGlobal,
-		Why:   "the roster's sessions by project, kept beside route_roster by its trigger and read by access checks",
+		Table: copyRuleOmit,
+		Why: "the projects of each session of route_roster's answer, which its trigger writes from that answer and which references its row, " +
+			"so it is emptied with it (Postgres refuses a truncate of route_roster alone) and written again when the copy's server stores its own listener's answer",
 	},
 	"ci_reconcile_passes": {
 		Table: copyRuleGlobal,
@@ -1877,6 +1880,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:          []string{"attributes"},
 		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
 		PKCols:            []string{"kind", "id"},
+		ReplicaWhere:      `t.kind <> 'interaction'`,
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
 		KeptJSONFields: map[string]copyKeptField{
 			"source": {Why: "an interaction's source, the table that projects the run (graphstore.AttributeSource), by which the hour's sweep removes a run (api's goRunGone)", Values: copyInteractionSources},
@@ -1889,6 +1893,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"from_kind", "kind", "to_kind", "who"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "graph_nodes",
+		ReplicaWhere:  `t.from_kind <> 'interaction'`,
 	},
 	"priority_tuples": {
 		Table:         copyRuleReplicate,
