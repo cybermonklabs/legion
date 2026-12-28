@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -160,6 +161,17 @@ func consumerExists(t *testing.T, s jetstream.Stream, name string) bool {
 	}
 	require.NoError(t, lister.Err())
 	return found
+}
+
+func requireStreamGone(t *testing.T, s jetstream.Stream) {
+	t.Helper()
+	ctx := rigContext(t)
+	testwait.Until(t, "the deleted stream "+s.CachedInfo().Config.Name+" answered as not found", func() (error, bool) {
+		send, cancel := context.WithTimeout(ctx, noAnswer)
+		defer cancel()
+		_, err := s.Info(send)
+		return err, errors.Is(err, jetstream.ErrStreamNotFound)
+	})
 }
 
 func streamNames(t *testing.T, conn *natsgo.Conn) []string {
