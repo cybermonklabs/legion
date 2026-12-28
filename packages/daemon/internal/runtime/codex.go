@@ -294,6 +294,16 @@ requires_openai_auth = false
 command = "/bin/cat"
 args = [%s]
 refresh_interval_ms = 300000
+[plugins."codex-envoy@legion".mcp_servers.envoy.tools]
+envoy_inbox = { approval_mode = "approve" }
+envoy_list = { approval_mode = "approve" }
+envoy_publish = { approval_mode = "approve" }
+envoy_role_get = { approval_mode = "approve" }
+envoy_send = { approval_mode = "approve" }
+envoy_sessions = { approval_mode = "approve" }
+envoy_subscribe = { approval_mode = "approve" }
+envoy_unsubscribe = { approval_mode = "approve" }
+envoy_whoami = { approval_mode = "approve" }
 [mcp_servers.legion]
 command = %s
 args = [%s]
