@@ -459,20 +459,23 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
 // it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
 // lock come first: a pass holds its duty lease on its lease connection across every lock it takes
-// there and only ever tries it, and each deploy write takes its program's lock first in a
+// there and only ever tries it, as a unit of a duty that tries it for its transaction alone does
+// first (duty.TryTransactionLease), and each deploy write takes its program's lock first in a
 // transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). The migration
 // runner's key comes next: the runner holds it, session-level, on the connection that applies each
 // migration (store's inMigrationLockTx), where a migration's own statements, and the triggers its
 // writes fire, take other classes, as the fill of legion_current takes the observations' lock
-// (SQLMigrations); and it only ever tries the key, polling on a connection that holds nothing
-// (store's pollSessionKey). A GitHub installation's GraphQL slot comes last: a query holds it on a
-// connection of its lane's pool across its send and the record of GitHub's answer, and takes no
-// other lock while it does (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal
-// take its worker instance's lock before the lock of a person's runs, which a create takes first
-// in a transaction of its own (goingrun). A run's reversal takes its reviewed writes' lock
+// (migration 20261222194310); and it only ever tries the key, polling on a connection that holds
+// nothing (store's pollSessionKey). A GitHub installation's GraphQL slot comes last: a query holds
+// it on a connection of its lane's pool across its send and the record of GitHub's answer, and
+// takes no other lock while it does (store.Pool.TakeGraphQLSlot). A command-bar run's claim and
+// renewal take its worker instance's lock before the lock of a person's runs, which a create takes
+// first in a transaction of its own (goingrun). A run's reversal takes its reviewed writes' lock
 // (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its dependency, rank
 // and owner locks; an approved call holds it in a separate guard transaction around its canonical
-// write route (api.callApprovedRow).
+// write route (api.callApprovedRow). An issue's create and PATCH take the link lock of each GitHub
+// issue they link, in the order of the links' keys, after a reversal's reviewed writes' lock and
+// before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -483,6 +486,7 @@ var Order = []string{
 	GoingAgent.Name,
 	GoingRuns.Name,
 	GoingPlanWrites.Name,
+	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,

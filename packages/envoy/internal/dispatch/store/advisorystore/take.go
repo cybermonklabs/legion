@@ -321,6 +321,12 @@ func LockDutyLease(lease string) Take {
 	return take(&DutyLease, Tried, Session, lease, LeaseNamespace, lease)
 }
 
+// TryDutyLeaseForTransaction tries the duty lease named lease until the transaction it is sent in
+// ends.
+func TryDutyLeaseForTransaction(lease string) Take {
+	return take(&DutyLease, Tried, Transaction, lease, LeaseNamespace, lease)
+}
+
 func LockSearchCoverageCounts() Take { return take(&SearchCoverageCounts, Exclusive, Transaction, "") }
 
 func LockFilesBackfill() Take { return take(&FilesBackfill, Tried, Session, "", FilesBackfillKey) }
@@ -406,6 +412,12 @@ func TryGoingRuns(login string) Take {
 // LockGoingPlanWrites takes the lock of run's reviewed command calls and reversals.
 func LockGoingPlanWrites(run string) Take {
 	return take(&GoingPlanWrites, Exclusive, Transaction, run, run)
+}
+
+// LockExternalLink takes the link lock of one GitHub issue, named by link: its repository in
+// lower case, then '#' and its number.
+func LockExternalLink(link string) Take {
+	return take(&ExternalLink, Exclusive, Transaction, link, link)
 }
 
 // LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.

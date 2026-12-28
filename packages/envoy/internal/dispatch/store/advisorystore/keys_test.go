@@ -216,6 +216,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
+		if statement.Scope == Transaction {
+			return TryDutyLeaseForTransaction(in["lease"])
+		}
 		return LockDutyLease(in["lease"])
 	case &SearchCoverageCounts:
 		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
@@ -264,6 +267,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
 		return LockGoingPlanWrites(in["run"])
+	case &ExternalLink:
+		return LockExternalLink(in["link"])
 	case &PriorityMembers:
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:

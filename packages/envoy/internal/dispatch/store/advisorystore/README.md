@@ -87,6 +87,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `going-agent`
 - `going-runs`
 - `going-plan-writes`
+- `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
 - `person-marks`

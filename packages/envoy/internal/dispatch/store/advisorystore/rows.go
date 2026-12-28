@@ -218,6 +218,7 @@ const (
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
+	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
 	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
@@ -260,6 +261,7 @@ const (
 	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	externalLinkSQL               = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
@@ -475,10 +477,11 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}}, unlockSQL: documentRoomUnlock,
 	}
 	DutyLease = Row{
-		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session, Extent: PerEntity,
-		Guards: "One pass of a named background duty, including work done outside transactions.",
+		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
+		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease).",
 		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
-		Statements: []Statement{{Tried, Session, dutyLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
+		Statements: []Statement{{Tried, Session, dutyLeaseSQL}, {Tried, Transaction, dutyTransactionLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "f620396c"}},
 	}
 	SearchCoverageCounts = Row{
 		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -611,6 +614,13 @@ var (
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "cae6f56f36ef4ce9076d94498669f9b6754a80ee",
 		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}},
+	}
+	ExternalLink = Row{
+		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One GitHub issue's link to a Dispatch issue: an import's create and a PATCH that writes external links each take it for every GitHub issue they name before they read which issue already links it, so two writes never both link one GitHub issue.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "3d5945b4",
+		Statements:    []Statement{{Exclusive, Transaction, externalLinkSQL}},
 	}
 	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
 	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
@@ -768,7 +778,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

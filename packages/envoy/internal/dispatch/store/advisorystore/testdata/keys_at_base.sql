@@ -660,4 +660,22 @@ execute fixture_going_plan_writes(:'plan_run') \g /dev/null
 \echo '# captured at cae6f56f36ef4ce9076d94498669f9b6754a80ee (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)'
 select 'going-plan-writes', 'exclusive', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
 rollback;
+
+-- 3d5945b4 internal/dispatch/api/issue_patch.go:1277, the link lock of one GitHub issue that an
+-- import's create and a PATCH of external links take
+prepare fixture_external_link as
+select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0));
+begin;
+execute fixture_external_link(:'repo' || '#7') \g /dev/null
+\echo '# captured at 3d5945b4 (internal/dispatch/api/issue_patch.go:1277)'
+select 'external-link', 'exclusive', 'transaction', 'link=' || :'repo' || '#7', * from fixture_advisory_locks;
+rollback;
+
+-- f620396c internal/dispatch/duty/transaction_lease.go:10, the duty lease that a unit of a duty
+-- tries for its transaction alone
+begin;
+select pg_try_advisory_xact_lock(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
+\echo '# captured at f620396c (internal/dispatch/duty/transaction_lease.go:10)'
+select 'duty-lease', 'tried', 'transaction', 'lease=' || :'lease', * from fixture_advisory_locks;
+rollback;
 \endif
