@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -415,17 +416,11 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	}
 }
 
+// PatternWildcards is routing.PatternWildcards: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func PatternWildcards(pattern string) []string {
-	var names []string
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
-			continue
-		}
-		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
-			names = append(names, name)
-		}
-	}
-	return names
+	return routing.PatternWildcards(pattern)
 }
 
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {

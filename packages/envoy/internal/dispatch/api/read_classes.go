@@ -1,31 +1,60 @@
 package api
 
 import (
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type ReadWrites int
+// ReadWrites is routing.ReadWrites: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ReadWrites = routing.ReadWrites
 
-const (
-	ReadWritesUnset ReadWrites = iota
-	ReadWritesNothing
-	ReadWritesState
-)
+// ReadWritesUnset is routing.ReadWritesUnset: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ReadWritesUnset = routing.ReadWritesUnset
 
-type AsOfKind int
+// ReadWritesNothing is routing.ReadWritesNothing: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ReadWritesNothing = routing.ReadWritesNothing
 
-const (
-	AsOfUnset AsOfKind = iota
-	AsOfAnswers
-	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
-	AsOfNoHistory
-	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
-	AsOfCaller
-	AsOfMemberReads
-)
+// ReadWritesState is routing.ReadWritesState: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ReadWritesState = routing.ReadWritesState
+
+// AsOfKind is routing.AsOfKind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type AsOfKind = routing.AsOfKind
+
+// AsOfUnset is routing.AsOfUnset: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const AsOfUnset = routing.AsOfUnset
+
+// AsOfAnswers is routing.AsOfAnswers: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const AsOfAnswers = routing.AsOfAnswers
+
+// AsOfNoHistory is routing.AsOfNoHistory: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const AsOfNoHistory = routing.AsOfNoHistory
+
+// AsOfCaller is routing.AsOfCaller: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const AsOfCaller = routing.AsOfCaller
+
+// AsOfMemberReads is routing.AsOfMemberReads: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const AsOfMemberReads = routing.AsOfMemberReads
 
 const asOfCallerRow = "GET /api/v1/whoami"
 
@@ -50,77 +79,23 @@ func callerIntrospectionRoutes(name string) bool {
 	return false
 }
 
-type Read struct {
-	Writes         ReadWrites
-	RefuseReadOnly bool
-	WriteNote      string
-	AsOf           AsOfKind
-	AtACut         string
-}
+// Read is routing.Read: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type Read = routing.Read
 
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
+// AsOfDescription is routing.AsOfDescription: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func AsOfDescription(read Read, fields []absent.Field) string {
-	switch read.AsOf {
-	case AsOfAnswers:
-		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(fields), asOfCutErrorDescription}, " ")
-	case AsOfCaller:
-		return " " + asOfCallerDescription
-	case AsOfNoHistory:
-		if read.Writes == ReadWritesState {
-			return " " + asOfNoHistoryWriteDescription
-		}
-		return " " + asOfNoHistoryDescription
-	}
-	return ""
+	return routing.AsOfDescription(read, fields)
 }
-
-const asOfAnswersDescription = "as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. " +
-	"A malformed as_of, a cut later than the database's present time, and a second as_of are 400 " + contracts.DispatchInvalidAsOf + ". " +
-	"A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. " +
-	"An answer at a cut names the cut in the " + contracts.DispatchAsOfHeader + " header, in UTC with six fractional digits."
-
-const asOfCutErrorDescription = "Dispatch dates each write by the start of its transaction, and records no time at which a write committed. " +
-	"So a write that began before the cut and committed after it reads as made at its start. " +
-	"In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. " +
-	"Production's event log held an event 249 s older than an event with a lower id."
-
-func asOfAbsentDescription(fields []absent.Field) string {
-	if len(fields) == 0 {
-		return "At a cut the answer leaves out no member."
-	}
-	pointers := make([]string, len(fields))
-	for index, field := range fields {
-		pointers[index] = field.Pointer
-	}
-	return "At a cut the answer can leave out these members, because the records at the cut do not give them: " +
-		strings.Join(pointers, ", ") + ". The answer names each member that it leaves out in the " + contracts.DispatchAsOfAbsentHeader +
-		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
-}
-
-// read-only token that carries a cut (asOfGate, refuseLimitedToken).
-const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
-	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
-	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
-	"A route that answers as_of answers such a token as of its cut. " +
-	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
-	"The reads of several records pass that token to each single read named. " +
-	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
-	"GET /ws/live and GET /ws/doc/{room} also return that refusal."
 
 const asOfMemberReadsDescription = "This route keeps no history of its own and answers no as_of; it refuses as_of with 400 QUERY_KEY_UNKNOWN. " +
 	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
 	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
-
-// refuseLimitedToken).
-const asOfNoHistoryDescription = "This route keeps no history and answers the present only. " +
-	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
-	contracts.DispatchAsOfTokenNotServed + "."
-
-// history (asOfNoHistory), says of as_of and of a read-only token (asOfGate, refuseLimitedToken).
-const asOfNoHistoryWriteDescription = "This route keeps no history and answers the present only. " +
-	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
-	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."
 
 const asOfSearchAtACut = "At a cut the search reads the text that each item had at the cut: the keyword legs read the keyword table of past text, " +
 	"and the document keyword leg reads each document's newest version at the cut. " +

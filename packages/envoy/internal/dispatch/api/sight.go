@@ -15,44 +15,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type SightClass int
+// SightClass is routing.SightClass: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type SightClass = routing.SightClass
 
-const (
-	SightUnset SightClass = iota
-	SightPath
-	SightFiltered
-	SightUntilPrivate
-	SightOpenOnly
-	SightOwn
-	SightDeployment
-	SightProjectSettings
-)
+// SightUnset is routing.SightUnset: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightUnset = routing.SightUnset
 
-// String is the class as a route's declaration names it, for a refusal of the table and a test's
-// message.
-func (class SightClass) String() string {
-	switch class {
-	case SightPath:
-		return "sightPath"
-	case SightFiltered:
-		return "sightFiltered"
-	case SightUntilPrivate:
-		return "sightUntilPrivate"
-	case SightOpenOnly:
-		return "sightOpenOnly"
-	case SightOwn:
-		return "sightOwn"
-	case SightDeployment:
-		return "sightDeployment"
-	case SightProjectSettings:
-		return "sightProjectSettings"
-	}
-	return "sightUnset"
-}
+// SightPath is routing.SightPath: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightPath = routing.SightPath
+
+// SightFiltered is routing.SightFiltered: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightFiltered = routing.SightFiltered
+
+// SightUntilPrivate is routing.SightUntilPrivate: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightUntilPrivate = routing.SightUntilPrivate
+
+// SightOpenOnly is routing.SightOpenOnly: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightOpenOnly = routing.SightOpenOnly
+
+// SightOwn is routing.SightOwn: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightOwn = routing.SightOwn
+
+// SightDeployment is routing.SightDeployment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightDeployment = routing.SightDeployment
+
+// SightProjectSettings is routing.SightProjectSettings: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightProjectSettings = routing.SightProjectSettings
 
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return cachedViewerFrom(ctx, true)

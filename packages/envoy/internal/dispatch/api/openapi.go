@@ -16,13 +16,11 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"iter"
 	"maps"
 	"net/http"
 	"reflect"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -33,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs,
@@ -43,7 +42,10 @@ const (
 	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
 )
 
-const SchemaPrefix = "#/components/schemas/"
+// SchemaPrefix is routing.SchemaPrefix: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SchemaPrefix = routing.SchemaPrefix
 
 const openAPISessionParameter = "the session the caller's credential acts for, where that " +
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
@@ -163,39 +165,25 @@ func documentSchemaName(t reflect.Type) string {
 	return SchemaName(t)
 }
 
-// SchemaName is the schema name of one Go type, which is the name its TypeScript export carries.
-// An instance of a generic type is named for the type and its arguments, since its Go name is no
-// identifier (GenericName).
+// SchemaName is routing.SchemaName: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func SchemaName(t reflect.Type) string {
-	name := t.Name()
-	if name == "" {
-		return ""
-	}
-	if strings.Contains(name, "[") {
-		return GenericName(name)
-	}
-	return strings.ToUpper(name[:1]) + name[1:]
+	return routing.SchemaName(t)
 }
 
-func openAPIQualifier() *regexp.Regexp {
-	return regexp.MustCompile(`[\w./-]*\.(\w+)`)
-}
-
+// GenericName is routing.GenericName: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func GenericName(name string) string {
-	base, arguments, _ := strings.Cut(name, "[")
-	arguments = openAPIQualifier().ReplaceAllString(arguments, "$1")
-	var named strings.Builder
-	named.WriteString(Camel(base))
-	named.WriteString("Of")
-	named.WriteString(Camel(arguments))
-	return named.String()
+	return routing.GenericName(name)
 }
 
+// GoTypeName is routing.GoTypeName: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func GoTypeName(t reflect.Type) string {
-	if path := t.PkgPath(); path != "" {
-		return path[strings.LastIndexByte(path, '/')+1:] + "." + t.Name()
-	}
-	return t.String()
+	return routing.GoTypeName(t)
 }
 
 func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflect.Type) {
@@ -933,11 +921,11 @@ func bodyNamesWriter(body requestBody) bool {
 	})
 }
 
+// CodeStatus is routing.CodeStatus: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func CodeStatus(code apicode.Code) any {
-	if code.StatusFromCall() {
-		return "*"
-	}
-	return code.Status()
+	return routing.CodeStatus(code)
 }
 
 func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
@@ -959,38 +947,18 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
 	spec.Components = nil
 }
 
+// OperationID is routing.OperationID: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func OperationID(method, pattern string) string {
-	id := strings.ToLower(method)
-	for _, segment := range strings.Split(strings.TrimPrefix(pattern, "/"), "/") {
-		if segment == "" {
-			continue
-		}
-		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			id += "By" + Camel(segment[1:len(segment)-1])
-			continue
-		}
-		id += Camel(segment)
-	}
-	return id
+	return routing.OperationID(method, pattern)
 }
 
+// Camel is routing.Camel: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func Camel(segment string) string {
-	var word strings.Builder
-	upper := true
-	for _, letter := range segment {
-		switch {
-		case letter >= 'a' && letter <= 'z', letter >= 'A' && letter <= 'Z', letter >= '0' && letter <= '9':
-			if upper {
-				word.WriteString(strings.ToUpper(string(letter)))
-				upper = false
-				continue
-			}
-			word.WriteRune(letter)
-		default:
-			upper = true
-		}
-	}
-	return word.String()
+	return routing.Camel(segment)
 }
 
 func (e *openAPIEmitter) parameters(
@@ -1242,26 +1210,16 @@ func UnionBody(body RequestBody, pattern string, arms []UnionArm, mapping map[st
 	return UnionSchema(arms, mapping, key, PatternNames(pattern, key))
 }
 
-type UnionArm struct {
-	Ref   map[string]any
-	Picks []string
-}
+// UnionArm is routing.UnionArm: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type UnionArm = routing.UnionArm
 
+// UnionSchema is routing.UnionSchema: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath bool) map[string]any {
-	if !keyInPath {
-		return map[string]any{
-			"oneOf":         KeyedMembers(arms, key),
-			"discriminator": map[string]any{"propertyName": key, "mapping": mapping},
-		}
-	}
-	members := make([]any, 0, len(arms))
-	for _, arm := range arms {
-		members = append(members, arm.Ref)
-	}
-	return map[string]any{
-		"anyOf":           members,
-		"x-discriminator": map[string]any{"in": "path", "name": key, "mapping": mapping},
-	}
+	return routing.UnionSchema(arms, mapping, key, keyInPath)
 }
 
 func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
@@ -1270,45 +1228,18 @@ func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[stri
 		func(value string) (map[string]any, error) { return e.schema(byValue[value]) })
 }
 
+// GroupArms is routing.GroupArms: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(string) (map[string]any, error)) ([]UnionArm, map[string]any, error) {
-	var arms []UnionArm
-	index := map[reflect.Type]int{}
-	mapping := map[string]any{}
-	for _, value := range values {
-		schema, err := schemaOf(value)
-		if err != nil {
-			return nil, nil, err
-		}
-		goType := typeOf(value)
-		reference, named := schema["$ref"].(string)
-		if !named {
-			return nil, nil, fmt.Errorf("the %s arm %s is no named struct, and a union's arm is a schema of its own", value, goType)
-		}
-		mapping[value] = reference
-		at, seen := index[goType]
-		if !seen {
-			at = len(arms)
-			index[goType] = at
-			arms = append(arms, UnionArm{Ref: schema})
-		}
-		arms[at].Picks = append(arms[at].Picks, value)
-	}
-	return arms, mapping, nil
+	return routing.GroupArms(values, typeOf, schemaOf)
 }
 
+// KeyedMembers is routing.KeyedMembers: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func KeyedMembers(arms []UnionArm, key string) []any {
-	members := make([]any, 0, len(arms))
-	for _, arm := range arms {
-		members = append(members, map[string]any{"allOf": []any{
-			arm.Ref,
-			map[string]any{
-				"type":       "object",
-				"required":   []any{key},
-				"properties": map[string]any{key: map[string]any{"enum": arm.Picks}},
-			},
-		}})
-	}
-	return members
+	return routing.KeyedMembers(arms, key)
 }
 
 func (e *openAPIEmitter) writeItemUnions() error {
@@ -1341,18 +1272,10 @@ func itemUnionTypes() []reflect.Type {
 	return types
 }
 
-type AnswerSet struct {
-	Status             int
-	Response           any
-	Headers            map[string]string
-	Nullable           bool
-	Advice             any
-	OtherAdvice        []any
-	Also, Refusals     []StatusBody
-	Opaque             string
-	OpaqueContentTypes []string
-	NoETag, TaggedAtV1 string
-}
+// AnswerSet is routing.AnswerSet: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type AnswerSet = routing.AnswerSet
 
 func answerSetOf(shape routeShape) AnswerSet {
 	return AnswerSet{
@@ -1363,20 +1286,15 @@ func answerSetOf(shape routeShape) AnswerSet {
 	}
 }
 
-type ResponseEntry struct {
-	Status       int
-	Bodies       []StatusBody
-	Plain        bool
-	PlainAt      int
-	Nullable     bool
-	Recipients   bool
-	Description  string
-	ContentTypes []string
-	Headers      map[string]string
-}
+// ResponseEntry is routing.ResponseEntry: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ResponseEntry = routing.ResponseEntry
 
-const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
-	"not give a richer body writes (writeError)."
+// DefaultRefusalDescription is routing.DefaultRefusalDescription: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DefaultRefusalDescription = routing.DefaultRefusalDescription
 
 func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 	entries := map[int]*ResponseEntry{}
@@ -1486,83 +1404,11 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 	return openAPIResponse(object)
 }
 
-// StatusResponse is the response object of one status as JSON, from its entry, the schema of
-// each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
-// answers, beside every content type its bytes are served as, with the headers its success sets.
-// A status answers each shape once, since two of its bodies can name one shape (two rows of Also,
-// a refusal beside errorBody), and errorBody comes at its place among the bodies (PlainAt).
+// StatusResponse is routing.StatusResponse: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
-	var schemas []map[string]any
-	hold := func(schema map[string]any) error {
-		held, err := json.Marshal(schema)
-		if err != nil {
-			return fmt.Errorf("compare the schemas of one status: %w", err)
-		}
-		for _, existing := range schemas {
-			encoded, err := json.Marshal(existing)
-			if err != nil {
-				return fmt.Errorf("compare the schemas of one status: %w", err)
-			}
-			if string(encoded) == string(held) {
-				return nil
-			}
-		}
-		schemas = append(schemas, schema)
-		return nil
-	}
-	for index, schema := range bodies {
-		if entry.Plain && index == entry.PlainAt {
-			if err := hold(plain); err != nil {
-				return nil, err
-			}
-		}
-		if err := hold(schema); err != nil {
-			return nil, err
-		}
-	}
-	if entry.Plain && entry.PlainAt >= len(bodies) {
-		if err := hold(plain); err != nil {
-			return nil, err
-		}
-	}
-
-	description := http.StatusText(entry.Status)
-	if entry.Description != "" {
-		description = entry.Description
-	}
-	response := map[string]any{"description": description}
-	content := map[string]any{}
-	switch {
-	case len(schemas) == 1:
-		content["application/json"] = map[string]any{"schema": schemas[0]}
-	case len(schemas) > 1:
-		shapes := make([]any, 0, len(schemas))
-		for _, schema := range schemas {
-			shapes = append(shapes, schema)
-		}
-		combinator := "oneOf"
-		if entry.Plain {
-			combinator = "anyOf"
-		}
-		content["application/json"] = map[string]any{"schema": map[string]any{combinator: shapes}}
-	}
-	for _, contentType := range entry.ContentTypes {
-		if _, modelled := content[contentType]; modelled {
-			return nil, fmt.Errorf("%d answers %s both as a schema and as bytes", entry.Status, contentType)
-		}
-		content[contentType] = map[string]any{}
-	}
-	if len(content) > 0 {
-		response["content"] = content
-	}
-	if len(entry.Headers) != 0 {
-		headers := map[string]any{}
-		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
-		}
-		response["headers"] = headers
-	}
-	return response, nil
+	return routing.StatusResponse(entry, bodies, plain)
 }
 
 func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
@@ -1619,25 +1465,18 @@ func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map
 	return AdvisedV1(schema, AdviceSchema(advices)), nil
 }
 
+// AdviceSchema is routing.AdviceSchema: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func AdviceSchema(advices []map[string]any) map[string]any {
-	if len(advices) == 1 {
-		return advices[0]
-	}
-	arms := make([]any, 0, len(advices))
-	for _, arm := range advices {
-		arms = append(arms, arm)
-	}
-	return map[string]any{"anyOf": arms}
+	return routing.AdviceSchema(advices)
 }
 
+// AdvisedV1 is routing.AdvisedV1: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func AdvisedV1(payload, advice map[string]any) map[string]any {
-	return map[string]any{"allOf": []any{
-		payload,
-		map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"advice": advice},
-		},
-	}}
+	return routing.AdvisedV1(payload, advice)
 }
 
 func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any, advices []map[string]any, adviceSchema map[string]any) (map[string]any, error) {
@@ -1670,44 +1509,23 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 	return map[string]any{"$ref": SchemaPrefix + name}, nil
 }
 
-// AdvisedName is the name of the /api/v2 schema of an advised answer: the payload's schema name,
-// `With` and its first advice shape's name, and `Or` and each other advice shape's name
-// (routeShape.OtherAdvice).
+// AdvisedName is routing.AdvisedName: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func AdvisedName(payload string, advice []string) string {
-	var name strings.Builder
-	name.WriteString(payload)
-	for index, each := range advice {
-		if index == 0 {
-			name.WriteString("With")
-		} else {
-			name.WriteString("Or")
-		}
-		name.WriteString(each)
-	}
-	return name.String()
+	return routing.AdvisedName(payload, advice)
 }
 
-// AdvisedV2 is the /api/v2 schema of an advised answer, a schema of its own: a copy of the
-// payload's schema with an `advice` member beside the payload's own members. AdvisedV1's allOf
-// cannot serve there: the payload's schema is closed (closeObject), so it would refuse the
-// `advice` member its sibling declares.
+// AdvisedV2 is routing.AdvisedV2: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func AdvisedV2(payload, advice map[string]any) (map[string]any, error) {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("copy the payload's schema: %w", err)
-	}
-	var advised map[string]any
-	if err := json.Unmarshal(encoded, &advised); err != nil {
-		return nil, fmt.Errorf("copy the payload's schema: %w", err)
-	}
-	properties, isObject := advised["properties"].(map[string]any)
-	if _, clash := properties["advice"]; !isObject || clash {
-		return nil, errors.New("the payload's schema is no object with room for an advice member beside its own")
-	}
-	properties["advice"] = advice
-	return advised, nil
+	return routing.AdvisedV2(payload, advice)
 }
 
+// NullableSchema is routing.NullableSchema: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func NullableSchema(schema map[string]any) map[string]any {
-	return map[string]any{"anyOf": []any{schema, map[string]any{"type": "null"}}}
+	return routing.NullableSchema(schema)
 }

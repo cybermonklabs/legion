@@ -19,10 +19,11 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	apiPackage    = routes.APIPackage
-	routesPackage = "github.com/sjawhar/envoy/internal/dispatch/routes"
-	writer        = "writeVersionedError"
-	hookWriter    = "testHookFailure"
+	apiPackage     = routes.APIPackage
+	routesPackage  = "github.com/sjawhar/envoy/internal/dispatch/routes"
+	routingPackage = "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	writer         = "writeVersionedError"
+	hookWriter     = "testHookFailure"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -100,7 +101,7 @@ func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast
 		return false
 	}
 	typ, ok := types.Unalias(pass.TypesInfo.TypeOf(answer)).(*types.Named)
-	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "StatusBody" {
+	if !ok || typ.Obj().Name() != "StatusBody" || typ.Obj().Pkg() != pass.Pkg && typ.Obj().Pkg().Path() != routingPackage {
 		return false
 	}
 	for _, node := range stack[:len(stack)-2] {

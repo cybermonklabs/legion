@@ -6,9 +6,15 @@ go_library(
         "compare.go",
         "doc.go",
         "mount.go",
+        "policy.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/absent",
+    ],
 )
 
 go_test(
