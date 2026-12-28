@@ -78,6 +78,8 @@ const (
 	//go:fix inline
 	callerRoleHolderDaemon = CallerRoleHolderDaemon
 	//go:fix inline
+	callerNoticeDaemon = CallerNoticeDaemon
+	//go:fix inline
 	callerResultsToken = CallerResultsToken
 	//go:fix inline
 	callerAuthor = CallerAuthor

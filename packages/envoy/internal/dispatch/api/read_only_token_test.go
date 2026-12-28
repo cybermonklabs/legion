@@ -478,10 +478,10 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 }
 
 // TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate: a route that states
-// TargetsPathIssue and is no comment create (issueTargetRows) is refused at start, by name. The sight
-// gate leaves the issue of such a route to its handler, and only a comment create asks there whether
-// its caller sees it: a claim that stated the fact would claim a private project's issue for a caller
-// that does not see it.
+// TargetsPathIssue and creates no comment on an issue (issueTargetRows) is refused at start, by name.
+// The sight gate leaves the issue of such a route to what runs behind the hidden-target check, and
+// only the comment creates ask there whether their caller sees it: a claim that stated the fact would
+// claim a private project's issue for a caller that does not see it.
 func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{

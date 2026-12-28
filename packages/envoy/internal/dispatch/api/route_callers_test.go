@@ -241,17 +241,17 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 		why   string
 		facts callerKindFacts
 	}{
-		{"no auth", callerKindFacts{code: apicode.ProjectScope, message: "refused", refuses: refuses}},
-		{"a test of the caller and no code", callerKindFacts{auth: "any", refuses: refuses}},
-		{"a code and no part of the gate that gives it", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused"}},
-		{"a code and no message", callerKindFacts{auth: "any", code: apicode.ProjectScope, refuses: refuses}},
-		{"a refusal of every account outside its service list and no list", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", refusesUnlisted: true}},
-		{"a late refusal of every account outside its service list and no list", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", lateRefusesUnlisted: true}},
-		{"a service list and no refusal of an account outside it", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", refuses: refuses, services: serviceListPrivacyStores}},
-		{"an own session, whose early gate asks no service list", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, refusesUnlisted: true}},
-		{"a late service list, whose gate asks no upload for its own session", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, lateRefusesUnlisted: true}},
-		{"a late refusal, beside which the late gate never runs", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", lateRefuses: refuses, lateGate: (*server).gateDaemonWriter}},
-		{"a late service list, beside which the late gate never runs", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", services: serviceListPrivacyStores, lateRefusesUnlisted: true, lateGate: (*server).gateDaemonWriter}},
+		{"no auth", callerKindFacts{name: "made-up", code: apicode.ProjectScope, message: "refused", refuses: refuses}},
+		{"a test of the caller and no code", callerKindFacts{name: "made-up", auth: "any", refuses: refuses}},
+		{"a code and no part of the gate that gives it", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused"}},
+		{"a code and no message", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, refuses: refuses}},
+		{"a refusal of every account outside its service list and no list", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", refusesUnlisted: true}},
+		{"a late refusal of every account outside its service list and no list", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", lateRefusesUnlisted: true}},
+		{"a service list and no refusal of an account outside it", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", refuses: refuses, services: serviceListPrivacyStores}},
+		{"an own session, whose early gate asks no service list", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, refusesUnlisted: true}},
+		{"a late service list, whose gate asks no upload for its own session", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, lateRefusesUnlisted: true}},
+		{"a late refusal, beside which the late gate never runs", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", lateRefuses: refuses, lateGate: (*server).gateDaemonWriter}},
+		{"a late service list, beside which the late gate never runs", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", services: serviceListPrivacyStores, lateRefusesUnlisted: true, lateGate: (*server).gateDaemonWriter}},
 	} {
 		if lack := partial.facts.lacks(); lack == "" {
 			t.Errorf("facts with %s lack nothing, want the fact they leave out named", partial.why)

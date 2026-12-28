@@ -89,7 +89,7 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
-var issueTargetRows = map[string]string{"/issues/{key}/comments": http.MethodPost}
+var issueTargetRows = map[string]string{"/issues/{key}/comments": http.MethodPost, "/issues/{key}/notice-comments": http.MethodPost}
 
 func misplacedIssueTargets(routes []apiRoute) []string {
 	var refused []string
