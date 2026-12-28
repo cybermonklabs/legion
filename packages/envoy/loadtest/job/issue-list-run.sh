@@ -14,7 +14,7 @@
 #                 issue_resolved's) that this Dispatch runs (bin/envoy-dispatch.json, boot_fills)
 #                 must read done in the seeded template, which every reset clones, or the run fails
 #                 naming the fill (fills_done, fills.txt; v2-explain and v2-tenfold read fills_v2
-#                 alike). Before the load, on a clone of the seeded
+#                 alike, and v1-tenfold fills_load). Before the load, on a clone of the seeded
 #                 template that this Dispatch serves, it sends one request of each form of
 #                 routes-INFRA-7548.txt, one at a time, as loadgen issue-list-forms renders it over the
 #                 seeded corpus (the load client's own code: its path, identity, encoding and trees
@@ -286,6 +286,24 @@
 #                 not fail latency; the head keeps every latency limit.
 #                 Its Job, its disk reading, its two samplers and its report's last section are
 #                 load's (build-nosandbox, local SSD, disk_reading, disk_report).
+#   v1-tenfold    c-v1-tenfold, the /api/v1 list at ten times the data, in three parts, each of which
+#                 runs alone with ISSUE_LIST_V1_PART=1, 2 or 3, and one after another without it.
+#                 Part 1, at ISSUE_LIST_SIDE's commit in load's Job shape: v2-tenfold's seed, whose
+#                 template seed-finish vacuums and analyzes, Dispatch's shared pool set to 51
+#                 connections, and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
+#                 in turn, load's sessions, writes and warm-up and a 30-minute window, in whose last
+#                 5 minutes four readers more take the largest project's list at 1 MB a second each.
+#                 The load client reads each body to its last byte and counts its issues. After the
+#                 step psql counts each form's issues by SQL
+#                 (routes-INFRA-7548-v1-tenfold.counts.sql, v1_counts), on the seeded template and on
+#                 the step's database, which must agree, and the run fails (4) where a check of a
+#                 value the mix writes out is not 0. Then loadgen accesslog -v1-forms judges the
+#                 window rule by rule, into report.md. Its negative control is ISSUE_LIST_SIDE=base,
+#                 which runs part 1 alone.
+#                 Part 2 runs TestEachV1ListEndsWholeWithNoStatistics and part 3
+#                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase of cmd/dispatch against the Job's own
+#                 PostgreSQL 18 (start_test_pg, as check-stream's), with servers built at the head
+#                 and, for part 3, at the base; they write no-statistics.md and pairs.md.
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -405,7 +423,8 @@
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
 # read limits, which the base load run's GET /api/v1/issues line must be: c-limits' negative
-# control; a form over the read limits, a form whose pager reached no last page, a visibility of
+# control; a rule of v1-tenfold's load, which its base side must give; a form over the read limits,
+# a form whose pager reached no last page, a visibility of
 # issues that did not recover before the window or a page whose total is not its form's count by
 # SQL, which v2-tenfold's controls must give; a read of the query-plan gate's forms
 # over its bound in v2-explain; a test that failed; a base verdict other than the test's
@@ -427,25 +446,30 @@
 # The Job's environment (the manifest sets each):
 #   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
 #   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v2-explain, v2-tenfold,
+#                           v1-tenfold,
 #                           v1-same and lint-counts; check-stream runs the base tree only when it is
 #                           set; v2-tenfold's base side builds Dispatch at it (its controls' commits)
-#   ISSUE_LIST_SIDE         load, heap-only, v2-explain and v2-tenfold alone: base or head, the commit Dispatch is built at
+#   ISSUE_LIST_SIDE         load, heap-only, v2-explain, v2-tenfold and v1-tenfold alone: base or head, the commit Dispatch is built at
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
 #   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
 #   ISSUE_LIST_V2_START_STATE  v2-tenfold alone: skip, at ISSUE_LIST_SIDE=base alone, makes the start
 #                           state a reading of issues with no update and no refusal (v2-start-state);
 #                           else empty
+#   ISSUE_LIST_V1_PART      v1-tenfold alone: 1, 2 or 3, the one part to run; else empty, for the three
+#                           in turn; the base side takes 1 alone
+#   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, default tenfold; tenth seeds a tenth of
+#                           production's issues, to try the harness
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
-#   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load and v2-tenfold an
+#   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load, v2-tenfold and v1-tenfold an
 #                           emptyDir of the node's local SSD (render_mode's disk)
 #   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout and v1-same's go test -timeout. Unset, it
-#                           is 2h, and 3h20m for v1-same, which one pod's run fits under, inside
+#                           is 2h, 4h for v1-tenfold, and 3h20m for v1-same, which one pod's run fits under, inside
 #                           its deadline; set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
-#                           load's, heap-only's and v2-tenfold's writes a second, sessions, warm-up
-#                           and window: 20.6, 1000, 5m, and 30m for load, 10m for heap-only and
+#                           load's, heap-only's, v2-tenfold's and v1-tenfold's writes a second, sessions, warm-up
+#                           and window: 20.6, 1000, 5m, and 30m for load and v1-tenfold, 10m for heap-only and
 #                           100m for v2-tenfold, whose warm-up is each group's too (--group-warmup)
 #                           and whose window holds three groups' 30 judged minutes and the two later
 #                           groups' warm-ups
@@ -476,6 +500,10 @@
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-tenfold-head-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-head-1.yaml"
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d ISSUE_LIST_V2_START_STATE=skip ISSUE_LIST_RUN=v2-tenfold-base-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-base-1.yaml"
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=<the count-cap scratch commit, 40 hex> ISSUE_LIST_RUN=v2-tenfold-cap-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-cap-1.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-load-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-load-1.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=2 ISSUE_LIST_RUN=v1-tenfold-statistics-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-statistics-1.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=3 ISSUE_LIST_RUN=v1-tenfold-pairs-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-pairs-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-base-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-base-1.yaml"
 #   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 #   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 #   ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
@@ -522,6 +550,9 @@ blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
 seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
+dispatch_rel=packages/envoy/cmd/dispatch
+v1_statistics_test=TestEachV1ListEndsWholeWithNoStatistics
+v1_pairs_test=TestNoV1ListTakesMoreDatabaseTimeThanTheBase
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 note() { printf 'issue-list-run: %s\n' "$*" >&2; }
@@ -639,6 +670,9 @@ render_mode() {
 
       class=build-nosandbox disk=local-ssd deadline=26400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
+    v1-tenfold)
+      class=build-nosandbox disk=local-ssd deadline=26400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
+      ;;
     check-stream)
 
 
@@ -717,10 +751,24 @@ render_mode() {
 
 
 
+v1_part_refused=""
+v1_part_refusal() {
+  local mode=$1 part=$2 side=$3
+  v1_part_refused=""
+  if [ "$mode" != v1-tenfold ]; then
+    [ -z "$part" ] || v1_part_refused="ISSUE_LIST_V1_PART is v1-tenfold's alone, and $mode was given '$part'"
+  elif [[ ! $part =~ ^[123]?$ ]]; then
+    v1_part_refused="ISSUE_LIST_V1_PART='$part' is none of 1, 2, 3 and empty"
+  elif [ "$side" = base ] && [ "$part" != 1 ]; then
+    v1_part_refused="ISSUE_LIST_SIDE=base runs v1-tenfold's part 1 alone: parts 2 and 3 build the head's server, so give ISSUE_LIST_V1_PART=1"
+  fi
+  [ -z "$v1_part_refused" ]
+}
+
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
-    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts and scale-tests\n' "$mode" >&2
+    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts and scale-tests\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -736,10 +784,10 @@ render() {
     *) [[ ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
   esac || refused+=("ISSUE_LIST_BASE_COMMIT='${ISSUE_LIST_BASE_COMMIT:-}' is not a 40-hex commit, which $mode needs")
   case $mode in
-    load | heap-only | v2-explain | v2-tenfold)
+    load | heap-only | v2-explain | v2-tenfold | v1-tenfold)
       [[ ${ISSUE_LIST_SIDE:-} =~ ^(base|head)$ ]] || refused+=("ISSUE_LIST_SIDE='${ISSUE_LIST_SIDE:-}' is neither base nor head, which $mode needs")
       ;;
-    *) [ -z "${ISSUE_LIST_SIDE:-}" ] || refused+=("ISSUE_LIST_SIDE is load's, heap-only's, v2-explain's and v2-tenfold's alone, and $mode was given '${ISSUE_LIST_SIDE}'") ;;
+    *) [ -z "${ISSUE_LIST_SIDE:-}" ] || refused+=("ISSUE_LIST_SIDE is load's, heap-only's, v2-explain's, v2-tenfold's and v1-tenfold's alone, and $mode was given '${ISSUE_LIST_SIDE}'") ;;
   esac
   if [ "$mode" = lint-counts ]; then
     [[ ${ISSUE_LIST_QUALITY_REPORT:-} =~ ^1?$ ]] || refused+=("ISSUE_LIST_QUALITY_REPORT='${ISSUE_LIST_QUALITY_REPORT}' is neither 1 nor empty")
@@ -753,6 +801,7 @@ render() {
   elif [ -n "${ISSUE_LIST_V2_START_STATE:-}" ]; then
     refused+=("ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '${ISSUE_LIST_V2_START_STATE}'")
   fi
+  v1_part_refusal "$mode" "${ISSUE_LIST_V1_PART:-}" "${ISSUE_LIST_SIDE:-}" || refused+=("$v1_part_refused")
   if ((${#refused[@]} > 0)); then
     printf 'issue-list-run: render: %s\n' "${refused[@]}" >&2
     return 2
@@ -767,7 +816,7 @@ render() {
       ISSUE_LIST_DEADLINE=$deadline ISSUE_LIST_CPU_REQUEST=$cpu_request ISSUE_LIST_TIMED=$timed \
       ISSUE_LIST_CPU_LIMIT=$cpu_limit ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
       ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} ISSUE_LIST_DISK=$disk \
-      ISSUE_LIST_V2_START_STATE=${ISSUE_LIST_V2_START_STATE:-} \
+      ISSUE_LIST_V2_START_STATE=${ISSUE_LIST_V2_START_STATE:-} ISSUE_LIST_V1_PART=${ISSUE_LIST_V1_PART:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z][A-Z0-9_]*\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
         with(select(strenv(ISSUE_LIST_TIMED) == "true");
@@ -1915,7 +1964,7 @@ load_setup() {
   go_harness=$(go version "$LOADTEST_ROOT/bin/loadgen") || fail "go version reads no Go release from bin/loadgen"
   cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
   upload "$out/setup.log" "$out/envoy-dispatch.json"
-  case $mode in load | v2-tenfold) disk_reading ;; esac
+  case $mode in load | v2-tenfold | v1-tenfold) disk_reading ;; esac
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
@@ -1957,6 +2006,7 @@ load_setup() {
 
 
 fills_v2=(priority_members_fill issue_resolved_fill)
+v1_pool=51
 fills_load=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
 
 
@@ -2008,7 +2058,7 @@ load_step() {
 
 
   step=$LOADTEST_ROOT/runs/issue-lists
-  case $mode in load | v2-tenfold) disk_watch_start ;; esac
+  case $mode in load | v2-tenfold | v1-tenfold) disk_watch_start ;; esac
   cgroup_reading >"$out/cgroup-start.txt"
   logged step "$lt/run-step.sh" issue-lists --events "$events" --sessions "$sessions" --requests "$requests" \
     --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe "${flags[@]}" --out "$step" ||
@@ -3940,6 +3990,106 @@ heap_only_judge() {
   [ "${verdict##*$'\n'}" = "heap-only-judge: pass" ] || return 1
 }
 
+v1_counts() {
+  local dir=$out/totals pair db checks
+  local -a vars=()
+  mkdir -p -- "$dir"
+  listener_port=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
+  v2_listener_roster before
+  while IFS= read -r pair; do
+    vars+=(-v "$pair")
+  done < <(
+    jq -r '"big_project=\(.largest_project)", "smallest_project=\(.projects | map(select(.issues > 0)) | last | .key)", "parent=\(.parent_of_20)", "pinned_by=\(.pinned_by)",
+      "priorities={\(.priorities | map(.id) | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
+    jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}"' "$dir/roster-before.json"
+  )
+  ((${#vars[@]} == 14)) || fail "the corpus and the roster gave ${#vars[@]} of the counts' 14 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
+  for db in dispatch_seed dispatch; do
+    stack_psql "$db" -F $'\t' "${vars[@]}" -f "$lt/routes-INFRA-7548-v1-tenfold.counts.sql" >"$dir/counts-$db.tsv" ||
+      fail "psql did not run routes-INFRA-7548-v1-tenfold.counts.sql on $db (totals/counts-$db.tsv)"
+  done
+  upload "$dir/counts-dispatch_seed.tsv" "$dir/counts-dispatch.tsv"
+  cmp -s -- "$dir/counts-dispatch_seed.tsv" "$dir/counts-dispatch.tsv" ||
+    fail "the step's writes moved a form's count, so no one count judges its reads (totals/counts-dispatch_seed.tsv, totals/counts-dispatch.tsv)"
+  checks=$(awk -F '\t' '$1 ~ /^check:/ && $2 != "0" { printf "%s %s; ", $1, $2 }' "$dir/counts-dispatch.tsv")
+  [ -z "$checks" ] || [ "$profile" != tenfold ] || fail "the mix writes out a value that is not the one most issues match: $checks(totals/counts-dispatch.tsv)"
+}
+
+run_v1_load() {
+  local from to verdict=0 analyzed why
+  local -a judge
+  load_setup routes-INFRA-7548-v1-tenfold.txt "$profile"
+  fills_done "${fills_load[@]}"
+  analyzed=$(stack_psql dispatch_seed -c "select reltuples::bigint from pg_class where oid = 'public.issues'::regclass") ||
+    fail "could not read the statistics of issues in the seeded template"
+  ((analyzed > 0)) || fail "the seeded template holds no statistics of issues, which the seed's last step analyzes"
+  printf 'DISPATCH_POOL_SIZE_SHARED=%s\n' "$v1_pool" >"$out/dispatch.env"
+  export LOADTEST_DISPATCH_ENV=$out/dispatch.env
+  load_step
+  v1_counts
+  from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
+  to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
+  judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json"
+    -counts "$out/totals/counts-dispatch.tsv" -v1-forms)
+  logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
+  {
+    report_head "c-v1-tenfold's load," " ($from to $to)"
+    printf "Dispatch's shared pool: %s connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
+    printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
+    # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
+    printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
+    cat -- "$out/report.log"
+    disk_report "$from" "$to"
+  } >"$out/report.md"
+  upload "$out/report.md"
+  printf '\n========== the report ==========\n' >&2
+  cat -- "$out/report.md" >&2
+  logged stop "$lt/stack.sh" stop || fail "stack.sh stop failed (stop.log)"
+  if grep -qE '^PASS: every one of [0-9]+ rules of the /api/v1 issue list holds' "$out/report.log" && ((verdict == 0)); then return 0; fi
+  why=$(grep -m 1 -oE '[0-9]+ of [0-9]+ rules of the /api/v1 issue list fail' "$out/report.log" || true)
+  why=${why%%$'\n'*}
+  [ -n "$why" ] || fail "loadgen accesslog -v1-forms gave no verdict (report.log)"
+  failed+=("part 1 ($why, report.md)")
+}
+
+build_v1_server() {
+  (cd -- "$1/packages/envoy" && GOWORK=off go build -o "$2" ./cmd/dispatch) >"$out/$3.build.log" 2>&1 ||
+    fail "the $3 server did not build ($3.build.log)"
+}
+
+run_v1_tests() {
+  local t got
+  start_test_pg
+  mkdir -p -- "$work/bin"
+  build_test_binary "$src" "$dispatch_rel" "$work/bin/dispatch.test" dispatch-test || fail "the cmd/dispatch test binary did not build at $head_commit (dispatch-test.build.log)"
+  build_v1_server "$src" "$work/bin/dispatch-head" head
+  export DISPATCH_V1_TENFOLD_HEAD_SERVER=$work/bin/dispatch-head DISPATCH_V1_TENFOLD_OUT=$out
+  [ "$v1_part" = 3 ] || run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-2 "$v1_statistics_test"
+  if [ "$v1_part" != 2 ]; then
+    fetch_commit "$base_commit"
+    export_base "$work/base-tree"
+    build_v1_server "$work/base-tree" "$work/bin/dispatch-base" base
+    DISPATCH_V1_TENFOLD_BASE_SERVER=$work/bin/dispatch-base run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-3 "$v1_pairs_test"
+  fi
+  for t in no-statistics.md pairs.md; do [ ! -f "$out/$t" ] || upload "$out/$t"; done
+  while IFS=$'\t' read -r _ t got; do
+    case $got in
+      PASS) ;;
+      FAIL) failed+=("$t") ;;
+      *) skipped+=("$t $got") ;;
+    esac
+  done <"$verdicts"
+}
+
+run_v1_tenfold() {
+  local -a failed=() skipped=() mismatched=()
+  verdicts=$out/verdicts.tsv
+  : >"$verdicts"
+  case $v1_part in '' | 1) run_v1_load ;; esac
+  case $v1_part in '' | 2 | 3) run_v1_tests ;; esac
+  finish_tests "$bucket" ""
+}
+
 # ---- main --------------------------------------------------------------------------------------
 
 mode=${1:-}
@@ -3963,9 +4113,9 @@ case $mode in
     v2_start_state "$@"
     exit
     ;;
-  load | heap-only | v2-explain | v2-tenfold | check-stream | v1-same | lint-counts | scale-tests) ;;
+  load | heap-only | v2-explain | v2-tenfold | v1-tenfold | check-stream | v1-same | lint-counts | scale-tests) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -3984,6 +4134,8 @@ side=${ISSUE_LIST_SIDE:-}
 run=${ISSUE_LIST_RUN:-}
 quality=${ISSUE_LIST_QUALITY_REPORT:-}
 v2_start=${ISSUE_LIST_V2_START_STATE:-}
+v1_part=${ISSUE_LIST_V1_PART:-}
+profile=${ISSUE_LIST_PROFILE:-tenfold}
 cpus=${ISSUE_LIST_CPUS:-}
 work=${ISSUE_LIST_WORK:-/scratch}
 
@@ -3991,6 +4143,7 @@ work=${ISSUE_LIST_WORK:-/scratch}
 
 case $mode in
   v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
+  v1-tenfold) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-4h} ;;
   *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;
 esac
 events=${ISSUE_LIST_EVENTS:-20.6}
@@ -4025,7 +4178,7 @@ case $mode in
   *) [[ $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit, which $mode needs" ;;
 esac
 case $mode in
-  load | heap-only | v2-explain | v2-tenfold) [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which $mode needs" ;;
+  load | heap-only | v2-explain | v2-tenfold | v1-tenfold) [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which $mode needs" ;;
 esac
 [[ $quality =~ ^1?$ ]] || fail "ISSUE_LIST_QUALITY_REPORT='$quality' is neither 1 nor empty"
 case $mode in
@@ -4036,6 +4189,7 @@ case $mode in
     ;;
   *) [ -z "$v2_start" ] || fail "ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '$v2_start'" ;;
 esac
+v1_part_refusal "$mode" "$v1_part" "$side" || fail "$v1_part_refused"
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
@@ -4043,8 +4197,8 @@ if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image 
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 
 note "run $run: $mode at $head_commit${base_commit:+, base $base_commit}${side:+, the $side}, $cpus CPUs, results to $bucket"
-printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nquality_report=%s\nv2_start_state=%s\nstarted=%s\n%s\n' \
-  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$quality" "$v2_start" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
+printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nquality_report=%s\nv2_start_state=%s\nv1_part=%s\nstarted=%s\n%s\n' \
+  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$quality" "$v2_start" "$v1_part" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
 upload "$out/run.txt"
 
 case $mode in
@@ -4052,6 +4206,7 @@ case $mode in
   heap-only) run_heap_only ;;
   v2-explain) run_v2_explain ;;
   v2-tenfold) run_v2_tenfold ;;
+  v1-tenfold) run_v1_tenfold ;;
   check-stream) run_check_stream ;;
   v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;

@@ -51,6 +51,7 @@ type accessLine struct {
 	StreamHoldMs      int64
 	FirstByte         bool
 	FirstByteMs       int64
+	ToLastByte        bool
 	StreamEnd         string
 	Aborted           bool
 	PageKnown         bool
@@ -61,8 +62,14 @@ type accessLine struct {
 
 func (l accessLine) routeKey() string { return l.Method + " " + l.Route }
 
+func (l accessLine) toFirstByte() bool { return l.FirstByte && !l.ToLastByte }
+
+func (l accessLine) started() time.Time {
+	return l.At.Add(-time.Duration(l.ElapsedMs) * time.Millisecond)
+}
+
 func (l accessLine) judgedMs() int64 {
-	if l.FirstByte {
+	if l.toFirstByte() {
 		return l.FirstByteMs
 	}
 	return l.ElapsedMs
@@ -375,6 +382,45 @@ func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	return err
 }
 
+func runV1Forms(logPath string, mix *routeMix, summaryPath, countsPath, samplesPath string, from, to time.Time) error {
+	if mix == nil || summaryPath == "" || countsPath == "" || from.IsZero() || !to.After(from) {
+		return errors.New("-v1-forms needs -mix, -summary, -counts, and a window from -from to a later -to")
+	}
+	sent, err := readSummaryReads(summaryPath)
+	if err != nil {
+		return err
+	}
+	counts, err := readFormCounts(countsPath)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(logPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	lines, err := readAccessLog(f, from, time.Time{})
+	if err != nil {
+		return fmt.Errorf("%s: %w", logPath, err)
+	}
+	rep, err := v1FormsReportOf(lines, mix, sent, counts, from, to)
+	if err != nil {
+		return err
+	}
+	rep.coresWhy = "no samples.json was given"
+	if samplesPath != "" {
+		samples, err := readSamples(samplesPath)
+		if err != nil {
+			return err
+		}
+		rep.coresWhy = ""
+		if rep.cores, err = postgresCoresOf(samples); err != nil {
+			rep.coresWhy = err.Error()
+		}
+	}
+	return rep.write(os.Stdout)
+}
+
 func runAccessLog(args []string) error {
 	fs := flag.NewFlagSet("accesslog", flag.ExitOnError)
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's textPayload lines (required)")
@@ -388,6 +434,8 @@ func runAccessLog(args []string) error {
 	v2Forms := fs.Bool("v2-forms", false, "give the issue list's report of a -mix of /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold): the /api/v2 routes, the filters and the forms, with no size class and no list of one priority, each row over the whole window and, beside it, over the window's last 5 minutes alone (to -to, or to the log's last line), with -summary each form's pages, last pages and pager faults over the whole window, and under -judge each form judged on the read limits as a route is over both, but for the served share over the last 5 minutes, whose offers summary.json does not count, and with -summary failed where its pager reached no last page in the window; a mix with a line of GET /api/v1/issues is refused")
 	groupWarmup := fs.Duration("group-warmup", 0, "with -v2-forms and a -mix whose rows run in groups (a row's group=<n>), each group's warm-up, as loadgen run -group-warmup ran it: -from and -to are the measured window, from group 1's judged start to the last group's judged end, and each group's judged minutes are the window less the later groups' warm-ups, over the groups, each after its warm-up; no line of a warm-up counts on any row, each route, filter and form with no group is judged over the groups' judged minutes together and over the window's last 5 minutes, and each form of a group over its group's judged minutes and their last 5 minutes, in a table of its own (default 0)")
 	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible, autovacuum_count and tries, the tries its analyze of issues took), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. Under -judge it refuses a reading at the window's start whose analyze took more than one try, since it waited for an autovacuum, or that gives no tries, and, under -expect-head, a skipped start state (default: none)")
+	v1Forms := fs.Bool("v1-forms", false, "give the report of a -mix whose every row names "+wholeWord+" (routes-INFRA-7548-v1-tenfold.txt, c-v1-tenfold): each form of GET /api/v1/issues over the reads that started in the window, each to its end, the route over the window and over its last 5 minutes, the readers of those 5 minutes apart, their waits for a connection, the streams' cost, and one verdict line for each rule, exiting 1 when one fails; it takes -from, -to, -mix, -summary and -counts, and reads no -judge")
+	countsPath := fs.String("counts", "", "with -v1-forms, each form's issues as SQL counts them for its filters, one line each: the form, a tab and the count")
 	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; and served at least 95% of what was offered) and exit 1 when one fails. The issue list's report judges its routes, the list of one priority and the filters so, fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -417,6 +465,12 @@ func runAccessLog(args []string) error {
 			return err
 		}
 		mix = &m
+	}
+	if *v1Forms {
+		return runV1Forms(*logPath, mix, *summaryPath, *countsPath, *samplesPath, from, to)
+	}
+	if *countsPath != "" {
+		return errors.New("-counts is read by the /api/v1 forms' report alone: give -v1-forms")
 	}
 	listReport := *issueList || mixNamesAForm(mix)
 	if !listReport && (*samplesPath != "" || *expectHead || *v2Forms) {

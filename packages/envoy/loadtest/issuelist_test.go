@@ -46,7 +46,7 @@ const (
 	issueListV2PriorityGateMixName = "routes-INFRA-7548-v2-priority-gate.txt"
 )
 
-var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName}
+var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName, issueListV1TenfoldMixName}
 
 var issueListShares = []float64{29.6, 45.1, 22.2, 1.2, 1.9}
 
@@ -127,6 +127,9 @@ func testIssueListCorpus() issuelistseed.Corpus {
 	}
 	for n := range 100 {
 		c.Keys = append(c.Keys, "P01-"+strconv.Itoa(n*75+1))
+	}
+	for place := 2; place <= issueListPriorities; place++ {
+		c.Priorities = append(c.Priorities, issuelistseed.PriorityList{ID: fmt.Sprintf("priority-%02d", place), Issues: 3000 - 200*place})
 	}
 	return c
 }

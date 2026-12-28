@@ -1,0 +1,72 @@
+# --requests 8.77, the rows' rates summed: README.md, "The INFRA-7548 mix".
+
+0.2 v1-page-50 token GET /api/v1/issues?limit=50 identity whole
+0.2 v1-page-250 token GET /api/v1/issues?limit=250 identity whole
+0.2 v1-project-page-50 token GET /api/v1/issues?project={il_big_project}&limit=50 identity whole
+0.2 v1-project-page-250 token GET /api/v1/issues?project={il_big_project}&limit=250 identity whole
+0.2 v1-project-done-page-50 token GET /api/v1/issues?project={il_big_project}&status=done&limit=50 identity whole
+0.2 v1-project-done-page-250 token GET /api/v1/issues?project={il_big_project}&status=done&limit=250 identity whole
+0.2 v1-project-todo-page-50 token GET /api/v1/issues?project={il_big_project}&status=todo&limit=50 identity whole
+0.2 v1-project-todo-page-250 token GET /api/v1/issues?project={il_big_project}&status=todo&limit=250 identity whole
+0.2 v1-project-last-page-50 token GET /api/v1/issues?project={il_big_project}&limit=50&offset={il_big_last_offset_50} identity whole
+0.2 v1-project-last-page-250 token GET /api/v1/issues?project={il_big_project}&limit=250&offset={il_big_last_offset_250} identity whole
+0.2 v1-priority-page token GET /api/v1/issues?priority=3&limit=50 identity whole
+0.2 v1-priority-none-page token GET /api/v1/issues?priority=none&limit=50 identity whole
+0.2 v1-advances-page token GET /api/v1/issues?advances={il_largest_priority}&limit=50 identity whole
+0.2 v1-advances-any-page token GET /api/v1/issues?advances=any&limit=50 identity whole
+0.2 v1-advances-none-page token GET /api/v1/issues?advances=none&limit=50 identity whole
+0.2 v1-advances-own-page token GET /api/v1/issues?advances=any&own=true&limit=50 identity whole
+0.2 v1-label-page token GET /api/v1/issues?label=api&limit=50 identity whole
+0.2 v1-parent-page token GET /api/v1/issues?parent={il_parent_20}&limit=50 identity whole
+0.2 v1-updated-page token GET /api/v1/issues?updated_since=2026-05-15T00:00:00Z&limit=50 identity whole
+0.2 v1-closed-since-page token GET /api/v1/issues?closed_since=2026-05-15T00:00:00Z&limit=50 identity whole
+0.2 v1-closed-before-page token GET /api/v1/issues?closed_before=2026-11-29T00:00:00Z&limit=50 identity whole
+0.2 v1-open-page token GET /api/v1/issues?open=true&limit=50 identity whole
+0.2 v1-moved-page token GET /api/v1/issues?moved=true&limit=50 identity whole
+0.2 v1-pinned-page person:person-0 GET /api/v1/issues?pinned=true&limit=50 identity whole
+0.2 v1-route-unknown-page token GET /api/v1/issues?route_status=unknown&limit=50 identity whole
+0.2 v1-route-no-holder-page token GET /api/v1/issues?route_status=no_holder&limit=50 identity whole
+0.2 v1-rank-page token GET /api/v1/issues?order=rank&limit=50 identity whole
+0.2 v1-rank-todo-page token GET /api/v1/issues?order=rank&status=todo&limit=50 identity whole
+0.2 v1-rank-label-page token GET /api/v1/issues?order=rank&label=api&limit=50 identity whole
+0.2 v1-rank-parent-page token GET /api/v1/issues?order=rank&parent={il_parent_20}&limit=50 identity whole
+0.2 v1-rank-priority-page token GET /api/v1/issues?order=rank&priority=3&limit=50 identity whole
+
+0.2 v1-parent token GET /api/v1/issues?parent={il_parent_20} identity whole
+0.2 v1-pinned person:person-0 GET /api/v1/issues?pinned=true identity whole
+0.2 v1-route-unknown token GET /api/v1/issues?route_status=unknown identity whole
+0.2 v1-route-no-holder token GET /api/v1/issues?route_status=no_holder identity whole
+0.2 v1-smallest-project token GET /api/v1/issues?project={il_restricted_project} identity whole
+0.2 v1-project-todo token GET /api/v1/issues?project={il_big_project}&status=todo identity whole
+
+0.025 v1-label token GET /api/v1/issues?label=api identity whole
+0.025 v1-updated token GET /api/v1/issues?updated_since=2026-05-15T00:00:00Z identity whole
+0.025 v1-closed-since token GET /api/v1/issues?closed_since=2026-05-15T00:00:00Z identity whole
+0.025 v1-closed-before token GET /api/v1/issues?closed_before=2026-11-29T00:00:00Z identity whole
+0.025 v1-open token GET /api/v1/issues?open=true identity whole
+0.025 v1-done token GET /api/v1/issues?status=done identity whole
+0.025 v1-moved token GET /api/v1/issues?moved=true identity whole
+0.025 v1-rank-priority token GET /api/v1/issues?order=rank&priority=3 identity whole
+0.025 v1-priority token GET /api/v1/issues?priority=3 identity whole
+0.025 v1-priority-none token GET /api/v1/issues?priority=none identity whole
+0.025 v1-advances-none token GET /api/v1/issues?advances=none identity whole
+0.025 v1-advances-any token GET /api/v1/issues?advances=any identity whole
+0.025 v1-advances-own token GET /api/v1/issues?advances=any&own=true identity whole
+0.025 v1-project token GET /api/v1/issues?project={il_big_project} identity whole
+0.01 v1-all token GET /api/v1/issues identity whole
+0.01 v1-rank token GET /api/v1/issues?order=rank identity whole
+
+0.07 v1-one-priority-1 token GET /api/v1/issues?advances={il_largest_priority} identity whole
+0.07 v1-one-priority-2 token GET /api/v1/issues?advances={il_priority_2} identity whole
+0.07 v1-one-priority-3 token GET /api/v1/issues?advances={il_priority_3} identity whole
+0.07 v1-one-priority-4 token GET /api/v1/issues?advances={il_priority_4} identity whole
+0.09 v1-one-priority-5 token GET /api/v1/issues?advances={il_priority_5} identity whole
+0.09 v1-one-priority-6 token GET /api/v1/issues?advances={il_priority_6} identity whole
+0.09 v1-one-priority-7 token GET /api/v1/issues?advances={il_priority_7} identity whole
+0.09 v1-one-priority-8 token GET /api/v1/issues?advances={il_priority_8} identity whole
+0.09 v1-one-priority-9 token GET /api/v1/issues?advances={il_priority_9} identity whole
+0.09 v1-one-priority-10 token GET /api/v1/issues?advances={il_priority_10} identity whole
+0.09 v1-one-priority-11 token GET /api/v1/issues?advances={il_priority_11} identity whole
+0.09 v1-one-priority-12 token GET /api/v1/issues?advances={il_priority_12} identity whole
+
+0 v1-slow-readers token GET /api/v1/issues?project={il_big_project} identity whole readers=4

@@ -165,7 +165,7 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
 				{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
 				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
-				{name: "the smallest project", query: v1Query("project", corpus.OneIssueProject), reads: small},
+				{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
 				{name: "pinned=true", query: "pinned=true", reads: small},
 			} {
 				if tenfold && !pair.baseAnswersWhole(t, form) {
@@ -252,6 +252,20 @@ func startV1ListServer(t *testing.T, database *store.Store, binary string, roste
 		dispatchOptions{Binary: binary, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
 	server.waitHealthy(t)
 	return server
+}
+
+func smallestProject(t *testing.T, corpus issuelistseed.Corpus) string {
+	t.Helper()
+	smallest := issuelistseed.ProjectSize{}
+	for _, project := range corpus.Projects {
+		if project.Issues > 0 && (smallest.Issues == 0 || project.Issues < smallest.Issues) {
+			smallest = project
+		}
+	}
+	if smallest.Issues == 0 {
+		t.Fatal("the corpus holds no project with an issue")
+	}
+	return smallest.Key
 }
 
 func mostCarriedLabel(t *testing.T, database *store.Store) string {
