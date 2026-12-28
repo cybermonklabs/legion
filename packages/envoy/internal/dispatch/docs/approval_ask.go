@@ -69,7 +69,8 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 }
 
 func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, renderedTree{markdown: markdown}, nil, mover, nil, bySettlement, origins)
+	schema := operationSchema(ctx)
+	return moveApprovalAsk(withSchemaContext(ctx, schema), tx, broker, artifactID, version, renderedTree{markdown: markdown, schema: schema}, nil, mover, nil, bySettlement, origins)
 }
 
 func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error), mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {

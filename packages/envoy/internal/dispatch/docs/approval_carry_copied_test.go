@@ -136,7 +136,7 @@ func askServerAttributesOff(markdown string) string {
 // answers what its gate saw.
 func carriedOnce(t *testing.T, service *Service, artifactID string, number, approved int, rendered renderedTree) []copiedCarryCall {
 	t.Helper()
-	ctx := context.Background()
+	ctx := withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext())
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

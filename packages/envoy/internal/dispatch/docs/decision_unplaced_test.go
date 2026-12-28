@@ -539,7 +539,7 @@ func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t 
 		r := &issueRestore{
 			issue: "DOC-1", convert: true, spec: issueDocument{address: "dispatch://DOC-1/spec"},
 			decisions: &issueDocument{address: testDecisionsAddress}, specBlocks: map[string]bool{},
-			indexedVersion: 3, indexedBlocks: indexed,
+			indexedVersion: 3, indexedBlocks: indexed, schema: pmdoc.CurrentSchemaContext(),
 		}
 		converted := &convertedSection{section: section}
 		err := r.planDecision(&sectionFacts{}, converted, section.body, &unplacedSection{cause: unplacedBody})

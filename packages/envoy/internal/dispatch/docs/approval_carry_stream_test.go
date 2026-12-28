@@ -195,7 +195,7 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 			t.Fatal(err)
 		}
 		version := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph("Changed context."), list}}
-		want, carried, wantErr := carryVerdictOver(carryInput{approved: approved, approvedText: stored, version: version}, carryCases[:])
+		want, carried, wantErr := carryVerdictOver(carryInput{context: pmdoc.CurrentSchemaContext(), approved: approved, approvedText: stored, version: version}, carryCases[:])
 		entry, err := rereadFactsOf(nil, 1, stored, wholeCauseApprovedVersion, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			t.Fatal(err)
