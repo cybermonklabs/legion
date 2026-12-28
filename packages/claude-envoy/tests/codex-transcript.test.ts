@@ -525,15 +525,13 @@ describe("the sender of a row this plugin delivered", () => {
 
   const sendCard =
     "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it."
-  const sendTake = { messageId: "send-1", sessionId: "session-1" }
   const sendAsCard: CodexInboxItem = {
     cardDispatchMessageId: "send-1",
     content: sendCard,
     eventId: "event-1",
-    take: sendTake,
   }
 
-  test("a Send codex queue was handed as a card is its tagged row, in its words, under its author, with its take", () => {
+  test("a Send codex queue was handed as a card is its tagged row, in its words, under its author", () => {
     const inbox = inboxes()
     recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
     const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
@@ -546,7 +544,6 @@ describe("the sender of a row this plugin delivered", () => {
         dispatchMessageId: "send-1",
         id: "queued",
         kind: "user",
-        take: sendTake,
         text: "Ship it.",
         texts: [sendCard],
       },
@@ -679,14 +676,13 @@ describe("the sender of a row this plugin delivered", () => {
   test.each([
     [
       "a person's Dispatch message",
-      { content: "Ship it.", dispatchMessageId: "send-1", take: sendTake },
+      { content: "Ship it.", dispatchMessageId: "send-1" },
       {
         at,
         attachments: [],
         dispatchMessageId: "send-1",
         id: "queued",
         kind: "user",
-        take: sendTake,
         text: "Ship it.",
         texts: ["Ship it."],
       },
@@ -700,7 +696,6 @@ describe("the sender of a row this plugin delivered", () => {
           "secret",
         ),
         eventId: "event-1",
-        take: sendTake,
       },
       {
         at,
@@ -709,7 +704,6 @@ describe("the sender of a row this plugin delivered", () => {
         id: "queued",
         kind: "event",
         origin: "Envoy message from dispatch",
-        take: sendTake,
       },
     ],
     [
@@ -717,7 +711,6 @@ describe("the sender of a row this plugin delivered", () => {
       {
         cardDispatchMessageId: "send-1",
         content: "envoy:\n  from: alice\n  message: hi",
-        take: sendTake,
       },
       {
         at,
@@ -726,11 +719,10 @@ describe("the sender of a row this plugin delivered", () => {
         id: "queued",
         kind: "event",
         origin: "Envoy message from alice",
-        take: sendTake,
       },
     ],
   ] as const)(
-    "%s codex queue was handed carries its take on its row",
+    "%s codex queue was handed is its row",
     (_label, item, row) => {
       const inbox = inboxes()
       recordQueued(inbox, item.content, item, QUEUED_AT)
@@ -765,7 +757,6 @@ describe("the sender of a row this plugin delivered", () => {
           dispatchMessageId: "send-1",
           id: "queued",
           kind: "user",
-          take: sendTake,
           text: body,
           texts: [argument],
         },

@@ -197,8 +197,10 @@ interface BridgeLink {
   readonly queued: () => number
 }
 
+type RecordedOptions = Extract<ChannelSessionOptions, { readonly hostRecords: object }>
+
 interface Claude {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier" | "router">
+  readonly options: Pick<RecordedOptions, "claudeStop" | "notifier" | "router">
   readonly holds: () => boolean
   readonly link?: BridgeLink
   readonly startTurn: () => string
@@ -224,7 +226,7 @@ const routing =
     around: Around,
     session: RouterOptions["session"],
     inbox?: RouterOptions["inbox"],
-  ): NonNullable<ChannelSessionOptions["router"]> =>
+  ): NonNullable<RecordedOptions["router"]> =>
   (state, reply, taken, records) =>
     createUserTurnRouter({
       state,
@@ -233,7 +235,7 @@ const routing =
       session,
       dispatch: around.dispatch,
       sessionId: () => around.identity.id,
-      ...(records === undefined ? {} : { records }),
+      records,
       ...(inbox === undefined ? {} : { inbox }),
       refreshSettings: () => undefined,
       effortPicked: () => undefined,
@@ -624,7 +626,7 @@ export async function claudeProcess(
                   value: { records: throughOutages(records, opening), view: view.value },
                 }
               },
-            },
+            } satisfies RecordedOptions["hostRecords"],
           }),
     }),
     claudeTurnStopParts,
