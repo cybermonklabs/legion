@@ -74,7 +74,7 @@ func historyRefusedForGood(err error) bool {
 func historyCutAtBound(err error) bool {
 	var stopped *historyStoppedError
 	return errors.Is(err, errHistoryAtCap) || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryCountsDisagree) ||
-		errors.Is(err, githubapp.ErrCompareCountsDisagree) || errors.As(err, &stopped)
+		errors.As(err, &stopped)
 }
 
 type pullHistory struct {
