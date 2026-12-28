@@ -3139,9 +3139,8 @@ measurement.
 ### The statement timings
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
-its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
-`internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
+its own `statement_timing_test.go`, named `TestStatementTimings`: `internal/dispatch/refs` and
+`internal/dispatch/sessionanswers`.
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
@@ -3151,8 +3150,11 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
   go test -run TestStatementTimings -v -count=1 -timeout 90m \
-  ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
+  ./internal/dispatch/refs ./internal/dispatch/sessionanswers
 ```
+
+`bazel run //packages/envoy/internal/dispatch/refs:refs_measurements` and `bazel run //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements` run the same tests from Bazel, with `DISPATCH_BENCH_DATABASE_URL` from the shell; the refs binary also runs `TestExcerptStatementPlans`.
+Neither is a test target, so no test run selects them, and `refs_test` and `sessionanswers_test` leave these tests out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
 A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.
 `Before` and `After` measure one side of such a statement alone, with its plan and no bound, each line naming the side it read: the after side on a database at this release's schema, the before side on one migrated from the release before it.
@@ -3231,6 +3233,7 @@ Each recount runs under a bound of 3 hours rather than its own, so it is timed t
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
 After the recount of each state it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
+`bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` runs the same test from Bazel against the server `DISPATCH_COVERAGE_SCALE_URL` names in the shell; it is no test target, and `embedqueue_test` leaves the test out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
 It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
 It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,
