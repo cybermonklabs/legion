@@ -2,6 +2,8 @@ package bus
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,18 +20,20 @@ func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *te
 		before   []bool
 		after    []bool
 		want     bool
+		observed []string
 	}{
-		{"a disconnect and a reconnect land after a foreground install", true, nil, []bool{false, true}, true},
-		{"a background install's first connect lands after it", false, nil, []bool{true}, true},
-		{"a background install's first connect lands before it", false, []bool{true}, nil, true},
-		{"a drop lands before a foreground install", true, []bool{false}, nil, false},
-		{"a drop lands after a foreground install", true, nil, []bool{false}, false},
-		{"a background install with no event yet", false, nil, nil, false},
-		{"a foreground install with no event yet", true, nil, nil, true},
+		{"a disconnect and a reconnect land after a foreground install", true, nil, []bool{false, true}, true, []string{"installed(nc, true)", "ended(nc)", "began(nc)"}},
+		{"a background install's first connect lands after it", false, nil, []bool{true}, true, []string{"installed(nc, false)", "began(nc)"}},
+		{"a background install's first connect lands before it", false, []bool{true}, nil, true, []string{"installed(nc, true)"}},
+		{"a drop lands before a foreground install", true, []bool{false}, nil, false, []string{"installed(nc, false)"}},
+		{"a drop lands after a foreground install", true, nil, []bool{false}, false, []string{"installed(nc, true)", "ended(nc)"}},
+		{"a background install with no event yet", false, nil, nil, false, []string{"installed(nc, false)"}},
+		{"a foreground install with no event yet", true, nil, nil, true, []string{"installed(nc, true)"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			nc := downConnection(t)
 			c := &Client{name: t.Name()}
+			observed := observeConnections(c, map[*nats.Conn]string{nc: "nc"})
 			t.Cleanup(func() { forgetClient(c) })
 			for _, up := range row.before {
 				c.noteConnection(nc, up)
@@ -46,6 +50,10 @@ func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *te
 				t.Fatalf("after events %v, the install (dialed up %v) and events %v, the client reads connected %v, want %v",
 					row.before, row.dialedUp, row.after, got, row.want)
 			}
+			if !slices.Equal(*observed, row.observed) {
+				t.Fatalf("after events %v, the install (dialed up %v) and events %v, the observer heard %v, want %v",
+					row.before, row.dialedUp, row.after, *observed, row.observed)
+			}
 		})
 	}
 }
@@ -54,6 +62,7 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	t.Parallel()
 	old, replacement := downConnection(t), downConnection(t)
 	c := &Client{name: t.Name()}
+	observed := observeConnections(c, map[*nats.Conn]string{old: "old", replacement: "replacement"})
 	t.Cleanup(func() { forgetClient(c) })
 	if err := c.install(old, false, true); err != nil {
 		t.Fatalf("install the first connection: %v", err)
@@ -70,6 +79,23 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	if c.Connected() {
 		t.Fatal("a late connect of the replaced connection set the flag after its replacement dropped")
 	}
+	want := []string{"installed(old, true)", "installed(replacement, true)", "ended(replacement)"}
+	if !slices.Equal(*observed, want) {
+		t.Fatalf("the observer heard %v, want %v: the replaced connection's events reach it as nothing", *observed, want)
+	}
+}
+
+func observeConnections(c *Client, names map[*nats.Conn]string) *[]string {
+	var observed []string
+	c.observer = &connectionObserver{
+		installed: func(nc *nats.Conn, up bool) {
+			observed = append(observed, fmt.Sprintf("installed(%s, %t)", names[nc], up))
+		},
+		began:   func(nc *nats.Conn) { observed = append(observed, fmt.Sprintf("began(%s)", names[nc])) },
+		ended:   func(nc *nats.Conn) { observed = append(observed, fmt.Sprintf("ended(%s)", names[nc])) },
+		refused: func(*nats.Conn, string, string) {},
+	}
+	return &observed
 }
 
 func downConnection(t *testing.T) *nats.Conn {
