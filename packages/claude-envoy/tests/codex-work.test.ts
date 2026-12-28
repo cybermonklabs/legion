@@ -350,3 +350,43 @@ test("a subagent still running when a turn starts stays, and a stopping host end
     },
   ])
 })
+
+test("a collaboration subagent that starts again after it completed runs again", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(collaboration, '"kind":"completed"'))
+  expect(view.last().subagents[0]?.state).toBe("completed")
+  view.line(edited(only(collaboration, '"kind":"started"'), "21:26:40.000", () => {}))
+  expect(view.last().subagents).toEqual([
+    { id: CHILD, startedAt: 1_798_493_189_132, state: "running", title: "notes_checker" },
+  ])
+})
+
+test("a failed spawn starts no subagent, and an undated start is incomplete with no start time", () => {
+  const failed = watching(BEFORE_LINES)
+  const spawn = '"type":"CollabAgentToolCall","id":"spawn_1"'
+  failed.feed(through(multiAgent, spawn).slice(0, -1))
+  failed.line(
+    edited(only(multiAgent, spawn), "21:28:18.612", (entry) => {
+      collabItem(entry)["status"] = "failed"
+    }),
+  )
+  expect(failed.last().subagents).toEqual([])
+  const undated = watching(BEFORE_LINES)
+  undated.line(
+    JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "SubAgentActivity",
+          kind: "started",
+          agent_thread_id: "undated-agent",
+          agent_path: "/root/undated",
+        },
+      },
+    }),
+  )
+  expect(undated.last().subagents).toEqual([
+    { id: "undated-agent", state: "incomplete", title: "undated" },
+  ])
+})

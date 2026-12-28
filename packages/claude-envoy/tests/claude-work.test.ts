@@ -542,3 +542,31 @@ test("a subagent that SendMessage resumes runs again, and the notification of it
     { ...row, endedAt: at("22:08:06.707"), state: "completed", toolCount: 2 },
   ])
 })
+
+test("a failed notification ends its subagent as failed", () => {
+  const view = watching(BEFORE_ROWS)
+  const first = resumed.findIndex((row) => says(row, "<task-notification>"))
+  const notified = resumed[first] as Row
+  const content = String(fields(notified["message"])?.["content"])
+  view.feed([
+    ...resumed.slice(0, first),
+    {
+      ...notified,
+      message: {
+        content: content.replace("<status>completed</status>", "<status>failed</status>"),
+        role: "user",
+      },
+    },
+  ])
+  expect(view.last().subagents).toEqual([
+    {
+      agent: "general-purpose",
+      endedAt: at("22:08:03.457"),
+      id: "toolu_msg_001_0",
+      startedAt: at("22:08:00.978"),
+      state: "failed",
+      title: "Check twice",
+      toolCount: 1,
+    },
+  ])
+})

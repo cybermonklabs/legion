@@ -386,3 +386,93 @@ test("a Codex rollout's subagent records draw no row, live or in a page", async 
   expect(withRecords.live).toEqual(withoutRecords.live)
   expect(withRecords.paged).toEqual(withRecords.live)
 })
+
+test("a subagent record among a turn's opening rows changes no row", async () => {
+  const stamp = (ms: number): string => new Date(BEFORE_ROWS + ms).toISOString()
+  const lines = [
+    {
+      payload: { turn_id: "turn-1", type: "task_started" },
+      timestamp: stamp(1),
+      type: "event_msg",
+    },
+    {
+      payload: {
+        content: [{ text: "Keep notes in /srv/fixture-repo/notes.txt.", type: "input_text" }],
+        id: "instructions",
+        role: "developer",
+        type: "message",
+      },
+      timestamp: stamp(2),
+      type: "response_item",
+    },
+    {
+      payload: {
+        item: {
+          agent_path: "/root/child",
+          agent_thread_id: "child",
+          kind: "started",
+          type: "SubAgentActivity",
+        },
+        type: "item_completed",
+      },
+      timestamp: stamp(3),
+      type: "event_msg",
+    },
+    {
+      payload: { cwd: "/srv/fixture-repo", model: "fixture-model" },
+      timestamp: stamp(4),
+      type: "turn_context",
+    },
+    {
+      payload: {
+        content: [{ text: "Done.", type: "output_text" }],
+        id: "reply",
+        role: "assistant",
+        type: "message",
+      },
+      timestamp: stamp(5),
+      type: "response_item",
+    },
+  ].map((line) => JSON.stringify(line))
+  const withRecord = await codexRows(lines)
+  const withoutRecord = await codexRows(lines.filter((line) => !line.includes("SubAgentActivity")))
+  expect(JSON.stringify(withoutRecord.live)).not.toContain("/srv/fixture-repo")
+  expect(withRecord.live).toEqual(withoutRecord.live)
+  expect(withRecord.paged).toEqual(withRecord.live)
+})
+
+test("a stopping Codex host sends each subagent still running as incomplete", async () => {
+  const lines = fixture("codex/work-0.174.0-collaboration.jsonl").filter(
+    (line) => !line.includes('"kind":"completed"'),
+  )
+  const rollout = await codexRollout(lines)
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+  })
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  try {
+    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+    await follower.read()
+    await until(
+      "the running Codex subagent",
+      () => shown(workFrames(nats, CODEX_SESSION)).subagents?.[0]?.state === "running",
+    )
+    stream.stop()
+    expect(shown(workFrames(nats, CODEX_SESSION)).subagents).toEqual([
+      {
+        endedAt: BEFORE_ROWS,
+        id: "01a2be8c-3403-70a3-985b-6200990553ea",
+        startedAt: 1_798_493_189_132,
+        state: "incomplete",
+        title: "notes_checker",
+      },
+    ])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
