@@ -8,27 +8,35 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
-var Analyzer = newAnalyzer(issuecolumns.Writers)
+var Analyzer = newAnalyzer(Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
-// Fixtures is how many writers of issuecolumns.Writers the rule holds to the exemption: the
-// delivery history fixture, the command bar evaluation seed and the two corpus fixtures.
+// Writers are the files that write an issue's status, labels or parent into a database no server
+// reads yet, each in a package that no package of the server imports.
+var Writers = []string{
+	"going/eval/write.go",
+	"internal/dispatch/delivery/deliveryseed/deliveryseed.go",
+	"internal/dispatch/store/storetest/listseed/listseed.go",
+	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go",
+}
+
+// Fixtures is how many writers Writers names: the delivery history fixture, the command bar
+// evaluation seed and the two corpus fixtures.
 const Fixtures = 4
 
-func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
+func newAnalyzer(writers []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
-		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server",
+		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that fixtureimports.Writers exempts as imported by no package of the server",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, writers) },
 	}
 }
 
-func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
+func run(pass *analysis.Pass, writers []string) error {
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	if !result.Root || pass.Pkg.Path() != serverPackage {
 		return nil
@@ -36,12 +44,10 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	type exempt struct{ writer, pkg string }
 	var fixtures []exempt
 	for _, writer := range writers {
-		if writer.ServerImportsNone {
-			fixtures = append(fixtures, exempt{writer: writer.Path, pkg: program.PackageOf(writer.Path)})
-		}
+		fixtures = append(fixtures, exempt{writer: writer, pkg: program.PackageOf(writer)})
 	}
 	if len(fixtures) != Fixtures {
-		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want the %d fixtures the rule holds to that exemption",
+		report.Absence(pass, token.NoPos, "fixtureimports.Writers names %d writers as imported by no package of the server, want the %d fixtures the rule holds to that exemption",
 			len(fixtures), Fixtures)
 	}
 	p := result.Program()
@@ -69,7 +75,7 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 			}
 			for _, fixture := range fixtures {
 				if target.Path == fixture.pkg || strings.HasPrefix(target.Path, fixture.pkg+"/") {
-					program.Report(pass, pkg.Site(imported.At), "the server program imports %s, which declares functions in the directory of %s, a writer issuecolumns.Writers exempts as imported by no package of the server: a request would reach writes R26 never judges",
+					program.Report(pass, pkg.Site(imported.At), "the server program imports %s, which declares functions in the directory of %s, a writer fixtureimports.Writers exempts as imported by no package of the server: a request would reach writes R26 never judges",
 						strings.TrimPrefix(target.Path, report.ModulePath+"/"), fixture.writer)
 				}
 			}
