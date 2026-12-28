@@ -28,3 +28,5 @@ alter table merge_bot_merges
     add column drain_id text not null default '',
     add column stack_call boolean not null default false,
     add column failure_plan jsonb not null default '{}';
+
+grant select (drain_id, stack_call, failure_plan) on public.merge_bot_merges to dispatch_reader;
