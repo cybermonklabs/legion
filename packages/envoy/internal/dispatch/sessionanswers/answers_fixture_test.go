@@ -283,9 +283,11 @@ func (f *answersFixture) writeNoise() {
 const (
 	earlierNoiseEvents   = 20_000
 	earlierNoiseSessions = 2_000
+	earlierNoiseReceipts = 4_000
 )
 
-// Older deliveries to many sessions prevent this small fixture from favoring a scan of every event.
+// Older deliveries to many sessions prevent this small fixture from favoring a scan of every event,
+// and the receipts of older mentions a scan of every mention's receipts.
 // Tests count no delivery older than a week, so these rows need not be retained in f.events.
 func (f *answersFixture) writeEarlierNoise() {
 	owner := issueOwner("AN-5")
@@ -308,6 +310,18 @@ func (f *answersFixture) writeEarlierNoise() {
 		from written join noise on noise.n = written.seq
 	`, earlierNoiseEvents, f.now, owner.key, f.encode(bob), owner.topicStem, contracts.AgentTopicPrefix,
 		model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, created_at, published_at)
+		select 0, 'comment.delivery', $1::jsonb,
+		       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
+		                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
+		       false, at, at
+		from generate_series(1, $2::int) n
+		cross join lateral (
+			select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
+			       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+		) old
+	`, f.encode(bob), earlierNoiseReceipts, earlierNoiseSessions, f.now)
 }
 
 func (f *answersFixture) delivered(session string, since, until time.Time) int {
