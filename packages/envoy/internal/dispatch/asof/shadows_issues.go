@@ -102,7 +102,7 @@ func issueCancelledClosesShadow(cut string) string {
 	return `select i.key as issue_key, c.seq::bigint as seq
 	from public.issues i
 	cross join lateral (select e.seq, e.payload from public.events e
-		where e.issue_key = i.key and e.type = 'issue.closed' and e.created_at <= ` + cut + `
+		where e.issue_key = i.key and e.type = 'issue.closed' and e.created_at is not null
 		order by e.seq desc limit 1) c
 	where c.payload #>> '{close,disposition}' = 'cancelled'`
 }
