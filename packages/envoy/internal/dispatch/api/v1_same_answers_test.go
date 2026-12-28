@@ -56,8 +56,8 @@ type v1AnswerLine struct {
 
 // TestDumpTheV1Answers seeds a template or reads one copy of it. The same source is built at
 // both commits by loadtest/compare-answers.sh; no production route is replaced.
-// CI leaves V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL unset, so the test skips there
-// (database-skips.sh's EXPECTED_SKIPS names it).
+// CI leaves V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL unset, so the test runs on request alone
+// (test_membership/on_request, api_on_request_test).
 func TestDumpTheV1Answers(t *testing.T) {
 	t.Parallel()
 	out, dsn := os.Getenv("V1_ANSWERS_OUT"), os.Getenv("V1_ANSWERS_DATABASE_URL")
