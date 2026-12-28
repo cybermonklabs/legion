@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -606,28 +605,31 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 }
 
 // The seeds of Scale and AccessTree fill issue_resolved and priority_members in batches with their
-// triggers off (layout.fillDerived). Each leaves both tables with the rows the triggers write,
-// every trigger in the state it had, and every other table with as many rows.
+// triggers off (layout.fillDerived). Each leaves every row of every table as the triggers do
+// (storetest.EveryRow, which reads a timestamp or a transaction id the seed left against the others
+// it left, and any other value as itself), and every trigger in the state it had.
 func TestASeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
-	for _, profile := range []struct {
+	const scaleIssues = 2*derivedBatch + derivedBatch/2
+	for _, each := range []struct {
 		profile Profile
 		layout  func() *layout
+		issues  int
 	}{
-		{Scale(2*derivedBatch + derivedBatch/2), func() *layout { return scaleLayout(2*derivedBatch + derivedBatch/2) }},
-		{AccessTree, accessTreeLayout},
+		{Scale(scaleIssues), func() *layout { return scaleLayout(scaleIssues) }, scaleIssues},
+		{AccessTree, accessTreeLayout, 939},
 	} {
-		t.Run(profile.profile.String(), func(t *testing.T) {
+		t.Run(each.profile.String(), func(t *testing.T) {
 			t.Parallel()
-			seedInBatchesLeavesWhatItsTriggersWrite(t, profile.profile, profile.layout)
+			seedInBatchesLeavesWhatItsTriggersWrite(t, each.profile, each.layout, each.issues)
 		})
 	}
 }
 
-func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout) {
+func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout, issues int) {
 	type written struct {
-		issues                              int
-		resolved, members, triggers, counts []string
+		rows              []string
+		resolved, members int
 	}
 	write := func(inBatches bool) written {
 		l := newLayout()
@@ -637,49 +639,30 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newL
 		l.derivedInBatches = inBatches
 		database := storetest.Open(t)
 		started := time.Now()
-		corpus, err := seed(t.Context(), database.Pool, profile, l)
-		if err != nil {
-			t.Fatal(err)
+		var corpus Corpus
+		seeded := storetest.Bracket(t, database, func() {
+			var err error
+			if corpus, err = seed(t.Context(), database.Pool, profile, l); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if corpus.Issues != issues {
+			t.Fatalf("seeded %s with %d issues, want %d", profile, corpus.Issues, issues)
 		}
 		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
-		lines := func(query string) []string {
-			rows, err := database.Pool.Query(t.Context(), query)
-			if err != nil {
-				t.Fatalf("%s: %v", query, err)
-			}
-			read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("%s: %v", query, err)
-			}
-			return read
-		}
-		counts := lines(`select format('select %L || '' '' || count(*) from public.%I', c.relname, c.relname)
-			from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by c.relname`)
 		return written{
-			issues:   corpus.Issues,
-			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
-			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
-			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
-			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
+			rows:     storetest.EveryRow(t, database, seeded),
+			resolved: number(t, database, "the rows of issue_resolved", `select count(*) from issue_resolved`),
+			members:  number(t, database, "the rows of priority_members", `select count(*) from priority_members`),
 		}
 	}
 	batched, triggered := write(true), write(false)
-	if triggered.issues == 0 || len(triggered.resolved) != triggered.issues || len(triggered.members) == 0 {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), triggered.issues)
+	if triggered.resolved != issues || triggered.members == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", triggered.resolved, triggered.members, issues)
 	}
-	for _, kept := range []struct {
-		what      string
-		got, want []string
-	}{
-		{"the rows of issue_resolved", batched.resolved, triggered.resolved},
-		{"the rows of priority_members", batched.members, triggered.members},
-		{"the triggers' states", batched.triggers, triggered.triggers},
-		{"the tables' row counts", batched.counts, triggered.counts},
-	} {
-		if !slices.Equal(kept.got, kept.want) {
-			t.Errorf("%s differ: %d lines in batches, %d through the triggers, first in batches alone %q, first through the triggers alone %q",
-				kept.what, len(kept.got), len(kept.want), firstMissing(kept.got, kept.want), firstMissing(kept.want, kept.got))
-		}
+	if !slices.Equal(batched.rows, triggered.rows) {
+		t.Errorf("the seed in batches and the seed through the triggers differ: %d lines and %d, first in batches alone %q, first through the triggers alone %q",
+			len(batched.rows), len(triggered.rows), firstMissing(batched.rows, triggered.rows), firstMissing(triggered.rows, batched.rows))
 	}
 }
 

@@ -2298,7 +2298,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 						return
 					}
-					read := func(target string) ([]v2IssueListTestItem, int) {
+					read := func(t *testing.T, target string) ([]v2IssueListTestItem, int) {
 						at := sweepRead{cred.name, target}
 						answers.Lock()
 						answer, shared := answers.held[at]
@@ -2325,7 +2325,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 						return answer.items, answer.total
 					}
-					hold := func(target string, got []v2IssueListTestItem, total int, want []storedIssueMeta) {
+					hold := func(t *testing.T, target string, got []v2IssueListTestItem, total int, want []storedIssueMeta) {
 						if (!row.changedAfter && total != len(want)) || len(got) != len(want) {
 							t.Fatalf("%s as %s: got %d (total=%d), want %d", target, cred.name, len(got), total, len(want))
 						}
@@ -2349,12 +2349,17 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						}
 						return
 					}
-					got, total := read(row.target)
+					got, total := read(t, row.target)
 					want := row.expected(cred)
-					hold(row.target, got, total, want)
+					hold(t, row.target, got, total, want)
 					if !priorityCreds[cred.name] || (row.ordered && !row.stored) {
 						return
 					}
+					// Each priority and advances read below depends on no other read, so they run
+					// side by side. One after another, these reads of the two credentials in
+					// priorityCreds were the longest path of each row that reads the whole list.
+					runRead, waitReads := sideBySide(t)
+					defer waitReads()
 					for _, set := range []struct {
 						query  string
 						levels []int16
@@ -2366,15 +2371,17 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						{"priority=0&priority=1&priority=2&priority=3&priority=none", []int16{0, 1, 2, 3}, true},
 					} {
 						target := withQuery(row.target, set.query)
-						got, total := read(target)
-						var kept []storedIssueMeta
-						for _, m := range want {
-							priority, _ := oracleReadablePriority(issues, m.Key, seesOf(cred))
-							if priority == nil && set.none || priority != nil && slices.Contains(set.levels, *priority) {
-								kept = append(kept, m)
+						runRead(set.query, func(t *testing.T) {
+							got, total := read(t, target)
+							var kept []storedIssueMeta
+							for _, m := range want {
+								priority, _ := oracleReadablePriority(issues, m.Key, seesOf(cred))
+								if priority == nil && set.none || priority != nil && slices.Contains(set.levels, *priority) {
+									kept = append(kept, m)
+								}
 							}
-						}
-						hold(target, got, total, kept)
+							hold(t, target, got, total, kept)
+						})
 					}
 					type advancesRead struct {
 						query, filter string
@@ -2386,15 +2393,17 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					}
 					for _, filter := range advances {
 						target := withQuery(row.target, filter.query)
-						got, total := read(target)
-						var kept []storedIssueMeta
-						for _, m := range want {
-							own, inherited := oracleReadableAdvances(issues, stated, m.Key, seesOf(cred))
-							if oracleMatchesAdvances(filter.filter, filter.own, own, inherited) {
-								kept = append(kept, m)
+						runRead(filter.query, func(t *testing.T) {
+							got, total := read(t, target)
+							var kept []storedIssueMeta
+							for _, m := range want {
+								own, inherited := oracleReadableAdvances(issues, stated, m.Key, seesOf(cred))
+								if oracleMatchesAdvances(filter.filter, filter.own, own, inherited) {
+									kept = append(kept, m)
+								}
 							}
-						}
-						hold(target, got, total, kept)
+							hold(t, target, got, total, kept)
+						})
 					}
 				})
 			}
@@ -3819,19 +3828,19 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 // TestTheChangedAfterFixtureWritesWhatItsInsertWrites holds writeChangedAfterIssues, which writes
 // the changed_after fixture's issues with the per-issue triggers of changedAfterRowTriggers off and
 // then writes what they write for all the issues at once, to what the same insert writes with every
-// trigger on. Over a fixture of each shape the changed_after fixture holds (flat issues, a retro
-// one, a tree under an anchor, a priority's parent and child, a routed parent and its children),
-// each written both ways on a database of its own, every row of every table is the same, and every
-// trigger is on again. A value no second database repeats is read against its own database: a
-// timestamp within the write reads as its rank among the database's timestamps within the write,
-// so rows one transaction stamps read alike, and one outside it reads as itself, so a stamp moved
-// out of the write or onto another transaction's time differs; search_coverage_issues.inputs reads
-// with its epoch and embedding transaction id named only where they are its issue's created_at and
-// its embedding's xmin; a transaction id column is left out. Control: the insert with every trigger
-// on writes one row of embeddings, of search_coverage_issues and of issue_resolved for each issue, so
-// a writer that left any of them out would differ.
+// trigger on. Its fixture holds a shape of each kind the changed_after fixture holds (flat issues, a
+// retro one, a tree under an anchor, a priority's parent and child, a routed parent and its
+// children) and 501 issues, so the last falls in the writer's second batch of 500 keys: a child, in
+// a private project, of a parent in the first batch, under an anchor written before that advances a
+// priority, so the child inherits the priority's membership. Both writes start from copies of one
+// database that holds the projects, the anchor and the priority, and after them the two copies hold
+// the same rows (storetest.EveryRow, which reads a timestamp or a transaction id the write left
+// against the others it left, and any other value as itself) and every trigger in the same state.
+// Control: the insert with every trigger on writes embeddings, search coverage and resolved fields
+// for every issue, and the child's inherited membership.
 func TestTheChangedAfterFixtureWritesWhatItsInsertWrites(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	one := int16(1)
 	route := "role:" + changedAfterLiveRole
 	row := func(project string, number int, status, parent, route string, priority *int16) fixtureIssue {
@@ -3847,141 +3856,86 @@ func TestTheChangedAfterFixtureWritesWhatItsInsertWrites(t *testing.T) {
 	rows := []fixtureIssue{
 		row("P02", 1, "todo", "", "", nil), row("P02", 2, "retro", "", "", nil), row("P02", 3, "todo", "", "", nil),
 		row("P03", 1, "todo", "", "", nil), row("P03", 2, "todo", "P03-1", "", nil), row("P03", 3, "todo", "P03-2", "", nil),
-		row("P04", 1, "todo", "", "", &one), row("P04", 2, "todo", "P04-1", "", nil),
+		row("P04", 1, "todo", "P04-3", "", &one),
 		row("P06", 1, "todo", "", route, nil), row("P06", 2, "todo", "P06-1", "", nil),
 	}
+	for len(rows) < 500 {
+		rows = append(rows, row("P02", len(rows)+1, "todo", "", "", nil))
+	}
+	rows = append(rows, row("P04", 2, "todo", "P04-1", "", nil))
 	keys, arguments := fixtureIssueArguments(rows)
-	write := func(t *testing.T, batched bool) []string {
-		ctx := t.Context()
-		database := storetest.Open(t)
-		var from time.Time
-		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&from); err != nil {
-			t.Fatalf("read the clock: %v", err)
+
+	setup := storetest.Open(t)
+	if _, err := setup.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, next_number, visibility)
+		select key, 'Changed-after fixture ' || key, 'person-0', 2000, case when key = 'P04' then 'private' else 'public' end
+		from unnest($1::text[]) as p(key)
+	`, []string{"P02", "P03", "P04", "P06"}); err != nil {
+		t.Fatalf("write the projects: %v", err)
+	}
+	if _, err := setup.Pool.Exec(ctx, `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('P04', 'person', 'person-1', '{"kind":"user","id":"person-0"}')
+	`); err != nil {
+		t.Fatalf("give P04 a member: %v", err)
+	}
+	_, anchor := fixtureIssueArguments([]fixtureIssue{row("P04", 3, "todo", "", "", nil)})
+	if _, err := setup.Pool.Exec(ctx, changedAfterIssuesInsert, anchor...); err != nil {
+		t.Fatalf("write the priority's anchor issue: %v", err)
+	}
+	if _, err := setup.Pool.Exec(ctx, `
+		insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('priority', 'changed-after', 'priority', 'project', 'live', now(), '{"kind":"user","id":"person-0"}', 0);
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('issue', 'P04-3', 'advances', 'priority', 'changed-after', now(), '{"kind":"user","id":"person-0"}', 0)
+	`); err != nil {
+		t.Fatalf("make the anchor issue advance the priority: %v", err)
+	}
+	source := setup.Pool.Config().ConnString()
+	setup.Pool.Close()
+
+	write := func(batched bool) []string {
+		database, err := store.Open(ctx, storetest.CopyOf(t, source))
+		if err != nil {
+			t.Fatalf("open a copy of the fixture's setup: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into projects (key, name, default_assignee, next_number)
-			select key, 'Changed-after fixture ' || key, 'person-0', 2000 from unnest($1::text[]) as p(key)
-		`, []string{"P02", "P03", "P04", "P06"}); err != nil {
-			t.Fatalf("write the projects: %v", err)
-		}
-		if batched {
-			if err := writeChangedAfterIssues(ctx, database, keys, changedAfterIssuesInsert, arguments...); err != nil {
-				t.Fatalf("write the issues through writeChangedAfterIssues: %v", err)
-			}
-		} else {
-			if _, err := database.Pool.Exec(ctx, changedAfterIssuesInsert, arguments...); err != nil {
+		testcleanup.Add(t, database.Pool.Close)
+		written := storetest.Bracket(t, database, func() {
+			if batched {
+				if err := writeChangedAfterIssues(ctx, database, keys, changedAfterIssuesInsert, arguments...); err != nil {
+					t.Fatalf("write the issues through writeChangedAfterIssues: %v", err)
+				}
+			} else if _, err := database.Pool.Exec(ctx, changedAfterIssuesInsert, arguments...); err != nil {
 				t.Fatalf("write the issues with every trigger on: %v", err)
 			}
-			for _, table := range []string{"embeddings", "search_coverage_issues", "issue_resolved"} {
-				var held int
-				if err := database.Pool.QueryRow(ctx, `select count(*) from `+table+` where `+map[string]string{
-					"embeddings": "kind = 'issue' and id", "search_coverage_issues": "key", "issue_resolved": "issue_key",
-				}[table]+` = any($1::text[])`, keys).Scan(&held); err != nil {
-					t.Fatalf("count %s: %v", table, err)
+		})
+		if !batched {
+			for _, held := range []struct{ table, key string }{
+				{"embeddings", "kind = 'issue' and id"}, {"search_coverage_issues", "key"}, {"issue_resolved", "issue_key"},
+			} {
+				var count int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from `+held.table+` where `+held.key+` = any($1::text[])`, keys).Scan(&count); err != nil {
+					t.Fatalf("count %s: %v", held.table, err)
 				}
-				if held != len(keys) {
-					t.Fatalf("control: the insert with every trigger on wrote %d rows of %s for %d issues, want one each, so the comparison cannot tell a writer that leaves them out", held, table, len(keys))
+				if count != len(keys) {
+					t.Fatalf("control: the insert with every trigger on wrote %d rows of %s for %d issues, want one each, so the comparison cannot tell a writer that leaves them out", count, held.table, len(keys))
 				}
 			}
+			var inherited bool
+			if err := database.Pool.QueryRow(ctx, `
+				select inherited from priority_members where priority_id = 'changed-after' and issue_key = 'P04-2'
+			`).Scan(&inherited); err != nil || !inherited {
+				t.Fatalf("control: the last issue must inherit the changed-after priority, got %t: %v", inherited, err)
+			}
 		}
-		var to time.Time
-		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&to); err != nil {
-			t.Fatalf("read the clock: %v", err)
-		}
-		return everyRowLessUnrepeatedValues(t, database, from, to)
+		return storetest.EveryRow(t, database, written)
 	}
-	batched, triggered := write(t, true), write(t, false)
+	triggered := write(false)
+	batched := write(true)
 	if !slices.Equal(batched, triggered) {
 		t.Errorf("writeChangedAfterIssues and the insert with every trigger on differ: %d lines and %d, first of writeChangedAfterIssues alone %q, first of the insert alone %q",
 			len(batched), len(triggered), firstLineNotIn(batched, triggered), firstLineNotIn(triggered, batched))
 	}
-}
-
-// everyRowLessUnrepeatedValues reads every row of every table of database, and every trigger's
-// state, as sorted lines. A timestamp from from to to, the write's clock before and after, which a
-// second database cannot repeat, reads as "written" and its rank among the distinct such timestamps
-// database holds, the earliest 1, so the rows one transaction stamps read alike; one outside it reads
-// as itself. It leaves transaction ids out, and reads search_coverage_issues.inputs as an object that
-// names its epoch and embedding transaction id only where its text starts with its issue's created_at
-// and its embedding's id and xmin, and as its text otherwise.
-func everyRowLessUnrepeatedValues(t *testing.T, database *store.Store, from, to time.Time) []string {
-	t.Helper()
-	ctx := t.Context()
-	type table struct {
-		name              string
-		stamps, droppings []string
-	}
-	rows, err := database.Pool.Query(ctx, `
-		select c.relname,
-			coalesce(array_agg(a.attname::text order by a.attnum) filter (where a.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)), '{}'),
-			coalesce(array_agg(a.attname::text order by a.attnum) filter (where a.atttypid in ('xid'::regtype, 'xid8'::regtype)), '{}')
-		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition
-		group by c.relname order by c.relname`)
-	if err != nil {
-		t.Fatalf("list the tables: %v", err)
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
-		var each table
-		return each, row.Scan(&each.name, &each.stamps, &each.droppings)
-	})
-	if err != nil {
-		t.Fatalf("list the tables: %v", err)
-	}
-	var stamped []string
-	for _, each := range tables {
-		for _, stamp := range each.stamps {
-			stamped = append(stamped, fmt.Sprintf(`select r.%s::timestamptz as at from public.%s r`,
-				pgx.Identifier{stamp}.Sanitize(), pgx.Identifier{each.name}.Sanitize()))
-		}
-	}
-	var written []time.Time
-	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(distinct at order by at), '{}') from (`+
-		strings.Join(stamped, " union all ")+`) s where at between $1 and $2`, from, to).Scan(&written); err != nil {
-		t.Fatalf("read the written timestamps: %v", err)
-	}
-	var lines []string
-	for _, each := range tables {
-		var readAs []string
-		for _, stamp := range each.stamps {
-			column := "r." + pgx.Identifier{stamp}.Sanitize() + "::timestamptz"
-			readAs = append(readAs, fmt.Sprintf(`'%s', case when %[2]s between $3 and $5 then 'written ' || array_position($4::timestamptz[], %[2]s) else %[2]s::text end`,
-				strings.ReplaceAll(stamp, "'", "''"), column))
-		}
-		source := "public." + pgx.Identifier{each.name}.Sanitize() + " r"
-		if each.name == "search_coverage_issues" {
-			source += ` cross join lateral (select coalesce((select extract(epoch from i.created_at)::text from public.issues i where i.key = r.key), '-') || ':'
-				|| coalesce((select e.id || ':' || e.xmin::text from public.embeddings e where e.kind = 'issue' and e.id = r.key), '-:-') || ':' as prefix) fingerprint`
-			readAs = append(readAs, `'inputs', case when starts_with(r.inputs, fingerprint.prefix) then jsonb_build_object(
-				'issue created_at', true, 'embedding id and xmin', true, 'then', substr(r.inputs, length(fingerprint.prefix) + 1)) else to_jsonb(r.inputs) end`)
-		}
-		replaced := "'{}'::jsonb"
-		if len(readAs) > 0 {
-			replaced = "jsonb_build_object(" + strings.Join(readAs, ", ") + ")"
-		}
-		left := append(slices.Clone(each.stamps), each.droppings...)
-		rows, err := database.Pool.Query(ctx, fmt.Sprintf(`
-			select $1 || ' ' || (to_jsonb(r) - $2::text[] || %s)::text
-			from %s where $3::timestamptz is not null and $4::timestamptz[] is not null and $5::timestamptz is not null order by 1`,
-			replaced, source), each.name, left, from, written, to)
-		if err != nil {
-			t.Fatalf("read %s: %v", each.name, err)
-		}
-		read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read %s: %v", each.name, err)
-		}
-		lines = append(lines, read...)
-	}
-	rows, err = database.Pool.Query(ctx, `select format('trigger %s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`)
-	if err != nil {
-		t.Fatalf("read the triggers: %v", err)
-	}
-	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the triggers: %v", err)
-	}
-	return append(lines, triggers...)
 }
 
 func firstLineNotIn(lines, from []string) string {
