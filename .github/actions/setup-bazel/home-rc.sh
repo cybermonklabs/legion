@@ -35,6 +35,6 @@ clickhouse_tests=$(($(nproc) > 8 ? $(nproc) / 2 : 4))
   echo "common --repo_contents_cache=/tmp/legion-bazel/repository-cache/contents"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
-  echo "common --local_resources=clickhouse_test=$clickhouse_tests"
+  echo "build --local_resources=clickhouse_test=$clickhouse_tests"
 } > "$HOME/.bazelrc"
 echo "$config"
