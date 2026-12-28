@@ -257,9 +257,11 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  integerRule,
+  readEnvelopeSchema,
   renderEnvelopeDecoderGo,
+  renderEnvelopeReaderGo,
   renderEnvelopeTypescript,
-  renderStatedEnvelopeGo,
 } from "./gen-envelope";
 import {
   renderDispatchFrameSchema,
@@ -286,11 +288,13 @@ type Prop = {
   enum?: (string | boolean)[];
   minLength?: number;
   minimum?: number;
+  maximum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
+  "x-time"?: string;
 };
 
 type Schema = {
@@ -471,12 +475,13 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message the bus refused before it sent anything, because the
-// deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
-// was stored, and the same message may be sent again once the stream captures the topic. Generated
-// from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell
-// this answer from a 5xx after which the message may have been stored, so the listener and the
-// client cannot word it apart.
+// /v1/messages/publish answer for a message the listener never published: one the bus refused
+// before it sent anything, because the deployed stream does not capture a topic this build stores
+// (bus.ErrSubjectNotDeployed), and a send whose lookup of its idempotency_key's message id got no
+// answer. Nothing was stored, and the same message may be sent again, after a refused topic once
+// the stream captures it. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
+// envoy-client's transport reads to tell this answer from a 5xx after which the message may have
+// been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -1336,10 +1341,11 @@ const ListenerCallTimeout = ${LISTENER_CALL_TIMEOUT_MS} * time.Millisecond
 const ListenerCallRetryDelay = ${LISTENER_CALL_RETRY_DELAY_MS} * time.Millisecond
 const ListenerCallAttempts = ${LISTENER_CALL_ATTEMPTS}
 
-// BusUnansweredPrefix opens the error of every 503 the listener answers when its message bus did
-// not answer a request. Generated from BUS_UNANSWERED_PREFIX in packages/contracts, which
-// envoy-client's isBusUnanswered reads, so the words the listener writes and the words a client
-// tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
+// answer a request, except a send whose lookup of its idempotency_key's message id got no answer,
+// which published nothing and opens with MessageNotSentPrefix. Generated from
+// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
+// words the listener writes and the words a client tells that answer by cannot drift apart.
 const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login
@@ -1716,6 +1722,39 @@ function objectChecks(key: string, prop: Prop) {
   return `\tif ${access} != nil {\n${checks.join("\n")}\n\t}`;
 }
 
+function boundChecks(owner: string, path: string, schema: Pick<Prop, "properties" | "required">) {
+  const required = new Set(schema.required ?? []);
+  return Object.entries(schema.properties ?? {}).flatMap(([key, prop]): string[] => {
+    const access = `${owner}.${name(key)}`;
+    if (prop.type !== "object" || !prop.properties) {
+      return [boundCheck(access, path + key, prop, !required.has(key), path ? 2 : 1)].filter(
+        Boolean
+      );
+    }
+    const nested = boundChecks(access, `${key}.`, prop);
+    return nested.length ? [`\tif ${access} != nil {\n${nested.join("\n")}\n\t}`] : [];
+  });
+}
+
+function boundCheck(access: string, path: string, prop: Prop, pointer: boolean, depth: number) {
+  if (prop["x-go-type"]) return "";
+  const indent = "\t".repeat(depth);
+  const refuse = (test: string, why: string) =>
+    `${indent}if ${test} {\n${indent}\treturn fmt.Errorf("${path} ${why}")\n${indent}}`;
+  if (prop.type === "integer") {
+    const value = pointer ? `*${access}` : access;
+    const past = `${value} < ${prop.minimum} || ${value} > ${prop.maximum}`;
+    return refuse(pointer ? `${access} != nil && (${past})` : past, integerRule(prop));
+  }
+  if (prop.type === "string" && (prop.minLength ?? 0) > 1) {
+    return refuse(
+      `${access} != "" && utf8.RuneCountInString(${access}) < ${prop.minLength}`,
+      `must hold at least ${prop.minLength} characters`
+    );
+  }
+  return "";
+}
+
 function renderEnvelopeObject(key: string, prop: Prop) {
   if (prop.type !== "object" || !prop.properties) {
     throw new Error(`missing object properties for ${key}`);
@@ -1789,8 +1828,29 @@ ${body}
 
 ${nested}
 
+func (e *Envelope) field(key string) any {
+	switch key {
+${keys
+  .filter((key) => key !== "format")
+  .map((key) => `\tcase ${JSON.stringify(key)}:\n\t\treturn &e.${name(key)}`)
+  .join("\n")}
+	}
+	return nil
+}
+
 func (e Envelope) Validate() error {
 ${validate}
+}
+
+// ValidateSend is Validate and each bound on a field that DecodeEnvelope and the TypeScript readers
+// hold. It also passes a format they do not read yet. Validate alone takes a message that was stored
+// before the bounds held.
+func (e Envelope) ValidateSend() error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+${boundChecks("e", "", schema).join("\n")}
+	return nil
 }`;
 }
 
@@ -1879,8 +1939,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 ${renderEnvelope(envelope)}
@@ -2123,7 +2185,7 @@ ${definitions.join("\n\n")}
 `;
 }
 
-const envelope = (await Bun.file(envelopeFile).json()) as Schema;
+const envelope = readEnvelopeSchema(await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const launcher = await Bun.file(launcherFile).json();
@@ -2154,7 +2216,7 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   },
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
-    rendered: renderStatedEnvelopeGo(envelope),
+    rendered: renderEnvelopeReaderGo(envelope),
     language: "go",
   },
   {

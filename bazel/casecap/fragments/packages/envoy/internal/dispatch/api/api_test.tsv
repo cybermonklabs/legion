@@ -272,7 +272,6 @@
 ["TestADeleteNamingBothABlockAndAFindIsRefused"]	300
 ["TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime"]	300
 ["TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime"]	300
-["TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished"]	300
 ["TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands"]	300
 ["TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended"]	300
 ["TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead"]	300
@@ -3875,7 +3874,6 @@
 ["TestTheCheckRowsAgreeWithDeployInput"]	300
 ["TestTheCheckRowsAgreeWithDeployProgram"]	300
 ["TestTheCheckRowsAgreeWithParseIssuePriority"]	300
-["TestTheCheckRowsAgreeWithValidDelivery"]	300
 ["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300
 ["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300
 ["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300

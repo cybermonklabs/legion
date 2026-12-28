@@ -15,7 +15,7 @@
 // and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
 // the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
+// It imports the standard library, httpoutage and native, which import nothing else, so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
 // clients to these types: one that encodes or decodes a body of its own, even one field of one,
 // fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
@@ -51,9 +51,21 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
-// EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
-func EnvelopeSources() []string {
-	return slices.Clone(envelopeWireShape.properties["source"].values)
+// IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
+// steer - which a frame's delivery.mode names and a session's capabilities declare. It is the one
+// definition the listener and Dispatch both read: the listener for a frame's mode and for a record
+// that declares none (DeclaresDeliveryMode), Dispatch for a message's delivery.
+// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
+// for the TypeScript clients.
+func IsDeliveryMode(value string) bool {
+	return value == "aside" || value == "btw" || value == "steer"
+}
+
+// DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
+// Capabilities are an open list - ["send", "subscribe"] is one - so a list that holds none of the
+// modes declares none, as an empty one does.
+func DeclaresDeliveryMode(capabilities []string) bool {
+	return slices.ContainsFunc(capabilities, IsDeliveryMode)
 }
 
 const MaxSessionQueryIDs = 200
@@ -233,6 +245,7 @@ type SessionInfo struct {
 	PluginVersion    string       `json:"plugin_version,omitempty"`
 	Delivery         string       `json:"delivery"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	FromRecord       bool         `json:"from_record,omitempty"`
 }
 
 type StoppedSessionInfo struct {
@@ -242,6 +255,7 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 const LiveMoveRegistrationView = "live-move-registration"

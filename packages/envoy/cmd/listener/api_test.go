@@ -527,6 +527,64 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 	}
 }
 
+func TestMessageHandlersRefuseAFieldNoReaderTakes(t *testing.T) {
+	t.Parallel()
+	const caller = "ses_caller"
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
+	stored := func() uint64 {
+		t.Helper()
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream's last sequence: %v", err)
+		}
+		return info.State.LastSeq
+	}
+	for _, route := range []struct {
+		path    string
+		target  string
+		handler func(*listenerDeps, *logging.Logger) http.HandlerFunc
+	}{
+		{"/v1/messages/send", `"target_session":"ses_target"`, sendHandler},
+		{"/v1/messages/publish", `"topic":"notifications.team.example-team"`, publishHandler},
+	} {
+		for _, tc := range []struct {
+			field, value string
+			taken        bool
+		}{
+			{"expires_at", "9007199254740991", true},
+			{"expires_at", "9007199254740992", false},
+			{"source_session", `""`, true},
+			{"source_session", `"` + caller + `"`, true},
+			{"source_session", `" \t"`, false},
+		} {
+			limit := newSenderLimit(60, 1, func() time.Time { return senderLimitStart })
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}
+			body := fmt.Sprintf(`{%s,"message":"hello","source":"agent","%s":%s}`, route.target, tc.field, tc.value)
+			request := httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(body))
+			request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: caller}))
+			before, recorder := stored(), httptest.NewRecorder()
+			route.handler(state, logging.New("test")).ServeHTTP(recorder, request)
+			want := http.StatusBadRequest
+			if tc.taken {
+				want = http.StatusOK
+			}
+			if recorder.Code != want {
+				t.Errorf("%s with %s %s answers %d, want %d: %s", route.path, tc.field, tc.value, recorder.Code, want, recorder.Body.String())
+			}
+			if !tc.taken && !strings.Contains(recorder.Body.String(), tc.field) {
+				t.Errorf("%s refuses %s %s with %s, want the field named", route.path, tc.field, tc.value, recorder.Body.String())
+			}
+			if published := stored() > before; published != tc.taken {
+				t.Errorf("%s with %s %s published %v, want %v", route.path, tc.field, tc.value, published, tc.taken)
+			}
+			if charged := limit.counts.WaitAt(caller, senderLimitStart) > 0; charged != tc.taken {
+				t.Errorf("%s with %s %s charged %v, want %v", route.path, tc.field, tc.value, charged, tc.taken)
+			}
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestMessageHandlersRejectBlankMessage(t *testing.T) {
 	t.Parallel()
@@ -2326,7 +2384,7 @@ func TestSessionsHandlerFiltersAndReportsRoles(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions?dir=example&title=Release", nil)
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, request)
+	sessionsHandler(&listenerDeps{registry: registry, sessions: sessions}).ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
@@ -2362,7 +2420,7 @@ func TestSessionsHandlerReportsHostWithFallbackToMachineID(t *testing.T) {
 	}
 
 	recorder := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(&listenerDeps{registry: registry, sessions: sessions}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2400,7 +2458,7 @@ func TestSessionsHandlerReportsTheMachineLabelWhereARegistrationNamedOne(t *test
 	}
 
 	recorder := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(&listenerDeps{registry: registry, sessions: sessions}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2450,7 +2508,7 @@ func TestSessionsHandlerAnswersTheTmuxPlaceAndOmitsItForASessionOutsideTmux(t *t
 	}
 
 	recorder := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(&listenerDeps{registry: registry, sessions: sessions}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -3456,7 +3514,8 @@ func TestMessageHandlersUseFirstNonEmptyLine(t *testing.T) {
 func TestSubscribeHandlerStoresAndListsCapabilities(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
+	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
+	handler := subscribeHandler(state, "test-machine", logging.New("test"))
 
 	for _, body := range []string{
 		`{"session_id":"ses_capable","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"capabilities":["aside","btw"]}`,
@@ -3473,7 +3532,7 @@ func TestSubscribeHandlerStoresAndListsCapabilities(t *testing.T) {
 	}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(state).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("list sessions: status=%d body=%s", list.Code, list.Body.String())
 	}
@@ -3512,7 +3571,7 @@ func TestSubscribeHandlerStoresAndListsThePluginAndItsVersion(t *testing.T) {
 	}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(state).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("list sessions: status=%d body=%s", list.Code, list.Body.String())
 	}
@@ -3610,7 +3669,7 @@ func TestSessionRoutesReportEachSessionsDeliveryMode(t *testing.T) {
 	}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(state).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d %s, want 200", list.Code, list.Body.String())
 	}
@@ -4123,7 +4182,7 @@ func TestSessionEntryRouteAnswersTheSameBodyAsTheSessionsRow(t *testing.T) {
 	state := &listenerDeps{registry: registry, sessions: sessions}
 
 	list := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(state).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d %s, want 200", list.Code, list.Body.String())
 	}
@@ -4594,7 +4653,7 @@ func TestSessionsListRowForASessionWithNoInterestRecordMatchesTheFixture(t *test
 	sessionID := seedNoInterestRecordSession(t, sessions, fixture.AfterThisChange)
 
 	list := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, sessions, nil, nil).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(&listenerDeps{registry: registry, sessions: sessions}).ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if list.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d %s, want 200", list.Code, list.Body.String())
 	}
