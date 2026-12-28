@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -68,6 +69,21 @@ var sideBySideStates = []sideBySideState{
 			return "its path names no issue and no record of one"
 		case !mount.writes():
 			return "a read answers a closed issue's rows, and closing the seed's would change every later read"
+		}
+		return ""
+	}},
+	{name: sidebyside.StateAnsweredAsk, ready: answeredAskState, needs: func(mount callerMount) string {
+		switch {
+		case recordKind(mount.pattern) != "asks":
+			return "its path names no ask"
+		case !mount.writes():
+			return "a read answers an answered ask, and answering the seed's would change every later read"
+		}
+		return ""
+	}},
+	{name: sidebyside.StateFile, ready: fileState, needs: func(mount callerMount) string {
+		if !strings.Contains(mount.pattern, "/artifacts/{") {
+			return noDocument
 		}
 		return ""
 	}},
@@ -140,18 +156,15 @@ func renamed(t *testing.T, mount callerMount, built callerBuilt, change func(nam
 
 const noDocument = "its path names no document of an issue or a project"
 
-// deletedDocumentState makes a document beside the one the request names, in its issue or its project, and
-// marks it deleted. No route of this build marks one: its delete removes only a document that holds
-// nothing (markDeleted).
-func deletedDocumentState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+// artifactOwner is the path of the issue or the project that holds the document the request names, or "".
+func (w *callerWorld) artifactOwner(t *testing.T, mount callerMount, built callerBuilt) string {
 	t.Helper()
 	named := mount.pathValues(built.send.target)
-	owner := ""
 	switch {
 	case strings.Contains(mount.pattern, "/issues/{key}/artifacts/{slug}"):
-		owner = "/api/v1/issues/" + named["key"]
+		return "/api/v1/issues/" + named["key"]
 	case strings.Contains(mount.pattern, "/projects/{key}/artifacts/{slug}"):
-		owner = "/api/v1/projects/" + named["key"]
+		return "/api/v1/projects/" + named["key"]
 	case strings.Contains(mount.pattern, "/artifacts/{id}"):
 		var issue, project *string
 		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key, project_key from artifacts where id::text = $1`, named["id"]).Scan(&issue, &project); err != nil {
@@ -159,26 +172,64 @@ func deletedDocumentState(t *testing.T, w *callerWorld, mount callerMount, built
 		}
 		switch {
 		case issue != nil:
-			owner = "/api/v1/issues/" + *issue
+			return "/api/v1/issues/" + *issue
 		case project != nil:
-			owner = "/api/v1/projects/" + *project
+			return "/api/v1/projects/" + *project
 		}
 	}
+	return ""
+}
+
+// besideDocument answers the request for the artifact created in place of the one it names.
+func besideDocument(t *testing.T, mount callerMount, built callerBuilt, created *httptest.ResponseRecorder) (callerBuilt, model.Artifact) {
+	t.Helper()
+	if created.Code != http.StatusCreated {
+		t.Fatalf("make an artifact beside the one %s names: status=%d body=%s", built.send.target, created.Code, cutBody(created.Body.String()))
+	}
+	artifact := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	return renamed(t, mount, built, func(named map[string]string) { named["id"], named["slug"] = artifact.ID, artifact.Slug }), artifact
+}
+
+// deletedDocumentState makes a document beside the one the request names, in its issue or its project, and
+// marks it deleted. No route of this build marks one: its delete removes only a document that holds
+// nothing (markDeleted).
+func deletedDocumentState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	owner := w.artifactOwner(t, mount, built)
 	if owner == "" {
 		return built, noDocument, nil
 	}
-	created := dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+	named, document := besideDocument(t, mount, built, dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
 		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("make a document of %s to delete: status=%d body=%s", owner, created.Code, cutBody(created.Body.String()))
-	}
-	document := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, created).Artifact
+	}, "alice"))
 	awaitSettled(t, w.database, document.ID)
 	markDeleted(t, w.database, document.ID, 1)
-	return renamed(t, mount, built, func(named map[string]string) { named["id"], named["slug"] = document.ID, document.Slug }), "", nil
+	return named, "", nil
+}
+
+// fileState uploads a file beside the document the request names.
+func fileState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	owner := w.artifactOwner(t, mount, built)
+	if owner == "" {
+		return built, noDocument, nil
+	}
+	name := "file-" + uuid.NewString()[:8] + ".txt"
+	named, _ := besideDocument(t, mount, built, multipartRequest(t, w.handler, owner+"/artifacts", map[string]string{"name": name}, name, "text/plain", []byte("A file.\n"), "alice"))
+	return named, "", nil
+}
+
+// answeredAskState answers the target as alice, whom the drives' asks are asked of or by.
+func answeredAskState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	target := "/api/v1/asks/" + mount.pathValues(built.send.target)["id"] + "/answer"
+	if answered := dispatchRequest(t, w.handler, http.MethodPost, target, map[string]any{"text": "That way.", "expected_edited_at": nil}, "alice"); answered.Code/100 != 2 {
+		code, _ := refusalOf(t, answered)
+		return built, fmt.Sprintf("alice may not answer what its drive makes: %d %s", answered.Code, code), nil
+	}
+	return built, "", nil
 }
 
 // twinRecordState writes two copies of the target whose ids begin alike, and names both by that beginning.

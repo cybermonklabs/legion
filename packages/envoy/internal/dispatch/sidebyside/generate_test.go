@@ -531,28 +531,43 @@ func TestEachBodyMemberIsGivenAnOddValue(t *testing.T) {
 		Actor  *actorBody `json:"actor"`
 		Anchor anchorBody `json:"anchor"`
 	}]())
+	of.OddTexts = map[string]string{"no document": "<details>"}
 	valid := writeTemplate()
-	valid.Body = []byte(`{"title":"One","actor":{"kind":"session","id":"ses_1"}}`)
+	valid.Body = []byte(`{"title":"One","actor":{"kind":"session","id":"ses_1"},"state":"open"}`)
 	got := made(t, of, valid, Answer{}, KindOddValue)
 	for name, want := range map[string]string{
-		`/title " "`:            `{"actor":{"id":"ses_1","kind":"session"},"title":" "}`,
-		`/title "zz none"`:      `{"actor":{"id":"ses_1","kind":"session"},"title":"zz none"}`,
-		`/rank -1`:              `{"actor":{"id":"ses_1","kind":"session"},"rank":-1,"title":"One"}`,
-		`/labels ["zz none"]`:   `{"actor":{"id":"ses_1","kind":"session"},"labels":["zz none"],"title":"One"}`,
-		`/edits [{}]`:           `{"actor":{"id":"ses_1","kind":"session"},"edits":[{}],"title":"One"}`,
-		`/actor {}`:             `{"actor":{},"title":"One"}`,
-		`/actor/kind " "`:       `{"actor":{"id":"ses_1","kind":" "},"title":"One"}`,
-		`/actor/kind "zz none"`: `{"actor":{"id":"ses_1","kind":"zz none"},"title":"One"}`,
-		`/actor/id " "`:         `{"actor":{"id":" ","kind":"session"},"title":"One"}`,
-		`/actor/id "zz none"`:   `{"actor":{"id":"zz none","kind":"session"},"title":"One"}`,
-		`/anchor {}`:            `{"actor":{"id":"ses_1","kind":"session"},"anchor":{},"title":"One"}`,
+		`/title " "`:            `{"actor":{"id":"ses_1","kind":"session"},"state":"open","title":" "}`,
+		`/title "zz none"`:      `{"actor":{"id":"ses_1","kind":"session"},"state":"open","title":"zz none"}`,
+		`/rank -1`:              `{"actor":{"id":"ses_1","kind":"session"},"rank":-1,"state":"open","title":"One"}`,
+		`/labels ["zz none"]`:   `{"actor":{"id":"ses_1","kind":"session"},"labels":["zz none"],"state":"open","title":"One"}`,
+		`/edits [{}]`:           `{"actor":{"id":"ses_1","kind":"session"},"edits":[{}],"state":"open","title":"One"}`,
+		`/actor {}`:             `{"actor":{},"state":"open","title":"One"}`,
+		`/actor/kind " "`:       `{"actor":{"id":"ses_1","kind":" "},"state":"open","title":"One"}`,
+		`/actor/kind "zz none"`: `{"actor":{"id":"ses_1","kind":"zz none"},"state":"open","title":"One"}`,
+		`/actor/id " "`:         `{"actor":{"id":" ","kind":"session"},"state":"open","title":"One"}`,
+		`/actor/id "zz none"`:   `{"actor":{"id":"zz none","kind":"session"},"state":"open","title":"One"}`,
+		`/state " "`:            `{"actor":{"id":"ses_1","kind":"session"},"state":" ","title":"One"}`,
+		`/state "zz none"`:      `{"actor":{"id":"ses_1","kind":"session"},"state":"zz none","title":"One"}`,
+		`/state (no document)`:  `{"actor":{"id":"ses_1","kind":"session"},"state":"<details>","title":"One"}`,
+		`/anchor {}`:            `{"actor":{"id":"ses_1","kind":"session"},"anchor":{},"state":"open","title":"One"}`,
 	} {
 		if string(got[name].Body) != want {
 			t.Errorf("%s sends %s, want %s", name, got[name].Body, want)
 		}
 	}
-	if len(got) != 11 {
-		t.Errorf("the odd values are %q, want 11 with none of a boolean and none inside the anchor the body lacks", names(got))
+	if len(got) != 14 {
+		t.Errorf("the odd values are %q, want 14 with none of a boolean and none inside the anchor the body lacks", names(got))
+	}
+}
+
+// The text made long is the longest of several words, wherever a declared object holds it, and never an
+// id beside it.
+func TestTheLongestTextIsFoundInsideADeclaredObject(t *testing.T) {
+	t.Parallel()
+	valid := writeTemplate()
+	valid.Body = []byte(`{"body":"Short","actor":{"kind":"session","id":"a-very-long-session-id-indeed"},"anchor":{"quote":"two words"}}`)
+	if got := made(t, writeRoute(), valid, Answer{}, KindLongText); got["/anchor/quote"].Pad == nil || len(got) != 1 {
+		t.Errorf("the texts made long are %q, want the anchor's quote alone", names(got))
 	}
 }
 

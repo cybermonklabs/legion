@@ -67,6 +67,8 @@ const (
 	StateSharedPrefix    = "an id that two records begin with"
 	StateDeletedPost     = "a deleted comment or message"
 	StateClosedIssue     = "a closed issue"
+	StateAnsweredAsk     = "an answered ask"
+	StateFile            = "a file that is no document"
 )
 
 // DeclaredKinds are the kinds Generate makes for each route or names with the reason it cannot.
@@ -137,6 +139,8 @@ type Declared struct {
 	// Samples holds a value of a query key, by its name, that names something of the seed; NoItem one
 	// that no item of the seed matches.
 	Samples, NoItem map[string]string
+	// OddTexts are Markdown texts that a document or an item's body refuses, by what each is.
+	OddTexts map[string]string
 }
 
 // QueryKey is one key of a declared query. Type is one of string, integer, boolean, time and sort.
@@ -1062,30 +1066,53 @@ func (g *generator) otherWriter() {
 	g.addAs(KindOtherWriter, "a person", CallerSession, named("user", "alice"))
 }
 
-// longText makes the longest text at the top level of the valid body longer than any text's cap.
-func (g *generator) longText() {
-	longest := ""
+// longestText is where the valid body holds its longest text of several words, in the body or in a
+// declared object of it, or else its longest text at the top level.
+func (g *generator) longestText() (at []Member, name string, found bool) {
 	body, err := decodeObject(g.valid.Body)
-	if err == nil && g.of.Body != BodyNone && !isForm(g.valid) {
-		for _, name := range slices.Sorted(maps.Keys(body)) {
-			text, isText := body[name].(string)
-			if held, _ := body[longest].(string); isText && len(text) > len(held) {
-				longest = name
+	if err != nil || g.of.Body == BodyNone || isForm(g.valid) {
+		return nil, "", false
+	}
+	places := placesOf(g.of.Members, body, true, nil)
+	if len(places) == 0 {
+		places = []place{{held: true}}
+	}
+	longest, words := "", false
+	for _, held := range places {
+		if !held.held {
+			continue
+		}
+		object := objectAt(body, held.steps)
+		for _, member := range slices.Sorted(maps.Keys(object)) {
+			text, isText := object[member].(string)
+			several := strings.Contains(strings.TrimSpace(text), " ")
+			if !isText || text == "" || !several && (words || len(held.steps) > 0) {
+				continue
+			}
+			if several && !words || len(text) > len(longest) {
+				at, name, longest, words = held.steps, member, text, several
 			}
 		}
 	}
-	if longest == "" {
-		g.cannot(KindLongText, "", "its valid body holds no text at its top level")
+	return at, name, name != ""
+}
+
+// longText makes the body's longest text longer than any text's cap.
+func (g *generator) longText() {
+	steps, name, found := g.longestText()
+	if !found {
+		g.cannot(KindLongText, "", "its valid body holds no text")
 		return
 	}
-	g.add(KindLongText, "/"+longest, func(valid Template) Template {
+	g.add(KindLongText, place{steps: steps}.pointer()+"/"+name, func(valid Template) Template {
 		body, err := decodeObject(valid.Body)
 		if err != nil {
 			return valid
 		}
 		const end = "\u0001"
-		text, _ := body[longest].(string)
-		body[longest] = text + end
+		object := objectAt(body, steps)
+		text, _ := object[name].(string)
+		object[name] = text + end
 		marked, escaped := encode(body), encode(end)
 		escaped = escaped[1 : len(escaped)-1]
 		at := bytes.LastIndex(marked, escaped)
@@ -1097,7 +1124,8 @@ func (g *generator) longText() {
 
 // oddValues gives each member of the valid body's declared objects a value of its type that few rules
 // admit: a text a blank one and one of two words, as no key, id, date or listed name is; a number -1; a
-// list one such item; an object no member.
+// list one such item; an object no member. A union's body also holds a member that names its arm, which
+// the arm does not declare. The body's longest text is each of OddTexts in turn.
 func (g *generator) oddValues() {
 	const why = "it declares no member of a JSON body"
 	body, err := decodeObject(g.valid.Body)
@@ -1111,13 +1139,28 @@ func (g *generator) oddValues() {
 		}
 		for _, member := range at.object.Members {
 			for _, odd := range oddOf(member) {
-				said := string(encode(odd))
-				g.add(KindOddValue, at.pointer()+"/"+member.Name+" "+said, withBody(func(body map[string]any) {
-					objectAt(body, at.steps)[member.Name] = odd
-				}))
+				g.oddValue(at.steps, member.Name, string(encode(odd)), odd)
 			}
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(body)) {
+		if _, isText := body[name].(string); isText && !slices.ContainsFunc(g.members(), func(member Member) bool { return member.Name == name }) {
+			for _, odd := range oddOf(Member{Name: name}) {
+				g.oddValue(nil, name, string(encode(odd)), odd)
+			}
+		}
+	}
+	if steps, name, found := g.longestText(); found {
+		for _, said := range slices.Sorted(maps.Keys(g.of.OddTexts)) {
+			g.oddValue(steps, name, "("+said+")", g.of.OddTexts[said])
+		}
+	}
+}
+
+func (g *generator) oddValue(steps []Member, name, said string, odd any) {
+	g.add(KindOddValue, place{steps: steps}.pointer()+"/"+name+" "+said, withBody(func(body map[string]any) {
+		objectAt(body, steps)[name] = odd
+	}))
 }
 
 func oddOf(member Member) []any {

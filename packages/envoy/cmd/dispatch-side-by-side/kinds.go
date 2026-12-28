@@ -294,6 +294,8 @@ var refusalRequests = map[string][]refusalRequest{
 	"ARTIFACT_DELETED":            {{kind: sidebyside.KindRefusal, detail: sidebyside.StateDeletedDocument}},
 	"POST_DELETED":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateDeletedPost}},
 	"ISSUE_CLOSED":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateClosedIssue}},
+	"ASK_NOT_OPEN":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateAnsweredAsk}},
+	"NOT_DOCUMENT":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateFile}},
 	"DOCUMENT_DELETED_SINCE_READ": {{kind: sidebyside.KindStale}},
 	"EARLIER_PAGE_REFUSED":        {{kind: sidebyside.KindStale}},
 }

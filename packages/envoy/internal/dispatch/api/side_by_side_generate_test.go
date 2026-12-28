@@ -207,6 +207,15 @@ var noItem = map[string]string{
 	"commit": strings.Repeat("0", 40), "repository": "zz-none/zz-none", "delivery_session": "ses_side_by_side_none",
 }
 
+// oddTexts are texts that a document, or an item's body, refuses.
+var oddTexts = map[string]string{
+	"no Proof document":                         tourMarkdownRefused,
+	"a question block":                          ":::ask{#zz_odd urgency=\"med\" multiple=\"false\"}\nWhich way?\n:::\n",
+	"a question block that breaks its rule":     tourAskBlockBroken,
+	"a check that breaks a rule of CI's":        tourCICheckBroken,
+	"a check whose branches name no Git branch": checkStatesBlock("zz_odd", `when="before_merge" branches="no branch"`, "The part passes."),
+}
+
 // sideBySideDeclared reads the mount's declaration. The body of a union is the arm the valid body
 // names.
 func sideBySideDeclared(mount callerMount, target callerTarget, cut string, valid sidebyside.Template) sidebyside.Declared {
@@ -231,6 +240,7 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 		}
 		declared.Headers[contracts.GoingRunHeader] = []string{sidebyside.MissingID}
 	}
+	declared.OddTexts = oddTexts
 	declared.NoItem = maps.Clone(noItem)
 	declared.NoItem["ids"] = sidebyside.MissingID
 	if strings.HasSuffix(mount.pattern, "/events") {
