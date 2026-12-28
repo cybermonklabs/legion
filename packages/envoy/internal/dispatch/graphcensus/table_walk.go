@@ -57,7 +57,7 @@ func (r *tableWalkReport[R]) writeSides(w io.Writer) {
 		r.table, pgmigrate.Thousands(r.TableCount), pgmigrate.Thousands(r.WalkCount),
 		r.TableDigest, r.WalkDigest,
 		pgmigrate.Thousands(r.OnlyInTable), pgmigrate.Thousands(r.OnlyInWalk))
-	fmt.Fprintf(w, "census: %s missing=%s differing=%s unexpected=%s\n", r.table,
+	_, _ = fmt.Fprintf(w, "census: %s missing=%s differing=%s unexpected=%s\n", r.table,
 		pgmigrate.Thousands(r.Missing), pgmigrate.Thousands(r.Differing()), pgmigrate.Thousands(r.Unexpected()))
 	r.writeDifferences(w, "only_in_table", r.OnlyInTable, r.ReportedOnlyInTable)
 	r.writeDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)

@@ -41,7 +41,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		return 2
 	}
 	if *storeSide && *issueLists {
-		fmt.Fprintln(errOut, "census: --store and --issue-lists are two censuses; run one at a time")
+		_, _ = fmt.Fprintln(errOut, "census: --store and --issue-lists are two censuses; run one at a time")
 		return 2
 	}
 	if !*storeSide && !*issueLists {
