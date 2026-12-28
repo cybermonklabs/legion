@@ -396,10 +396,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 	}
 	if index.ready {
 		next, read, err := nextKeptCopyIn(ctx, cfg, lane, stream, first, after, searched, index)
-		if index.leads(ctx, cfg.client) {
-			return next, read, err
-		}
-		index, searched = index.underAnotherLeader(), read
+		return next, read, err
 	}
 	return nextKeptCopyIn(ctx, cfg, lane, stream, first, after, searched, index)
 }
