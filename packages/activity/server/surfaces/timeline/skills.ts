@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type SessionSkills,
   type SkillTranscriptSource,
+  skillCallTimeUnknownSource,
   workflowSkillSessionSchema,
 } from "../../../shared/skills";
 import { HttpError } from "../../http";
@@ -90,6 +91,40 @@ const transcriptSubagentsQuery = subagentPage(
         AND session_id NOT IN (SELECT session_id FROM visible_children)) > 0`,
   }
 );
+
+const issueSkillParentQuery = `
+SELECT nullIf(parent_session, '') AS parent
+FROM (${issueChildren})
+WHERE NOT is_deleted AND ${startedBeforeEnd} AND session_id = {child:String}
+LIMIT 1`;
+const transcriptSkillParentQuery = `
+SELECT nullIf(parent_session, '') AS parent
+FROM (${latestVisibleSessions(
+  ["parent_session", "started_at"],
+  `${onHost} AND session_id = {child:String}`,
+  onHost
+)})
+WHERE ${startedBeforeEnd}
+LIMIT 1`;
+const skillParentRow = z.object({ parent: z.string().nullable() });
+
+export async function readSkillParent(
+  store: StoreReader,
+  params: Omit<SkillSelection, "selectedRole" | "session"> & { child: string },
+  signal: AbortSignal
+): Promise<string | null> {
+  const [row] = await Array.fromAsync(
+    readSkillRows(
+      store,
+      params.issue ? issueSkillParentQuery : transcriptSkillParentQuery,
+      params,
+      skillParentRow.parse,
+      signal,
+      "subagent ancestry"
+    )
+  );
+  return row?.parent ?? null;
+}
 
 export async function readSkillSubagents(
   store: StoreReader,
@@ -211,6 +246,11 @@ const transcriptIssues = {
     code: "skill_transcript_changed",
     detail: "This transcript was reset or invalidated after the selected generation.",
   },
+  timeUnknown: {
+    source: skillCallTimeUnknownSource,
+    code: "skill_call_time_unknown",
+    detail: "A retained tool call has no recorded start time, so this period's count is unknown.",
+  },
 } satisfies Record<string, TranscriptIssue>;
 
 function skillTranscriptIssue(state: z.infer<typeof transcriptStateSchema>) {
@@ -240,7 +280,9 @@ function skillEvidenceQuery(period: SkillPeriod) {
   call_versions AS (
     SELECT c.session_id AS session_id, c.call_id AS call_id,
       argMaxIf(tuple(c.started_at), tuple(c.batch, c.rev), c.batch IN (SELECT batch FROM committed)).1 AS at,
-      countIf(c.batch NOT IN (SELECT batch FROM committed) AND ${callPeriod("c.started_at", period)}) AS pending
+      countIf(c.batch IN (SELECT batch FROM committed)) AS committed_versions,
+      countIf(c.batch NOT IN (SELECT batch FROM committed) AND ${callPeriod("c.started_at", period)}) AS pending,
+      countIf(c.batch NOT IN (SELECT batch FROM committed) AND c.started_at IS NULL) AS pending_undated
     FROM transcripts.tool_calls AS c
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
     WHERE c.host = {host:String} AND c.session_id = {session:String}
@@ -249,7 +291,8 @@ function skillEvidenceQuery(period: SkillPeriod) {
   ),
   call_counts AS (
     SELECT session_id, countIf(${countScope}) AS callsObserved,
-      toUInt8(max(pending) > 0) AS appended
+      toUInt8(max(pending) > 0) AS appended,
+      toUInt8(countIf((committed_versions > 0 AND at IS NULL) OR pending_undated > 0) > 0) AS undated
     FROM call_versions
     GROUP BY session_id
   ),
@@ -261,18 +304,20 @@ function skillEvidenceQuery(period: SkillPeriod) {
       OR position(command, concat(char(92), 'u')) > 0
   ),
   read_calls AS (
-    SELECT c.session_id AS session_id, c.call_id AS call_id,
-      argMax(c.started_at, (c.batch, c.rev)) AS at,
-      argMax(c.tool, (c.batch, c.rev)) AS reader,
-      argMax(c.command, (c.batch, c.rev)) AS arguments,
-      argMax((c.ended_at, c.is_error, c.exit_code, c.is_async, c.raw_file, c.result_line),
-        (c.batch, c.rev)) AS outcome
-    FROM transcripts.tool_calls AS c
-    LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
-    WHERE (c.session_id, c.host, c.call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
-      AND c.batch IN (SELECT batch FROM committed) AND c.batch >= ifNull(reset_batch, 0)
-    GROUP BY c.session_id, c.call_id
-    HAVING ${beforeWindow ? `at < ${lower}` : `${period === "window" ? `at >= ${lower} AND ` : ""}at < ${upper}`}
+    SELECT session_id, call_id, latest.1 AS at, latest.2 AS reader, latest.3 AS arguments,
+      latest.4 AS outcome
+    FROM (
+      SELECT c.session_id AS session_id, c.call_id AS call_id,
+        argMax(tuple(c.started_at, c.tool, c.command,
+          tuple(c.ended_at, c.is_error, c.exit_code, c.is_async, c.raw_file, c.result_line)),
+          tuple(c.batch, c.rev)) AS latest
+      FROM transcripts.tool_calls AS c
+      LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
+      WHERE (c.session_id, c.host, c.call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
+        AND c.batch IN (SELECT batch FROM committed) AND c.batch >= ifNull(reset_batch, 0)
+      GROUP BY c.session_id, c.call_id
+    )
+    WHERE ${callPeriod("at", period)}
   ),
   result_lines AS (
     SELECT m.session_id AS session_id, assumeNotNull(m.tool_call_id) AS call_id,
@@ -319,27 +364,29 @@ function skillEvidenceQuery(period: SkillPeriod) {
 SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sessionId,
   counts.callsObserved AS callsObserved,
   reads.candidates AS candidates, toUInt8(0) AS changed,
-  CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended, CAST(NULL AS Nullable(String)) AS transcript
+  CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended,
+  CAST(NULL AS Nullable(String)) AS transcript, counts.undated AS undated
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
 ${
   beforeWindow
     ? ""
     : `
 UNION ALL
-SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0), NULL
+SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0), NULL,
+  toUInt8(countIf(p.ts IS NULL) > 0)
 FROM transcripts.system_prompts AS p FINAL
 LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
-WHERE p.host = {host:String} AND p.session_id = {session:String} AND p.ts < ${upper}
+WHERE p.host = {host:String} AND p.session_id = {session:String} AND (p.ts IS NULL OR p.ts < ${upper})
   AND p.kind = 'system-prompt' AND p.block_index >= 0 AND position(p.payload, '<skills>') > 0
   AND p.batch IN (SELECT batch FROM committed) AND p.batch >= ifNull(reset_batch, 0)
 GROUP BY session_id, payload
 `
 }
 UNION ALL
-SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0), NULL
+SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0), NULL, toUInt8(0)
 FROM (${transcriptChanges})
 UNION ALL
-SELECT {session:String}, toUInt64(0), [], toUInt8(0), NULL, toUInt8(0), ${transcriptState}`;
+SELECT {session:String}, toUInt64(0), [], toUInt8(0), NULL, toUInt8(0), ${transcriptState}, toUInt8(0)`;
 }
 
 export const skillCallsQuery = skillEvidenceQuery("window");
@@ -388,6 +435,7 @@ const callGroup = z.object({
   changed: flag,
   payload: text,
   appended: flag.optional(),
+  undated: flag.optional(),
   transcript: transcriptStateSchema.nullable(),
 });
 
@@ -419,6 +467,8 @@ export async function readSessionSkills(
   let offered: Set<string> | null = null;
   let changed = false;
   let appended = false;
+  let undatedCall = false;
+  let undatedOffer = false;
   let transcript: z.infer<typeof transcriptStateSchema> | null = null;
   for await (const group of readSkillRows(
     store,
@@ -437,8 +487,6 @@ export async function readSessionSkills(
       transcript = group.transcript;
       continue;
     }
-    if (group.appended) appended = true;
-    if (group.appended && group.callsObserved === 0 && group.candidates.length === 0) continue;
     if (group.changed) {
       changed = true;
       continue;
@@ -446,9 +494,18 @@ export async function readSessionSkills(
     if (group.payload !== null) {
       const names = parseSkillOffers(group.payload);
       if (names === null) continue;
+      if (group.undated) {
+        undatedOffer = true;
+        continue;
+      }
       offered ??= new Set<string>();
       for (const name of names) offered.add(name);
       continue;
+    }
+    if (group.undated) undatedCall = true;
+    if (group.appended) {
+      appended = true;
+      if (group.callsObserved === 0 && group.candidates.length === 0) continue;
     }
     const reads = group.candidates
       .sort(([id, at], [otherId, otherAt]) => at - otherAt || id.localeCompare(otherId))
@@ -504,10 +561,8 @@ export async function readSessionSkills(
     };
   }
   if (!transcript) throw new Error("Missing session transcript status");
-  const transcriptIssue = skillTranscriptIssue(
-    changed ? "changed" : appended ? "loading" : transcript
-  );
-  const present = transcriptIssue === null;
+  const unavailable = skillTranscriptIssue(changed ? "changed" : appended ? "loading" : transcript);
+  const transcriptIssue = unavailable ?? (undatedCall ? transcriptIssues.timeUnknown : null);
   return {
     ...(transcriptIssue ? { transcriptIssue } : {}),
     sessions: [
@@ -521,9 +576,9 @@ export async function readSessionSkills(
           ? { callsObserved: null, reads: [], earlierReads: null, offered: null }
           : {
               ...calls,
-              callsObserved: present ? calls.callsObserved : null,
-              earlierReads: present || calls.earlierReads?.length ? calls.earlierReads : null,
-              offered: present && offered ? [...offered].sort() : null,
+              callsObserved: transcriptIssue ? null : calls.callsObserved,
+              earlierReads: !unavailable || calls.earlierReads?.length ? calls.earlierReads : null,
+              offered: !unavailable && !undatedOffer && offered ? [...offered].sort() : null,
               ...(appended ? { appended: true } : {}),
             }),
       },

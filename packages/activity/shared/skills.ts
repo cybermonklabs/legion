@@ -33,10 +33,13 @@ const skillReadSchema = z.discriminatedUnion("state", [
   }),
 ]);
 
+export const skillCallTimeUnknownSource = "skill call time unknown";
+
 const skillTranscriptSourceSchema = z.enum([
   "skill transcript absent",
   "skill transcript loading",
   "skill transcript changed",
+  skillCallTimeUnknownSource,
 ]);
 const skillTranscriptCoverageSchema = coverageSchema.extend({
   source: skillTranscriptSourceSchema,

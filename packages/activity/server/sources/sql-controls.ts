@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { unmatchedSkillOffers } from "../../shared/skills";
 import { parseSkillLoads } from "../skill-loads";
 import {
   readSessionSkills,
+  readSkillParent,
   readSkillSubagents,
   skillCallsQuery,
   skillHistoryCallsQuery,
@@ -417,10 +419,15 @@ function readClickHouse(tq: string, sql: string) {
 }
 
 /** Exercise the transcript snapshot and child page SQL against inline fixture rows. */
-export async function verifySkillTranscriptCoverage(read: (sql: string) => string) {
+export async function verifySkillTranscriptCoverage(
+  read: (sql: string) => string | Promise<string>
+) {
   const committedAt = time(sqlCut.observedAt - at - 1);
   const cutoff = time(sqlCut.observedAt - at);
   const publishedVersion = sqlCut.observedAt * 1000;
+  const from = sqlCut.from - at;
+  const to = sqlCut.to - at;
+  const offer = (name: string) => json(`<skills>\n- ${name}: Example guide.\n</skills>`);
   const relations = {
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
       ('${h}',1,${committedAt}), ('${h}',2,${cutoff}), ('${h}',4,${committedAt}), ('${other}',1,${committedAt}))`,
@@ -431,13 +438,43 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
       ('${h}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1),
       ('${h}','append-only','append','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,2,1),
       ('${h}','earlier-call','earlier','fixture.jsonl','ordinary','',${time(-1)},NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','undated-call','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','undated-pending','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,2,1),
+      ('${h}','undated-invalidated','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','pending-at-end','call','fixture.jsonl','ordinary','',${time(to)},NULL,NULL,NULL,NULL,NULL,2,1),
+      ('${other}','silent','call','other.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','replaced-file','undated','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','dated-over-undated','revised','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','dated-over-undated','revised','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,1,2),
+      ('${h}','undated-offer','revised','fixture.jsonl','read',${json({ path: "skill://earlier-version" })},${time(10)},${time(11)},false,NULL,false,1,1,1),
+      ('${h}','undated-offer','revised','fixture.jsonl','read',${json({ path: "skill://offered-guide" })},NULL,${time(12)},false,NULL,false,2,1,2),
+      ('${h}','undated-offer','comparison','fixture.jsonl','read',${json({ path: "skill://comparison-guide" })},${time(13)},${time(14)},false,NULL,false,3,1,1),
+      ('${h}','dated-offer','comparison','fixture.jsonl','read',${json({ path: "skill://comparison-guide" })},${time(13)},${time(14)},false,NULL,false,3,1,1),
+      ('${h}','offer-edges','before','fixture.jsonl','ordinary','',${time(from - 1)},NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','offer-edges','from','fixture.jsonl','ordinary','',${time(from)},NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','offer-edges','inside','fixture.jsonl','ordinary','',${time(to - 1)},NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','offer-edges','to','fixture.jsonl','ordinary','',${time(to)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','replaced-file','old','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,1,1))`,
     "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), kind String, text String, raw_file String, raw_line Int64, tool_call_id Nullable(String)',
-      ('${h}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'))`,
+      ('${h}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'),
+      ('${h}','undated-offer',1,${time(11)},'tool_result','[Skill file: /earlier-version/SKILL.md]','fixture.jsonl',1,'revised'),
+      ('${h}','undated-offer',1,${time(12)},'tool_result','[Skill file: /offered-guide/SKILL.md]','fixture.jsonl',2,'revised'),
+      ('${h}','undated-offer',1,${time(14)},'tool_result','[Skill file: /comparison-guide/SKILL.md]','fixture.jsonl',3,'comparison'),
+      ('${h}','dated-offer',1,${time(14)},'tool_result','[Skill file: /comparison-guide/SKILL.md]','fixture.jsonl',3,'comparison'))`,
     "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String',
       ('${h}',4,'replaced-file',NULL,'fixture.jsonl'))`,
-    "transcripts.system_prompts":
-      "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('other','spare','fixture.jsonl',NULL,'none',0,'',1))",
+    "events.session_invalidations": `values('host String, session_id String, at DateTime64(3)',
+      ('${h}','undated-invalidated',${cutoff}))`,
+    "transcripts.system_prompts": `values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32',
+      ('${h}','undated-offer','fixture.jsonl',${time(from - 1)},'system-prompt',0,${offer("offered-guide")},1),
+      ('${h}','dated-offer','fixture.jsonl',${time(from - 1)},'system-prompt',0,${offer("offered-guide")},1),
+      ('${h}','offer-edges','fixture.jsonl',${time(from - 1)},'system-prompt',0,${offer("pre-window")},1),
+      ('${h}','offer-edges','fixture.jsonl',${time(from)},'system-prompt',1,${offer("from-edge")},1),
+      ('${h}','offer-edges','fixture.jsonl',${time(to - 1)},'system-prompt',2,${offer("right-inside")},1),
+      ('${h}','offer-edges','fixture.jsonl',${time(to)},'system-prompt',3,${offer("right-edge")},1),
+      ('${h}','offer-edges','fixture.jsonl',NULL,'system-prompt',4,'<skills>',1),
+      ('${h}','undated-prompt','fixture.jsonl',${time(from)},'system-prompt',0,${offer("known-capture")},1),
+      ('${h}','undated-prompt','fixture.jsonl',NULL,'system-prompt',1,${offer("unplaced-capture")},1))`,
     "events.issue_sessions": `values('issue_key String, host String, session_id String, parent_session Nullable(String), role String, started_at Nullable(DateTime64(3)), is_deleted UInt8, version UInt64',
       ('DEMO-6','${h}','retained-link','issue-parent','tester',${time(10)},0,${publishedVersion - 1}),
       ('DEMO-6','${h}','retained-link','other-parent','reviewer',${time(10)},0,${publishedVersion}),
@@ -451,12 +488,26 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
       ('${h}','append-only',1,NULL,NULL,${time(10)}),
       ('${h}','earlier-call',1,NULL,NULL,${time(-1)}),
       ('${h}','replaced-file',1,NULL,NULL,${time(10)}),
+      ('${h}','undated-call',1,NULL,NULL,${time(10)}),
+      ('${h}','undated-pending',1,NULL,NULL,${time(10)}),
+      ('${h}','undated-invalidated',1,NULL,NULL,${time(10)}),
+      ('${h}','pending-at-end',1,NULL,NULL,${time(10)}),
+      ('${h}','dated-over-undated',1,NULL,NULL,${time(10)}),
+      ('${h}','undated-offer',1,NULL,NULL,${time(10)}),
+      ('${h}','dated-offer',1,NULL,NULL,${time(10)}),
+      ('${h}','offer-edges',1,NULL,NULL,${time(10)}),
+      ('${h}','undated-prompt',1,NULL,NULL,${time(10)}),
       ('${other}','wrong-host',1,NULL,NULL,${time(10)}),
       ('${h}','held',2,NULL,NULL,${time(10)}),
       ('${h}','uncommitted',3,NULL,NULL,${time(10)}),
       ('${h}','mixed-parent',1,NULL,NULL,${time(10)}),
       ('${h}','confirmed-child',1,'mixed-parent','tester',${time(12)}),
       ('${h}','loading-child',2,'mixed-parent','reviewer',${time(13)}),
+      ('${h}','ancestry-node',1,'committed-anchor','tester',${time(12)}),
+      ('${h}','ancestry-node',2,'pending-anchor','reviewer',${time(13)}),
+      ('${other}','ancestry-node',1,'foreign-anchor','reviewer',${time(13)}),
+      ('${h}','ancestry-at-end',1,'committed-anchor','tester',${time(to)}),
+      ('${h}','ancestry-pending-only',2,'committed-anchor','tester',${time(12)}),
       ('${h}','replacement-parent',1,NULL,NULL,${time(10)}),
       ('${h}','replaced-child',2,'replacement-parent','reviewer',${time(14)}),
       ('${other}','other-host-child',2,'replacement-parent','reviewer',${time(10)}),
@@ -470,7 +521,7 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
       name,
       String(value),
     ]);
-    const result = read(
+    const result = await read(
       fixtureQuery(sql, bindings, { ...relations, "transcripts.sessions": sessions })
     );
     for (const line of result.trim().split("\n")) {
@@ -498,6 +549,92 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
     assert.equal(evidence.sessions[0].callsObserved, count, `${session}/${period}`);
     assert.equal(evidence.transcriptIssue?.source, reason, `${session}/${period}`);
   }
+  for (const period of ["all", "window", "before"] as const) {
+    for (const session of ["undated-call", "undated-pending"]) {
+      const evidence = await readSessionSkills(store, { ...selection, session }, signal, period);
+      assert.equal(evidence.sessions[0].callsObserved, null, `${session}/${period}`);
+      assert.equal(
+        evidence.transcriptIssue?.source,
+        "skill call time unknown",
+        `${session}/${period}`
+      );
+      assert.match(evidence.transcriptIssue?.detail ?? "", /\S/, `${session}/${period}`);
+      assert.equal(evidence.sessions[0].appended, undefined, `${session}/${period}`);
+    }
+    const end = await readSessionSkills(
+      store,
+      { ...selection, session: "pending-at-end" },
+      signal,
+      period
+    );
+    assert.equal(end.sessions[0].callsObserved, 0, `pending-at-end/${period}`);
+    assert.equal(end.transcriptIssue, undefined, `pending-at-end/${period}`);
+  }
+  const revised = await readSessionSkills(
+    store,
+    { ...selection, session: "dated-over-undated" },
+    signal
+  );
+  assert.equal(revised.sessions[0].callsObserved, 1);
+  assert.equal(revised.transcriptIssue, undefined);
+  const invalidated = await readSessionSkills(
+    store,
+    { ...selection, session: "undated-invalidated" },
+    signal
+  );
+  assert.equal(invalidated.sessions[0].callsObserved, null);
+  assert.equal(invalidated.transcriptIssue?.source, "skill transcript changed");
+
+  for (const [session, count, state] of [
+    ["undated-offer", null, "unknown"],
+    ["dated-offer", 1, "not_observed"],
+  ] as const) {
+    const evidence = await readSessionSkills(store, { ...selection, session }, signal);
+    const [{ callsObserved, reads, offered, earlierReads }] = evidence.sessions;
+    assert.deepEqual(
+      reads.map(({ name, state }) => [name, state]),
+      [["comparison-guide", "loaded"]],
+      session
+    );
+    assert.deepEqual(earlierReads, [], session);
+    assert.equal(callsObserved, count, session);
+    assert.equal(
+      evidence.transcriptIssue?.source,
+      count === null ? "skill call time unknown" : undefined,
+      session
+    );
+    assert.deepEqual(offered, ["offered-guide"], session);
+    assert(offered);
+    assert.deepEqual(
+      unmatchedSkillOffers(offered, reads, callsObserved !== null),
+      [{ name: "offered-guide", state }],
+      session
+    );
+  }
+
+  for (const period of ["all", "window", "before"] as const) {
+    const edges = await readSessionSkills(
+      store,
+      { ...selection, session: "offer-edges" },
+      signal,
+      period
+    );
+    assert.equal(edges.sessions[0].callsObserved, period === "before" ? 1 : 2, period);
+    assert.deepEqual(
+      edges.sessions[0].offered,
+      period === "before" ? null : ["from-edge", "pre-window", "right-inside"],
+      period
+    );
+  }
+  const undatedPrompt = await readSessionSkills(
+    store,
+    { ...selection, session: "undated-prompt" },
+    signal,
+    "window"
+  );
+  assert.equal(undatedPrompt.sessions[0].callsObserved, 0);
+  assert.equal(undatedPrompt.transcriptIssue, undefined);
+  assert.equal(undatedPrompt.sessions[0].offered, null);
   for (const retain of [true, false]) {
     retainOlder = retain;
     const evidence = await readSessionSkills(store, { ...selection, session: "held" }, signal);
@@ -554,6 +691,17 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
   const pastEnd = await readSkillSubagents(store, { ...issueChildren, offset: 20 }, signal);
   assert.deepEqual(pastEnd.rows, []);
   assert.equal(pastEnd.total, 1);
+  for (const [host, issue, child, parent] of [
+    [h, "", "ancestry-node", "committed-anchor"],
+    [other, "", "ancestry-node", "foreign-anchor"],
+    [h, "", "ancestry-at-end", null],
+    [h, "", "ancestry-pending-only", null],
+    [h, "DEMO-6", "retained-link", "issue-parent"],
+    [h, "DEMO-6", "deleted-link", null],
+  ] as const) {
+    const parentId = await readSkillParent(store, { ...selection, host, issue, child }, signal);
+    assert.equal(parentId, parent, `${host}/${issue}/${child}`);
+  }
   console.log("skill transcript control: host, cutoff, retained reads, and child pages");
 }
 

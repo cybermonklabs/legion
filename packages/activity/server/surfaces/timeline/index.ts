@@ -20,11 +20,22 @@ import {
 import type { Parameter, Route, RouteContext } from "../../http";
 import { defineRoute, HttpError } from "../../http";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
-import { iso, type SelectionRead, staleGeneration, withSelection } from "../../selection";
+import {
+  iso,
+  readHostCoverage,
+  type SelectionRead,
+  staleGeneration,
+  withSelection,
+} from "../../selection";
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
-import { readSessionSkills, readSkillSubagents, readWorkflowSkillSessions } from "./skills";
+import {
+  readSessionSkills,
+  readSkillParent,
+  readSkillSubagents,
+  readWorkflowSkillSessions,
+} from "./skills";
 import { timelineSurface } from "./storage";
 
 export { migrations, refresh } from "./storage";
@@ -96,6 +107,15 @@ function checkSession(
   return read.coverage({ issue, host, sessionId: session });
 }
 
+function mappedSessionRole(read: TimelineRead, issue: string, host: string, session: string) {
+  try {
+    return read.checkSession(issue, host, session);
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.code !== "session_not_in_scope") throw error;
+    return undefined;
+  }
+}
+
 function skillsRoute(
   model: SurfaceDependencies["model"],
   store: SurfaceDependencies["store"],
@@ -111,16 +131,21 @@ function skillsRoute(
       : "Read skill evidence for one session.",
     failures: {
       409: subagents
-        ? `The generation changed or the list is unknown: skill_transcript_absent, skill_transcript_loading, skill_transcript_changed, or ${skillSubagentsLoadingCode}.`
+        ? `The generation changed or the child list is incomplete: skill_transcript_absent, skill_transcript_loading, skill_transcript_changed, or ${skillSubagentsLoadingCode}.`
         : `The generation changed or the requested child is still loading (${skillSubagentsLoadingCode}).`,
     },
     parameters: [
       ...sessionParameters,
-      { name: "parent", description: "The parent of a subagent opened from a Skills list." },
+      {
+        name: "parent",
+        description:
+          "The immediate parent of a subagent opened from a Skills list. Its parent chain must reach a session verified in the selected row.",
+      },
       ...(subagents ? [{ name: "offset", description: "First subagent to return." }] : []),
       {
         name: "period",
-        description: "Use window or before to limit the selected session’s evidence to one period.",
+        description:
+          "Use window for calls and reads in the selected window or before for earlier calls and reads. The default and window responses include offer context captured before the window ends.",
       },
     ],
     async handle(context) {
@@ -128,56 +153,102 @@ function skillsRoute(
       const period = param(context.url, "period", z.enum(["window", "before"]), false);
       const parent = param(context.url, "parent", identifier, false);
       const isIssue = context.selection.scope.kind !== "experiments";
-      const { from, to, observedAt, receipt, mapped, selectedRole, hostCoverageKnown } =
-        withSelection(
-          model,
-          context.selection,
-          (selection) => {
-            const read = new TimelineRead(model, selection);
-            read.checkIssue(target.issue);
-            let mapped = true;
-            let selectedRole: string | null = null;
-            try {
-              selectedRole = read.checkSession(target.issue, target.host, target.session);
-            } catch (error) {
-              if (!(error instanceof HttpError) || error.code !== "session_not_in_scope")
-                throw error;
-              mapped = false;
-              if (parent) read.checkSession(target.issue, target.host, parent);
-            }
-            return {
-              from: selection.from,
-              to: selection.to,
-              observedAt: selection.observedAt,
-              mapped,
-              selectedRole,
-              hostCoverageKnown:
-                isIssue ||
-                !subagents ||
-                model.db
-                  .query<{ complete_through: number | null }, [string]>(
-                    "SELECT complete_through FROM coverage WHERE source = 'transcripts' AND host = ?"
-                  )
-                  .get(target.host)?.complete_through != null,
-              receipt: read.coverage(
-                mapped
-                  ? { issue: target.issue, host: target.host, sessionId: target.session }
-                  : { issue: target.issue }
-              ),
-            };
-          },
-          param(context.url, "generation", identifier, true)
-        );
-      const cut = {
+      const selectionRead = withSelection(
+        model,
+        context.selection,
+        (selection) => {
+          const read = new TimelineRead(model, selection);
+          read.checkIssue(target.issue);
+          const selectedRole = mappedSessionRole(read, target.issue, target.host, target.session);
+          const mapped = selectedRole !== undefined;
+          const hostCoverage = subagents
+            ? model.db
+                .query<{ complete_through: number | null; detail: string | null }, [string]>(
+                  "SELECT complete_through, detail FROM coverage WHERE source = 'transcripts' AND host = ?"
+                )
+                .get(target.host)
+            : null;
+          const receipt = read.coverage(
+            mapped
+              ? { issue: target.issue, host: target.host, sessionId: target.session }
+              : { issue: target.issue }
+          );
+          const selectedHostCoverage = receipt.coverage.some(
+            (row) => row.source === "transcripts" && row.host === target.host
+          )
+            ? undefined
+            : readHostCoverage(model.db, selection, {
+                sql: "SELECT $host AS host, $session AS session_id",
+                bindings: { host: target.host, session: target.session },
+              }).find((row) => row.source === "transcripts");
+          return {
+            from: selection.from,
+            to: selection.to,
+            observedAt: selection.observedAt,
+            mapped,
+            selectedRole,
+            hostCoverage,
+            receipt,
+            selectedHostCoverage,
+          };
+        },
+        param(context.url, "generation", identifier, true)
+      );
+      const {
+        from,
+        to,
+        observedAt,
+        receipt,
+        mapped,
+        selectedRole,
+        hostCoverage,
+        selectedHostCoverage,
+      } = selectionRead;
+      const scopeCut = {
         from,
         to,
         observedAt,
         host: target.host,
-        session: target.session,
         issue: isIssue ? target.issue : "",
       };
+      const cut = { ...scopeCut, session: target.session };
+      async function readWorkflowSession(session: string) {
+        const [visit] = await readWorkflowSkillSessions(
+          store,
+          { ...scopeCut, session },
+          1,
+          context.signal
+        );
+        if (model.current()?.id !== receipt.generation) throw staleGeneration();
+        return visit;
+      }
+
+      let parentVerified = false;
+      if (!mapped && parent) {
+        const seen = new Set([target.session]);
+        let ancestor: string | null = parent;
+        while (ancestor !== null && !seen.has(ancestor)) {
+          context.signal.throwIfAborted();
+          const session = ancestor;
+          seen.add(session);
+          parentVerified = withSelection(
+            model,
+            context.selection,
+            (selection) => {
+              const read = new TimelineRead(model, selection);
+              return mappedSessionRole(read, target.issue, target.host, session) !== undefined;
+            },
+            receipt.generation
+          );
+          if (parentVerified) break;
+          ancestor = await readSkillParent(store, { ...scopeCut, child: session }, context.signal);
+          if (model.current()?.id !== receipt.generation) throw staleGeneration();
+          if (ancestor === null && isIssue)
+            parentVerified = (await readWorkflowSession(session)) !== undefined;
+        }
+      }
       const childPage =
-        !mapped && parent && parent !== target.session
+        parentVerified && parent
           ? await readSkillSubagents(
               store,
               { ...cut, session: parent, child: target.session, limit: 1, offset: 0 },
@@ -192,16 +263,17 @@ function skillsRoute(
           skillSubagentsLoadingCode,
           "The child transcript batch was not committed before the selected generation."
         );
-      const [visit] =
+      const visit =
         !mapped && !child && isIssue && !parent
-          ? await readWorkflowSkillSessions(store, cut, 1, context.signal)
-          : [];
+          ? await readWorkflowSession(target.session)
+          : undefined;
       if (!mapped && !child && !visit)
         throw new HttpError(
           404,
           "session_not_in_scope",
           "The session is not in this row and window."
         );
+      if (selectedHostCoverage) receipt.coverage.push(selectedHostCoverage);
       if (subagents) {
         const offset = Number(
           param(context.url, "offset", z.string().regex(/^[0-9]{1,6}$/), false) ?? 0
@@ -213,11 +285,16 @@ function skillsRoute(
           context.signal
         );
         if (model.current()?.id !== receipt.generation) throw staleGeneration();
-        const hostDetail = hostCoverageKnown
-          ? null
-          : (receipt.coverage.find(
-              (row) => row.source === "transcripts" && row.host === target.host
-            )?.detail ?? "The store has no complete transcript coverage for this host.");
+        const hostCompleteThrough = hostCoverage?.complete_through ?? null;
+        const hostLag =
+          hostCompleteThrough !== null && hostCompleteThrough < to
+            ? `Transcripts from ${target.host} are complete through ${iso(hostCompleteThrough)}. Later child links may still be loading.`
+            : null;
+        const hostDetail =
+          hostCompleteThrough === null
+            ? (hostCoverage?.detail ??
+              "The store has no complete transcript coverage for this host.")
+            : hostLag;
         const loadingDetail = [
           loading ? "Some child transcript batches did not commit before this generation." : null,
           hostDetail,
@@ -226,7 +303,11 @@ function skillsRoute(
           .join(" ");
         if (total === 0) {
           if (transcriptIssue)
-            throw new HttpError(409, transcriptIssue.code, transcriptIssue.detail);
+            throw new HttpError(
+              409,
+              transcriptIssue.code,
+              hostLag ? `${transcriptIssue.detail} ${hostLag}` : transcriptIssue.detail
+            );
           if (loadingDetail) throw new HttpError(409, skillSubagentsLoadingCode, loadingDetail);
         }
         if (loadingDetail) {

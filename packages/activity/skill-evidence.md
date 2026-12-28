@@ -2,11 +2,13 @@
 
 The Skills tab reads evidence for the selected session and host at the Timeline generation's observation cutoff.
 By default, `GET /api/timeline/skills` counts calls in `[from, to)` and reports earlier reads separately.
-`period=window` limits evidence to `[from, to)`.
-`period=before` counts calls that started before `from`.
+`period=window` limits timed calls and reads to `[from, to)`.
+The default and window responses derive the offer inventory from session captures before `to`, including captures before `from`.
+`period=before` counts calls and returns reads that started before `from`, with no offer inventory.
 The count uses the latest retained, committed version of each call and excludes records removed by a committed file reset.
-An available transcript with no calls in the requested count interval has `callsObserved: 0`.
-When the count is `null`, exactly one `receipt.coverage` entry names the requested host and gives the reason in `detail`.
+A count of `0` means the retained committed transcript at the cutoff has no calls that start in the count interval.
+The receipt's `transcripts` entry for the selected host reports its import coverage at that cutoff.
+When the count is `null`, one skill coverage entry names the selected host and gives the reason for the count in `detail`.
 
 - `skill transcript absent` means the store has no session row for that host and session.
 
@@ -15,10 +17,15 @@ When the count is `null`, exactly one `receipt.coverage` entry names the request
 
 - `skill transcript changed` means a reset batch has yet to commit at the cutoff or the transcript was invalidated at or after the cutoff.
 
+- `skill call time unknown` means a retained call has no recorded start time and cannot be placed in any requested period.
+  This applies to the latest committed version of a call and to a pending version, after file resets are applied.
+
+The receipt reports a changed transcript first, then a dated pending call in the period, then a missing or loading session row, then unknown call time.
 Issue links and host coverage can remain available while the requested transcript is unavailable.
-Loading transcripts can still show confirmed reads from committed records.
-The call count and the offer inventory remain unknown.
-An unknown count also means the earlier read list can be incomplete.
+A loading transcript can still show confirmed reads from committed records, with an unknown count and offer inventory.
+When call timing is the only gap, the response keeps confirmed dated reads and any verified offer inventory.
+Undated calls have no entries in the timed read lists.
+An unknown count means the read lists can be incomplete.
 The `skill transcript changed` state clears the affected session's skill evidence.
 The Timeline's selected session supplies its worker role when available.
 An absent role stays unknown.
@@ -31,14 +38,22 @@ The store can remove older link versions when it merges the rows.
 The reader can only use versions still retained.
 The `total` counts the matching children before pagination, even on a page with no rows.
 An experiment list uses retained transcript metadata.
-When a child batch is pending or the selected host has no known import boundary, confirmed children remain visible with a `skill subagents loading` entry.
-A partial list also carries the parent's transcript reason when its own transcript is unavailable.
+For either source, a missing host import boundary or a boundary before `to` leaves the list incomplete.
+A boundary at `to` covers the window.
+When host coverage is incomplete or a child batch is pending, verified children stay visible with a `skill subagents loading` entry.
+A partial experiment list also carries the parent's transcript reason when its own transcript is unavailable.
 A hold can hide new links on the host while committed records still establish a count for a specific transcript.
 A retained committed child row can establish the link and role while a replacement waits.
 When the list has no visible children and coverage is incomplete, the route returns HTTP 409 without a total.
 A parent transcript problem uses `skill_transcript_absent`, `skill_transcript_loading`, or `skill_transcript_changed`.
 Incomplete child coverage uses `skill_subagents_loading`.
+A finite host boundary below `to` also appears in the refusal when the parent's transcript problem determines the error code.
 Both Skills endpoints return `skill_subagents_loading` when a pending transcript row names a verified experiment parent and no committed row verifies that child's link.
+To open a descendant, supply its immediate parent from the list.
+The endpoints follow verified links on the selected host to a direct member of the selected issue or experiment.
+An issue request follows retained, nondeleted links in that issue's map, and an experiment request follows retained committed transcript links.
+An issue chain can also reach a session verified through that issue's workflow visits on the same host and window.
+If the chain cannot verify membership, the endpoints return `404 session_not_in_scope`.
 
 The issue inspector's **Workflow skills** tab finds sessions named in the issue's workflow visits.
 It resolves hosts from committed transcripts and shows sessions missing from the issue session map.
@@ -110,7 +125,8 @@ The detector returns unique names and discards the descriptions.
 An empty block is a known empty list.
 A digest, a prose tag mention, malformed JSON or a missing, nested or malformed block gives unknown offer coverage.
 
-The tab lists the union of observed offers in committed captures before the end of the selected window.
+The tab lists the union of offers in retained committed captures dated before the end of the selected window.
+A usable retained committed capture with unknown time makes the inventory unknown because it cannot be placed before the cutoff.
 The tab lists earlier reads separately and uses them with the in-window reads to check offers from the start of the session through the end of the window.
 Both checks exclude calls started at or after the end of the window and apply transcript resets and the selected generation's commit cutoff.
 An earlier attempt whose result arrived at or after the window end stays Unknown.
@@ -119,6 +135,7 @@ If the store cannot complete that read, the tab requests the in-window reads and
 The captured inventory shows which guides were listed, including when the list was empty.
 A guide absent from a captured inventory has no recorded offer.
 When a guide has no matching read, missing offer evidence or a missing successful comparison read leaves its read status unknown.
+An undated call keeps unmatched offers unknown even when the same session has a different confirmed read.
 A failed or unknown read remains visible under its own state.
 If a multi-file shell command fails, the result for each guide stays unknown.
 A bare file name match keeps a qualified offer out of the Not observed list, because the file read may refer to that offer.

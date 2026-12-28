@@ -1,0 +1,192 @@
+[
+  {
+    "fingerprint": "0157f95070ff76ba1ebef809295b9b187e7aadc75368e69122663b352655468a",
+    "params": [],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "0520b0c30d81c687c9ffb0c7f5360b23c48196956fae1d9793277184b782f1e6",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "085c21a29d4602761082c73cc8428982c3e28b193ee91f8a9baf47915e3381b4",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"pending-at-end\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"pending-at-end\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "0a4e1b6e509f32ceb577572a43c2e86f2436164df036ec9ac0b1821f15d053a7",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1}\n"
+  },
+  {
+    "fingerprint": "11dd9e2d08ef55506cae2248144d18c6243761cf184d6db1a3be212ca276cab0",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"append-only\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"append-only\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":1,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "13795b96a256f6f798a8a0fd5e4b36906a2b54783a3cd96ff72af780f40ab43c",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "1a6a8abfa7a2fbeeb4c857258ed2871a0c9284c6e7c14d6a8970a8dc36273758",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"held\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0}\n{\"sessionId\":\"held\",\"callsObserved\":1,\"candidates\":[[\"read\",1900000020010,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/fixture\\\"}\",1900000020011,false,null,false,1900000020011,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "2640697c45525090c88b26a1410df4a1dd24377845a1c6ff7474730682d8d0fb",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"pending-at-end\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"pending-at-end\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "31820c5d99bb69b5de3a6d42f542a3f98030d6e9713a6a2e001dea36526fa4a9",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"dated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"dated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- offered-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"dated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1900000020013,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1900000020014,false,null,false,1900000020014,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "3ddc4e126d9b8164058cb11dc0e809198162116388c460196ea8dc12464d06c3",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- offered-guide: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"undated-offer\",\"callsObserved\":1,\"candidates\":[[\"comparison\",1900000020013,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/comparison-guide\\\"}\",1900000020014,false,null,false,1900000020014,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "4136ebbbbed102418ee88772dc2c1371190b9facfbe746e639e208382edf42b2",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"wrong-host\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"absent\",\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "4577fc53ac8a374a2aeae07bb18dcf849b7d272a42e6505a46fb3861021f73cb",
+    "params": [],
+    "ndjson": "{\"parent\":\"committed-anchor\"}\n"
+  },
+  {
+    "fingerprint": "4a2902be337cbb71d227fe939f8393912890107a49ef7d054a52ca8f47d8b9fc",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"earlier-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"earlier-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "6a6ca009e793025fee8bb6145ec25289029c5c6c563dd4c38a6ae1e3f4079b76",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"held\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0}\n{\"sessionId\":\"held\",\"callsObserved\":1,\"candidates\":[[\"read\",1900000020010,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/fixture\\\"}\",1900000020011,false,null,false,1900000020011,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "76d847ecd64d6c7bfe7bfa21c6207b9de9bfdd9c11baeb98f697da612252ba5c",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"retained-link\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0}\n"
+  },
+  {
+    "fingerprint": "78c9dff406fbce4f7174a7af88537534fd37c0a7434d76260d68fbc6ed3c1ed5",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"held\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"held\",\"callsObserved\":1,\"candidates\":[[\"read\",1900000020010,\"read\",\"{\\\"path\\\":\\\"skill:\\/\\/fixture\\\"}\",1900000020011,false,null,false,1900000020011,\"output\",[],[],\"\"]],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "7bebc755461ec9da88706b135e5cc216643e00d55af4e1c42dd49f6b6c287b03",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"dated-over-undated\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"dated-over-undated\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "7ca4699f97b2a46a2b2410d60d70c9f24dc797e0c7a3a2d508efbc3208cdab64",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "84f9431fc894fddb7d6ed6dc6c201fd78bbae31265bd6ddf1402f65fb5c9b756",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"pending-at-end\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"pending-at-end\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "868051cb8a2357ca4d6515929d63f072caf670f02a59db704a5e98cfc5ba6102",
+    "params": [],
+    "ndjson": "{\"parent\":\"foreign-anchor\"}\n"
+  },
+  {
+    "fingerprint": "8dcd1f1bdfaaa48c0d567b5500af0cd8a98d2ed10c6ad0806c03671546caeb5b",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "950062955221f388814fad82f8662e23d9d65d377c263b97ce2f9bdfa58dcbb6",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "980e6966995cc00dd7fdb26e468836aaa2d171838cdb5f35ba1cf41b4225446e",
+    "params": [],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "a0efdc21523ae302f37842915557cea4d351779577e5d906355d5e5ae7c7f252",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "a18289c61fdf167be6dc78c2292149a435df27e68cfc4d7d76a519feb36888e1",
+    "params": [],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "a18695f2091d303e27c05a73692bfdbd7413cde3fd227d6b005e41cfd93903ae",
+    "params": [],
+    "ndjson": "{\"parent\":\"issue-parent\"}\n"
+  },
+  {
+    "fingerprint": "bb821252d702af0d9970ff23cdf860540fd7613831b042d611f1400523cf9371",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"silent\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "c4d5737e71f4df952ad4680af6c49c66ce8e3919430246949dd9f5b66ac4d3f7",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-pending\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "cd84c02af6bd36da9a799aef5c94a1a9d1dbf704b42c4694b28aea6d6eba18c1",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"replaced-file\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "d5cb00ae8cb07b4a3e98d869bee24e090a68153f89dd6fc859f98d4d8e9f2bdb",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":1}\n{\"sessionId\":\"confirmed-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0}\n"
+  },
+  {
+    "fingerprint": "d770925f65a862208280ec7ddcb57dff8308787654dafb752c238240656b1b57",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0}\n{\"sessionId\":\"replaced-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0}\n"
+  },
+  {
+    "fingerprint": "dbfcb40bab447ee346313c1e767a89d2fcb1dac3700338bc9e851cc5a4393411",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"earlier-call\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"earlier-call\",\"callsObserved\":1,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "df566d5362d07b001ea6ec52fb2c0f6cea25f4727ce293b1f5169daa1f4375de",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- pre-window: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"<skills>\",\"appended\":0,\"transcript\":null,\"undated\":1}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- from-edge: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- right-inside: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":2,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "e6504be215dca028120ad1cc2c57f9616410bad56c3a6efd8c15c5be27ae7e2a",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-prompt\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-prompt\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- unplaced-capture: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":1}\n{\"sessionId\":\"undated-prompt\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- known-capture: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "f120975e10e40f217d86f2d9fc865aa3d356934550250fe4a7984cc04a04a6b0",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"undated-invalidated\",\"callsObserved\":0,\"candidates\":[],\"changed\":1,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"undated-invalidated\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"undated-invalidated\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":1}\n"
+  },
+  {
+    "fingerprint": "f2fbcabb474f0da63e326895018864a93d0ed201884459415094e49af343a870",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0}\n"
+  },
+  {
+    "fingerprint": "f744ddcf623737e887f3dafeb2f2ce747b38e7bd90a8c8ff20827d08db223d2c",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"present\",\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- pre-window: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"<skills>\",\"appended\":0,\"transcript\":null,\"undated\":1}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- from-edge: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":\"\\\"<skills>\\\\n- right-inside: Example guide.\\\\n<\\/skills>\\\"\",\"appended\":0,\"transcript\":null,\"undated\":0}\n{\"sessionId\":\"offer-edges\",\"callsObserved\":2,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":null,\"undated\":0}\n"
+  },
+  {
+    "fingerprint": "f8a1fa83976bdebe599ad2099ca92b0c31eeef8d072e1cb8e0d1a7106710185d",
+    "params": [],
+    "ndjson": "{\"sessionId\":\"uncommitted\",\"callsObserved\":0,\"candidates\":[],\"changed\":0,\"payload\":null,\"appended\":0,\"transcript\":\"loading\",\"undated\":0}\n"
+  }
+]

@@ -482,3 +482,168 @@ test.each([
     read.mockRestore();
   }
 });
+
+test("an unplaceable call leaves the offered guide unknown beside its timing reason", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const { host, sessionId } = session;
+  const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
+  const offered = "offered-guide";
+  const comparison = "comparison-guide";
+  const detail = "The fixture call has no recorded start time.";
+  client.setQueryData(["/api/timeline/skills", selection, params], {
+    receipt: {
+      ...receipt,
+      coverage: [
+        ...receipt.coverage,
+        { source: "skill call time unknown", host, through: null, state: "unknown", detail },
+      ],
+    },
+    sessions: [
+      {
+        sessionId,
+        parentSession: null,
+        role: null,
+        workerRole: role.role,
+        depth: null,
+        callsObserved: null,
+        reads: [
+          {
+            id: "comparison-read",
+            at: session.startedAt,
+            name: comparison,
+            file: null,
+            method: "skill-uri",
+            state: "loaded",
+            reason: null,
+          },
+        ],
+        offered: [offered],
+        earlierReads: [],
+      },
+    ],
+  } satisfies SessionSkills);
+  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+    receipt,
+    subagents: [],
+    total: 0,
+    next: null,
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <SkillsPanel
+        group={{ kind: "issue", key: issue.key }}
+        selection={selection}
+        receipt={receipt}
+        host={host}
+        session={sessionId}
+        reload={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  const page = within(document.body);
+  const coverage = page.getByRole("status", { name: "Skill read coverage" });
+  expect(coverage.getAttribute("data-state")).toBe("unknown");
+  expect(coverage.textContent).toContain(detail);
+  expect(page.getByText(`skill://${comparison}`)).toBeDefined();
+  const summaries = Array.from(document.body.querySelectorAll("summary"));
+  const status = summaries.find((summary) => summary.textContent?.includes(detail));
+  expect(status?.textContent).toContain("Unknown");
+  expect(status?.parentElement?.querySelector("li")?.textContent).toBe(offered);
+  expect(summaries.some((summary) => summary.textContent?.includes("Not observed"))).toBe(false);
+});
+
+test("both parent Skills timeouts leave a confirmed child actionable", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const { host, sessionId } = session;
+  const trialSelection: Selection = {
+    ...selection,
+    scope: { kind: "experiments", ids: [experiment.key] },
+  };
+  const trialReceipt = { ...receipt, scope: trialSelection.scope };
+  const child = { sessionId: "confirmed-child", role: "reviewer" };
+  const childGuide = "child-guide";
+  const defaultTimeout = "The fixture's complete Skills read timed out.";
+  const windowTimeout = "The fixture's window Skills read timed out.";
+  const fetchSkills = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (url: RequestInfo | URL) => {
+        const { pathname, searchParams } = new URL(String(url), "http://activity.test/");
+        const selected = searchParams.get("session");
+        if (pathname === "/api/timeline/skills" && selected === sessionId) {
+          return Response.json(
+            {
+              error: {
+                code: "skills_timeout",
+                message: searchParams.get("period") === "window" ? windowTimeout : defaultTimeout,
+              },
+            },
+            { status: 503 }
+          );
+        }
+        if (pathname === "/api/timeline/skill-subagents" && selected === sessionId) {
+          return Response.json({
+            receipt: trialReceipt,
+            subagents: [child],
+            total: 1,
+            next: null,
+          });
+        }
+        if (selected !== child.sessionId || searchParams.get("parent") !== sessionId)
+          throw new Error("Unexpected Skills selection");
+        if (pathname === "/api/timeline/skill-subagents")
+          return Response.json({ receipt: trialReceipt, subagents: [], total: 0, next: null });
+        if (pathname !== "/api/timeline/skills") throw new Error("Unexpected Skills endpoint");
+        return Response.json({
+          receipt: trialReceipt,
+          sessions: [
+            {
+              sessionId: child.sessionId,
+              parentSession: null,
+              role: null,
+              workerRole: child.role,
+              depth: null,
+              callsObserved: 1,
+              reads: [
+                {
+                  id: "child-read",
+                  at: session.startedAt,
+                  name: childGuide,
+                  file: null,
+                  method: "skill-uri",
+                  state: "loaded",
+                  reason: null,
+                },
+              ],
+              offered: null,
+              earlierReads: [],
+            },
+          ],
+        } satisfies SessionSkills);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <SkillsPanel
+          group={experiment}
+          selection={trialSelection}
+          receipt={trialReceipt}
+          host={host}
+          session={sessionId}
+          reload={() => undefined}
+        />
+      </QueryClientProvider>
+    );
+    const page = within(document.body);
+    expect(await page.findByText(windowTimeout, { exact: false })).toBeDefined();
+    const childButton = await page.findByRole("button", {
+      name: `${child.role} · ${child.sessionId}`,
+    });
+    fireEvent.click(childButton);
+    expect(await page.findByText(`skill://${childGuide}`)).toBeDefined();
+  } finally {
+    fetchSkills.mockRestore();
+  }
+});
