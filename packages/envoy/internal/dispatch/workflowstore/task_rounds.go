@@ -250,7 +250,10 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 				}
 				continue
 			}
-			if a.Report == nil || a.Decision == report.TaskWaiting {
+			// R25: the round waits only for running checks. A review that reported a pass at a head
+			// its pull request has left waits for CI evidence that can never arrive, so it does not
+			// hold the round.
+			if a.Report == nil || a.Decision == report.TaskWaiting && !w.reviewPassAtALeftHead(a) {
 				waiting = true
 				continue
 			}
