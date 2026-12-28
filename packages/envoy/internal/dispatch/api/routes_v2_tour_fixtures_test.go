@@ -289,9 +289,10 @@ func tourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 }
 
 type tourGitHub struct {
-	mu      sync.Mutex
-	answers map[string]http.HandlerFunc
-	written int
+	mu           sync.Mutex
+	answers      map[string]http.HandlerFunc
+	repositories map[string]http.Handler
+	written      int
 }
 
 func (g *tourGitHub) counted(serve http.HandlerFunc) http.HandlerFunc {
@@ -317,9 +318,24 @@ func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 	g.answers[method+" "+path] = handler
 }
 
+func (g *tourGitHub) answerRepository(repo string, handler http.Handler) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.repositories == nil {
+		g.repositories = map[string]http.Handler{}
+	}
+	g.repositories[repo] = handler
+}
+
 func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
+	if parts := strings.SplitN(r.URL.Path, "/", 5); !ok && len(parts) > 3 && parts[1] == "repos" {
+		var repository http.Handler
+		if repository, ok = g.repositories[parts[2]+"/"+parts[3]]; ok {
+			handler = repository.ServeHTTP
+		}
+	}
 	g.mu.Unlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)

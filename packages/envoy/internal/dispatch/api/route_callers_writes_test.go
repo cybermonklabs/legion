@@ -318,10 +318,7 @@ func callerWrites() map[string]callerRequest {
 	imported := func(t *testing.T, tour *routeTour) string {
 		t.Helper()
 		key := tour.project(t)
-		if saved := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/architecture-sources/"+callerArchRepo,
-			map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
-			t.Fatalf("save the architecture source %s of %s: status=%d body=%s", callerArchRepo, key, saved.Code, cutBody(saved.Body.String()))
-		}
+		tour.saveSource(t, key, callerArchRepo)
 		return key
 	}
 	for _, sync := range []string{"/architecture-source/sync", "/architecture-sources/sync"} {

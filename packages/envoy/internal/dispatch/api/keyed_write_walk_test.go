@@ -236,20 +236,22 @@ func walkDealtKeyedWrites(t *testing.T) {
 				visits.add(route)
 				return
 			}
-			var idle []string
+			landed := false
 			for _, input := range requireKeyedInputs(t, route, inputs) {
 				one, retried := input.make(t, plain), input.make(t, failing)
 				once := one.sentOnce(t, input.name)
 				visits.add(route)
-				if !once.empty() {
-					retried.requireOneLanding(t, input.name, once)
-					return
+				if once.empty() {
+					retried.sentOnce(t, input.name)
+					continue
 				}
-				retried.sentOnce(t, input.name)
-				idle = append(idle, input.name)
+				retried.requireOneLanding(t, input.name, once)
+				landed = true
 			}
-			t.Fatalf("%s changes no row and asks neither the secrets broker nor GitHub for a change through %s, so its first try has no commit to fail",
-				composedName(route), strings.Join(idle, " or "))
+			if !landed {
+				t.Fatalf("no request of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
+					composedName(route))
+			}
 		})
 	}
 }

@@ -466,14 +466,7 @@ func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	if err != nil {
 		t.Fatalf("read the results repository's GitHub address: %v", err)
 	}
-	arch := (&fakeGitHubApp{
-		installations: map[string]string{callerArchRepo: "read"},
-		repos:         map[string]*fakeArchitectureRepo{callerArchRepo: {commit: shaArch, files: archFiles()}},
-		workflows: map[string]string{
-			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
-			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
-		},
-	}).handler(t)
+	arch := grantedArchitecture(t, callerArchRepo)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+specResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
 	mux.Handle("POST /app/installations/{id}/access_tokens", arch)
@@ -481,6 +474,17 @@ func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.serve)
 	return githubtest.Server(t, githubtest.Spec{Handle: tour.counted(mux.ServeHTTP)})
+}
+
+func grantedArchitecture(t *testing.T, repo string) http.Handler {
+	return (&fakeGitHubApp{
+		installations: map[string]string{repo: "read"},
+		repos:         map[string]*fakeArchitectureRepo{repo: {commit: shaArch, files: archFiles()}},
+		workflows: map[string]string{
+			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
+			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
+		},
+	}).handler(t)
 }
 
 func callerAppKey(t *testing.T) string {
