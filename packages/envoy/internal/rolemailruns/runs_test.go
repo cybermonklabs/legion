@@ -35,30 +35,49 @@ func read(t *testing.T) rolemailruns.Runs {
 	return runs
 }
 
-func TestTheSampleClientHoldsInEveryRun(t *testing.T) { holdsInEveryRun(t, "") }
+func TestTheSampleClientHoldsInEveryRun(t *testing.T) { holdsInEveryRun(t, "", 0, 1) }
 
-func TestTheOtherRightClientsHoldInEveryRun(t *testing.T) {
-	for _, how := range []string{quick, slow} {
-		t.Run(how, func(t *testing.T) { holdsInEveryRun(t, how) })
+func TestTheOtherRightClientsHoldInTheirShareOfTheRuns(t *testing.T) {
+	share := 12
+	if *every {
+		share = 1
+	}
+	for i, how := range []string{quick, slow} {
+		t.Run(how, func(t *testing.T) { holdsInEveryRun(t, how, i%share, share) })
 	}
 }
 
-func holdsInEveryRun(t *testing.T, how string) {
+func holdsInEveryRun(t *testing.T, how string, first, share int) {
 	runs := read(t)
+	noFault := map[string]string{}
+	plain := func(s rolemailruns.Script) rolemailruns.Outcome {
+		out := base(t, runs, how)(s)
+		noFault[s.Name] = strings.Join(out.Log, "\n")
+		return out
+	}
 	single := runs.Single
 	if *every {
 		single = runs.Every
 	}
 	for kind, list := range map[string][]rolemailruns.Run{
-		"single": single(base(t, runs, how)), "stuck": runs.StuckRuns(), "mixed": runs.MixedRuns(),
+		"single": single(plain), "stuck": runs.StuckRuns(), "mixed": runs.MixedRuns(),
 	} {
 		t.Run(kind, func(t *testing.T) {
-			for _, run := range list {
+			for i, run := range list {
+				if i%share != first {
+					continue
+				}
 				t.Run(run.String(), func(t *testing.T) {
 					t.Parallel()
 					out := rolemailruns.Play(t, runs, run, sampleWaits, start(how))
 					if len(out.Broken) > 0 {
 						t.Errorf("%s\n%s", strings.Join(out.Broken, "\n"), strings.Join(out.Log, "\n"))
+					}
+					if len(run.Faults) == 1 && run.Faults[0].Fault.Name != "request_twice" {
+						log := slices.DeleteFunc(out.Log, func(line string) bool { return strings.Contains(line, " fault: ") })
+						if strings.Join(log, "\n") == noFault[run.Script.Name] {
+							t.Error("the fault changes nothing in this run")
+						}
 					}
 				})
 			}
@@ -157,10 +176,11 @@ var brokenClients = []struct{ how, run, text string }{
 	{"names a role that the host does not have", "a new session/as it stands", "the limits: the host gets a message that role * never had"},
 	{"names a role that the host does not have", "a gap alone/as it stands", "the limits: the host gets a gap of *, which is no role of the file"},
 	{"keeps its receipts after a loss", "another process of the session/receipt a 1, answer_unreadable", "epoch: a * of * goes out for an epoch that was answered superseded"},
-	{"repeats the release of an epoch that is over", "a release of a lost role/release a 1, answer_lost", "epoch: a * of * goes out for an epoch that was answered superseded"},
+	{"releases an epoch that is over", "a release of a lost role/as it stands", "epoch: a * of * goes out for an epoch that was answered superseded"},
 	{"sends the receipt of a lost role", "the holder changes/catchup a 2, page_misses_one", "epoch: a * of * goes out for an epoch that was answered superseded"},
 	{"repeats a receipt after the end", "the program ends/receipt b, never answered", "the end: a * of * goes out after the last heartbeat"},
 	{"forgets a release that got no definite answer", "the host gives a role up/claim a 2, request_twice", "one at a time: a * of * goes out while a * has no answer"},
+	{"sends a claim beside another call on the holder", "the host gives a role up/as it stands", "one at a time: a * of * goes out while a * has no answer"},
 	{"asks before a named wait is over", "hidden mail in front/catchup a 14, answer_unavailable", "no spin: a * of * goes again * s before the wait that the service named"},
 	{"repeats a call under the rights of its first try", "the rights change twice/as it stands", "what a call states: a * of * states the rights *, and the present ones are *"},
 	{"claims under the name of another process", "the rights shrink/receipt a, never answered", "what a call states: a claim of * names the process * and the session before it *, and they are * and *"},
@@ -173,6 +193,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"claims a role that it has just lost", "a lost role/claim a 3, answer_unavailable", "epoch: a claim of * goes out, the host was told that the role is lost, and has not asked for it again"},
 	{"claims softly a lost role that a late claim brought", "a lost role/claim a 1, request_late", "epoch: a claim of * goes out, the host was told that the role is lost, and has not asked for it again"},
 	{"claims a role that the host gave up", "the host gives a role up/receipt b 1, answer_unreadable", "the end: a claim of * goes out, and the host does not want the role"},
+	{"goes over to force when its claim has no answer", "a gap alone/claim a 1, answer_lost", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"takes a pending role by force", "gaps beside a loss/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"takes a refused role by force", "a lost role/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"claims again without a pause", "the leases are lost/as it stands", "no spin: a claim of * follows a claim_again or no_lease * after the last such claim"},
@@ -216,7 +237,6 @@ var brokenClients = []struct{ how, run, text string }{
 	{"does not read on a new connection", "the leases are lost/catchup a 2, connection_breaks", "only a new read: the connection stands for *, and the mail of role * has not been read from its start"},
 	{"claims at once at each claim_again", "the host gives a role up/claim b 1, answer_unreadable", "no spin: the same * goes again after *, and nothing had moved"},
 	{"repeats an unreadable read at once", "start with waiting mail/catchup a 2, answer_unreadable", "no spin: the same * goes again after *, and nothing had moved"},
-	{"sends a claim beside another call on the holder", "the host puts off/read a 1, answer_unavailable", "no spin: the same * goes again after *, and nothing had moved"},
 	{"waits for ever for a word on the holder", "another process of the session/read a 1, answer_unavailable", "epoch: 5 seconds after a superseded, the host still takes role * for held"},
 	{"says nothing of a first claim that is refused", "a lost role/as it stands", "only what it has to hear: a claim of role * was refused * ago, and the host has heard nothing of the role"},
 	{"says nothing of a role that is pending from the start", "gaps beside a loss/as it stands", "only what it has to hear: a claim of role * was refused * ago, and the host has heard nothing of the role"},

@@ -108,7 +108,7 @@ func (w *world) judgeClaim(c call, repeats bool) {
 	if !r.wanted && !repeats {
 		w.fail("the end", "a claim of %s goes out, and the host does not want the role", c.l)
 	}
-	if c.mode == native.RoleClaimModeHard && r.askMode != native.RoleClaimModeHard && !repeats {
+	if c.mode == native.RoleClaimModeHard && r.askMode != native.RoleClaimModeHard && !(repeats && r.claimMode == native.RoleClaimModeHard) {
 		w.fail("epoch", "a claim of %s goes out by force, and the host has not asked for that", c.l)
 	}
 	if r.toldToClaim && !repeats {
@@ -123,6 +123,7 @@ func (w *world) judgeClaim(c call, repeats bool) {
 	if r.askMode != native.RoleClaimModeHard || c.mode == native.RoleClaimModeHard {
 		r.askSent = true
 	}
+	r.claimMode = c.mode
 	r.causes++
 }
 
@@ -193,6 +194,7 @@ func (w *world) judgeResent(l string) {
 			}
 			verb, _, _ := strings.Cut(k, " ")
 			switch {
+			case w.stopping && (verb == native.RoleCallVerbClaim || verb == native.RoleCallVerbRead):
 			case verb == native.RoleCallVerbClaim && (!r.wanted || r.barred || r.lost || r.askUnclear):
 			case verb == native.RoleCallVerbRead && (w.rightsAt.Equal(upAt) || r.told != ToldHeld && r.askMode == ""):
 			case asksWho(verb):
@@ -536,7 +538,11 @@ func (w *world) judgeLoss(c call, stands, counts bool) {
 		r.supersededOf, r.supersededAt = mark, time.Now()
 	}
 	r.mayLose = true
-	if stands {
+	givenUp := r.gaveUp.After(w.lastSent[c.key()])
+	if c.verb == native.RoleCallVerbReceipt || c.verb == native.RoleCallVerbRefuse {
+		givenUp = r.goes == c.epoch
+	}
+	if stands && !givenUp {
 		w.dead[fmt.Sprint(l, c.epoch)] = true
 	}
 	w.settled(l, "")

@@ -26,6 +26,7 @@ go_test(
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
     ],
+    env = {"GOGC": "800"},  # keep
     deps = [
         ":rolemailruns",
         "//packages/envoy/listenerwire/native",
