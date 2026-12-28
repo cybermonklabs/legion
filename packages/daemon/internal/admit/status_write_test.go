@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"reflect"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,32 +22,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-type statusWriteOutcome int
-
-const (
-	takesTheTreeOut statusWriteOutcome = iota
-	setBack
-	setBackAndTold
-)
-
 func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		actor   string
-		status  string
-		outcome statusWriteOutcome
+		name   string
+		actor  string
+		status string
 	}{
-		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done", outcome: setBack},
-		{name: "the tree's architect closes it", actor: "ses-arch", status: "done", outcome: setBack},
-		{name: "the tree's architect moves it to backlog", actor: "ses-arch", status: "backlog", outcome: setBack},
-		{name: "another tree's session closes it", actor: "ses-other", status: "done", outcome: setBackAndTold},
-		{name: "a session outside Legion closes it", actor: "ses-outsider", status: "done", outcome: setBackAndTold},
-		{name: "a session outside Legion parks it", actor: "ses-outsider", status: "backlog", outcome: setBackAndTold},
-		{name: "a session outside Legion ices it", actor: "ses-outsider", status: "icebox", outcome: setBackAndTold},
-		{name: "a person closes it", actor: "", status: "done", outcome: takesTheTreeOut},
-		{name: "a person parks it", actor: "", status: "backlog", outcome: takesTheTreeOut},
-		{name: "a person ices it", actor: "", status: "icebox", outcome: takesTheTreeOut},
+		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done"},
+		{name: "the tree's architect closes it", actor: "ses-arch", status: "done"},
+		{name: "the tree's architect moves it to backlog", actor: "ses-arch", status: "backlog"},
+		{name: "another tree's session closes it", actor: "ses-other", status: "done"},
+		{name: "a session outside Legion closes it", actor: "ses-outsider", status: "done"},
+		{name: "a session outside Legion parks it", actor: "ses-outsider", status: "backlog"},
+		{name: "a session outside Legion ices it", actor: "ses-outsider", status: "icebox"},
+		{name: "a person closes it", actor: "", status: "done"},
+		{name: "a person parks it", actor: "", status: "backlog"},
+		{name: "a person ices it", actor: "", status: "icebox"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -81,38 +71,16 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 
 			apply(t, pool, admission, "written-by-"+tc.name, intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-1", Rank: "A", ActorSession: tc.actor}, engine)
 			got := issue(t, pool, "LEGION-1")
-			var reasserted int
-			var told []record.Notice
+			var written []record.StatusWrite
 			for _, effect := range effects(t, pool) {
-				if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-1" && write == record.ReassertStatusWrite("retro", tc.status, 2) {
-					reasserted++
-				}
-				if notice, ok := effect.payload.(record.Notice); ok && notice.Kind == "status-reasserted" {
-					told = append(told, notice)
+				if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-1" {
+					written = append(written, write)
 				}
 			}
-			switch tc.outcome {
-			case takesTheTreeOut:
-				if got.Phase != phase.Done || got.LingerUntil == nil || reasserted != 0 || len(told) != 0 {
-					t.Fatalf("root after %s = %#v with %d re-asserted status writes and notices %+v, want its tree lingering and nothing re-asserted or told", tc.name, got, reasserted, told)
-				}
-				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
-			case setBack, setBackAndTold:
-				if got.Phase != phase.Merging || got.LingerUntil != nil || got.Status != "retro" || got.LastDispatchSeq != 2 || reasserted != 1 {
-					t.Fatalf("root after %s = %#v with %d re-asserted status writes, want merging, not lingering, status retro kept, seq 2, and retro re-asserted over %s once", tc.name, got, reasserted, tc.status)
-				}
-				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
-				wantTold := 0
-				if tc.outcome == setBackAndTold {
-					wantTold = 1
-				}
-				if len(told) != wantTold {
-					t.Fatalf("notices %+v after %s, want %d status-reasserted", told, tc.name, wantTold)
-				}
-				if wantTold == 1 && (told[0].Role != claim.RoleArchitect || !strings.Contains(told[0].Reason, tc.actor) || !strings.Contains(told[0].Reason, tc.status)) {
-					t.Fatalf("notice %+v, want it for the architect, naming %s and the %s it wrote", told[0], tc.actor, tc.status)
-				}
+			if got.Phase != phase.Done || got.LingerUntil == nil || len(written) != 0 {
+				t.Fatalf("root after %s = %#v with status writes %+v, want its tree lingering and no status written over the move", tc.name, got, written)
 			}
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
 		})
 	}
 }
@@ -240,29 +208,12 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 		queued   *record.StatusWrite
 		finished bool
 		steps    []step
-		ends     bool
 		rows     []record.StatusWrite
-		notices  int
 	}{
 		{name: "an outside session's rename while the daemon's testing is on its way to Dispatch", queued: inFlight,
 			steps: []step{{"ses-outsider", "in_progress", "renamed"}}, rows: []record.StatusWrite{*inFlight}},
 		{name: "an outside session's rename sent before the daemon's testing landed and applied after the write finished", queued: inFlight, finished: true,
 			steps: []step{{"ses-outsider", "in_progress", "renamed"}}},
-		{name: "an outside session's rename before its backlog is set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"ses-outsider", "backlog", "renamed"}},
-			rows:  []record.StatusWrite{record.ReassertStatusWrite("in_progress", "backlog", 3)}, notices: 1},
-		{name: "a person's rename before an outside backlog is set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"", "backlog", "renamed"}},
-			rows:  []record.StatusWrite{record.ReassertStatusWrite("in_progress", "backlog", 3)}, notices: 1},
-		{name: "an outside session's backlog while the daemon's testing is on its way", queued: inFlight,
-			steps: []step{{"ses-outsider", "backlog", "renamed"}},
-			rows:  []record.StatusWrite{*inFlight, record.ReassertStatusWrite("testing", "backlog", 3)}, notices: 1},
-		{name: "a person parks the tree after two outside writes were set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"ses-outsider", "icebox", "LEGION-1"}, {"", "backlog", "renamed"}},
-			ends:  true, notices: 2},
-		{name: "a person parks the tree after the set-back landed and before its row finished",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"", "in_progress", "LEGION-1"}, {"", "backlog", "renamed"}},
-			ends:  true, notices: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -305,76 +256,19 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 			}
 			got := issue(t, pool, "LEGION-1")
 			var rows []record.StatusWrite
-			var notices int
 			for _, effect := range effects(t, pool) {
-				switch payload := effect.payload.(type) {
-				case record.StatusWrite:
+				if payload, ok := effect.payload.(record.StatusWrite); ok {
 					rows = append(rows, payload)
-				case record.Notice:
-					if payload.Kind == "status-reasserted" {
-						notices++
-					}
 				}
 			}
-			if !reflect.DeepEqual(rows, tc.rows) || notices != tc.notices {
-				t.Fatalf("queued status writes %+v and %d status-reasserted notices, want %+v and %d", rows, notices, tc.rows, tc.notices)
-			}
-			if tc.ends {
-				if got.Phase != phase.Done || got.LingerUntil == nil {
-					t.Fatalf("root after the person's park = %#v, want its tree lingering", got)
-				}
-				assertSlots(t, pool, nil)
-				return
+			if !reflect.DeepEqual(rows, tc.rows) {
+				t.Fatalf("queued status writes %+v, want %+v", rows, tc.rows)
 			}
 			last := tc.steps[len(tc.steps)-1]
 			if got.Phase != wantPhase || got.LingerUntil != nil || got.Status != wantStatus || got.LastDispatchSeq != int64(len(tc.steps)+2) || got.Title != last.title {
 				t.Fatalf("root after the events = %#v, want phase %s, not lingering, status %s kept, and the last event's seq and title", got, wantPhase, wantStatus)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
-		})
-	}
-}
-
-func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
-	t.Parallel()
-	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {
-		t.Run("edited by "+editor.name, func(t *testing.T) {
-			type outcome struct {
-				root    record.Issue
-				slots   []record.Slot
-				notices int
-			}
-			run := func(finished bool) outcome {
-				pool := migratedPool(t)
-				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				seedSlotted(t, pool, "LEGION-1", "A")
-				event := func(seq int64, actor, status, title string) {
-					apply(t, pool, admission, "event-"+strconv.FormatInt(seq, 10), intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
-						Title: title, Rank: "A", HandedOver: true, ActorSession: actor}, admission.engine)
-				}
-				event(2, "", "in_progress", "LEGION-1")
-				event(3, "ses-outsider", "backlog", "LEGION-1")
-				if finished {
-					if _, err := pool.Exec(context.Background(), "delete from outbox where kind = 'dispatch_status'"); err != nil {
-						t.Fatalf("finish the set-back: %v", err)
-					}
-				}
-				event(4, editor.actor, "backlog", "renamed")
-				got := outcome{root: withoutMovement(issue(t, pool, "LEGION-1")), slots: slots(t, pool)}
-				for _, effect := range effects(t, pool) {
-					if notice, ok := effect.payload.(record.Notice); ok && notice.Kind == "status-reasserted" {
-						got.notices++
-					}
-				}
-				return got
-			}
-			queued, finished := run(false), run(true)
-			if queued.root.Phase != phase.Admitted || queued.root.LingerUntil != nil || queued.root.Status != "in_progress" || queued.notices != 1 {
-				t.Fatalf("with the set-back queued, the edit left %+v, want the tree running at in_progress and one notice", queued)
-			}
-			if !reflect.DeepEqual(finished, queued) {
-				t.Fatalf("with the set-back finished, the edit left %+v; with it queued, %+v: want the same", finished, queued)
-			}
 		})
 	}
 }

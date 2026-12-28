@@ -31,13 +31,13 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	child, mirror := r.childAndMirror(r.child)
 	r.note("after the restart and the late testing echo: record phase %s, status %s, DispatchStatus %s at %d; mirror %s at %d",
 		child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, mirror.Status, mirror.Seq)
-	if child.Phase != phase.Done || child.Status != "done" {
+	if child.Phase != phase.Done || child.ClosedOnChecksAt == nil {
 		t.Fatalf("the late testing echo replaced the committed close across the restart: %+v", child)
 	}
 	r.parentKeeps(before, mark, "the restart before the late testing echo interrupted the parent")
 	r.releaseClose()
 	r.holdDone.Store(false)
-	testwait.Eventually(t, "the child's done write to reach Dispatch after the restart", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(t, "the child's close to reach Dispatch after the restart", func() bool { return r.board.askedClose(r.child) })
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(t, "the close echo to reach the child's record and mirror after the restart", func() bool {
 		child, mirror := r.childAndMirror(r.child)
@@ -71,7 +71,7 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	}
 	r.note("after the caught-up restart's listing: record phase %s, status %s, DispatchStatus %s at %d; mirror %s at %d",
 		child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, mirror.Status, mirror.Seq)
-	if child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != "testing" {
+	if child.Phase != phase.Done || child.ClosedOnChecksAt == nil || child.DispatchStatus != "testing" {
 		t.Fatalf("the caught-up listing of the daemon's own testing at %d replaced the committed close across the restart: %+v", echo, child)
 	}
 	r.undisturbed(before, mark, "testing", echo)
@@ -82,7 +82,7 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 			r.dispatchCaughtUp()
 		})
 		child, mirror := r.childAndMirror(r.child)
-		if child == nil || child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != "testing" || child.LastDispatchSeq != r.seq ||
+		if child == nil || child.Phase != phase.Done || child.ClosedOnChecksAt == nil || child.DispatchStatus != "testing" || child.LastDispatchSeq != r.seq ||
 			mirror.Status != "testing" || mirror.Seq != r.seq {
 			t.Fatalf("the caught-up listing of a person's update changing %v replaced the committed close: child %+v, mirror %+v", changed, child, mirror)
 		}
@@ -90,7 +90,7 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	}
 	r.releaseClose()
 	r.holdDone.Store(false)
-	testwait.Eventually(t, "the child's done write to reach Dispatch after the restart", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(t, "the child's close to reach Dispatch after the restart", func() bool { return r.board.askedClose(r.child) })
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(t, "the close echo to reach the child's record and mirror after the restart", func() bool {
 		child, mirror := r.childAndMirror(r.child)
@@ -147,7 +147,7 @@ func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing
 		if err != nil {
 			t.Fatalf("read the Dispatch consumer's acknowledgement of testing: %v", err)
 		}
-		return child != nil && child.Phase == phase.Done && child.Status == "done" && child.DispatchStatus == "testing" &&
+		return child != nil && child.Phase == phase.Done && child.ClosedOnChecksAt != nil && child.DispatchStatus == "testing" &&
 			child.LastDispatchSeq == r.seq && mirror.Status == "testing" && mirror.Seq == r.seq && info.NumPending == 0 && info.NumAckPending == 0
 	})
 	observed, away, back := r.seq, r.seq+1, r.seq+2

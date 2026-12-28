@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "blocker_evidence.go",
         "client.go",
+        "close.go",
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
@@ -50,7 +51,6 @@ go_test(
         "issue_event_test.go",
         "keyed_test.go",
         "links_test.go",
-        "marked_status_write_test.go",
         "outage_test.go",
         "priority_test.go",
         "project_event_test.go",
@@ -97,16 +97,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/issue-row/no-route-status-writes-v2.json",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 

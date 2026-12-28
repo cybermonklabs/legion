@@ -200,6 +200,8 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 	}
 	r.retro()
 	r.merge()
+	r.waitPhaseOf(walked.key, phase.Done)
+	r.closeAsAPerson(walked.key)
 	if len(walked.sessions) != 2 {
 		t.Fatalf("%s holds %d sessions the release before recorded, want its architect's and its reviewer's: the check of the sessions would read nothing", walked.key, len(walked.sessions))
 	}
