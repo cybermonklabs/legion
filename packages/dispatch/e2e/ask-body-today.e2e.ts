@@ -1314,7 +1314,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${issue}/subscribers`,
   ]);
   const project = data.key.split("-")[0];
-  const issueRead = `${issue}?artifacts=documents&versions=latest`;
+  const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
     issueRead,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,

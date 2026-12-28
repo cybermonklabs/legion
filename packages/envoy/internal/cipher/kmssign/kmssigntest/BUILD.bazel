@@ -7,6 +7,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/kmssign",
+        "//packages/envoy/internal/testgrpc",
+        "//packages/envoy/internal/testwait",
         "@com_google_cloud_go_kms//apiv1/kmspb",
         "@org_golang_google_api//option",
         "@org_golang_google_grpc//:grpc",
