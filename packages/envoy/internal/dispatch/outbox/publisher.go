@@ -1,5 +1,5 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -102,16 +102,17 @@ type Deps struct {
 	Sessions   roles.SessionLookup
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
-	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
-	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same
+	// next (handOverKept), and where the expiry pass reads the copies the listeners' expiry
+	// notices name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same
 	// bus.Client it publishes through, whose grant covers those reads. A nil reader makes no
 	// handover at all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the
 	// listener's next handover of the lane - the role's next claim, a keep, the registration that
 	// makes a session holding the role live again or the claim route's refresh that does, or the
 	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
-	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
-	// of its calls at probeTimeout (boundedKeptLanes).
-	KeptLanes KeptLaneReader
+	// with no stream behind it leave it to. New bounds each of its calls at probeTimeout
+	// (boundedKeptLanes).
+	KeptLanes         KeptLaneReader
+	KeptExpiryNotices KeptExpiryNoticeReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message that tells the issue's people which events a role did not take within
