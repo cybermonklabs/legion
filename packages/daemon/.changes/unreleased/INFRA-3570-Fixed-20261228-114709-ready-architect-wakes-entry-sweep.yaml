@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A root architect that became ready after the admission pass that gave its issue a slot got the
+  work of its first entry only at the next entry sweep, up to a minute later. That pass cannot send
+  the work while the architect still starts. An architect's ready now runs the entry sweep at once.
+time: 2026-12-28T11:47:09Z
+custom:
+  Issue: INFRA-3570

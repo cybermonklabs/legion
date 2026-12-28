@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -124,6 +125,67 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		t.Fatalf("the start rows of %s after %d sweeps = %+v, want the one row %+v the first sweep wrote: a later sweep reads the start already on its way and writes nothing",
 			root.Key, swept(), starts, first)
 	}
+}
+
+func TestAnArchitectThatSaysReadyIsSentTheWorkOfItsEntryBeforeTheNextSweepTick(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	log := quietLogger()
+	records := record.NewStore()
+	const sweepProject = "ARCHREADY"
+	root := record.Issue{Key: "ARCHREADY-900", Tree: "ARCHREADY-900", Project: sweepProject, Title: "the root",
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "ARCHREADY-900", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	project, err := claim.ProjectToken(sweepProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, root); err != nil {
+			return err
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		stored := workflow.ArchitectStartTask(workflow.ArchitectStart{
+			Root: record.Issue{Key: root.Key, Tree: root.Key, Phase: phase.Admitted, Generation: 99}})
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: token,
+			Entry: 2, EntryTask: stored, EntryRaisedAt: time.Now().UTC()})
+	}); err != nil {
+		t.Fatalf("seed the root whose architect is behind its entry: %v", err)
+	}
+	w := &workflowRuntime{
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log,
+		entrySweepTicks: make(chan time.Time), entryWake: make(chan struct{}, 1), readied: newWakeSet[claim.Token](),
+	}
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, 1, sweepProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
+	if owed, err := w.owesEntryWork(pg.Worker(ctx, pg.ClassSupervise)); err != nil || !owed {
+		t.Fatalf("the sweep's gate over %s answers owed = %t, %v; want the entry's work owed: the test's own premise", root.Key, owed, err)
+	}
+	sweeping, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the entry sweep to stop", done)
+	}()
+	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
+		t.Fatalf("the start rows of %s before the ready = %+v, want none: the test's own premise", root.Key, starts)
+	}
+
+	w.claimReady(supervise.Claim{Token: token, Project: project, Issue: root.Key, Tree: root.Key, Role: claim.RoleArchitect,
+		State: supervise.StateReady})
+	testwait.Eventually(t, "the architect's ready to send it the work of its entry with no sweep tick", func() bool {
+		return len(sweptStarts(t, pool, root.Key)) == 1
+	})
 }
 
 func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {

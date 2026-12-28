@@ -68,14 +68,17 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 		ticks = ticker.C
 	}
 	for {
+		var at time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case at := <-ticks:
-			w.applyEntrySweep(ctx, at)
-			if err := w.queueOwedDesignNews(ctx); err != nil {
-				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
-			}
+		case at = <-ticks:
+		case <-w.entryWake:
+			at = w.clockNow()
+		}
+		w.applyEntrySweep(ctx, at)
+		if err := w.queueOwedDesignNews(ctx); err != nil {
+			w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
 		}
 	}
 }

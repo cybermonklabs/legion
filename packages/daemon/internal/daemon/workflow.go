@@ -119,6 +119,7 @@ type workflowRuntime struct {
 	now                                                                func() time.Time
 	entrySweep                                                         time.Duration
 	entrySweepTicks                                                    <-chan time.Time
+	entryWake                                                          chan struct{}
 	lingerWake                                                         *lingerWake
 	rankWake                                                           chan struct{}
 	rankClock                                                          legionclock.Clock
@@ -261,7 +262,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1), entryWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
