@@ -1657,32 +1657,48 @@ of 128 versions), so a server that takes over after another dies starts from wha
   before the first version of the batch that the end rolled back, or, where that batch read no
   version, the last version its selections reached. Its next attempt starts there, and otherwise
   at the first document; an attempt that started past the first document goes on, once it has read
-  the last owed version, from the first document up to where it started. The first read of an
-  attempt takes one version and is stored before the second read starts. Each later read takes
-  twice as many versions, up to 16, while twice the attempt's longest read is less than 5 seconds.
+  the last owed version, from the first document up to where it started. Until an attempt has
+  stored or recorded a version, each read takes one version and is stored before the next read
+  starts. After that each read takes twice as many versions as the read before it, up to 16, while
+  twice the attempt's longest read is less than 5 seconds.
   A batch covers at most 128 versions and stores its values and records in one transaction before
   a read that would leave less than 5 seconds and the attempt's longest read; from then on the
   attempt reads and stores one version at a time until its 30 seconds end. So a server killed in a
   batch loses that batch alone, and the next attempt reads no version that holds its value. A
-  batch runs again when another writer, before the batch commits, gives a value to one of its
-  versions or to a version after which the batch starts a version's runs again, or when one of its
-  versions is deleted before the batch's write begins.
+  batch's write stores a value row for each version that the batch gives a value, and holds, with
+  no value, the row of each unreadable version with no value after which the batch starts again
+  the runs of a version with a plan task. The batch runs again when a deadlock ends it, and when
+  its write finds that, before the write, another writer stored a value for a version that the
+  write gives a value or holds, or deleted such a version.
   A version whose text the build cannot get, or whose text holds `plan_task` and does not parse, is
   recorded in `task_run_starts_fill_unreadable` with the class of its error rather than its text:
   the SQLSTATE where the build cannot get the text, and otherwise the class of the parse error, or
   `unclassified`. The log names the first such version of each document that an attempt records
   (`dispatch: record a version whose task run starts cannot be read`). A text without `plan_task`
-  reads, and its version stores an empty value. A version that an attempt which started just
-  before it reads first, alone, and that the attempt ends in during that read or while it parses
-  that text, stays owed: the log names it with the time spent (`dispatch: a task run starts pass
-  ended while it read one version alone`), and that server passes over its document from then on,
-  so that the other documents are filled. An attempt that ends while it stores that version, or
-  that ends in the read of a version it did not start just before, passes over nothing. A version
-  that stores no value because the version before it has a text and no value is read once, and the
-  later attempts of that server leave it unread until the version before it holds a value; each
-  selection after one that skipped such versions takes twice as many more, up to 128. An attempt
-  that finds only versions it cannot fill stores nothing, and the repair waits before its next
-  attempt. An attempt that has read every owed version it reaches reads `store.TaskRunStartsOwed`,
+  reads, and its version stores an empty value. An attempt's first read comes from its first
+  selection, with no version read or skipped before it in that selection; it takes one version
+  alone. A read from a later selection is not a first read: one in a rerun of a batch, one after a
+  selection that found no version to read, such as at the wrap past the last document, and one
+  after a skip of a version that the server passed over or remembers waiting for a value (below).
+  The next attempt starts just before the first version of a batch that an end cut, as above, and
+  reads that version first unless it skips it as one it passed over or remembers waiting for a
+  value.
+  When an attempt's 30 seconds end, before it commits, the run of the batch in which the attempt
+  made its first read, and that read did not find the version waiting for a value (below), that
+  version stays owed: the log names it with the time spent (`dispatch: a task run starts pass ended
+  before the batch of its first read, of one version alone, committed`), and that server passes
+  over that version and the later versions of its document while that version is owed, so that the
+  other documents are filled. It still fills the earlier versions of that document, and once another
+  writer stores that version's value it fills the later ones. An attempt whose end cuts any other
+  run of a batch, a rerun of the batch in which it made its first read included, passes over
+  nothing, and a later attempt stores or records that version unless a later attempt passes it over
+  by that rule. A version that stores no value because the version before
+  it has a text and no value is read once: the server remembers it as soon as a read finds it, even
+  when its batch then ends without a commit, and its later attempts leave it unread until the
+  version before it holds a value; each selection after one that skipped such versions takes twice
+  as many more, up to 128. An attempt that finds only versions it cannot fill stores nothing, and
+  the repair waits before its next attempt. An attempt that has gone through the owed versions from
+  the first document to the last reads `store.TaskRunStartsOwed`,
   whether any version is still owed, such as one that an earlier build wrote during a roll or after
   a rollback, or one written behind the attempt. That read is the fill's end. The repair logs
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process

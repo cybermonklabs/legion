@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -37,7 +38,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			env := migrateEnv(t, dsn)
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
-			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
+			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = takeoverRepairRetry.String()
 			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
@@ -83,9 +84,9 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			for _, p := range processes {
 				waitReadyz(t, p)
 			}
+			const leaseNamespace = int32(0x4C4F4F50)
 			holderNow := func() string {
 				t.Helper()
-				const leaseNamespace = int32(0x4C4F4F50)
 				return migrateRead[string](t, db, `
 					select coalesce((select split_part(owner.application_name, '/', 1)
 						from pg_locks l join pg_stat_activity owner using (pid)
@@ -100,10 +101,28 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
 					leaseNamespace, job.name, blocker, job.writer)
 			}
+			leaseHeld := func() bool {
+				t.Helper()
+				return migrateRead[bool](t, db, `
+					select exists (select from pg_locks l join pg_stat_activity owner using (pid)
+						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
+						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
+						  and owner.datname = current_database()
+						  and split_part(owner.application_name, '/', 1) in ('repair-a', 'repair-b'))`,
+					leaseNamespace, job.name)
+			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
+			unheld := testwait.Now()
 			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
+				if job.leaseGap != 0 {
+					if leaseHeld() {
+						unheld = testwait.Now()
+					} else if gap := testwait.Now().Sub(unheld); gap > job.leaseGap {
+						t.Fatalf("%s has had no lease holder for %v", job.name, gap.Round(time.Millisecond))
+					}
+				}
 				holder := holderNow()
 				return holder, holder != ""
 			})
@@ -179,6 +198,11 @@ const bootRepairTwoIssues = migrateProject + `
 
 const bootRepairPlan = "00000000-0000-0000-0000-000000000001"
 
+const (
+	takeoverRepairRetry = 100 * time.Millisecond
+	takeoverLeaseGap    = bootRepairRetryMaxMultiplier*takeoverRepairRetry*11/10 + 15*time.Second
+)
+
 var bootRepairTakeovers = []struct {
 	name        string
 	seed        func(*testing.T, *store.Store)
@@ -188,6 +212,7 @@ var bootRepairTakeovers = []struct {
 	first       int
 	rule, plant string
 	writer      string
+	leaseGap    time.Duration
 	after       func(t *testing.T, db *store.Store, survivor *dispatchProcess)
 }{
 	{
@@ -225,7 +250,7 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
 	},
 	{
-		name: "fill-task-run-starts", first: 1,
+		name: "fill-task-run-starts", first: 1, leaseGap: takeoverLeaseGap,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, migrateProject+`
 				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)

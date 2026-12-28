@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"time"
 
@@ -68,6 +69,12 @@ const taskRunStartsFormWrite = `
 
 const taskRunStartsDropHeld = `delete from public.artifact_version_forms where version_id = any($1::uuid[])`
 
+const taskRunStartsRecordWrite = `
+	insert into public.task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
+	select * from unnest($1::uuid[], $2::uuid[], $3::integer[], $4::text[])
+	on conflict (version_id) do nothing
+	returning artifact_id::text, number, error`
+
 var errTaskRunStartsChanged = errors.New("another writer changed a version that the batch's values depend on")
 
 // TaskRunStartsOwed reports whether any stored document version owes its task run starts. A
@@ -101,15 +108,21 @@ type TaskRunStartsFill struct {
 // versions owe. Its zero value is ready. It keeps three things in memory for the life of the
 // process. One is where its last pass ran out of time: just before the first version that the
 // batch the deadline rolled back read, or, where that batch read none, the last version its
-// selections reached; the next pass starts there. Another is each document whose owed version a
-// pass ran out of time in while it read that version alone, when that pass started just before
-// the version; its later passes leave that document out, so that the other documents are filled,
-// and the version stays owed. The last is each version that it read and that stores no value
-// because the version before it has a text and no value; its later passes leave that version
-// unread while the version before it still holds no value. Use it from one goroutine at a time.
+// selections reached; the next pass starts there. Another is each version that a pass passed over:
+// the deadline of the pass ended, before it committed, the run of the batch in which the pass made
+// its first read, of that version, and that read did not find the version waiting for a value. A
+// pass's first read comes from its first selection, with no version read or skipped before it in
+// that selection; a read from a later selection is not one, as after a rerun of a batch, after a
+// selection that returned no version to read, such as at the wrap past the last document, or after
+// a skip of a version the process passed over or remembers waiting for a value (below). Its later
+// passes skip that version and the later versions of its document while that version is owed, so
+// that the other documents are filled, and read the earlier versions of that document. The last is
+// each version that a read found waiting for a value: it stores no value because the version before
+// it has a text and no value. Its later passes leave that version unread while the version before
+// it still holds no value. Use it from one goroutine at a time.
 type TaskRunStartsFiller struct {
 	resume     taskRunStartsKey
-	passedOver []string
+	passedOver []taskRunStartsKey
 	blocked    map[string]bool
 }
 
@@ -122,21 +135,26 @@ type TaskRunStartsFiller struct {
 //
 // The pass starts where the filler's last pass ran out of time, or else at the first document. A
 // pass that started past the first document goes on, once it has read the last owed version, from
-// the first document up to where it started. Its first read takes one version and its batch
-// commits before the second read starts. After that a read takes twice as many versions as the
-// last, up to 16, while twice the pass's longest read takes less than 5 s. A selection that finds
-// versions the filler leaves unread skips them, and each next selection asks for twice as many
-// more, up to 128 versions in all, until one skips none. A batch reads at most 128 versions and
-// commits its values and unreadable records in one transaction, before a read that would leave
-// less than 5 s and the pass's longest read before deadline; from then on each read takes one
-// version and commits alone, until deadline ends the pass. A zero deadline never ends it. The
-// caller ends ctx at deadline. A batch a deadlock ended runs again, and so does a batch in which,
-// before it committed, another writer gave a value to a version of the batch or to a version after
-// which the batch started a version's runs again, or in which a version of the batch was deleted
-// before the batch's write began.
+// the first document up to where it started. Until it has stored or recorded a version, each read
+// takes one version and its batch commits before the next read starts. After that a read takes
+// twice as many versions as the read before it, up to 16, while twice the pass's longest read
+// takes less than 5 s. A selection that finds versions the filler leaves unread skips them, and
+// each next selection asks for twice as many more, up to 128 versions in all, until one skips
+// none. A batch reads at most 128 versions and commits its values and unreadable records in one
+// transaction, before a read that would leave less than 5 s and the pass's longest read before
+// deadline; from then on each read takes one version and commits alone, until deadline ends the
+// pass. A zero deadline never ends it. The caller ends ctx at deadline. When deadline ends, before
+// it commits, the run of the batch in which the pass made its first read, and that read did not
+// find its version waiting for a value, the filler passes over that version (see
+// TaskRunStartsFiller). A batch's write, one statement in the order of document and number, stores
+// a value row for each version that the batch gives a value, and holds, with no value, the form row
+// of each unreadable version with no value after which the batch starts again the runs of a version
+// with a plan task. The batch runs again when a deadlock ends it, and when its write finds that,
+// before the write, another writer stored a value for a version that the write gives a value or
+// holds, or deleted such a version.
 //
-// Once the pass has read every owed version it reaches, it reads TaskRunStartsOwed: Ended is
-// whether that read found no version owed.
+// Once the pass has gone through the owed versions from the first document to the last, it reads
+// TaskRunStartsOwed: Ended is whether that read found no version owed.
 func (f *TaskRunStartsFiller) Fill(ctx context.Context, pool *Pool, now func() time.Time, deadline time.Time) (TaskRunStartsFill, error) {
 	if f.blocked == nil {
 		f.blocked = map[string]bool{}
@@ -172,7 +190,7 @@ func FillTaskRunStartsOfDocument(ctx context.Context, tx pgx.Tx, artifactID stri
 	b := newTaskRunStartsBatch()
 	after := taskRunStartsKey{artifactID: artifactID}
 	for {
-		owed, err := selectOwedTaskRunStarts(ctx, tx, after, nil, artifactID, taskRunStartsFillBatch)
+		owed, err := selectOwedTaskRunStarts(ctx, tx, after, artifactID, taskRunStartsFillBatch)
 		if err != nil {
 			return err
 		}
@@ -198,8 +216,15 @@ func (k taskRunStartsKey) previous() taskRunStartsKey {
 	return taskRunStartsKey{k.artifactID, k.number - 1}
 }
 
+// after reports whether k comes after other in the order of document and number. It compares the
+// document ids as text, which orders them as the selection orders uuids, because the text form of a
+// uuid is lowercase and of one width.
 func (k taskRunStartsKey) after(other taskRunStartsKey) bool {
 	return k.artifactID > other.artifactID || k.artifactID == other.artifactID && k.number > other.number
+}
+
+func (k taskRunStartsKey) lastOfDocument() taskRunStartsKey {
+	return taskRunStartsKey{k.artifactID, math.MaxInt32}
 }
 
 var taskRunStartsFirstKey = taskRunStartsKey{artifactID: "00000000-0000-0000-0000-000000000000"}
@@ -233,14 +258,16 @@ type writtenTaskRunStartsForm struct {
 }
 
 type taskRunStartsBatch struct {
-	computed   map[taskRunStartsKey]map[string]int
-	restarted  map[taskRunStartsKey]bool
-	values     []taskRunStartsValue
-	holds      []taskRunStartsKey
-	unreadable []unreadableTaskRunStarts
-	first      *taskRunStartsKey
-	read       int
-	reads      int
+	computed      map[taskRunStartsKey]map[string]int
+	restarted     map[taskRunStartsKey]bool
+	values        []taskRunStartsValue
+	holds         []taskRunStartsKey
+	unreadable    []unreadableTaskRunStarts
+	first         *taskRunStartsKey
+	firstOfPass   *taskRunStartsKey
+	firstOfPassAt time.Time
+	read          int
+	reads         int
 }
 
 type taskRunStartsCursor struct {
@@ -249,20 +276,18 @@ type taskRunStartsCursor struct {
 }
 
 type taskRunStartsPass struct {
-	filler   *TaskRunStartsFiller
-	pool     *Pool
-	now      func() time.Time
-	deadline time.Time
-	from     taskRunStartsKey
-	wrapped  bool
-	cursor   taskRunStartsCursor
-	size     int
-	longest  time.Duration
-	started  bool
-	alone    *owedTaskRunStarts
-	aloneAt  time.Time
-	reported string
-	fill     TaskRunStartsFill
+	filler     *TaskRunStartsFiller
+	pool       *Pool
+	now        func() time.Time
+	deadline   time.Time
+	from       taskRunStartsKey
+	wrapped    bool
+	cursor     taskRunStartsCursor
+	size       int
+	longest    time.Duration
+	selections int
+	reported   string
+	fill       TaskRunStartsFill
 }
 
 func newTaskRunStartsBatch() *taskRunStartsBatch {
@@ -270,12 +295,13 @@ func newTaskRunStartsBatch() *taskRunStartsBatch {
 }
 
 func (p *taskRunStartsPass) readsAlone() bool {
-	return !p.started || !p.deadline.IsZero() && p.deadline.Sub(p.now()) < p.longest+taskRunStartsFillMargin
+	return p.fill.Filled == 0 && p.fill.Unreadable == 0 ||
+		!p.deadline.IsZero() && p.deadline.Sub(p.now()) < p.longest+taskRunStartsFillMargin
 }
 
-func (p *taskRunStartsPass) grow() {
+func (p *taskRunStartsPass) grow(read int) {
 	if 2*p.longest < taskRunStartsFillMargin {
-		p.size = min(2*p.size, taskRunStartsFillReadSize)
+		p.size = min(2*read, taskRunStartsFillReadSize)
 	}
 }
 
@@ -325,7 +351,8 @@ func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRun
 		size = min(size, taskRunStartsFillBatch-b.read)
 		limit := min(size+p.cursor.skip, taskRunStartsFillBatch)
 		started := p.now()
-		selected, err := selectOwedTaskRunStarts(ctx, tx, p.cursor.key, p.filler.passedOver, "", limit)
+		p.selections++
+		selected, err := selectOwedTaskRunStarts(ctx, tx, p.cursor.key, "", limit)
 		if err != nil {
 			return false, err
 		}
@@ -335,8 +362,17 @@ func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRun
 				selected, last = selected[:past], true
 			}
 		}
+		var passedOver *taskRunStartsKey
+		if over := p.filler.passedOverAt(selected); over >= 0 {
+			passedOver = &selected[over].key
+			selected, last = selected[:over], false
+		}
 		if len(selected) == 0 {
-			return true, nil
+			if passedOver == nil {
+				return true, nil
+			}
+			p.cursor = taskRunStartsCursor{key: passedOver.lastOfDocument()}
+			continue
 		}
 		stillBlocked, err := readStillBlockedTaskRunStarts(ctx, tx, p.filler.remembered(selected))
 		if err != nil {
@@ -344,40 +380,61 @@ func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRun
 		}
 		owed, used := p.choose(b, selected, size, stillBlocked)
 		if len(owed) != 0 {
-			if err := p.readOwed(ctx, tx, b, owed, started); err != nil {
+			if err := p.readOwed(ctx, tx, b, owed, size, started, p.selections == 1 && owed[0].key == selected[0].key); err != nil {
 				return false, err
 			}
 		}
-		if used == len(selected) && last {
+		if used == len(selected) && passedOver != nil {
+			p.cursor = taskRunStartsCursor{key: passedOver.lastOfDocument()}
+		} else if used == len(selected) && last {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func (p *taskRunStartsPass) readOwed(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch, owed []owedTaskRunStarts, started time.Time) error {
+func (p *taskRunStartsPass) readOwed(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch, owed []owedTaskRunStarts, size int, started time.Time, first bool) error {
 	if b.first == nil {
 		b.first = &owed[0].key
 	}
-	if !p.started {
-		p.alone, p.aloneAt = &owed[0], p.now()
+	if first {
+		b.firstOfPass, b.firstOfPassAt = &owed[0].key, p.now()
 	}
 	blocked, err := b.compute(ctx, tx, owed)
+	for _, id := range blocked {
+		p.filler.blocked[id] = true
+	}
+	if b.firstOfPass != nil && slices.Contains(blocked, owed[0].id) {
+		b.firstOfPass = nil
+	}
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	p.alone = nil
-	for _, id := range blocked {
-		p.filler.blocked[id] = true
-	}
 	b.reads++
 	b.read += len(owed)
 	p.longest = max(p.longest, p.now().Sub(started))
-	p.grow()
+	p.grow(size)
 	return nil
+}
+
+func (f *TaskRunStartsFiller) passedOverAt(selected []owedTaskRunStarts) int {
+	for i, version := range selected {
+		for j := 0; j < len(f.passedOver); {
+			over := f.passedOver[j]
+			switch {
+			case over == version.key:
+				return i
+			case over.artifactID == version.key.artifactID && over.number < version.key.number:
+				f.passedOver = slices.Delete(f.passedOver, j, j+1)
+			default:
+				j++
+			}
+		}
+	}
+	return -1
 }
 
 func (f *TaskRunStartsFiller) remembered(selected []owedTaskRunStarts) []string {
@@ -443,16 +500,15 @@ func (p *taskRunStartsPass) stopped(ctx context.Context, b *taskRunStartsBatch) 
 	if b.first != nil {
 		p.filler.resume = b.first.previous()
 	}
-	if p.alone == nil || p.alone.key.previous() != p.from {
+	if b.firstOfPass == nil {
 		return
 	}
-	slog.Warn("dispatch: a task run starts pass ended while it read one version alone; the fill passes over its document for the rest of this process",
-		"artifact", p.alone.key.artifactID, "version", p.alone.key.number, "took", p.now().Sub(p.aloneAt))
-	p.filler.passedOver = append(p.filler.passedOver, p.alone.key.artifactID)
+	slog.Warn("dispatch: a task run starts pass ended before the batch of its first read, of one version alone, committed; the fill passes over that version and the later versions of its document while that version is owed",
+		"artifact", b.firstOfPass.artifactID, "version", b.firstOfPass.number, "took", p.now().Sub(b.firstOfPassAt))
+	p.filler.passedOver = append(p.filler.passedOver, *b.firstOfPass)
 }
 
 func (p *taskRunStartsPass) committed(filled int64, recorded []unreadableTaskRunStarts) {
-	p.started = true
 	if filled > 0 || len(recorded) > 0 {
 		p.fill.Batches++
 	}
@@ -467,12 +523,9 @@ func (p *taskRunStartsPass) committed(filled int64, recorded []unreadableTaskRun
 	}
 }
 
-func selectOwedTaskRunStarts(ctx context.Context, q Queryer, after taskRunStartsKey, passedOver []string, artifactID string, limit int) ([]owedTaskRunStarts, error) {
-	if passedOver == nil {
-		passedOver = []string{}
-	}
+func selectOwedTaskRunStarts(ctx context.Context, q Queryer, after taskRunStartsKey, artifactID string, limit int) ([]owedTaskRunStarts, error) {
 	statement := taskRunStartsSelectionStatement
-	args := []any{pmdoc.SchemaVersion(), after.artifactID, after.number, passedOver, limit}
+	args := []any{pmdoc.SchemaVersion(), after.artifactID, after.number, []string{}, limit}
 	if artifactID != "" {
 		statement += `
 		  and v.artifact_id = $6::uuid`
@@ -548,7 +601,7 @@ func (b *taskRunStartsBatch) compute(ctx context.Context, tx pgx.Tx, owed []owed
 	for _, text := range texts {
 		waits, err := b.computeOne(ctx, tx, text)
 		if err != nil {
-			return nil, fmt.Errorf("compute the task run starts of version %d of document %s: %w", text.version.key.number, text.version.key.artifactID, err)
+			return blocked, fmt.Errorf("compute the task run starts of version %d of document %s: %w", text.version.key.number, text.version.key.artifactID, err)
 		}
 		if waits {
 			blocked = append(blocked, text.version.id)
@@ -672,11 +725,7 @@ func recordUnreadableTaskRunStarts(ctx context.Context, tx pgx.Tx, found []unrea
 	for i, version := range found {
 		ids[i], artifacts[i], numbers[i], classes[i] = version.version.id, version.version.key.artifactID, version.version.key.number, version.class
 	}
-	rows, err := tx.Query(ctx, `
-		insert into public.task_run_starts_fill_unreadable (version_id, artifact_id, number, error)
-		select * from unnest($1::uuid[], $2::uuid[], $3::integer[], $4::text[])
-		on conflict (version_id) do nothing
-		returning artifact_id::text, number, error`, ids, artifacts, numbers, classes)
+	rows, err := tx.Query(ctx, taskRunStartsRecordWrite, ids, artifacts, numbers, classes)
 	if err != nil {
 		return nil, fmt.Errorf("record the versions whose task run starts cannot be read: %w", err)
 	}

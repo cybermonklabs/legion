@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,7 +31,7 @@ const (
 	runStartsSelectionCost  = 10 * time.Millisecond
 
 	runStartsRecordedLine = "record a version whose task run starts cannot be read"
-	runStartsSlowLine     = "a task run starts pass ended while it read one version alone"
+	runStartsSlowLine     = "a task run starts pass ended before the batch of its first read"
 )
 
 type runStartsStatement int
@@ -39,6 +40,8 @@ const (
 	runStartsSelection runStartsStatement = iota
 	runStartsTextRead
 	runStartsValueWrite
+	runStartsRecordWrite
+	runStartsHoldDelete
 )
 
 func (s runStartsStatement) sent(data pgx.TraceQueryStartData) bool {
@@ -47,8 +50,14 @@ func (s runStartsStatement) sent(data pgx.TraceQueryStartData) bool {
 		return strings.HasPrefix(data.SQL, store.TaskRunStartsSelectionForTest)
 	case runStartsTextRead:
 		return data.SQL == store.TaskRunStartsTextReadForTest
+	case runStartsValueWrite:
+		return data.SQL == store.TaskRunStartsValueWriteForTest
+	case runStartsRecordWrite:
+		return data.SQL == store.TaskRunStartsRecordWriteForTest
+	case runStartsHoldDelete:
+		return data.SQL == store.TaskRunStartsHoldDeleteForTest
 	}
-	return data.SQL == store.TaskRunStartsValueWriteForTest
+	return false
 }
 
 type runStartsKind int
@@ -208,6 +217,14 @@ func storeRunStartsValue(t *testing.T, db *store.Store, artifactID string, numbe
 	runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
 		select id, $3::jsonb from artifact_versions where artifact_id = $1 and number = $2
 		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts`, artifactID, number, value)
+}
+
+func runStartsFormsWithoutValue(t *testing.T, db *store.Store, artifactID string) string {
+	t.Helper()
+	return runStartsRead[string](t, db, `
+		select coalesce(string_agg(v.number || ' ' || row(f.text_form, f.delta_base, f.delta, f.text_sha256, f.text_length, f.schema_version)::text, '; ' order by v.number), '')
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and f.task_run_starts is null`, artifactID)
 }
 
 type runStartsOutcome struct {
@@ -378,33 +395,46 @@ func runStartsTextReads(statements []pgx.TraceQueryStartData) []runStartsPositio
 	var read []runStartsPosition
 	for _, data := range statements {
 		if runStartsTextRead.sent(data) {
-			numbers := data.Args[1].([]int)
-			for i, artifactID := range data.Args[0].([]string) {
-				read = append(read, runStartsPosition{artifactID, numbers[i]})
-			}
+			read = append(read, runStartsPositions(data)...)
 		}
 	}
 	return read
 }
 
-func runStartsWritten(data pgx.TraceQueryStartData) []runStartsPosition {
-	numbers := data.Args[1].([]int)
-	written := make([]runStartsPosition, len(numbers))
-	for i, artifactID := range data.Args[0].([]string) {
-		written[i] = runStartsPosition{artifactID, numbers[i]}
+func runStartsPositions(data pgx.TraceQueryStartData) []runStartsPosition {
+	return runStartsPositionsIn(data, 0)
+}
+
+func runStartsHeldPositions(data pgx.TraceQueryStartData) []runStartsPosition {
+	return runStartsPositionsIn(data, 3)
+}
+
+func runStartsPositionsIn(data pgx.TraceQueryStartData, artifacts int) []runStartsPosition {
+	numbers := data.Args[artifacts+1].([]int)
+	positions := make([]runStartsPosition, len(numbers))
+	for i, artifactID := range data.Args[artifacts].([]string) {
+		positions[i] = runStartsPosition{artifactID, numbers[i]}
 	}
-	return written
+	return positions
 }
 
 func runStartsValueWriteOf(data pgx.TraceQueryStartData, position runStartsPosition) bool {
-	return runStartsValueWrite.sent(data) && slices.Contains(runStartsWritten(data), position)
+	return runStartsValueWrite.sent(data) && slices.Contains(runStartsPositions(data), position)
+}
+
+func runStartsLimit(data pgx.TraceQueryStartData) int {
+	return data.Args[4].(int)
+}
+
+func runStartsSelectedAfter(data pgx.TraceQueryStartData) runStartsPosition {
+	return runStartsPosition{data.Args[1].(string), data.Args[2].(int)}
 }
 
 func runStartsSelections(statements []pgx.TraceQueryStartData) []int {
 	var limits []int
 	for _, data := range statements {
 		if runStartsSelection.sent(data) {
-			limits = append(limits, data.Args[4].(int))
+			limits = append(limits, runStartsLimit(data))
 		}
 	}
 	return limits
@@ -419,6 +449,14 @@ func tracedRunStarts(t *testing.T, db *store.Store) (*store.Store, *runStartsTra
 func fillRunStarts(t *testing.T, ctx context.Context, filler *store.TaskRunStartsFiller, db *store.Store) (store.TaskRunStartsFill, error) {
 	t.Helper()
 	return filler.Fill(ctx, db.Pool, time.Now, time.Time{})
+}
+
+func fillRunStartsInOnePass(t *testing.T, filler *store.TaskRunStartsFiller, db *store.Store) (store.TaskRunStartsFill, error) {
+	t.Helper()
+	traced, trace := tracedRunStarts(t, db)
+	clock := newRunStartsClock(30*time.Second, func(runStartsPosition) time.Duration { return time.Second })
+	fill, _, err := clock.pass(t, filler, traced, trace, nil)
+	return fill, err
 }
 
 type runStartsClock struct {
@@ -438,7 +476,7 @@ func (c runStartsClock) charge(data pgx.TraceQueryStartData) {
 		c.fake.Advance(c.selection)
 	case runStartsTextRead.sent(data):
 		var took time.Duration
-		for _, position := range runStartsTextReads([]pgx.TraceQueryStartData{data}) {
+		for _, position := range runStartsPositions(data) {
 			took += c.cost(position)
 		}
 		c.fake.Advance(took)
@@ -529,6 +567,68 @@ func repeatRunStarts(count int, version runStartsVersion) []runStartsVersion {
 		history[i] = version
 	}
 	return history
+}
+
+func seedRunStartsWaitingRun(t *testing.T, db *store.Store, artifactID string) *store.TaskRunStartsFiller {
+	t.Helper()
+	seedRunStartsHistory(t, db, artifactID, append([]runStartsVersion{{kind: runStartsNewer, tasks: []string{"review"}}}, repeatRunStarts(1025, runStartsTask("review"))...))
+	filler := &store.TaskRunStartsFiller{}
+	if fill, err := fillRunStarts(t, testwait.Context(t), filler, db); err != nil || fill.Ended || fill.Batches != 0 {
+		t.Fatalf("the first pass returned %+v, %v; want the 1,025 versions after the newer-schema version read, nothing stored and no end", fill, err)
+	}
+	return filler
+}
+
+func holdRunStartsForms(t *testing.T, db *store.Store, artifactID string, numbers ...int) pgx.Tx {
+	t.Helper()
+	runStartsExec(t, db, `insert into artifact_version_forms (version_id) select id from artifact_versions where artifact_id = $1`, artifactID)
+	ctx := testwait.Context(t)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.WithoutCancel(ctx)) })
+	if _, err := holder.Exec(ctx, `select from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+		where v.artifact_id = $1 and v.number = any($2::integer[]) for update of f`, artifactID, numbers); err != nil {
+		t.Fatalf("hold the form rows of versions %v: %v", numbers, err)
+	}
+	return holder
+}
+
+const runStartsOlderReleaseFillWrite = `
+		insert into public.artifact_version_forms (version_id, task_run_starts)
+		select id, starts from unnest($1::uuid[], $2::jsonb[]) as v(id, starts)
+		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
+		where artifact_version_forms.task_run_starts is null`
+
+type runStartsOlderBuild struct {
+	conn *pgxpool.Conn
+	pid  uint32
+}
+
+func acquireRunStartsOlderBuild(t *testing.T, db *store.Store) runStartsOlderBuild {
+	t.Helper()
+	conn, err := db.Pool.Acquire(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	return runStartsOlderBuild{conn, conn.Conn().PgConn().PID()}
+}
+
+func (o runStartsOlderBuild) releaseFill(ctx context.Context, ids []string, starts ...string) chan error {
+	values := make([][]byte, len(starts))
+	for i, value := range starts {
+		values[i] = []byte(value)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- pgx.BeginFunc(ctx, o.conn, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, runStartsOlderReleaseFillWrite, ids, values)
+			return err
+		})
+	}()
+	return done
 }
 
 func generateRunStartsHistory(random *rand.Rand) []runStartsVersion {
