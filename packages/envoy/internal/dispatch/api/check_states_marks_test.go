@@ -966,6 +966,15 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.stopSummary()
 		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		var completedAttributed, completedLinks int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t),
+			`select count(*) filter (where issue_key = $1), count(*) filter (where issue_key = $2) from check_states_owed where due_at <= now()`,
+			rig.issue, linked).Scan(&completedAttributed, &completedLinks); err != nil {
+			t.Fatalf("count the marks of the run's completed write of H1: %v", err)
+		}
+		if completedAttributed != 1 || completedLinks != 1 {
+			t.Fatalf("the run's completed write of the former head H1 left %d marks of %s and %d of %s before the verify, want 1 each", completedAttributed, rig.issue, completedLinks, linked)
+		}
 		watermark := testwait.Until(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() (int64, bool) {
 			settleOwed(t, rig.checkStatesRig)
 			var left int
