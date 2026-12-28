@@ -206,8 +206,15 @@ function goShape(prop: Property, key?: string, required = false): string {
   return fields.join(", ");
 }
 
-export function renderEnvelopeDecoderGo(): string {
+export function renderEnvelopeDecoderGo(schema: Property): string {
+  const sources = (schema.properties?.source?.enum ?? []).map((source) => JSON.stringify(source));
+  if (sources.length === 0) throw new Error("the envelope schema names no source");
   return `
+// EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
+func EnvelopeSources() []string {
+ return []string{${sources.join(", ")}}
+}
+
 // EnvelopeFormat is a JSON integer of at least one; zero represents an omitted field in a typed envelope.
 type EnvelopeFormat float64
 

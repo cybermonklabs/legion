@@ -1941,7 +1941,7 @@ import (
 ${renderEnvelope(envelope)}
 
 const WorkerTextSHA256Pattern = ${JSON.stringify(WORKER_TEXT_SHA256_PATTERN.source)}
-${renderEnvelopeDecoderGo()}
+${renderEnvelopeDecoderGo(envelope)}
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
 // notification topic that no stream subject captures yet, that is no role lane and that reaches
