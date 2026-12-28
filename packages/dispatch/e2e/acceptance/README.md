@@ -318,8 +318,8 @@ Four negative controls show what the rows can and cannot see:
    It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
 
 4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 36 hours.
-   It is `ok` at every row: a held span of 35 h 50 min to 72 h cannot tell one end from another, so the driver does not check how the ends spread.
-   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
+   It is `ok` at every row: a held span of 35 h 50 min to 72 h cannot tell one end from another, so the driver does not check how the ends spread, nor that a commit held again draws a new length.
+   `TestAHeldAnswerEndsAtItsBackstop` and `TestDailySweepsKeepTheHeldCommitsSpread` in the delivery package do.
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each

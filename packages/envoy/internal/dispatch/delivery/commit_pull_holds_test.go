@@ -79,9 +79,9 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 // headed at is asked about again once its hold ends. With holds of 12 to 24 h, a daily sweep found
 // most of them unheld and asked GitHub once for each: 5,599 to 7,240 calls on cybermonklabs'
 // installation in each of 24 Dec 21Z, 26 Dec 06Z and 27 Dec 01Z (INFRA-3663). A hold of 36 h or
-// more and under 72 h covers a daily sweep. A stored ETag would not do it: each pull request in
-// GitHub's answer carries its repository's pushed_at, so the answer and its ETag change at every
-// push to the repository.
+// more and under 72 h covers the next day's sweep. A stored ETag would not do it: each pull
+// request in GitHub's answer carries its repository's pushed_at, so the answer and its ETag change
+// at every push to the repository.
 func TestAHeldAnswerLastsADayAndAHalfOrMore(t *testing.T) {
 	t.Parallel()
 	claimed := time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC)
