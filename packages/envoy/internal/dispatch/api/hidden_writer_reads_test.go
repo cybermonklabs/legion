@@ -35,6 +35,8 @@ type writerScene struct {
 	posts *answersFixture
 }
 
+const agentItself = "the agent itself"
+
 type writerReader struct {
 	name   string
 	inside bool
@@ -98,7 +100,7 @@ func (scene *writerScene) readers() []writerReader {
 	}
 	readers := []writerReader{
 		{"a member of the hidden project", true, asLogin(brokerTestPerson)},
-		{"the agent itself", true, func(t *testing.T, path string) *httptest.ResponseRecorder {
+		{agentItself, true, func(t *testing.T, path string) *httptest.ResponseRecorder {
 			t.Helper()
 			return scene.send(t, openCredential, http.MethodGet, path, nil)
 		}},

@@ -228,6 +228,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A new reply names the first comment of its thread, but an old one can name another reply, so a read of a thread walks down through every reply.
 
 - An answer or event that names a message its reader may not see gives `in_reply_to`, or a delivery's `reply_id`, as null, and the event leaves out the first words of the message it answers.
+  A `reply_id` is null too where the reader sees Dispatch as the reply's writer, since a delivery names the agent that it went to (`blankPosts`).
   A broadcast's count of replies leaves out the answers its reader may not see.
   The project that a stored `references_changed` entry records decides who reads the entry and stays out of every answer.
   For the entries of a page that record none, the API reads their items in one go; the listener cannot, so while any project is private it withholds such an entry, and the text of a reply whose source it does not know.
