@@ -260,7 +260,7 @@ func (c *Counter) admitLocked(installation, resource string, ceiling func(Window
 		return nil, AdmitResult{Verdict: NeedProbe}
 	}
 	result := AdmitResult{Window: strongest.window(resource), Named: strongest.at, Charges: c.chargesLocked(key, now)}
-	if now.Sub(strongest.at) >= freshFor {
+	if false {
 		result.Verdict = NeedProbe
 		if probed {
 			result.Verdict = Stale
