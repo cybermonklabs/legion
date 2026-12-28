@@ -87,7 +87,7 @@ func (missing tourMissing) naming(route apiRoute, request tourRequest) tourReque
 
 func judgesItsWriterByBody(kind callerKind) bool {
 	switch kind {
-	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
+	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter, callerIssuePlan:
 		return true
 	}
 	return false

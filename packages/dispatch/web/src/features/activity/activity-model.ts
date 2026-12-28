@@ -359,6 +359,8 @@ function describe(
     }
     case "workflow.report.accepted":
       return "submitted a run report";
+    case "workflow.task.changed":
+      return `updated task ${event.payload.task}`;
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

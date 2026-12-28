@@ -36,6 +36,10 @@
 // mistake it for an unnamed verdict. Per-run nodes keep each source's corrections and give the
 // verification writer a node change even when that source's newest attestation stays unchanged.
 //
+// For task-form plans this package owns task custody, launch authorization,
+// report standing, failure rounds and evidence of delivery. A caller holds the
+// issue lock across a write's read and transition; history never grants custody.
+//
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
@@ -45,6 +49,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -161,6 +166,7 @@ const (
 	AttributeArtifactID = "artifact_id"
 	AttributeVersion    = "version"
 	AttributeTasks      = "tasks"
+	AttributePlanGroup  = "plan_group"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
@@ -300,26 +306,9 @@ type StepRead struct {
 	Attempt int
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
-// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
-// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
-// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
-// a field added to one alone fails the build.
-type PlanTask struct {
-	ID      string   `json:"id"`
-	BlockID string   `json:"block_id,omitempty"`
-	Steps   []string `json:"steps"`
-	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
-	// them when it took the plan; [] for a task that needs none, and nil where the write carried
-	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
-	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
-	Needs *[]string `json:"needs,omitempty"`
-	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
-	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of, and nil where the daemon does not record
-	// attesters. A reader that needs attesters must not treat an omitted list as none required.
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
-}
+// PlanTask is the saved task definition. A nil Needs or Attesters means the
+// older daemon did not state it; an explicit empty list means none are required.
+type PlanTask report.AttemptPlanTask
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
 // of the step in it, from 1. It is model.PlanAttester, the one type of the pair in the route's
@@ -330,6 +319,7 @@ type PlanAttester = model.PlanAttester
 // document (nil for the source default) and its tasks.
 type Plan struct {
 	ID, Issue, Project, Source string
+	Group                      string
 	Generation                 int64
 	Document                   *PlanDocument
 	Tasks                      []PlanTask
@@ -350,6 +340,7 @@ type PlanDocument struct {
 // required.
 type PlanWrite struct {
 	ID, Issue       string
+	Group           string
 	Project, Source *string
 	Generation      *int64
 	Document        PlanDocument
