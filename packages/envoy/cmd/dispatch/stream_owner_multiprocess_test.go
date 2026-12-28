@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
@@ -27,10 +28,10 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	srv, url := multiprocessNATS(t)
 	urls := []string{url}
 	_, js := streamCheckBus(t, url)
-	if err := js.DeleteKeyValue(envoybustest.PrivateProjectsBucket); err != nil {
+	if err := js.DeleteKeyValue(topology.PrivateProjectsBucket); err != nil {
 		t.Fatalf("remove the fixture's private-projects bucket: %v", err)
 	}
-	if _, err := js.StreamInfo("KV_" + envoybustest.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+	if _, err := js.StreamInfo("KV_" + topology.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
 	}
 	const shortWindow = time.Minute

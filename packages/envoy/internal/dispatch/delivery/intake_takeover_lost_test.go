@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,11 +31,11 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	publisher := intakeTestClient(t)
 
 	holder, holderClock := startFakeClockHolder(t, pool, natsURL, publisher)
-	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
-	relay := testnats.StartUnansweredRelayOn(t, natsURL, "$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchDeliveryDurable)
+	relay := testnats.StartUnansweredRelayOn(t, natsURL, "$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, relay.URL(), nil, tries.on, envoybustest.Answered(t)...)
 	tries.standBy(t, "the standby, while the holder held the durable", 0)
@@ -66,7 +67,7 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	}
 	took := tries.clock.Now().Sub(from)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != held.Config.DeliverSubject
 	}, func() string {
 		return "the standby delivers, and the durable is not push-bound to a subject of its own: " + consumerState(publisher)
@@ -123,7 +124,7 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 	publisher := intakeTestClient(t)
 
 	holder, holderClock := startFakeClockHolder(t, pool, natsURL, publisher)
-	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
@@ -140,7 +141,7 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 	standby.takeOverAtLapse(t, ctx, pool, lapse, func() string { return consumerState(publisher) })
 	took := standby.tries.clock.Now().Sub(died)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != held.Config.DeliverSubject
 	}, func() string {
 		return "the standby delivers, and the durable is not push-bound to a subject of its own: " + consumerState(publisher)

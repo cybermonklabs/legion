@@ -47,9 +47,3 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 func Subjects() []string {
 	return bus.StreamCarriedSubjects()
 }
-
-// SubjectContains reports whether a filter or subscription on pattern takes every message on
-// subject, in the bus's subject grammar.
-func SubjectContains(pattern, subject string) bool {
-	return bus.SubjectContains(pattern, subject)
-}

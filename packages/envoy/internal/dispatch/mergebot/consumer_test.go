@@ -14,6 +14,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -155,7 +156,7 @@ func streamIdentity(t *testing.T, js natsgo.JetStreamContext) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := info.Config.Metadata[envoybustest.StreamIDMetadataKey]
+	id := info.Config.Metadata[consumernames.StreamIdentityMetadataKey]
 	if id == "" {
 		t.Fatal("the stream has no identity")
 	}
@@ -532,7 +533,7 @@ func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	if !natsserver.SubjectsCollide(contracts.GithubTopicPrefix+"*.*.workflow.runner-results_yaml.>", github) {
 		t.Fatal("the control, the cut runner-results.yaml filter, did not overlap GitHub's subjects")
 	}
-	if !slices.Contains(envoybustest.StreamCarriedSubjects(), "notifications.legion.>") {
+	if !slices.Contains(testnatsstream.Subjects(), "notifications.legion.>") {
 		t.Fatal("the keeper's source subjects do not cover Legion events")
 	}
 }

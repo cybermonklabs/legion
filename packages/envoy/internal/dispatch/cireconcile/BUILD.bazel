@@ -79,6 +79,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",
         "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",

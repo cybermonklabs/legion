@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
@@ -232,7 +233,7 @@ func (h *harness) startListener(options ...cirecordtest.Option) {
 		cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cirecordtest.WithVerify(h.verify),
 		cirecordtest.WithSummaryObserver(h.summary), cirecordtest.WithMergeWindowApp(h.mergeWindowApp), cirecordtest.WithVerdictApp(h.verdict)}, options...)
 	listener := cirecordtest.OpenStore(h.t, envoybustest.Fixture(h.bus.Conn), options...)
-	ci, err := envoybustest.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), envoybustest.CIStateBucket)
+	ci, err := envoybustest.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}

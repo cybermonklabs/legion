@@ -14,8 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -969,7 +969,7 @@ type runtimeConsumerCreates struct {
 func watchRuntimeConsumerCreates(h *mergeBotRuntime) *runtimeConsumerCreates {
 	t := h.t
 	c := &runtimeConsumerCreates{conn: testnats.Connect(t, h.nats), byFilter: map[string]int{}}
-	create := "$JS.API.CONSUMER.CREATE.KV_" + envoybustest.CIStateBucket
+	create := "$JS.API.CONSUMER.CREATE.KV_" + cievidence.BucketName
 	for _, subject := range []string{create, create + ".>"} {
 		sub, err := c.conn.SubscribeSync(subject)
 		if err != nil {
@@ -1046,7 +1046,7 @@ func (c *runtimeConsumerCreates) watches(t *testing.T, output fmt.Stringer, line
 	counted := map[string]runtimeHeadWatches{}
 	for number, head := range heads {
 		w := after[head]
-		w.Consumers = counted[head].Consumers + created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", envoybustest.CIStateBucket, number, head)]
+		w.Consumers = counted[head].Consumers + created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", cievidence.BucketName, number, head)]
 		w.Crossed = before[head] != after[head]
 		counted[head] = w
 	}

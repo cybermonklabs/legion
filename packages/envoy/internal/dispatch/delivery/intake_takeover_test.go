@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -160,7 +161,7 @@ func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T
 	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
-		"$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchDeliveryDurable)
+		"$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
 	proxy := testnats.StartProxy(t, relay.URL())
 	process := newTakeOverProcess(t, pool, proxy.URL())
 	intake := process.intake
@@ -226,7 +227,7 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	seedDeliverySettings(t, ctx, pool)
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
-		"$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchDeliveryDurable)
+		"$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
 	process := newTakeOverProcess(t, pool, relay.URL())
 	intake := process.intake
 	relay.PassThenDrop(1, 1)
@@ -348,7 +349,7 @@ func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 		return fmt.Sprintf("the take-over whose create never landed kept its subscription: creates=%d; %s; logs %v",
 			attempts.Load(), consumerState(publisher), logs())
 	})
-	if _, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable); err == nil {
+	if _, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err == nil {
 		t.Fatalf("the durable exists, so the create the test failed did land: %s", consumerState(publisher))
 	}
 	if !createGivenUp(logs) {

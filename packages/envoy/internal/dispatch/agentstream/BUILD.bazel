@@ -31,7 +31,7 @@ go_test(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testnatsstream",
+        "//packages/envoy/topicmatch",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

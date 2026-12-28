@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -262,7 +263,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return info
 	}
 	testwait.Eventually(t, "both intakes' durables bound", func() bool {
-		events, jobs := consumer(envoybustest.DispatchDeliveryDurable), consumer(envoybustest.DispatchJobDurable)
+		events, jobs := consumer(consumernames.DispatchDeliveryDurable), consumer(consumernames.DispatchJobDurable)
 		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
 	})
 
@@ -428,7 +429,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
 			})
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
-				events := consumer(envoybustest.DispatchDeliveryDurable)
+				events := consumer(consumernames.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
 		}},
@@ -442,7 +443,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			})
 			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
 			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
-				events := consumer(envoybustest.DispatchDeliveryDurable)
+				events := consumer(consumernames.DispatchDeliveryDurable)
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},

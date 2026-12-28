@@ -17,7 +17,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -603,9 +602,9 @@ func TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt(t *testing
 	r.standIn()
 	const repair = `{"repair":true,"kind":"check_run","repo":"octo-org/octo-repo","reason":"read_failed","status":502}`
 	before := r.publishDelivery(contracts.GithubCIRepair, "repair-before-handover", repair)
-	first, stop := r.startLane(envoybustest.DispatchCINotificationsDurable)
-	created := testwait.Until(t, "the first holder to create "+envoybustest.DispatchCINotificationsDurable, func() (*natsgo.ConsumerInfo, bool) {
-		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable)
+	first, stop := r.startLane(cievidence.NotificationsDurable)
+	created := testwait.Until(t, "the first holder to create "+cievidence.NotificationsDurable, func() (*natsgo.ConsumerInfo, bool) {
+		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 		if errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return nil, false
 		}
@@ -616,20 +615,20 @@ func TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt(t *testing
 	})
 	if got := created.Config; got.FilterSubject != "notifications.github.*.*.ci.repair" || len(got.FilterSubjects) != 0 || got.DeliverPolicy != natsgo.DeliverAllPolicy {
 		t.Fatalf("the first holder created %s filtering %q and %v by deliver policy %d; want only notifications.github.*.*.ci.repair by %d, from the stream's start",
-			envoybustest.DispatchCINotificationsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverPolicy, natsgo.DeliverAllPolicy)
+			cievidence.NotificationsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverPolicy, natsgo.DeliverAllPolicy)
 	}
 	r.awaitLane(first, before, created.Created)
 	stop()
 	after := r.publishDelivery(contracts.GithubCIRepair, "repair-after-handover", repair)
-	second, _ := r.startLane(envoybustest.DispatchCINotificationsDurable)
+	second, _ := r.startLane(cievidence.NotificationsDurable)
 	r.awaitLane(second, after, created.Created)
 	r.requireHeldBy(second)
-	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable)
+	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(info.Config, created.Config) {
-		t.Errorf("after the change of holder %s is configured %+v, want as the first holder created it %+v", envoybustest.DispatchCINotificationsDurable, info.Config, created.Config)
+		t.Errorf("after the change of holder %s is configured %+v, want as the first holder created it %+v", cievidence.NotificationsDurable, info.Config, created.Config)
 	}
 	var applied []string
 	for _, msg := range calls.all() {

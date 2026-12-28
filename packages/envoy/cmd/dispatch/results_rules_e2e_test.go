@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -636,7 +637,7 @@ func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, iss
 		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
 	})
 	testwait.Eventually(t, "Dispatch's delivery intake to take every envelope", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 	})
 	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
@@ -1208,7 +1209,7 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")

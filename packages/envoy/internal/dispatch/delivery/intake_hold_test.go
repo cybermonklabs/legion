@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -603,7 +604,7 @@ func passLossMargin(t *testing.T, holdClock *clocktest.Fake, intake *Intake, dea
 func lapseHoldRow(t *testing.T, pool *store.Pool, holder uuid.UUID) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update duty_holds set expires_at = now() where name = $1 and holder = $2`,
-		intakeHoldName(envoybustest.DispatchDeliveryDurable), holder)
+		intakeHoldName(consumernames.DispatchDeliveryDurable), holder)
 	if err != nil {
 		t.Fatalf("lapse the holder's hold row on the database's clock: %v", err)
 	}
@@ -615,7 +616,7 @@ func lapseHoldRow(t *testing.T, pool *store.Pool, holder uuid.UUID) {
 func keepHoldRowLive(t *testing.T, pool *store.Pool, holder uuid.UUID) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update duty_holds set expires_at = now() + interval '1 day' where name = $1 and holder = $2`,
-		intakeHoldName(envoybustest.DispatchDeliveryDurable), holder)
+		intakeHoldName(consumernames.DispatchDeliveryDurable), holder)
 	if err != nil {
 		t.Fatalf("keep the holder's hold row live on the database's clock as its renewals would: %v", err)
 	}
@@ -633,7 +634,7 @@ func publishMergedPullRequest(t *testing.T, publisher *envoybustest.Client, numb
 }
 
 func consumerState(publisher *envoybustest.Client) string {
-	info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		return err.Error()
 	}
@@ -644,7 +645,7 @@ func consumerState(publisher *envoybustest.Client) string {
 func awaitAckPending(t *testing.T, publisher *envoybustest.Client, want int) {
 	t.Helper()
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.NumAckPending == want
 	}, func() string {
 		return fmt.Sprintf("the durable does not have %d messages outstanding: %s", want, consumerState(publisher))
@@ -655,7 +656,7 @@ func awaitEverythingAcknowledged(t *testing.T, publisher *envoybustest.Client) {
 	t.Helper()
 	last := streamLastSeq(t, publisher)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
 	}, func() string {
 		return fmt.Sprintf("the durable has not acknowledged through stream sequence %d, or still has messages to hand out or to be acknowledged: %s", last, consumerState(publisher))
@@ -665,7 +666,7 @@ func awaitEverythingAcknowledged(t *testing.T, publisher *envoybustest.Client) {
 func awaitAckFloor(t *testing.T, client *envoybustest.Client, seq uint64, what string) {
 	t.Helper()
 	waitFor(t, func() bool {
-		info, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream >= seq
 	}, func() string {
 		return fmt.Sprintf("the old durable has not applied %s at stream sequence %d: %s", what, seq, consumerState(client))
@@ -685,7 +686,7 @@ func stopHolderPastItsHandler(t *testing.T, holder *intakeProcess, publisher *en
 	holder.release()
 	testwait.Receive(t, "the holder's stop to return once its handler finished", holderStopped)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound && info.AckFloor.Stream >= first
 	}, func() string {
 		return fmt.Sprintf("the stopped holder's durable did not become unbound with an ack floor at or past stream sequence %d: %s",
@@ -948,7 +949,7 @@ func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing
 		t.Fatalf("the holder's hold has its loss deadline at %s, want %s: the take's moment plus intakeHoldTTL (%s) less intakeHoldMargin (%s)",
 			got, want, intakeHoldTTL, intakeHoldMargin)
 	}
-	holdName := intakeHoldName(envoybustest.DispatchDeliveryDurable)
+	holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
 	var withinTTL bool
 	if err := pool.QueryRow(ctx, `select expires_at <= now() + make_interval(secs => $2) from duty_holds where name = $1 and holder = $3`,
 		holdName, intakeHoldTTL.Seconds(), holder.intake.holder).Scan(&withinTTL); err != nil {
@@ -1127,9 +1128,9 @@ func TestATakeOverCreatesTheDurableAlreadyBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the observer's JetStream context: %v", err)
 	}
-	created := "$JS.EVENT.ADVISORY.CONSUMER.CREATED." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable
+	created := "$JS.EVENT.ADVISORY.CONSUMER.CREATED." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable
 	if _, err := observer.Subscribe(created, func(*natsgo.Msg) {
-		info, err := observerJS.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := observerJS.ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		select {
 		case lookups <- lookup{bound: err == nil && info.PushBound, err: err}:
 		default:
@@ -1151,9 +1152,9 @@ func TestATakeOverCreatesTheDurableAlreadyBound(t *testing.T) {
 
 const generationKey = "dispatch.consumer-generation"
 
-const intakeHold = "delivery-intake-" + envoybustest.DispatchDeliveryDurable
+const intakeHold = "delivery-intake-" + consumernames.DispatchDeliveryDurable
 
-const intakeConsumerLease = "delivery-consumer-" + envoybustest.DispatchDeliveryDurable
+const intakeConsumerLease = "delivery-consumer-" + consumernames.DispatchDeliveryDurable
 
 const previousGitHubIntakeSubject = "notifications.github.>"
 
@@ -1166,7 +1167,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 
 	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
 	newer := natsgo.ConsumerConfig{
-		Durable:        envoybustest.DispatchDeliveryDurable,
+		Durable:        consumernames.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubjects: githubIntakeSubjects,
 		AckPolicy:      natsgo.AckExplicitPolicy,
@@ -1191,7 +1192,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	held, err := newerBuild.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.Bind(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable), natsgo.ManualAck())
+		natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the newer build's process: %v", err)
 	}
@@ -1200,7 +1201,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby while the newer build holds the durable", 4)
-	after, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	after, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}
@@ -1221,7 +1222,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	tries.untilDelivering(t, "the standby to take the released durable over")
 	var taken *natsgo.ConsumerInfo
 	waitFor(t, func() bool {
-		taken, err = publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		taken, err = publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && taken.PushBound && taken.Config.DeliverSubject != newer.DeliverSubject
 	}, func() string {
 		return "the standby never took the released durable over: " + consumerState(publisher)
@@ -1244,7 +1245,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	publisher := intakeTestClient(t)
 
 	previous := natsgo.ConsumerConfig{
-		Durable:        envoybustest.DispatchDeliveryDurable,
+		Durable:        consumernames.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
 		FilterSubject:  previousGitHubIntakeSubject,
 		AckPolicy:      natsgo.AckExplicitPolicy,
@@ -1264,7 +1265,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, func(msg *natsgo.Msg) {
 		received.Add(1)
 		_ = msg.Ack()
-	}, natsgo.Bind(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable), natsgo.ManualAck())
+	}, natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the previous build's process: %v", err)
 	}
@@ -1277,7 +1278,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	waitFor(t, func() bool { return received.Load() == 1 }, func() string {
 		return "the previous build's process stopped receiving while the standby stood by: " + consumerState(publisher)
 	})
-	after, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	after, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}
@@ -1336,7 +1337,7 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *envoybu
 		publishMergedPullRequest(t, publisher, number)
 	}
 	if _, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
-		Durable:        envoybustest.DispatchDeliveryDurable,
+		Durable:        consumernames.DispatchDeliveryDurable,
 		FilterSubjects: githubIntakeSubjects,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 	}); err != nil {
@@ -1346,7 +1347,7 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *envoybu
 	if err != nil {
 		t.Fatalf("open the jetstream API: %v", err)
 	}
-	consumer, err := js.Consumer(ctx, testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	consumer, err := js.Consumer(ctx, testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("look up the durable: %v", err)
 	}
@@ -1364,7 +1365,7 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *envoybu
 	if err := batch.Error(); err != nil || got != acknowledged {
 		t.Fatalf("fetch the first %d messages: got %d, err %v", acknowledged, got, err)
 	}
-	if info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable); err != nil || info.AckFloor.Consumer != uint64(acknowledged) {
+	if info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil || info.AckFloor.Consumer != uint64(acknowledged) {
 		t.Fatalf("the durable's ack floor = %s, want %d", consumerState(publisher), acknowledged)
 	}
 }
@@ -1436,7 +1437,7 @@ func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time
 
 func createGivenUp(logs func() []map[string]any) bool {
 	for _, record := range logs() {
-		if record["level"] == "ERROR" && record["msg"] == "dispatch delivery: create NATS consumer" && record["name"] == envoybustest.DispatchDeliveryDurable {
+		if record["level"] == "ERROR" && record["msg"] == "dispatch delivery: create NATS consumer" && record["name"] == consumernames.DispatchDeliveryDurable {
 			return true
 		}
 	}
@@ -1502,7 +1503,7 @@ func TestATakeOverWhoseCreateFailsLeavesTheFloorToTheNextHolder(t *testing.T) {
 		intake.clock, intake.holdClock = stopClock, holdClock
 	})
 	waitFor(t, func() bool {
-		_, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		_, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return attempts.Load() > 0 && errors.Is(err, natsgo.ErrConsumerNotFound)
 	}, func() string {
 		return fmt.Sprintf("the first intake did not delete the durable and fail its create (%d creates): %s", attempts.Load(), consumerState(publisher))
@@ -1552,11 +1553,11 @@ func (p *previousBuild) pass() {
 	p.passes.Add(1)
 	defer p.passedOnce.Do(func() { close(p.passed) })
 	duty.Exclusive(context.Background(), nil, p.leases, intakeConsumerLease, time.Time{}, 0, func(context.Context) {
-		_, err := p.client.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		_, err := p.client.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		switch {
 		case errors.Is(err, natsgo.ErrConsumerNotFound):
 			previous := natsgo.ConsumerConfig{
-				Durable:        envoybustest.DispatchDeliveryDurable,
+				Durable:        consumernames.DispatchDeliveryDurable,
 				DeliverSubject: natsgo.NewInbox(),
 				FilterSubject:  previousGitHubIntakeSubject,
 				AckPolicy:      natsgo.AckExplicitPolicy,
@@ -1615,7 +1616,7 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconcile
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4
 	durablePartWayThrough(t, ctx, publisher, acknowledged, unacknowledged)
-	floor, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	floor, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}
@@ -1651,7 +1652,7 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconcile
 	if got := previous.created.Load(); got != 0 {
 		t.Fatalf("the previous build's process found the durable missing and created it %d times", got)
 	}
-	taken, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	taken, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}

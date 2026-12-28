@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -128,7 +129,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	hold := testwait.Until(t, "the durable's hold to be renewed by the move, after "+renewing.Format(time.RFC3339Nano), func() (holdRead, bool) {
 		var read holdRead
 		if err := pool.QueryRow(ctx, "select holder::text, token, expires_at - make_interval(secs => $2) >= $3 from duty_holds where name = $1",
-			intakeHoldName(envoybustest.DispatchDeliveryDurable), holdRowDay.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
+			intakeHoldName(consumernames.DispatchDeliveryDurable), holdRowDay.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
 			t.Fatalf("read the durable's hold: %v", err)
 		}
 		return read, read.renewed

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -252,7 +253,7 @@ func (h *harness) timeoutProofPull() {
 func (h *harness) proofRequestObserver(number string) *nats.Subscription {
 	h.t.Helper()
 	head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: number, SHA: headSHA}
-	sub, err := h.bus.Conn.SubscribeSync(testnats.KVSubject(envoybustest.CIStateBucket, verifyRequestKey(head)))
+	sub, err := h.bus.Conn.SubscribeSync(testnats.KVSubject(cievidence.BucketName, verifyRequestKey(head)))
 	if err != nil {
 		h.t.Fatalf("observe pull request %s's request puts: %v", number, err)
 	}
@@ -324,11 +325,11 @@ func (h *harness) hideProofRows() {
 // makes it with (startListener), and moves h.ci to it. It moves no listener.
 func (h *harness) recreateProofBucket() {
 	h.t.Helper()
-	if err := h.bus.JS().DeleteKeyValue(envoybustest.CIStateBucket); err != nil {
+	if err := h.bus.JS().DeleteKeyValue(cievidence.BucketName); err != nil {
 		h.t.Fatalf("delete the CI bucket: %v", err)
 	}
-	testnats.RecreateKeyValue(h.t, h.bus.JS(), &nats.KeyValueConfig{Bucket: envoybustest.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
-	ci, err := envoybustest.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), envoybustest.CIStateBucket)
+	testnats.RecreateKeyValue(h.t, h.bus.JS(), &nats.KeyValueConfig{Bucket: cievidence.BucketName, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
+	ci, err := envoybustest.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("bind the recreated CI bucket: %v", err)
 	}

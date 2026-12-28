@@ -1,8 +1,9 @@
-// Package relaywire publishes the wire of the listener's session relay (internal/bus) for a client
-// outside Envoy's tree that reads a session's frames as a session does, such as the load test's
+// Package relaywire publishes what a client outside Envoy's tree needs of the listener's session
+// relay (internal/bus) to read a session's frames as a session does, such as the load test's
 // sessions and Dispatch's tests of a session's deliveries: the subject a session's frames come on,
-// the headers a frame carries and the words a session answers it with. Each is internal/bus's own
-// value, so internal/bus stays the one place the relay's wire is described and changed.
+// and those of a frame's headers and of a session's answers that these clients read or send. Each
+// is internal/bus's own value, so internal/bus stays the one place the relay's wire is described
+// and changed.
 package relaywire
 
 import "github.com/sjawhar/envoy/internal/bus"
@@ -15,7 +16,7 @@ func DeliverSubject(sessionID string) string {
 // ConnectionProbeHeader marks the listener's connection probe, which is no message of the session.
 const ConnectionProbeHeader = bus.ConnectionProbeHeader
 
-// The headers of a relayed frame.
+// Headers of a relayed frame; internal/bus names the others.
 const (
 	HeaderSubject   = bus.RelayHeaderSubject
 	HeaderStreamSeq = bus.RelayHeaderStreamSeq
@@ -25,7 +26,7 @@ const (
 	HeaderGap       = bus.RelayHeaderGap
 )
 
-// The words a session answers a frame with.
+// Words a session answers a frame with; internal/bus names the others.
 const (
 	ReplyReceived = bus.RelayReplyReceived
 	ReplyDone     = bus.RelayReplyDone

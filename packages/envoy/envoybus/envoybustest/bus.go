@@ -33,29 +33,22 @@ type (
 
 // The bus's durables, buckets, keys, prefixes and settings.
 const (
-	DispatchDeliveryDurable        = bus.DispatchDeliveryDurable
-	DispatchJobDurable             = bus.DispatchJobDurable
-	DispatchCIDurable              = bus.DispatchCIDurable
-	DispatchCINotificationsDurable = bus.DispatchCINotificationsDurable
-	DispatchCICopiesPosition       = bus.DispatchCICopiesPosition
-	DispatchLegionStateDurable     = bus.DispatchLegionStateDurable
-	DispatchMergeBotRunnerDurable  = bus.DispatchMergeBotRunnerDurable
-	DispatchTopicPrefix            = bus.DispatchTopicPrefix
-	CIStateBucket                  = bus.CIStateBucket
-	MergeStateBucket               = bus.MergeStateBucket
-	PrivateProjectsBucket          = bus.PrivateProjectsBucket
-	PrivateProjectsSyncedKey       = bus.PrivateProjectsSyncedKey
-	RoleClaimBucket                = bus.RoleClaimBucket
-	SessionBucket                  = bus.SessionBucket
-	WebhookRedeliveryBucket        = bus.WebhookRedeliveryBucket
-	KeptCopyOutbox                 = bus.KeptCopyOutbox
-	KeptRoleSubjectPrefix          = bus.KeptRoleSubjectPrefix
-	KeptTopicPrefix                = bus.KeptTopicPrefix
-	PublishDedupePrefix            = bus.PublishDedupePrefix
-	StreamIDMetadataKey            = bus.StreamIDMetadataKey
-	NkeySeedEnvVar                 = bus.NkeySeedEnvVar
-	ConnLockWait                   = bus.ConnLockWait
-	RequestTimeout                 = bus.RequestTimeout
+	DispatchCIDurable             = bus.DispatchCIDurable
+	DispatchCICopiesPosition      = bus.DispatchCICopiesPosition
+	DispatchLegionStateDurable    = bus.DispatchLegionStateDurable
+	DispatchMergeBotRunnerDurable = bus.DispatchMergeBotRunnerDurable
+	DispatchTopicPrefix           = bus.DispatchTopicPrefix
+	MergeStateBucket              = bus.MergeStateBucket
+	PrivateProjectsSyncedKey      = bus.PrivateProjectsSyncedKey
+	RoleClaimBucket               = bus.RoleClaimBucket
+	SessionBucket                 = bus.SessionBucket
+	WebhookRedeliveryBucket       = bus.WebhookRedeliveryBucket
+	KeptCopyOutbox                = bus.KeptCopyOutbox
+	KeptRoleSubjectPrefix         = bus.KeptRoleSubjectPrefix
+	KeptTopicPrefix               = bus.KeptTopicPrefix
+	PublishDedupePrefix           = bus.PublishDedupePrefix
+	ConnLockWait                  = bus.ConnLockWait
+	RequestTimeout                = bus.RequestTimeout
 )
 
 // The bus's errors, each the same value as internal/bus's.
@@ -69,7 +62,6 @@ var (
 	ErrPublishUnconfirmed        = bus.ErrPublishUnconfirmed
 	ErrReconnecting              = bus.ErrReconnecting
 	ErrRefused                   = bus.ErrRefused
-	ErrRemoteNATS                = bus.ErrRemoteNATS
 	ErrRequestLostWithConnection = bus.ErrRequestLostWithConnection
 	ErrStreamFull                = bus.ErrStreamFull
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
@@ -168,10 +160,6 @@ func StreamConfig() nats.StreamConfig {
 
 func StreamCaptures(topic string) bool {
 	return bus.StreamCaptures(topic)
-}
-
-func StreamCarriedSubjects() []string {
-	return bus.StreamCarriedSubjects()
 }
 
 func StreamEpoch(created time.Time) int64 {

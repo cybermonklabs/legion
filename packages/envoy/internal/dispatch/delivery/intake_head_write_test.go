@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -115,7 +116,7 @@ func durableAnswers(t *testing.T, client *envoybustest.Client) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var answers []string
-	sub, err := client.SubscribeCore("$JS.ACK."+testnatsstream.NotificationsStream+"."+envoybustest.DispatchDeliveryDurable+".>",
+	sub, err := client.SubscribeCore("$JS.ACK."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable+".>",
 		func(msg *natsgo.Msg) {
 			mu.Lock()
 			answers = append(answers, string(msg.Data))
@@ -193,7 +194,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	holder.release()
 
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the holder has not let the durable go: " + consumerState(publisher)

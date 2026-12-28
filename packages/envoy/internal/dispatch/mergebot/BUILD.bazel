@@ -202,6 +202,7 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",

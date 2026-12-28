@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -216,7 +217,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	publisher := connectEventPublisher(t, natsURL)
 	run.publisher = publisher
 	testwait.Until(t, "a process to bind the delivery intake", func() (withOutput[string], bool) {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return readWith(err.Error(), run.outputs()), false
 		}

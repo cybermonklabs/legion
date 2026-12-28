@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,7 +25,7 @@ func (h *harness) putOlderListenerRecord(st cirecord.State) {
 
 func (h *harness) rewriteAsTheOlderListener() {
 	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(envoybustest.CIStateBucket)
+	kv, err := h.bus.JS().KeyValue(cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}

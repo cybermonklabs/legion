@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 func keeper(args []string, out io.Writer) error {
@@ -74,7 +75,7 @@ func keeperMissingSubjects(filters, subjects []string) []string {
 	for _, subject := range subjects {
 		covered := false
 		for _, filter := range filters {
-			if testnatsstream.SubjectContains(filter, subject) {
+			if topicmatch.SubjectContains(filter, subject) {
 				covered = true
 				break
 			}

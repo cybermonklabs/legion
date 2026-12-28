@@ -5,6 +5,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -29,7 +30,7 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 3})
 
-	for _, durable := range []string{envoybustest.DispatchDeliveryDurable, envoybustest.DispatchJobDurable} {
+	for _, durable := range []string{consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable} {
 		testnats.AwaitConsumerCopies(t, js, testnatsstream.NotificationsStream, durable, 3)
 	}
 }

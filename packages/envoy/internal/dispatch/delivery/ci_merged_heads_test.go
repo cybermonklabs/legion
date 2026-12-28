@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -108,11 +109,11 @@ func (r *recordWatchRig) expireRecord(owner, repo string, number int, sha string
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	stream, err := js.Stream(testnats.Context(r.t), "KV_"+envoybustest.CIStateBucket)
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket's stream: %v", err)
 	}
-	subject := "$KV." + envoybustest.CIStateBucket + "." + cirecord.Key(owner, repo, strconv.Itoa(number), sha)
+	subject := "$KV." + cievidence.BucketName + "." + cirecord.Key(owner, repo, strconv.Itoa(number), sha)
 	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
 		r.t.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
 	}
@@ -211,13 +212,13 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 			if record["msg"] == mergedHeadHandBackLine {
 				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
 			}
-			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == envoybustest.CIStateBucket &&
+			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == cievidence.BucketName &&
 				record["repo"] == marksRepo && record["number"] == float64(103) && record["sha"] == head {
 				warned = true
 			}
 		}
 		if !warned {
-			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, envoybustest.CIStateBucket, head, logs())
+			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, cievidence.BucketName, head, logs())
 		}
 	})
 	t.Run("no record, and an overflowed record", func(t *testing.T) {

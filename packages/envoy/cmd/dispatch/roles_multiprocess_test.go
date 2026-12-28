@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -68,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const roleBootLog = "dispatch: roles"
@@ -1196,16 +1198,16 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
-	{name: "delivery-consumer-" + envoybustest.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + envoybustest.DispatchDeliveryDurable, durable: envoybustest.DispatchDeliveryDurable,
+	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
+	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
-	{name: "delivery-consumer-" + envoybustest.DispatchJobDurable},
-	{name: "delivery-intake-" + envoybustest.DispatchJobDurable, durable: envoybustest.DispatchJobDurable,
+	{name: "delivery-consumer-" + consumernames.DispatchJobDurable},
+	{name: "delivery-intake-" + consumernames.DispatchJobDurable, durable: consumernames.DispatchJobDurable,
 		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
 	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
-	{name: "delivery-intake-" + envoybustest.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
+	{name: "delivery-intake-" + cievidence.NotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
 	{name: "delivery-consumer-" + envoybustest.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, durable: envoybustest.DispatchLegionStateDurable,
@@ -2463,7 +2465,7 @@ func (r *workerAloneRig) seedPrivateProject() {
 
 func (r *workerAloneRig) checkPrivateProject() {
 	r.t.Helper()
-	kv, err := r.js.KeyValue(envoybustest.PrivateProjectsBucket)
+	kv, err := r.js.KeyValue(topology.PrivateProjectsBucket)
 	if err != nil {
 		r.t.Fatalf("open the private-projects bucket: %v", err)
 	}
@@ -3276,7 +3278,7 @@ func (r *workerAloneRig) publishDelivery() {
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
 	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
-		return r.hasIntakeHold(reading, envoybustest.DispatchDeliveryDurable) && r.hasIntakeHold(reading, envoybustest.DispatchJobDurable) &&
+		return r.hasIntakeHold(reading, consumernames.DispatchDeliveryDurable) && r.hasIntakeHold(reading, consumernames.DispatchJobDurable) &&
 			slices.ContainsFunc(r.pulls.handled()[9], func(h pullRequestHandling) bool { return h.process == "worker" })
 	})
 	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')

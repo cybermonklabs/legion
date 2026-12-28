@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -105,7 +106,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			stop()
 
 			if row.lose {
-				if err := observer.JS().DeleteConsumer(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable); err != nil {
+				if err := observer.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 					t.Fatalf("delete the durable while no intake runs: %v", err)
 				}
 			}
@@ -176,7 +177,7 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	}
 	start()
 	testwait.Eventually(t, "the durable to hold four deliveries outstanding", func() bool {
-		info, err := observer.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := observer.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.NumAckPending == 4
 	})
 	if got := windowGapsRecorded(t, ctx, pool); got != 0 {

@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -48,7 +49,7 @@ func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificati
 	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	client := envoybustest.HeldClient(t, uri, envoybustest.WithEnvironment(func(string) (string, bool) { return "", false }))
 	bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
-		Bucket: envoybustest.CIStateBucket, Storage: natsgo.MemoryStorage, History: 1,
+		Bucket: cievidence.BucketName, Storage: natsgo.MemoryStorage, History: 1,
 	})
 	reader, err := cirecord.OpenReader(client.Connection(), client.JS())
 	if err != nil {
@@ -341,7 +342,7 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 
 func (rig *ciVerificationRig) ciState(t *testing.T) string {
 	t.Helper()
-	info, err := rig.client.JS().StreamInfo("KV_"+envoybustest.CIStateBucket, natsgo.Context(testwait.Context(t)))
+	info, err := rig.client.JS().StreamInfo("KV_"+cievidence.BucketName, natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("read the CI bucket's state: %v", err)
 	}

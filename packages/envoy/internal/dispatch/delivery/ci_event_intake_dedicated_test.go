@@ -57,12 +57,12 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 					position.epoch == streamInfo.Created.UnixMicro() && position.lastAppliedSeq == seq && info.AckFloor.Stream >= seq
 		})
 	}
-	await(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable, envoybustest.DispatchCINotificationsDurable, 0)
+	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, 0)
 	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
-	await(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable, envoybustest.DispatchCINotificationsDurable, repair)
+	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, repair)
 	var outsideParked bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_event_parked where stream_seq=$1 and subject=$2)`, int64(outside), ciCopySubject(contracts.GithubCheckRun)).Scan(&outsideParked); err != nil || outsideParked {
 		t.Fatalf("notification copy parked=%t, err=%v, want false", outsideParked, err)
@@ -280,7 +280,7 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 	}{
 		{envoybustest.DispatchCICopiesPosition, 1},
 		{cievidence.ReceiptsDurable, 0},
-		{envoybustest.DispatchCINotificationsDurable, 0},
+		{cievidence.NotificationsDurable, 0},
 	} {
 		t.Run(lane.durable, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)

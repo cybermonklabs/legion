@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -293,7 +294,7 @@ func holderBackFromALostHold(t *testing.T, afterTakeOver func(*connectionEventPr
 
 	if info := deliveryConsumerInfo(t, keeperClient); !info.PushBound {
 		t.Errorf("the server reports the durable %s bound to no subscriber: delivered %d, ack floor %d, waiting %d",
-			envoybustest.DispatchDeliveryDurable, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumAckPending)
+			consumernames.DispatchDeliveryDurable, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumAckPending)
 	}
 
 	if !loggedMessage(logs(), intakeHoldLost) {
@@ -452,7 +453,7 @@ func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *e
 		if subject == "" {
 			return false
 		}
-		info, err := keeperClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := keeperClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject == subject
 	}, func() string {
 		return fmt.Sprintf("the standby process never took the delivery durable over while the holder was cut off: the holder's subscription is live = %t, the standby's subscription subject = %q; the standby's clock stands at %s, with %v armed; %s",
@@ -486,7 +487,7 @@ func requireHolderHandlesNothingMore(t *testing.T, pool *store.Pool, holder, kee
 	testwait.Until(t, "the process that lost the durable to hold no subscription, with the keeper holding the durable's hold and its subscription", func() (string, bool) {
 		var named string
 		if err := pool.QueryRow(t.Context(), "select coalesce((select holder::text from duty_holds where name = $1), '')",
-			intakeHoldName(envoybustest.DispatchDeliveryDurable)).Scan(&named); err != nil {
+			intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&named); err != nil {
 			t.Fatalf("read the delivery durable's hold: %v", err)
 		}
 		holderSubscribed, keeperSubscribed := intakeHoldsSubscription(holder), intakeHoldsSubscription(keeper)
@@ -499,12 +500,12 @@ func requireHolderHandlesNothingMore(t *testing.T, pool *store.Pool, holder, kee
 }
 
 func deliveryDurableBound(natsClient *envoybustest.Client) bool {
-	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	return err == nil && info.PushBound
 }
 
 func deliveryAckPending(natsClient *envoybustest.Client) int {
-	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		return -1
 	}

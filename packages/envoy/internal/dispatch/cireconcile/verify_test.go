@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -394,7 +395,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(envoybustest.CIStateBucket)
+	kv, err := js.KeyValue(cievidence.BucketName)
 	if err != nil {
 		t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -1600,7 +1601,7 @@ func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *te
 	h.github.setCheckRuns(gitHubRepository, headSHA, run)
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	h.waitForRequest(0)
-	held := hold.Hold("$KV." + envoybustest.CIStateBucket + ".verify." + cirecord.Key(gitHubOwner, gitHubName, "7", headSHA))
+	held := hold.Hold("$KV." + cievidence.BucketName + ".verify." + cirecord.Key(gitHubOwner, gitHubName, "7", headSHA))
 	t.Cleanup(hold.Restore)
 	bound := writerClock.Now().Add(cirecord.RecordWait)
 	passed := make(chan struct{})
@@ -1631,7 +1632,7 @@ func (h *harness) writeReadRequest(pull fakePull) {
 
 func (h *harness) writeReadRequestOf(head contracts.CIHead) {
 	h.t.Helper()
-	kv, err := h.bus.JS().KeyValue(envoybustest.CIStateBucket)
+	kv, err := h.bus.JS().KeyValue(cievidence.BucketName)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}

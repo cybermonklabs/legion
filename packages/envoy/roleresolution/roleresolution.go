@@ -1,10 +1,11 @@
-// Package roleresolution publishes the listener's resolution of a role's holder (internal/roles)
-// and the session and claim records it reads (internal/session, internal/store), for code outside
-// Envoy's tree that resolves a holder as the listener does, such as Dispatch's outbox and its
-// tests. It holds only aliases of those packages' types, their constants and errors, and
-// forwarders of their functions, so internal/roles stays the one place a resolution is described
-// and changed. Each type is an alias, so a value keeps its type and a caller's type that
-// implements ClaimStore or the session lookup still does.
+// Package roleresolution publishes the listener's resolution of a role's holder (internal/roles),
+// the session and claim records it reads (internal/session, internal/store) and the windows a
+// deployment sets for it (internal/envconf), for code outside Envoy's tree that resolves a holder
+// as the listener does, such as Dispatch's outbox and its tests. It holds only aliases of those
+// packages' types, their constants and errors, and forwarders of their functions, so
+// internal/roles stays the one place a resolution is described and changed. Each type is an alias,
+// so a value keeps its type and a caller's type that implements ClaimStore or the session lookup
+// still does.
 package roleresolution
 
 import (
@@ -66,36 +67,30 @@ const GoneHorizon = session.GoneHorizon
 // ForwardFenceAge is how old a resolution may be before a forward made on it is fenced.
 const ForwardFenceAge = roles.ForwardFenceAge
 
-// ErrForwardStoredTooLate is internal/roles.ErrForwardStoredTooLate itself.
 var ErrForwardStoredTooLate = roles.ErrForwardStoredTooLate
 
-// NewBuckets forwards to internal/roles.NewBuckets.
 func NewBuckets(client *bus.Client, windows Windows) *Buckets {
 	return roles.NewBuckets(client, windows)
 }
 
-// ResolveHolder forwards to internal/roles.ResolveHolder.
 func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLookup, role string) (Resolution, error) {
 	return roles.ResolveHolder(ctx, claims, sessions, role)
 }
 
-// Valid forwards to internal/roles.Valid.
 func Valid(role string) bool {
 	return roles.Valid(role)
 }
 
-// ResolutionTooOld forwards to internal/roles.ResolutionTooOld.
 func ResolutionTooOld(resolvedAt, now time.Time) bool {
 	return roles.ResolutionTooOld(resolvedAt, now)
 }
 
-// ForwardStoredTooLate forwards to internal/roles.ForwardStoredTooLate.
 func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duration) bool {
 	return roles.ForwardStoredTooLate(resolvedAt, storedAt, ackWindow)
 }
 
-// SessionWindows forwards to internal/envconf.SessionWindows: the live window and gone horizon a
-// deployment sets, which a Windows judges a holder by.
+// SessionWindows reads the live window and gone horizon a deployment sets, which a Windows judges
+// a holder by.
 func SessionWindows(logger *slog.Logger, environment func(string) (string, bool)) (live, horizon time.Duration, err error) {
 	return envconf.SessionWindows(logger, environment)
 }

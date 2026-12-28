@@ -10,6 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -89,7 +90,7 @@ func (r *takeOverLossRig) bound(t *testing.T) {
 
 func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(t *testing.T) {
 	t.Parallel()
-	durableRead := "$JS.API.CONSUMER.INFO." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable
+	durableRead := "$JS.API.CONSUMER.INFO." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable
 	lost := envoybustest.ErrRequestLostWithConnection.Error()
 	for _, row := range []struct {
 		name string

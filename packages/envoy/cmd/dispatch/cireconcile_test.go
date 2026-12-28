@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -128,7 +129,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 		t.Fatal(err)
 	}
 
-	gate := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+envoybustest.CIStateBucket, cirecord.Key(owner, repo, "7", sha))
+	gate := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+cievidence.BucketName, cirecord.Key(owner, repo, "7", sha))
 	t.Cleanup(gate.Release)
 	readCtx, cancel := context.WithTimeout(ctx, 3*envoybustest.RequestTimeout)
 	defer cancel()

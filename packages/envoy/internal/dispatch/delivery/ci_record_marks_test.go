@@ -17,10 +17,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -137,7 +139,7 @@ func (r *recordWatchRig) bucket() jetstream.KeyValue {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(testnats.Context(r.t), envoybustest.CIStateBucket)
+	kv, err := js.KeyValue(testnats.Context(r.t), cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -313,7 +315,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := js.StreamInfo("KV_" + envoybustest.CIStateBucket)
+			info, err := js.StreamInfo("KV_" + cievidence.BucketName)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -346,7 +348,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		})
 		consumers := r.bucketConsumers()
 		slices.Sort(consumers)
-		if want := []string{"$KV." + envoybustest.CIStateBucket + ".*.*.*.*", "$KV." + envoybustest.CIStateBucket + ".>"}; !slices.Equal(consumers, want) {
+		if want := []string{"$KV." + cievidence.BucketName + ".*.*.*.*", "$KV." + cievidence.BucketName + ".>"}; !slices.Equal(consumers, want) {
 			t.Fatalf("the CI bucket's consumers filter %v, want the listener's copy's and the record watch's, %v: the watch's filter takes no read or verify request key", consumers, want)
 		}
 	})
@@ -599,7 +601,7 @@ func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
 
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
-	infos, err := envoybustest.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+envoybustest.CIStateBucket)
+	infos, err := envoybustest.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
@@ -654,7 +656,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		stop()
 	})
 	waitFor(t, func() bool {
-		info, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	}, func() string {
 		return "the keyed process never bound the delivery durable beside the watch-only process"
@@ -705,7 +707,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 		t.Fatalf("watch the record's key: %v", err)
 	}
 	t.Cleanup(func() { _ = watcher.Stop() })
-	held := hold.Hold("$KV." + envoybustest.CIStateBucket + "." + key)
+	held := hold.Hold("$KV." + cievidence.BucketName + "." + key)
 	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
 		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
 	lost := make(chan error, 1)

@@ -24,6 +24,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/natscred",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/envoybus",

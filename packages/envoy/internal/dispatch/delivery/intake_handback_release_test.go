@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,8 +40,8 @@ func watchDurableEvents(t *testing.T, uri string) *durableEvents {
 	closed := make(chan struct{})
 	conn.SetClosedHandler(func(*natsgo.Conn) { close(closed) })
 	for _, subject := range []string{
-		"$JS.ACK." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable + ".>",
-		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable,
+		"$JS.ACK." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable + ".>",
+		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable,
 		durableEventsBarrier,
 	} {
 		if _, err := conn.ChanSubscribe(subject, arrived); err != nil {
@@ -289,7 +290,7 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 	t.Helper()
 	var since, expiry time.Time
 	if err := r.pool.QueryRow(t.Context(), "select clock_timestamp(), expires_at from duty_holds where name = $1 and holder = $2",
-		intakeHoldName(envoybustest.DispatchDeliveryDurable), r.holder.intake.holder).Scan(&since, &expiry); err != nil {
+		intakeHoldName(consumernames.DispatchDeliveryDurable), r.holder.intake.holder).Scan(&since, &expiry); err != nil {
 		t.Fatalf("read the database's clock and the expiry of the delivery durable's hold: %v", err)
 	}
 	renewal := r.take.Add(intakeHoldRenew)
@@ -303,7 +304,7 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 			select expires_at, expires_at - make_interval(secs => $2) between $3 and clock_timestamp(),
 				expires_at - make_interval(secs => $2) < $5
 			from duty_holds where name = $1 and holder = $4
-		`, intakeHoldName(envoybustest.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
+		`, intakeHoldName(consumernames.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
 			t.Fatalf("read the delivery durable's hold: %v", err)
 		}
 		return fmt.Sprintf("the hold expires at %s; the move began after %s", expires.Format(time.RFC3339Nano), since.Format(time.RFC3339Nano)), renewed
@@ -345,7 +346,7 @@ func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
 	var named string
 	if err := pool.QueryRow(t.Context(),
 		"select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')",
-		intakeHoldName(envoybustest.DispatchDeliveryDurable)).Scan(&named); err != nil {
+		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&named); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
 	return named == holder.String()
@@ -378,7 +379,7 @@ func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *envoybustest.Cli
 	t.Helper()
 	var info *natsgo.ConsumerInfo
 	waitFor(t, func() bool {
-		read, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		read, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return false
 		}

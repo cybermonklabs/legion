@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type controlResponder struct {
@@ -81,7 +81,7 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	responder.mu.Lock()
 	reply := responder.reply
 	responder.mu.Unlock()
-	if !testnatsstream.SubjectContains(envoybustest.SessionReplies(sessionID), reply) {
+	if !topicmatch.SubjectContains(envoybustest.SessionReplies(sessionID), reply) {
 		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, envoybustest.SessionReplies(sessionID))
 	}
 
@@ -172,7 +172,7 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 	if err != nil {
 		t.Fatalf("read the interrupt request: %v", err)
 	}
-	if !testnatsstream.SubjectContains(envoybustest.SessionReplies(sessionID), request.Reply) {
+	if !topicmatch.SubjectContains(envoybustest.SessionReplies(sessionID), request.Reply) {
 		t.Fatalf("reply subject %q is outside the session's grant", request.Reply)
 	}
 	var gotJSON, wantJSON any

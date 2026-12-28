@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -195,7 +196,7 @@ func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
 	var gone bool
 	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1)",
-		intakeHoldName(envoybustest.DispatchDeliveryDurable)).Scan(&gone); err != nil {
+		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&gone); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
 	return gone

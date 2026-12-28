@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -444,11 +445,11 @@ func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, hea
 		return fmt.Sprintf("settled_emitted %t, emitted_count %d", state.SettledEmitted, state.EmittedCount), state.SettledEmitted
 	})
 	testwait.Until(t, "Dispatch's delivery intake to take every envelope", func() (string, bool) {
-		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("%s holds %d envelopes to deliver and %d awaiting acknowledgement", envoybustest.DispatchDeliveryDurable, info.NumPending, info.NumAckPending),
+		return fmt.Sprintf("%s holds %d envelopes to deliver and %d awaiting acknowledgement", consumernames.DispatchDeliveryDurable, info.NumPending, info.NumAckPending),
 			info.NumPending == 0 && info.NumAckPending == 0
 	})
 	s.listener.awaitCIApplied(t)

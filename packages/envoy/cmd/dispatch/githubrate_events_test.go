@@ -52,7 +52,7 @@ func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*envoy
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
 	t.Cleanup(client.Close)
-	config := natsgo.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: envoybustest.StreamCarriedSubjects(), Duplicates: cmp.Or(duplicates, time.Hour),
+	config := natsgo.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: testnatsstream.Subjects(), Duplicates: cmp.Or(duplicates, time.Hour),
 		Replicas: 1, MaxBytes: 64 << 20}
 	if _, err := client.JS().AddStream(&config); err != nil {
 		t.Fatalf("make %s: %v", testnatsstream.NotificationsStream, err)

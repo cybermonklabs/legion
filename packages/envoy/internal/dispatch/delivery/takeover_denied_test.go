@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,14 +30,14 @@ func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *envoyb
 // If this test fails because it is brittle, delete it.
 func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 	t.Parallel()
-	create := "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable
+	create := "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable
 	for _, row := range []struct {
 		name, step string
 		deny       []string
 		unbound    bool
 	}{
-		{"the create", "create NATS consumer", []string{create, create + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable}, false},
-		{"the delete", "delete NATS consumer to take it over", []string{"$JS.API.CONSUMER.DELETE." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable}, true},
+		{"the create", "create NATS consumer", []string{create, create + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable}, false},
+		{"the delete", "delete NATS consumer to take it over", []string{"$JS.API.CONSUMER.DELETE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,7 +58,7 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			given := testwait.Until(t, fmt.Sprintf("the refused step %q to be given up at ERROR or tried again", row.step), func() (loggedStep, bool) {
 				records := logs()
 				for index, record := range records {
-					if record["name"] != envoybustest.DispatchDeliveryDurable {
+					if record["name"] != consumernames.DispatchDeliveryDurable {
 						continue
 					}
 					gaveUp := record["level"] == "ERROR" && record["msg"] == "dispatch delivery: "+row.step

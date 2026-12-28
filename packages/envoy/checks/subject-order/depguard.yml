@@ -16,9 +16,13 @@
 # the Envoy module only its own packages and what lib's note depends on outside Dispatch.
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
+# Dispatch and its load test import none of the internal packages of Envoy that a public package
+# has replaced for them, test files included, so Dispatch can leave this module.
+# A rule with no !$test line reads test files too. BUILD.bazel runs the linter without build tags
+# and with every one, so each rule reads what ships and the files behind a tag.
 version: "2"
 run:
-  tests: false
+  tests: true
 linters:
   default: none
   enable: [depguard]
@@ -1354,6 +1358,45 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "an independent evaluation imports nothing of the code that it evaluates"}
+        dispatch-not-replaced:
+          list-mode: lax
+          files:
+            - "**/packages/envoy/cmd/dispatch/**"
+            - "**/packages/envoy/cmd/dispatch-freeze-test/**"
+            - "**/packages/envoy/cmd/dispatch-grant/**"
+            - "**/packages/envoy/cmd/dispatch-migrate/**"
+            - "**/packages/envoy/cmd/dispatch-route-adopt/**"
+            - "**/packages/envoy/cmd/dispatch-seed/**"
+            - "**/packages/envoy/cmd/dispatch-write-counts-test/**"
+            - "**/packages/envoy/cmd/merge-bot-check/**"
+            - "**/packages/envoy/cmd/merge-groups/**"
+            - "**/packages/envoy/cmd/merge-window/**"
+            - "**/packages/envoy/dispatchbody/**"
+            - "**/packages/envoy/dispatchwire/**"
+            - "**/packages/envoy/going/**"
+            - "**/packages/envoy/internal/dispatch/**"
+            - "**/packages/envoy/internal/tests3/**"
+            - "**/packages/envoy/loadtest/**"
+            - "**/packages/envoy/mergegroupcancel/**"
+            - "**/packages/envoy/poolguard/**"
+            - "**/packages/envoy/steprecord/**"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/bodybudget$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bodybudget/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bus/bustest$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/bus/bustest/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/listenertest$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/listenertest/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/routing$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/routing/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/store$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/store/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/verify$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/verify/", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/webhook$", desc: "Dispatch uses the public package that replaced it"}
+            - {pkg: "github.com/sjawhar/envoy/internal/webhook/", desc: "Dispatch uses the public package that replaced it"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

@@ -26,10 +26,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -562,7 +564,7 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 func (r *checkStatesIntakeRig) awaitAcked(t *testing.T, last uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return true, err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 	})
 }
@@ -599,7 +601,7 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 		t.Fatalf("subscribe the holder before: %v", err)
 	}
 	if _, err := r.publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
-		Durable: envoybustest.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
+		Durable: consumernames.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
 		AckPolicy: natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("create the durable the holder before delivers from: %v", err)
@@ -610,7 +612,7 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 			t.Fatalf("the holder before letting go: %v", err)
 		}
 		testwait.Until(t, "the holder before letting the durable go", func() (bool, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+			info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 			return true, err == nil && !info.PushBound
 		})
 	}
@@ -1462,8 +1464,8 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 		rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 			select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
 			on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, last_applied_seq = excluded.last_applied_seq,
-				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, envoybustest.DispatchCINotificationsDurable)
-		if err := cievents.RecordFullBackfill(ctx, pool, next, envoybustest.DispatchCINotificationsDurable); err != nil {
+				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, cievidence.NotificationsDurable)
+		if err := cievents.RecordFullBackfill(ctx, pool, next, cievidence.NotificationsDurable); err != nil {
 			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
 		}
 		if err := cievents.SetServing(ctx, pool, next, true); err != nil {
@@ -1623,7 +1625,7 @@ func (r *listenerCIRig) bucket() jetstream.KeyValue {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(testnats.Context(r.t), envoybustest.CIStateBucket)
+	kv, err := js.KeyValue(testnats.Context(r.t), cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -1652,11 +1654,11 @@ func (r *listenerCIRig) expire(owner, repo string, number int, sha string) {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	stream, err := js.Stream(testnats.Context(r.t), "KV_"+envoybustest.CIStateBucket)
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket's stream: %v", err)
 	}
-	subject := "$KV." + envoybustest.CIStateBucket + "." + cirecord.Key(owner, repo, strconv.Itoa(number), sha)
+	subject := "$KV." + cievidence.BucketName + "." + cirecord.Key(owner, repo, strconv.Itoa(number), sha)
 	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
 		r.t.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
 	}

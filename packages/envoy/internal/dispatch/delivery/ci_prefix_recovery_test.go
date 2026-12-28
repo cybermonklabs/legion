@@ -285,7 +285,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repair must publish on the notification stream: %v", err)
 	}
-	awaitFloor(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable, answer.Sequence)
+	awaitFloor(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, answer.Sequence)
 	var answered int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where raw_stream=$1
 		and stream_epoch=$2 and head_sha=$3 and answered_through >= raw_seq`, cievidence.CopiesStream, epoch, sha).Scan(&answered); err != nil || answered != 2 {

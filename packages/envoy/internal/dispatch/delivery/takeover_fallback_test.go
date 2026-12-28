@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -80,7 +81,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	holdClock.AwaitArmedAt(t, "the intake's try for its durable after the check", nextTry)
 	holdClock.Set(nextTry)
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && slices.Equal(info.Config.FilterSubjects, githubIntakeSubjects) &&
 			info.Config.Metadata[generationKey] == strconv.Itoa(consumerConfigGeneration)
 	}, func() string {
@@ -141,7 +142,7 @@ func TestTheFallbackDurableAcknowledgesABodyCopyAndDoesNothingWithIt(t *testing.
 			fallback.Config.FilterSubject, fallback.Config.FilterSubjects, contracts.GithubTopicPrefix+">")
 	}
 	waitFor(t, func() bool {
-		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream >= stored && headRows(t, ctx, pool, own) == 1
 	}, func() string {
 		return fmt.Sprintf("the fallback durable never acknowledged past %s#%d at %d with its head row (%d rows): %s",
@@ -189,7 +190,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 		t.Fatalf("the admin unsubscribes the durable's deliver subject: %v", err)
 	}
 	waitFor(t, func() bool {
-		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound && info.Delivered.Stream > info.AckFloor.Stream+intakeMaxAckPending
 	}, func() string {
 		return "control: the durable never read unbound and delivered more than intakeMaxAckPending past its floor, the durable a take-over keeps: " + consumerState(admin)
@@ -204,7 +205,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 		return updateErrors, updateErrors > 0
 	})
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchDeliveryDurable)
+		info, err := admin.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.FilterSubject == contracts.GithubTopicPrefix+">" &&
 			info.Config.Metadata[generationKey] == strconv.Itoa(deliveryFallbackGeneration)
 	}, func() string {
@@ -234,7 +235,7 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	t.Helper()
 	g := &dispatchGrantServer{
 		head:        natsgrant.Dispatch("fallback-machine"),
-		plainCreate: "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + envoybustest.DispatchDeliveryDurable,
+		plainCreate: "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable,
 	}
 	if !slices.Contains(g.head.Publish, g.plainCreate) {
 		t.Fatalf("control: this build's Dispatch grant lacks %s, so the older grant is no narrower than it", g.plainCreate)
@@ -283,7 +284,7 @@ func (g *dispatchGrantServer) requireRefusalNamed(t *testing.T, refusal map[stri
 func durableLines(records []map[string]any, msg string) []map[string]any {
 	var lines []map[string]any
 	for _, record := range records {
-		if record["name"] == envoybustest.DispatchDeliveryDurable && record["msg"] == msg {
+		if record["name"] == consumernames.DispatchDeliveryDurable && record["msg"] == msg {
 			lines = append(lines, record)
 		}
 	}

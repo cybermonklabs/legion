@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
@@ -107,7 +108,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	t.Cleanup(conn.Close)
 	wantVerify := func(want bool) {
 		t.Helper()
-		const stream = "KV_" + envoybustest.CIStateBucket
+		const stream = "KV_" + cievidence.BucketName
 		if _, err := s.lane.js.StreamInfo(stream); err != nil {
 			t.Fatalf("read the legacy CI bucket's stream: %v", err)
 		}
@@ -118,7 +119,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 			}
 			found := false
 			for _, info := range consumers {
-				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+envoybustest.CIStateBucket+".verify.*.*.*.*")
+				found = found || strings.HasSuffix(info.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*")
 			}
 			return fmt.Sprintf("verify-request consumer present=%t, want %t", found, want), found == want
 		})
@@ -199,7 +200,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
 	const ttl = 8 * time.Second
-	info, err := s.lane.js.StreamInfo("KV_" + envoybustest.CIStateBucket)
+	info, err := s.lane.js.StreamInfo("KV_" + cievidence.BucketName)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)
 	}

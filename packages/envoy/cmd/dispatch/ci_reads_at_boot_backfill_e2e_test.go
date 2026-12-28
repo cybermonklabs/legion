@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -457,7 +456,7 @@ func bootReadsBackfillStep(t *testing.T) {
 			t.Fatal("the backfill stored no answers on the notification stream")
 		}
 		bootReadsAwait(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
-			info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchCINotificationsDurable)
+			info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 			if err != nil {
 				return err.Error(), false
 			}
