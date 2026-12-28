@@ -1,7 +1,5 @@
--- The projects of the issues that a batch of state events is about. The Legion views give a reader the time of a batch
--- only where they see each of these projects.
--- The column is null for a whole read, for a batch with an issue whose project cannot be read, and in each row of a
--- build before it.
+-- projects holds the projects of the issues that a batch of state events is about. Null says that they are not known:
+-- for a whole read, for a batch with an issue whose project cannot be read, and in a row written without the column.
 set local lock_timeout = '3s';
 
 alter table public.legion_reads add column projects text[];

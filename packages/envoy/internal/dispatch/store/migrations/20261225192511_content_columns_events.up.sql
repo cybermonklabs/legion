@@ -2,7 +2,7 @@
 -- whose words it copies, who wrote it and under which project and whom it was sent to. The columns have no default: an
 -- earlier build writes without them.
 set local lock_timeout = '3s';
-alter table "public"."events" add column if not exists "subject_project" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[], add column if not exists "writer_project" text, add column if not exists "writer_person" text, add column if not exists "writer_recorded" boolean, add column if not exists "writer_decides" boolean, add column if not exists "writer_project_known" boolean, add column if not exists "writer_origin" text, add column if not exists "recipient_project" text;
+alter table "public"."events" add column "subject_project" text, add column "owner" text, add column "parties" text[], add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[], add column "writer_project" text, add column "writer_person" text, add column "writer_recorded" boolean, add column "writer_decides" boolean, add column "writer_project_known" boolean, add column "writer_origin" text, add column "recipient_project" text;
 
 do $$
 begin

@@ -1,7 +1,7 @@
 -- A row of doc_updates stores its project, its owner and the people it is meant for. The columns have no default: an
 -- earlier build writes without them.
 set local lock_timeout = '3s';
-alter table "public"."doc_updates" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
+alter table "public"."doc_updates" add column "project_key" text, add column "owner" text, add column "parties" text[];
 
 do $$
 begin

@@ -2,7 +2,7 @@
 -- names or whose words it copies and the project of the issue that it suggests. The columns have no default: an earlier
 -- build writes without them.
 set local lock_timeout = '3s';
-alter table "public"."write_suggestions" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
+alter table "public"."write_suggestions" add column "project_key" text, add column "owner" text, add column "parties" text[], add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 alter table public.write_suggestions add column suggested_project_key text;
 
 do $$
