@@ -61,13 +61,15 @@ func namedUser(name, key, allow string) string {
 }
 
 func grantedUser(name, key string, grant natsgrant.Permissions) string {
+	publish := map[string][]string{"allow": grant.Publish}
+	if len(grant.PublishDeny) > 0 {
+		publish["deny"] = grant.PublishDeny
+	}
 	var entry strings.Builder
 	encoder := json.NewEncoder(&entry)
 	// nats-server's configuration reader refuses the \u003e that HTML escaping writes for ">".
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string]any{"nkey": key, "permissions": map[string]any{
-		"publish": map[string][]string{"allow": grant.Publish, "deny": grant.PublishDeny},
-	}}); err != nil {
+	if err := encoder.Encode(map[string]any{"nkey": key, "permissions": map[string]any{"publish": publish}}); err != nil {
 		panic(err)
 	}
 	return "    # " + name + "\n    " + entry.String()
