@@ -478,7 +478,10 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 // and the role accounts each delete their own, which goes, and a readiness-probe client in SERVING
 // draws the server's no-responders status on the delete of the third, which stays
 // (serving/mailboxes-delete). The wake crossings store a wake published from CLIENTS and from
-// FANOUT. Each row stands alone, as the mutant runner runs it.
+// FANOUT. A private project's wake, private.p1.notifications.legion.p1.wake, is stored from FANOUT
+// under its reviewed grant, and from CLIENTS, which no operation of this step crosses it from, a
+// client allowed every subject draws the server's no-responders status. Each row stands alone, as
+// the mutant runner runs it.
 func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)
@@ -490,7 +493,8 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 		added = append(added, probes[account])
 	}
 	waker := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
-	added = append(added, waker)
+	everything := everythingIn(natslayout.ClientsAccount)
+	added = append(added, waker, everything)
 	s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), added...))
 	h.startCallout(t, []string{s.url}, "")
 	side := static(t, s.url, sides[native.MailboxStream].name, sides[native.MailboxStream].seed)
@@ -516,6 +520,13 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	})
 	t.Run("wake/fanout", func(t *testing.T) {
 		storeOn(t, connectStatic(t, s.url, waker).Conn, wake, "from fanout")
+	})
+	private := "private.p1.notifications.legion.p1.wake"
+	t.Run("private-wake/fanout", func(t *testing.T) {
+		storeOn(t, connectStatic(t, s.url, waker).Conn, private, "from fanout")
+	})
+	t.Run("private-wake/clients", func(t *testing.T) {
+		requireNoRespondersTo(t, connectStatic(t, s.url, everything).Conn, private, []byte("from clients"))
 	})
 }
 

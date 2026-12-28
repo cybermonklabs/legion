@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  A daemon with a retained activation record can read its own project's wake subject
+  beside the shared subject. It refuses older project copies before applying a wake,
+  including during give-up replay. The shared wake path stays on during rollout.
+time: 2026-12-23T07:29:29Z
+custom:
+    Issue: INFRA-9380

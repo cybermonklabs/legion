@@ -141,6 +141,9 @@ type consumerRun struct {
 	remade       *remadeFailures
 	refused      *RecentKeys[string]
 	applied      *appliedEvents
+	projectWake  *projectWake
+	wakeStreamID string
+	unverified   error
 }
 
 func (r consumerRun) streamMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata) context.Context {
@@ -157,8 +160,9 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
-		Payload: message.Data(), EventSource: source, EventID: eventID}
+		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: r.wakeStreamID,
+		StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
+		EventSource: source, EventID: eventID}
 }
 
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {
@@ -452,18 +456,34 @@ type sweptPass struct {
 }
 
 func (c *Consumers) failureSweep() *failureSweep {
-	names := make([]string, len(c.lanes))
+	names := make([]string, len(c.lanes), len(c.lanes)+1)
 	for i := range c.lanes {
 		names[i] = c.lanes[i].progress.name
+	}
+	if p := c.projectWake.Load(); p != nil {
+		names = append(names, p.progress.name)
 	}
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
 }
 
 func (c *Consumers) sweepFailures(ctx context.Context) error {
-	return c.failureSweep().run(ctx, c.sweepEvery)
+	sweep := c.failureSweep()
+	seen := make(map[string]uint64)
+	return runFailureSweep(ctx, c.sweepEvery, func(ctx context.Context) {
+		p := c.projectWake.Load()
+		if p != nil && !slices.Contains(sweep.names, p.progress.name) {
+			sweep.names = append(sweep.names, p.progress.name)
+		}
+		sweep.pass(ctx)
+		if p != nil {
+			read, cancel := context.WithTimeout(ctx, consumerLagBound)
+			c.saveWakeFloors(read, seen)
+			cancel()
+		}
+	})
 }
 
-func (s *failureSweep) run(ctx context.Context, every time.Duration) error {
+func runFailureSweep(ctx context.Context, every time.Duration, pass func(context.Context)) error {
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -472,7 +492,7 @@ func (s *failureSweep) run(ctx context.Context, every time.Duration) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			s.pass(ctx)
+			pass(ctx)
 		}
 	}
 }

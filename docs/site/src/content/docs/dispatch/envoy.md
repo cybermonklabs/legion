@@ -1177,7 +1177,8 @@ subject) and
 `legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices
 [above](#notices-of-a-role-message-envoy-did-not-deliver)). With `scoped_nats_intake` it opens five
 more, which read the project events of Dispatch and its own private subjects, each under its own
-filter. Each takes explicit acknowledgements: the daemon acknowledges a message once it has handled
+filter. Once its wake trust record is committed, it also opens `legion-go-<project>-wake-project`,
+which reads the project's own wakes. Each takes explicit acknowledgements: the daemon acknowledges a message once it has handled
 it.
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
 role with no live holder,

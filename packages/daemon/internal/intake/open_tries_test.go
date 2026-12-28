@@ -25,6 +25,9 @@ type silentStream struct {
 	updateLands               bool
 	settling                  error
 	gets, updates             int
+	silentCreates             int
+	createLands               bool
+	creates                   []jetstream.ConsumerConfig
 }
 
 func (s *silentStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
@@ -45,6 +48,18 @@ func (s *silentStream) UpdateConsumer(ctx context.Context, config jetstream.Cons
 	s.updates++
 	if s.updates <= s.silentUpdates {
 		if s.updateLands {
+			s.stored = &jetstream.ConsumerInfo{Config: config}
+		}
+		return nil, s.noAnswer(ctx)
+	}
+	s.stored = &jetstream.ConsumerInfo{Config: config}
+	return infoConsumer{info: s.stored}, nil
+}
+
+func (s *silentStream) CreateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	s.creates = append(s.creates, config)
+	if len(s.creates) <= s.silentCreates {
+		if s.createLands {
 			s.stored = &jetstream.ConsumerInfo{Config: config}
 		}
 		return nil, s.noAnswer(ctx)
@@ -139,6 +154,55 @@ func TestADurablesOpenAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 			}
 			if stream.gets != row.wantGets || stream.updates != row.wantUpdates {
 				t.Errorf("the open read the consumer %d times and updated it %d times, want %d and %d", stream.gets, stream.updates, row.wantGets, row.wantUpdates)
+			}
+		})
+	}
+}
+
+// A durable that starts at a sequence is created as every other is: a create that gets no answer is
+// settled by a read of the consumer, and sent again at the same sequence only where that read shows
+// it did not land.
+func TestACreateAtAStartSequenceThatGetsNoAnswerIsSentAgainAtThatSequence(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	for _, row := range []struct {
+		name        string
+		lands       bool
+		wantCreates int
+	}{
+		{name: "it did not land", wantCreates: 2},
+		{name: "it landed", lands: true, wantCreates: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(time.Now())
+			config := jetstream.ConsumerConfig{
+				Durable:       consumernames.DaemonConsumerName("P", consumernames.DaemonPrivateWake),
+				AckPolicy:     jetstream.AckExplicitPolicy,
+				AckWait:       time.Minute,
+				DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+				OptStartSeq:   42,
+			}
+			stream := &silentStream{silentCreates: 1, createLands: row.lands}
+			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
+			defer cancel()
+			got := throughSilence(t, clk, stream, 1, func() opened {
+				consumer, err := openConsumer(step, nil, stream, pool, ConsumerSpec{Clock: clk, Project: "P"}, &remadeFailures{}, config, false)
+				return opened{consumer, err}
+			})
+			if got.err != nil {
+				t.Fatalf("the open = %v, want the consumer once a later request is answered", got.err)
+			}
+			if held := got.consumer.CachedInfo().Config; !consumerHolds(held, config) {
+				t.Errorf("the open answered the consumer %+v, want %+v", held, config)
+			}
+			if len(stream.creates) != row.wantCreates {
+				t.Errorf("the open sent %d creates, want %d", len(stream.creates), row.wantCreates)
+			}
+			for _, sent := range stream.creates {
+				if sent.OptStartSeq != config.OptStartSeq || sent.DeliverPolicy != config.DeliverPolicy {
+					t.Errorf("a create starts by policy %v at %d, want at sequence %d", sent.DeliverPolicy, sent.OptStartSeq, config.OptStartSeq)
+				}
 			}
 		})
 	}
