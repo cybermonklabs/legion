@@ -77,19 +77,33 @@ const judged = (result: { exitCode: number; stderr: Buffer }) => {
 const judgedCleanly = { code: 0, refused: false, stderr: "" };
 
 describe("judge-omp command policy", () => {
-  function stalledDocker(hang: "image" | "pull" | "run" | "none", inspect = 0) {
-    const bin = freshDir("judge-stalled-docker");
-    const calls = path.join(bin, "calls.txt");
-    writeFileSync(
-      path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
-      { mode: 0o755 }
-    );
-    return {
-      PATH: `${bin}:${childEnv.PATH}`,
-      calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
-    };
+  const runOptionValues: Record<string, 0 | 1 | undefined> = {
+    "--rm": 0,
+    "--init": 0,
+    "--read-only": 0,
+    "--cpus": 1,
+    "--memory": 1,
+    "--user": 1,
+    "--tmpfs": 1,
+    "--add-host": 1,
+    "-v": 1,
+    "-w": 1,
+    "-e": 1,
+  };
+
+  function dockerRunImage(args: string[]): string {
+    const words = args.slice(1).values();
+    for (const word of words) {
+      if (!word.startsWith("-")) return word;
+      const values = runOptionValues[word];
+      if (values === undefined) {
+        throw new Error(`Unrecognised docker run option: ${word}`);
+      }
+      if (values === 1) words.next();
+    }
+    throw new Error("docker run has no image operand");
   }
+
   const SHORT = {
     SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
     SKILL_SCENARIOS_TIMEOUT: "1",
@@ -102,7 +116,7 @@ describe("judge-omp command policy", () => {
       .filter((line) => line.startsWith("skill-scenarios: "));
 
   test("a run that does not end within the daemon's bound and omp's own ends the judge, naming both", () => {
-    const docker = stalledDocker("run");
+    const docker = recordingDocker({ stallOnRun: true });
     const dir = judgeDir();
     const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: docker.PATH });
     expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
@@ -113,17 +127,24 @@ describe("judge-omp command policy", () => {
         ),
       ],
     });
-    expect(docker.calls()).toEqual(["image inspect", "run --rm"]);
+    const calls = docker.calls().map((args) =>
+      args[0] === "run" ? [...args.slice(0, 2), dockerRunImage(args)] : args
+    );
+    expect(calls).toEqual([
+      ["image", "inspect", judgeImage],
+      ["run", "--rm", judgeImage],
+    ]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
     expect(existsSync(`${dir}.key`)).toBe(false);
   });
 
-  function recordingDocker() {
+  function recordingDocker({ stallOnRun = false } = {}) {
     const bin = freshDir("judge-recording-docker");
     const calls = path.join(bin, "calls.txt");
+    const stall = stallOnRun ? '[ "$1" != run ] || exec sleep 600\n' : "";
     writeFileSync(
       path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s\\0' "$#" "$@" >>${JSON.stringify(calls)}\n`,
+      `#!/bin/bash\nprintf '%s\\0' "$#" "$@" >>${JSON.stringify(calls)}\n${stall}`,
       { mode: 0o755 }
     );
     return {
@@ -177,8 +198,8 @@ describe("judge-omp command policy", () => {
       "run --rm",
     ]);
     expect(calls[0]).toEqual(["image", "inspect", tag]);
-    expect(calls[1]).toContain(tag);
     const args = calls[1] ?? [];
+    expect(dockerRunImage(args)).toBe(tag);
     expect(args).toContain("--read-only");
     expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
       `${path.dirname(omp)}:/opt/omp:ro`,
