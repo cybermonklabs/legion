@@ -383,22 +383,17 @@ else
 fi
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -trimpath ${race:+"$race"})
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
-  -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
+  -f '{{.Version}}{{with .Replace}} {{or .Version "-"}} {{.Path}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
-linked="${listed%% *}"
-replacement=""
-if [ "$listed" != "$linked" ]; then
-  replacement="${listed#* }"
-  case "$replacement" in
-    *@*) ;;
-    *) die "$module's build replaces $nats_server with the directory $replacement: the hooks patch a released module, so a nats-server replaced by a directory is refused" ;;
-  esac
-fi
-if [ -z "$server" ]; then
-  server="${linked#v}"
-  source_module="${replacement:-$nats_server@$linked}"
-else
+read -r linked replaced_version replaced_path <<<"$listed"
+[ "$replaced_version" != - ] ||
+  die "$module's build replaces $nats_server with the directory $replaced_path: the hooks patch a released module, so a nats-server replaced by a directory is refused"
+if [ -n "$server" ]; then
   source_module="$nats_server@v$server"
+else
+  server="${linked#v}"
+  source_module="$nats_server@$linked"
+  [ -z "$replaced_version" ] || source_module="$replaced_path@$replaced_version"
 fi
 export ENVOY_FORCED_ORDER_NATS_VERSION="${source_module##*@}"
 patch_dir="$hooked/v$server"

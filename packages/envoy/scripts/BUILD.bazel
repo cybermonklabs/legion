@@ -315,11 +315,16 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
-harness_test(
+tool_harness_test(
     name = "forced_order_prepare_test",
     size = "small",
     src = "forced-order-prepare.test.sh",
     data = ["forced-order.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go",
+        "jq",
+    ],
 )
 
 # keep

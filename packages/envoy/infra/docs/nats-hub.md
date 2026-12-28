@@ -1213,8 +1213,11 @@ this test decides is checked by a reviewer.
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
   `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
-  it links. No test holds those images to the module's release, so the
-  moving pull request makes these edits together and its reviewer checks them. It also ports the
+  it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
+  and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
+  holds the image that this repository builds to the `replace` of all three modules. Both fail
+  without a `replace`, so a move to a stock release changes them too. No test holds `testnats.Image`
+  to the module's release, so the reviewer checks that edit. The pull request also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
   release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a

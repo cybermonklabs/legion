@@ -1097,8 +1097,8 @@ directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
-A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
-the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
+A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
+hooked as that version. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
 The hold points are `write.preIO`, `write.preRename` (2.15.4: 2.10.29 writes `o.dat` in
 place), `flush.encoded`, `store.create`, `api.worker`, `client.publish`, `meta.apply`,
@@ -1127,7 +1127,8 @@ it.
 
 `-C` names the module, relative to the caller's directory, as `go -C` does (`packages/envoy` by
 default), and the packages are relative to it; an empty `-C` is refused. `-server` is the
-nats-server version, by default the one the build links; 2.15.4 (the clustered hub's) and
+nats-server version, by default the one the build links, and a version that it names is hooked
+as nats-io released it, also where the build replaces nats-server; 2.15.4 (the clustered hub's) and
 2.10.29 are hooked, and any other version is refused, so a module
 that moves to a new nats-server fails here until its hooks are ported; an empty value
 is refused too. `-drop <point>` removes the hook calls that pass that point, exactly,
