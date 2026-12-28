@@ -1317,6 +1317,7 @@ go_tagged_inner(
 RELEASE_ONE_TWOBUILD = [
     "TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback",
     "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
+    "TestABaseWriteAfterARollbackIsOnItsCommentAtOnce",
     "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
     "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
     "TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds",
@@ -1343,6 +1344,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn",
     "TestBothBuildsNumberTheAttemptsOfAMessageAlike",
     "TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost",
+    "TestEachWayTheBaseOpensAnAttemptWorksAfterARollback",
     "TestARollbackSendsNoRetryOfReleaseOneAgain",
     "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
     "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
