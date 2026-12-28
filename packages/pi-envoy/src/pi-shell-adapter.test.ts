@@ -276,4 +276,80 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(finishedIds).toContain("ses_pi_A");
     expect(finishedIds).toContain("ses_pi_B");
   });
+
+  test("Pi project switch: mutable sessionID closure stops only the departing session", async () => {
+    let sessionID = "ses_switch_A";
+    const stopRunningShellCommands = piShellShutdownCallback(() => sessionID);
+
+    const startedA = Promise.withResolvers<void>();
+    const startedB = Promise.withResolvers<void>();
+    const finishedIds: string[] = [];
+
+    const stateA = piState("ses_switch_A", directory);
+    const adapterA = createPiShellAdapter(stateA, {
+      onCommandStarted: () => startedA.resolve(),
+      onCommandFinished: (sid) => finishedIds.push(sid),
+    });
+
+    const stateB = piState("ses_switch_B", directory);
+    const adapterB = createPiShellAdapter(stateB, {
+      onCommandStarted: () => startedB.resolve(),
+      onCommandFinished: (sid) => finishedIds.push(sid),
+    });
+
+    const promiseA = executeShellCommand(adapterA, "ses_switch_A", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_switch_A",
+    });
+    await startedA.promise;
+
+    const promiseB = executeShellCommand(
+      adapterB,
+      "ses_switch_B",
+      "sleep 1 && printf switch_B_output",
+      "!sleep 1 && printf switch_B_output",
+      { limitMs: 10_000, messageId: "msg_switch_B" }
+    );
+    await startedB.promise;
+
+    expect(getRunningCommand("ses_switch_A")).toBeDefined();
+    expect(getRunningCommand("ses_switch_B")).toBeDefined();
+
+    stopRunningShellCommands();
+
+    const outcomeA = await promiseA;
+    expect(outcomeA.result?.status).toContain("stopped");
+    expect(getRunningCommand("ses_switch_A")).toBeUndefined();
+
+    expect(getRunningCommand("ses_switch_B")).toBeDefined();
+
+    sessionID = "ses_switch_B";
+
+    const outcomeB = await promiseB;
+    expect(outcomeB.result?.output).toContain("switch_B_output");
+    expect(outcomeB.result?.status).toBeUndefined();
+    expect(outcomeB.refusal).toBeUndefined();
+
+    const startedB2 = Promise.withResolvers<void>();
+    const adapterB2 = createPiShellAdapter(stateB, {
+      onCommandStarted: () => startedB2.resolve(),
+      onCommandFinished: (sid) => finishedIds.push(sid),
+    });
+    const promiseB2 = executeShellCommand(
+      adapterB2,
+      "ses_switch_B",
+      "printf post_switch_ok",
+      "!printf post_switch_ok",
+      { limitMs: 10_000, messageId: "msg_switch_B2" }
+    );
+    await startedB2.promise;
+    const outcomeB2 = await promiseB2;
+    expect(outcomeB2.result?.output).toContain("post_switch_ok");
+
+    stopRunningShellCommands();
+    expect(getRunningCommand("ses_switch_B")).toBeUndefined();
+
+    expect(finishedIds).toContain("ses_switch_A");
+    expect(finishedIds).toContain("ses_switch_B");
+  });
 });
