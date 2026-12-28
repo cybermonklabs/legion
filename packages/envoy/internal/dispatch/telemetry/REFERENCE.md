@@ -1688,8 +1688,9 @@ After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the
 
 `TestTheTimelineReadsOneIssueInUnderASecond` holds one issue's timeline (`events.issue_timeline`) to INFRA-979 R6's bound, 1 s for one issue, each live per-issue view to `legion_dispatch_reader`'s limits, and each window view over a whole project to those limits and R6's 10 s, on the store the test fills and names.
 **R6's one issue's timeline is `events.issue_timeline`**: a reader of R6 reads no live per-issue view, and R6 does not bound them.
-Three targets read live views as `legion_dispatch_reader`, whose 5 s are elapsed time, so other work on the machine stretches a read of about 1 s towards them: `telemetry_containers_timeline_volume_test`, `telemetry_containers_ci_wait_volume_test` and `telemetry_containers_10_test`.
-Bazel therefore runs each of them with no other test beside it (`_RUNS_ALONE` in this package's `BUILD.bazel`).
+`legion_dispatch_reader`'s 5 s are elapsed time, so other work on the machine stretches a read towards them.
+In `telemetry_containers_timeline_volume_test`, `telemetry_containers_ci_wait_volume_test` and `telemetry_containers_10_test`, a live read as that login takes about 1 s or more on a calm machine, so Bazel runs each of them with no other test beside it (`_RUNS_ALONE` in this package's `BUILD.bazel`).
+The package's other targets read live views under the same limit in less time, and run beside each other.
 
 The migration fills none of the timeline's tables from rows already stored: one-time data work is an agent's task. (It copies `events.project_visibility`'s stored rows into `events.project_visibility_ranked`, so that which projects are public does not change at the migration.)
 After Dispatch applies the migration to a store that already holds events, an agent runs these once; each insert also marks every issue it reaches as changed, so the next refresh stores every issue:
