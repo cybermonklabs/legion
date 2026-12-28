@@ -206,19 +206,20 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 }
 
 type declaredGoTest struct {
-	Model      string `json:"model"`
-	Module     string `json:"module"`
-	Package    string `json:"package"`
-	ImportPath string `json:"import_path"`
-	Binary     string `json:"binary"`
-	Test2JSON  string `json:"test2json"`
+	Model      string   `json:"model"`
+	Module     string   `json:"module"`
+	Package    string   `json:"package"`
+	ImportPath string   `json:"import_path"`
+	Binary     string   `json:"binary"`
+	Test2JSON  string   `json:"test2json"`
+	Tags       []string `json:"tags"`
 	expected   []string
 }
 
 func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*declaredGoTest, error) {
 	const key = "MODELS_GO_TEST_BINARY"
 	raw := s.env[key]
-	if raw == "" || m.Lean.Cgo || len(test.Tags) != 0 || test.Fuzz != "" {
+	if raw == "" || m.Lean.Cgo || test.Fuzz != "" {
 		return nil, nil
 	}
 	match := literalRun.FindStringSubmatch(test.Run)
@@ -232,7 +233,8 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	if declared.Model == "" || declared.Module == "" || declared.Package == "" || declared.ImportPath == "" {
 		return nil, fmt.Errorf("%s must name a model, module, package and import path", key)
 	}
-	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) {
+	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) ||
+		!slices.Equal(slices.Sorted(slices.Values(declared.Tags)), slices.Sorted(slices.Values(test.Tags))) {
 		return nil, nil
 	}
 	root := s.env["TEST_SRCDIR"]
