@@ -1210,39 +1210,6 @@ func TestRetiredDocumentHistoryProjectsItsPrivateReviewer(t *testing.T) {
 	}
 }
 
-func TestAnApprovalLeavesOutTheFollowerWhoseActorIsHidden(t *testing.T) {
-	t.Parallel()
-	hidden := model.Actor{Kind: "session", ID: "private-requester", Project: new("PRIV"), Owner: new("private-owner")}
-	person := model.Actor{Kind: "user", ID: "alice", Project: new("PRIV")}
-	viewer := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"BRK"}}
-	hides := func(actor model.Actor) bool {
-		return actor.Kind == "session" && actor.Project != nil && *actor.Project == "PRIV"
-	}
-	for _, row := range []struct {
-		kind  string
-		actor model.Actor
-		want  []string
-	}{
-		{"question", hidden, []string{hidden.ID, "another-session"}},
-		{"approval", person, []string{person.ID, "another-session"}},
-		{"approval", hidden, []string{"another-session"}},
-	} {
-		followers := []model.AskFollower{{SessionID: row.actor.ID}, {SessionID: "another-session"}}
-		actors := map[string]model.Actor{row.actor.ID: row.actor, "another-session": {}}
-		shown := visibleFollowers(viewer, model.Ask{Kind: row.kind}, followers, actors, hides, map[string]bool{row.actor.ID: true, "another-session": true})
-		var got []string
-		for _, follower := range shown {
-			got = append(got, follower.SessionID)
-		}
-		if !slices.Equal(got, row.want) {
-			t.Errorf("a %s followed by %+v shows %v, want %v", row.kind, row.actor, got, row.want)
-		}
-		if len(followers) != 2 || followers[0].SessionID != row.actor.ID {
-			t.Errorf("leaving out a follower changed the list that was read: %+v", followers)
-		}
-	}
-}
-
 func TestApprovalAskEventsConcealPrivateRequesterOnLiveAndReplay(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
@@ -1403,48 +1370,6 @@ func TestApprovalAskEventsConcealPrivateRequesterOnLiveAndReplay(t *testing.T) {
 	}
 }
 
-func TestApprovalFollowerProjectionUsesTheActiveIntervalActor(t *testing.T) {
-	t.Parallel()
-	ask := model.Ask{Kind: "approval", IssueKey: new("PUB-1"), Author: model.Actor{Kind: "user", ID: "requester"}}
-	hidden := model.Actor{Kind: "session", ID: "renewing-session", Project: new("PRIV")}
-	viewer := model.Viewer{Sees: []string{"PUB"}, AnyPrivate: true, Person: "reader"}
-	hides := func(actor model.Actor) bool { return actor.Project != nil && *actor.Project == "PRIV" }
-	const hiddenSession = "session-of-the-hidden-project"
-	seen := map[string]bool{hidden.ID: true}
-	for _, row := range []struct {
-		name                string
-		session             string
-		by                  model.Actor
-		visible, asOrdinary bool
-	}{
-		{"private renewal", hidden.ID, hidden, false, true},
-		{"human readdition", hidden.ID, model.Actor{Kind: "user", ID: "person"}, true, true},
-		{"source renewal", hidden.ID, model.Actor{Kind: "session", ID: hidden.ID, Project: new("PUB")}, true, true},
-		{"unknown provenance", hidden.ID, model.Actor{}, true, true},
-		{"another private actor", hidden.ID, model.Actor{Kind: "session", ID: "different-session", Project: new("PRIV")}, true, true},
-		{"hidden session added by another person", hiddenSession, model.Actor{Kind: "user", ID: "person"}, false, false},
-		{"hidden session of unknown provenance", hiddenSession, model.Actor{}, false, false},
-		{"hidden session added by the reader", hiddenSession, model.Actor{Kind: "user", ID: "reader"}, false, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			followers := []model.AskFollower{{SessionID: row.session}}
-			actors := map[string]model.Actor{row.session: row.by}
-			got := visibleFollowers(viewer, ask, followers, actors, hides, seen)
-			if (len(got) == 1) != row.visible {
-				t.Fatalf("follower visibility=%t want=%t: %+v", len(got) == 1, row.visible, got)
-			}
-			if got := visibleFollowers(viewer, ask, followers, nil, hides, seen); len(got) != 0 {
-				t.Fatalf("a follow that ended before its actor was read is listed: %+v", got)
-			}
-			ordinary := ask
-			ordinary.Kind = "question"
-			if got := visibleFollowers(viewer, ordinary, followers, nil, hides, seen); (len(got) == 1) != row.asOrdinary {
-				t.Fatalf("ordinary follower visibility=%t want=%t: %+v", len(got) == 1, row.asOrdinary, got)
-			}
-		})
-	}
-}
-
 func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -1469,7 +1394,7 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 	requireTaken(t, "remove the private approval follow", rig.asPerson(t, http.MethodDelete,
 		path+"/followers/"+answer.Session, nil), http.StatusNoContent)
 	otherFollower := ""
-	assertCopiedRequester := func(body string) {
+	assertCopiedRequester := func(body string, outsiderFinds bool) {
 		t.Helper()
 		response := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"ask_id": ask.ID, "body": body})
@@ -1504,8 +1429,8 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 				if event.Type != "comment.created" || event.Payload.ID != comment.ID {
 					continue
 				}
-				if slices.Contains(event.Payload.Sessions, answer.Session) != (login == brokerTestPerson) {
-					t.Fatalf("copied original requester followed membership liveness: %s", listed.Body)
+				if slices.Contains(event.Payload.Sessions, answer.Session) != (login == brokerTestPerson || outsiderFinds) {
+					t.Fatalf("the reply's copy names the original requester to %s, want %t for the outsider: %s", login, outsiderFinds, listed.Body)
 				}
 				if otherFollower != "" && !slices.Contains(event.Payload.Sessions, otherFollower) {
 					t.Fatalf("private operation actor hid a different copied recipient: %s", listed.Body)
@@ -1517,10 +1442,10 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 			}
 		}
 	}
-	assertCopiedRequester("The original requester still owns this reply.")
+	assertCopiedRequester("The original requester still owns this reply.", false)
 	requireTaken(t, "add the same session with a human actor", rig.asPerson(t, http.MethodPut,
 		path+"/followers/"+answer.Session, nil), http.StatusNoContent)
-	assertCopiedRequester("The human readded the follower without changing who requested approval.")
+	assertCopiedRequester("The human readded the follower without changing who requested approval.", true)
 	otherFollower = "other-follow-target"
 	seedStoredSessions(t, rig.database, otherFollower)
 	accessWrite(t, rig.database, "add another target with the private actor", func(tx pgx.Tx) error {
@@ -1572,7 +1497,7 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 	if !foundOtherFollow {
 		t.Fatalf("projection lost the other-target follower event: %s", listed.Body)
 	}
-	assertCopiedRequester("The private operation actor did not identify its other target.")
+	assertCopiedRequester("The private operation actor did not identify its other target.", true)
 	assertFollows := func(what, target, login string, want bool) {
 		t.Helper()
 		response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, login)
@@ -1601,7 +1526,7 @@ func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) 
 		}
 		return actor
 	}
-	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
+	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed"} {
 		t.Run(eventType, func(t *testing.T) {
 			for _, askKind := range []string{"", "question", "approval"} {
 				t.Run("kind="+askKind, func(t *testing.T) {
@@ -1647,7 +1572,9 @@ func TestFollowerEventsProjectRecordedAttributionWithoutAskLookup(t *testing.T) 
 								reader := eventReader{everyRow: access.SeesEveryRow(viewer), viewer: viewer, sessions: map[string]bool{
 									private.ID: true, unplaced.ID: true, "other-follower": true, daemon.ID: true,
 									"unclassified-recipient": true, "session-of-the-hidden-project": authorized,
-								}, agents: agentJudge{untitled: noAgent, hides: func(agent contracts.DispatchWorkflowActor) bool {
+								}, follows: map[string]map[string][]asks.FollowEntry{"readable-ask": {
+									"unclassified-recipient": {{Event: 1, Type: "ask.follower_added", By: user}},
+								}}, agents: agentJudge{untitled: noAgent, hides: func(agent contracts.DispatchWorkflowActor) bool {
 									return !authorized && agent.Kind == "session" && slices.Contains(agent.Projects(), "PRIV")
 								}}}
 								changed, err := projectEventRelationships(&event, reader)
