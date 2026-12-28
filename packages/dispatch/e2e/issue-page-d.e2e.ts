@@ -106,54 +106,73 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}/conversation`);
+    const inboxChunk = "**/assets/inbox-surface-*.js";
+    const inboxCode = Promise.withResolvers<void>();
+    let inboxRequested = false;
+    const holdInbox = async (route: Route) => {
+      inboxRequested = true;
+      await inboxCode.promise;
+      await route.continue();
+    };
+    await page.route(inboxChunk, holdInbox);
+    try {
+      await gotoIssue(page, `/issues/${key}/conversation`);
 
-    await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
-    await expect
-      .poll(
-        async () =>
-          (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
-        { message: "the rail's second link is not the Inbox with its count" }
-      )
-      .toMatch(/^Inbox [1-9]\d*$/);
-    const links = await iconRail(page)
-      .getByRole("link")
-      .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
-    expect(
-      [links[0], ...links.slice(2)],
-      "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
-    ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
-    await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(0);
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "the new page draws the sidebar beside its rail"
-    ).toHaveCount(0);
-    await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
-    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
-    await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(navigation).toBeHidden();
-    await focusThePage(page);
-    await page.keyboard.press("Shift+S");
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S drew the sidebar in the frame"
-    ).toHaveCount(0);
-    await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
-    await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S in the frame folded the sidebar of today's pages"
-    ).toBeVisible();
-    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
-    await page.goBack();
-    await expect(page).toHaveURL(addressOf(key, "conversation"));
-    await issueRead(page);
-    await expectOpeningLanded(page);
+      await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      await expect
+        .poll(
+          async () =>
+            (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
+          { message: "the rail's second link is not the Inbox with its count" }
+        )
+        .toMatch(/^Inbox [1-9]\d*$/);
+      const links = await iconRail(page)
+        .getByRole("link")
+        .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
+      expect(
+        [links[0], ...links.slice(2)],
+        "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
+      ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
+      await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(0);
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "the new page draws the sidebar beside its rail"
+      ).toHaveCount(0);
+      await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
+      const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+      await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
+      await focusThePage(page);
+      await page.keyboard.press("Shift+S");
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S drew the sidebar in the frame"
+      ).toHaveCount(0);
+      await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
+      await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S in the frame folded the sidebar of today's pages"
+      ).toBeVisible();
+      await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+      await expect.poll(() => inboxRequested, { message: "Inbox code was not held" }).toBe(true);
+      await expect(
+        page.getByTestId("main-content").locator('[aria-busy="true"]'),
+        "the shell did not show its fallback while the Inbox code was held"
+      ).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(addressOf(key, "conversation"));
+      await issueRead(page);
+      await expectOpeningLanded(page, { timeout: 15_000 });
+    } finally {
+      inboxCode.resolve();
+      await page.unroute(inboxChunk, holdInbox);
+    }
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
 

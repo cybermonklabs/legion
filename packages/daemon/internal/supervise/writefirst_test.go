@@ -537,7 +537,7 @@ func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
 		t.Helper()
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		broker := h.withSecrets()
 		h.launch()
 		h.helloWithIdentity()
