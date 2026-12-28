@@ -257,6 +257,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 		RoomIdleTimeout: time.Hour, Logger: slog.New(slog.DiscardHandler),
 	})
 	testcleanup.Add(tb, func() {
+		drainToGiveUp(tb, service)
 		if err := docstest.Shutdown(tb, context.Background(), service); err != nil {
 			tb.Errorf("shut down the cost benchmark's service: %v", err)
 		}
@@ -375,7 +376,7 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 		b.StartTimer()
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, f.service.cursorOf(f.live).historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	}
@@ -450,7 +451,7 @@ func (f *durableFixture) probeLiveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 	}, func() {
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, f.service.cursorOf(f.live).historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	})

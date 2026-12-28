@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -60,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
@@ -184,6 +186,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		p := processes[i]
 		p.waitHealthy(t)
 		instances[i] = roleRegistryInstance(t, database, p)
+		if !upkeepSQLBool(t, database, `select exists (select from server_process_search_upkeep where instance::text = $1)`, instances[i]) {
+			t.Errorf("DISPATCH_ROLES=%q registered no knowledge of the search upkeep, which keeps it from activating", setting.value)
+		}
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
@@ -1168,6 +1173,8 @@ const (
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 var workerTakeovers = []workerTakeover{
+	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
+	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
 	{name: "search-word-counts-fill", fill: "search_word_projects",
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
@@ -1316,8 +1323,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.fill != "":
 				rig.waitForFillLock(row, takeoverWorkerC)
 			case row.durable != "":
+				reading := testwait.ReadingContext(t)
 				rig.bindings[row.durable] = testwait.Until(t, "C to bind "+row.durable, func() (durableBinding, bool) {
-					bind := readDurableBinding(t, rig.bindingRig, js, row.durable)
+					bind := readDurableBinding(reading, rig.bindingRig, js, row.durable)
 					return bind, bind.bound() && len(deliveryOutcomeFor(c, row.durable).bound) > 0
 				})
 			case row.name == outboxPublisherHold:
@@ -1631,9 +1639,13 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 	requireWorkerOutboxTakeover(t, r.database, d, r.outboxC, killed)
 	remaining := maps.Clone(r.bindings)
 	deadline := killed.Add(17 * time.Second)
+	reading := testwait.ReadingContext(t)
 	testwait.WithinPolling(t, time.Until(deadline), 25*time.Millisecond, "D's intake holds", func() bool {
 		for name, before := range remaining {
-			hold := readDurableHold(t, r.database, name)
+			hold, err := readDurableHold(reading, r.database, name)
+			if err != nil {
+				t.Fatal(err)
+			}
 			takes := d.logLines(`msg="dispatch delivery: took the intake's hold"`, "name="+name)
 			if hold.live && hold.holder != before.hold.holder && len(takes) != 0 {
 				at := workerLogTime(takes[0])
@@ -1643,7 +1655,10 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			}
 		}
 		for durable, before := range r.pulls {
-			hold := readDurableHold(t, r.database, durable)
+			hold, err := readDurableHold(reading, r.database, durable)
+			if err != nil {
+				t.Fatal(err)
+			}
 			takes := d.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+bus.DispatchCIDurable)
 			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
 				return false
@@ -1658,12 +1673,19 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 
 func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) durableHold {
 	r.t.Helper()
-	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (durableHold, bool) {
-		hold := readDurableHold(r.t, r.database, durable)
-		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
-		return hold, hold.live && err == nil &&
+	type holdReading struct {
+		Hold durableHold
+		Err  error
+	}
+	reading := testwait.ReadingContext(r.t)
+	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (holdReading, bool) {
+		hold, err := readDurableHold(reading, r.database, durable)
+		if err == nil {
+			_, err = r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		}
+		return holdReading{Hold: hold, Err: err}, hold.live && err == nil &&
 			len(p.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+bus.DispatchCIDurable)) > 0
-	})
+	}).Hold
 }
 
 const (
@@ -2080,6 +2102,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
+	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
@@ -2748,8 +2772,12 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)`, store.OwnerLockProtocol)
+	r.exec(`with stale as (
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			returning instance
+		)
+		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {
@@ -3258,8 +3286,9 @@ func (r *workerAloneRig) publishDelivery() {
 }
 
 func (r *workerAloneRig) checkDeliveryIntakes() {
+	reading := testwait.ReadingContext(r.t)
 	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
-		return r.hasIntakeHold(bus.DispatchDeliveryDurable) && r.hasIntakeHold(bus.DispatchJobDurable) &&
+		return r.hasIntakeHold(reading, bus.DispatchDeliveryDurable) && r.hasIntakeHold(reading, bus.DispatchJobDurable) &&
 			slices.ContainsFunc(r.pulls.handled()[9], func(h pullRequestHandling) bool { return h.process == "worker" })
 	})
 	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
@@ -3289,14 +3318,19 @@ func (r *workerAloneRig) publishLegion() {
 }
 
 func (r *workerAloneRig) checkLegionIntake() {
-	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(bus.DispatchLegionStateDurable) })
+	reading := testwait.ReadingContext(r.t)
+	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(reading, bus.DispatchLegionStateDurable) })
 	r.waitSQL(`select exists (select from legion_reads where project = 'ACME' and ok)
 		and exists (select from legion_observations where project = 'ACME' and issue_key = 'ACME-1'
 			and field = 'phase' and value = '"implementing"')`)
 }
 
-func (r *workerAloneRig) hasIntakeHold(name string) bool {
-	binding := readDurableBinding(r.t, &dispatchPair{database: r.db, natsServer: r.natsServer}, r.js, name)
+func (r *workerAloneRig) hasIntakeHold(reading context.Context, name string) bool {
+	r.t.Helper()
+	binding := readDurableBinding(reading, &dispatchPair{database: r.db, natsServer: r.natsServer}, r.js, name)
+	if binding.err != nil {
+		r.t.Fatal(binding.err)
+	}
 	return binding.bound() && len(deliveryOutcomeFor(r.p, name).bound) != 0
 }
 
@@ -3342,7 +3376,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		t.Fatalf("listen for room sync notifications: %v", err)
 	}
 	rebuild := a.requestInBackground(http.MethodPost, rebuildPath(artifact), `{}`, asUser(dispatchTestLogin)).
-		await(t, 10*time.Second, "A's rebuild query with an editor open on B", a)
+		await(t, "A's rebuild query with an editor open on B", a)
 	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" {
 		t.Fatalf("rebuild on A answered %v, want 409 DOCUMENT_LIVE from B's held room", rebuild)
 	}
@@ -3351,7 +3385,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 
 	edited := a.requestInBackground(http.MethodPost, editPath(artifact),
 		editBody(t, "Before the API edit.", "After the API edit.", "", false), asUser(dispatchTestLogin)).
-		await(t, 10*time.Second, "the API edit on A", a)
+		await(t, "the API edit on A", a)
 	if edited.status != http.StatusOK {
 		t.Fatalf("API edit on A answered %v, want 200", edited)
 	}
@@ -3550,7 +3584,7 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 		t.Helper()
 		return a.requestInBackground(http.MethodPost, "/api/v1/issues",
 			`{"project":"KEYMARK","title":"Commit with its key","spec":"The keyed write.","force":true}`,
-			asKeyed(dispatchTestLogin, "roles-commit")).await(t, 30*time.Second, "the keyed issue write on A", a)
+			asKeyed(dispatchTestLogin, "roles-commit")).await(t, "the keyed issue write on A", a)
 	}
 	if first := post(); first.status != http.StatusInternalServerError {
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,9 +65,6 @@ func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity
 	}
 }
 
-// An item with no embeddings row at all - an issue restored with its trigger off - is counted
-// lacking and aged from when it was written, and so is every window waiting for its first
-// vector.
 func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -91,9 +91,6 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	}
 }
 
-// Once the queue drains, every item is current and nothing lacks, so no kind has an oldest
-// lacking age. A dead row is then counted failed, not lacking; a row embedded at an older text, or
-// by another identity, is lacking.
 func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -115,14 +112,21 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	const revisedText = `insert into embedding_queue
+		(kind,id,text_snapshot,content_hash,covers,project_key,dead,dead_model)
+		select kind,id,text_snapshot || ' revised',
+		       encode(sha256(convert_to(text_snapshot || ' revised','UTF8')), 'hex'),
+		       covers,project_key,$3::boolean,case when $3 then model end
+		from embeddings where kind=$2 and split_part(id,'#',1)=$1`
 	for _, statement := range []struct {
-		why, sql, owner string
+		why, sql string
+		args     []any
 	}{
-		{"dead-letter the comment's window", "update embeddings set dead = true, embedding = null, model = null, embedded_hash = null where kind = 'comment_block' and split_part(id, '#', 1) = $1", "comment/" + corpus.commentID},
-		{"leave the message's window at an older text", "update embeddings set embedded_hash = 'an older text' where kind = 'message_block' and split_part(id, '#', 1) = $1", "message/" + corpus.messageID},
-		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", "ask/" + corpus.askID},
+		{"dead-letter the comment's newer text", revisedText, []any{"comment/" + corpus.commentID, "comment_block", true}},
+		{"leave the message's vector at an older text", revisedText, []any{"message/" + corpus.messageID, "message_block", false}},
+		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", []any{"ask/" + corpus.askID}},
 	} {
-		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.owner); err != nil || tag.RowsAffected() != 1 {
+		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("%s: %v (rows %d)", statement.why, err, tag.RowsAffected())
 		}
 	}
@@ -141,9 +145,6 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 }
 
-// With no embedder configured the report names no identity, place or model, and nothing is
-// current: the rows the issue's trigger and the block-index tick's window arm wrote are never
-// embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -161,8 +162,6 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	}
 }
 
-// Coverage admits an agent bearer token and a browser session cookie when each can read every
-// project, and refuses a request with no credential.
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
@@ -191,5 +190,19 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 	handler.ServeHTTP(wrongBearer, wrongBearerRequest)
 	if wrongBearer.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong bearer coverage: status=%d body=%s", wrongBearer.Code, wrongBearer.Body.String())
+	}
+}
+
+func TestSearchCoverageRefusesUntilTheNewCountsActivate(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	if _, err := database.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
+		t.Fatalf("drop the kept count triggers: %v", err)
+	}
+	for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_COVERAGE_NOT_FILLED"`) {
+			t.Errorf("%s before activation: status=%d body=%s, want 503 SEARCH_COVERAGE_NOT_FILLED", path, response.Code, response.Body.String())
+		}
 	}
 }
