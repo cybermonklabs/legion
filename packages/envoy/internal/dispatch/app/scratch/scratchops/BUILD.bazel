@@ -4,6 +4,7 @@ go_library(
     name = "scratchops",
     srcs = [
         "answers.go",
+        "requests.go",
         "scratchops.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops",

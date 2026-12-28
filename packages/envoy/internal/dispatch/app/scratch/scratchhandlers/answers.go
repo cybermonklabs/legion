@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
@@ -59,8 +58,10 @@ func watchCoats(_ context.Context, in *scratchops.WatchCoatsInput) (*routing.Str
 		return nil, err
 	}
 	return &routing.Stream{Body: func(ctx huma.Context) {
-		_, w := humago.Unwrap(ctx)
-		writeCoats(w, coats)
+		ctx.SetHeader("Content-Type", "text/event-stream")
+		ctx.SetHeader("Cache-Control", "no-cache")
+		ctx.SetStatus(http.StatusOK)
+		writeCoats(ctx.BodyWriter().(http.ResponseWriter), coats)
 	}}, nil
 }
 
@@ -71,6 +72,9 @@ func watchCoatsRow(w http.ResponseWriter, r *http.Request) {
 		routing.WriteError(w, r, err)
 		return
 	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
 	writeCoats(w, coats)
 }
 
@@ -87,9 +91,6 @@ func coatsAfter(name, lastEventID string) ([]string, error) {
 }
 
 func writeCoats(w http.ResponseWriter, coats []string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
 	stream := http.NewResponseController(w)
 	if stream.Flush() != nil {
 		return

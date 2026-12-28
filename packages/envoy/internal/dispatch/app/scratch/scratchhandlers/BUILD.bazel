@@ -4,6 +4,7 @@ go_library(
     name = "scratchhandlers",
     srcs = [
         "answers.go",
+        "requests.go",
         "scratchhandlers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers",
@@ -14,6 +15,5 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
-        "@com_github_danielgtaylor_huma_v2//adapters/humago",
     ],
 )

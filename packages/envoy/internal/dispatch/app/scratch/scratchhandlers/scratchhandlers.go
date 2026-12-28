@@ -30,6 +30,10 @@ func Forms(hooks routing.Hooks) []Form {
 		{routing.BindHandler(scratchops.CreateVarnish, createVarnish, hooks), createVarnish},
 		{routing.Bind(scratchops.ReadPalette, readPalette, hooks), readPaletteRow},
 		{routing.Bind(scratchops.WatchCoats, watchCoats, hooks), watchCoatsRow},
+		{routing.Bind(scratchops.ApplyCoat, applyCoat, hooks), applyCoatRow},
+		{routing.Bind(scratchops.ListPaints, listPaints, hooks), listPaintsRow},
+		{routing.Bind(scratchops.AddSwatch, addSwatch, hooks), addSwatchRow},
+		{routing.Bind(scratchops.ReadDrying, readDrying, hooks).WithInputReader(dryingWindowOf), readDryingRow},
 		{routing.Bind(scratchops.StripPaints, stripPaints, hooks), stripPaintsRow},
 	}
 }
@@ -93,12 +97,12 @@ func output(status int, paint scratchops.Paint, err error) (*scratchops.PaintOut
 	return &scratchops.PaintOutput{Status: status, Body: paint}, nil
 }
 
-func write(w http.ResponseWriter, r *http.Request, status int, paint scratchops.Paint, err error) {
+func write(w http.ResponseWriter, r *http.Request, status int, answer any, err error) {
 	if err != nil {
 		routing.WriteError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, status, paint)
+	routing.WriteJSON(w, status, answer)
 }
 
 func find(name string, query scratchops.PaintQuery, version int, callers routing.Callers) (scratchops.Paint, error) {

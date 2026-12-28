@@ -1,108 +1,24 @@
 package app_test
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"mime/multipart"
 	"net/http"
-	"net/http/httptest"
+	"net/textproto"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// scratchRows is the scratch module with each operation served as a row of package api's table.
-func scratchRows() app.Module {
-	return app.Module{Name: "scratch", Build: func(api.Deps) app.Built {
-		var rows []api.Route
-		for _, form := range scratchhandlers.Forms(scratchHooks) {
-			rows = append(rows, api.TestRow(form.Binding, form.Row)...)
-		}
-		return app.Built{Rows: rows}
-	}}
-}
-
-// scratchForms is two servers that differ only in the form in which they serve the scratch module.
-type scratchForms struct {
-	operations, rows http.Handler
-}
-
-func newScratchForms(t *testing.T) scratchForms {
-	t.Helper()
-	return scratchForms{
-		operations: apptest.New(t, apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)).Mux,
-		rows:       apptest.New(t, apptest.WithModule(scratchRows())).Mux,
-	}
-}
-
-// recordedAnswer is one answer as the server wrote it, with the length it had at each flush.
-type recordedAnswer struct {
-	*httptest.ResponseRecorder
-	flushes []int
-}
-
-func (answer *recordedAnswer) Flush() {
-	answer.ResponseRecorder.Flush()
-	answer.flushes = append(answer.flushes, answer.Body.Len())
-}
-
-func record(handler http.Handler, request *http.Request) *recordedAnswer {
-	answer := &recordedAnswer{ResponseRecorder: httptest.NewRecorder()}
-	handler.ServeHTTP(answer, request)
-	return answer
-}
-
-// same sends what request makes to both servers, fails the test where the two answers
-// differ in anything a client can see, and answers the row's.
-func (forms scratchForms) same(t *testing.T, why string, request func() *http.Request) *recordedAnswer {
-	t.Helper()
-	operation, row := record(forms.operations, request()), record(forms.rows, request())
-	if operation.Code != row.Code || operation.Body.String() != row.Body.String() || !reflect.DeepEqual(operation.Header(), row.Header()) {
-		t.Errorf("%s: the operation answered %d %v %q, and its row %d %v %q", why,
-			operation.Code, operation.Header(), operation.Body, row.Code, row.Header(), row.Body)
-	}
-	if !slices.Equal(operation.flushes, row.flushes) {
-		t.Errorf("%s: the operation flushed at the bytes %v, and its row at %v", why, operation.flushes, row.flushes)
-	}
-	return row
-}
-
-// scratchRead is a GET of path by person, with each header of headers, a name and a value in turn.
-func scratchRead(t *testing.T, path, person string, headers ...string) func() *http.Request {
-	return func() *http.Request {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-		if person != "" {
-			request.Header.Set(identity.UserHeader, person)
-		}
-		for index := 0; index < len(headers); index += 2 {
-			request.Header.Set(headers[index], headers[index+1])
-		}
-		return request
-	}
-}
-
-// signedIn sends each request as person.
-type signedIn struct{ person string }
-
-func (transport signedIn) RoundTrip(request *http.Request) (*http.Response, error) {
-	request = request.Clone(request.Context())
-	request.Header.Set(identity.UserHeader, transport.person)
-	return http.DefaultTransport.RoundTrip(request)
-}
-
-// called is the server of the scratch operations at an address, with a client of alice's.
-func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
-	t.Helper()
-	server := httptest.NewServer(forms.operations)
-	testcleanup.Add(t, server.Close)
-	return &http.Client{Transport: signedIn{"alice"}}, server.URL
+func scratchRead(path, person string, headers ...string) scratchRequest {
+	return scratchRequest{method: http.MethodGet, path: path, person: person, headers: headers}
 }
 
 // TestTheScratchFormsProveThemselves sends each request to an operation of the scratch module and
@@ -111,39 +27,27 @@ func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
 func TestTheScratchFormsProveThemselves(t *testing.T) {
 	t.Parallel()
 	forms := newScratchForms(t)
+	client, address := forms.called(t)
 
 	t.Run("the raw answer", func(t *testing.T) {
 		t.Parallel()
 		const stored, file = "{ \"hues\": [\"red & <blue>\"] }\n", "red & <blue>\n"
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			path := prefix + "/scratch/palettes/dusk"
-			for _, sent := range []struct {
-				why     string
-				request func() *http.Request
-				status  int
-				answer  string
-			}{
-				{"JSON bytes", scratchRead(t, path, "alice"), http.StatusOK, stored},
-				{"JSON bytes for a client that wants a page", scratchRead(t, path, "alice", "Accept", "text/html"), http.StatusOK, stored},
-				{"a file", scratchRead(t, path+"?download=true", "alice"), http.StatusOK, file},
-				{"a name with no palette", scratchRead(t, prefix+"/scratch/palettes/"+scratchhandlers.Missing, "alice"), http.StatusNotFound, `{"code":"NOT_FOUND",`},
-				{"an unknown query key", scratchRead(t, path+"?size=2", "alice"), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
-				{"no caller", scratchRead(t, path, ""), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`},
-			} {
-				row := forms.same(t, prefix+", "+sent.why, sent.request)
-				if row.Code != sent.status || !strings.HasPrefix(row.Body.String(), sent.answer) {
-					t.Errorf("%s, %s: the row answered %d %q, want %d %q", prefix, sent.why, row.Code, row.Body, sent.status, sent.answer)
-				}
-			}
-			forms.same(t, prefix+", compressed", scratchRead(t, path, "alice", "Accept-Encoding", "gzip"))
+			forms.answers(t, prefix+", JSON bytes", scratchRead(path, "alice"), http.StatusOK, stored)
+			forms.answers(t, prefix+", JSON bytes for a client that wants a page", scratchRead(path, "alice", "Accept", "text/html"), http.StatusOK, stored)
+			forms.answers(t, prefix+", a file", scratchRead(path+"?download=true", "alice"), http.StatusOK, file)
+			forms.answers(t, prefix+", a missing name", scratchRead(prefix+"/scratch/palettes/"+scratchhandlers.Missing, "alice"), http.StatusNotFound, `{"code":"NOT_FOUND",`)
+			forms.answers(t, prefix+", an unknown query key", scratchRead(path+"?size=2", "alice"), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`)
+			forms.answers(t, prefix+", no caller", scratchRead(path, ""), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`)
+			forms.same(t, prefix+", compressed", scratchRead(path, "alice", "Accept-Encoding", "gzip"))
 		}
-		tagged := forms.same(t, "a tagged read", scratchRead(t, "/api/v2/scratch/palettes/dusk", "alice"))
-		matching := forms.same(t, "its tag sent back", scratchRead(t, "/api/v2/scratch/palettes/dusk", "alice", "If-None-Match", tagged.Header().Get("ETag")))
-		if matching.Code != http.StatusNotModified || matching.Body.Len() != 0 {
-			t.Errorf("the row answered its own tag %q with %d %q, want 304 and no body", tagged.Header().Get("ETag"), matching.Code, matching.Body)
+		tag := forms.same(t, "a tagged read", scratchRead("/api/v2/scratch/palettes/dusk", "alice")).Header().Get("ETag")
+		matching := forms.answers(t, "its tag sent back", scratchRead("/api/v2/scratch/palettes/dusk", "alice", "If-None-Match", tag), http.StatusNotModified, "")
+		if tag == "" || matching.Body.Len() != 0 {
+			t.Errorf("the row answered its own tag %q with %q, want no body", tag, matching.Body)
 		}
 
-		client, address := forms.called(t)
 		answer, err := scratchops.ReadPalette.Call(t.Context(), client, address, []string{"dusk"}, scratchops.PaletteQuery{Download: true}, nil)
 		if err != nil || string(answer.Output.Body) != file || answer.Output.ContentType != "text/plain; charset=utf-8" {
 			t.Errorf("the called operation answered %+v, %v, want the file", answer.Output, err)
@@ -155,7 +59,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 		coats := []string{"id: 1\ndata: primer\n\n", "id: 2\ndata: red & <blue>\n\n", "id: 3\ndata: varnish\n\n"}
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			path := prefix + "/scratch/paints/red/coats"
-			for _, sent := range []struct {
+			for _, resumed := range []struct {
 				why     string
 				headers []string
 				want    []string
@@ -166,33 +70,152 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				{"after an id no frame has", []string{"Last-Event-ID", "tomorrow"}, coats},
 				{"to a client that takes gzip", []string{"Accept-Encoding", "gzip"}, coats},
 			} {
-				row := forms.same(t, prefix+", "+sent.why, scratchRead(t, path, "alice", sent.headers...))
+				row := forms.same(t, prefix+", "+resumed.why, scratchRead(path, "alice", resumed.headers...))
 				flushes := []int{0}
-				for _, frame := range sent.want {
+				for _, frame := range resumed.want {
 					flushes = append(flushes, flushes[len(flushes)-1]+len(frame))
 				}
 				if row.Code != http.StatusOK || row.Header().Get("Content-Type") != "text/event-stream" ||
-					row.Body.String() != strings.Join(sent.want, "") || !slices.Equal(row.flushes, flushes) {
+					row.Body.String() != strings.Join(resumed.want, "") || !slices.Equal(row.flushes, flushes) {
 					t.Errorf("%s, %s: the row answered %d %v %q, flushed at %v, want each frame of %q flushed as it is written, at %v",
-						prefix, sent.why, row.Code, row.Header(), row.Body, row.flushes, sent.want, flushes)
+						prefix, resumed.why, row.Code, row.Header(), row.Body, row.flushes, resumed.want, flushes)
 				}
-				t.Logf("%s, %s: both flushed at the bytes %v", prefix, sent.why, row.flushes)
+				t.Logf("%s, %s: both flushed at the bytes %v", prefix, resumed.why, row.flushes)
 			}
-			missing := forms.same(t, prefix+", a paint with no coats", scratchRead(t, prefix+"/scratch/paints/"+scratchhandlers.Missing+"/coats", "alice"))
-			if missing.Code != http.StatusNotFound || !strings.HasPrefix(missing.Body.String(), `{"code":"NOT_FOUND",`) {
-				t.Errorf("%s: the row answered a paint with no coats %d %q, want 404 NOT_FOUND", prefix, missing.Code, missing.Body)
-			}
-			forms.same(t, prefix+", no caller", scratchRead(t, path, ""))
+			forms.answers(t, prefix+", a missing paint", scratchRead(prefix+"/scratch/paints/"+scratchhandlers.Missing+"/coats", "alice"), http.StatusNotFound, `{"code":"NOT_FOUND",`)
+			forms.answers(t, prefix+", no caller", scratchRead(path, ""), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`)
 		}
 
-		client, address := forms.called(t)
 		answer, err := scratchops.WatchCoats.Call(t.Context(), client, address, []string{"red"}, nil, nil)
 		var frames []string
 		for _, frame := range answer.Frames {
 			frames = append(frames, string(frame))
 		}
-		if err != nil || fmt.Sprintf("%q", frames) != fmt.Sprintf("%q", coats) {
+		if err != nil || !slices.Equal(frames, coats) {
 			t.Errorf("the called operation streamed %q, %v, want %q", frames, err, coats)
+		}
+	})
+
+	t.Run("the list read", func(t *testing.T) {
+		t.Parallel()
+		for _, path := range []string{"/api/v1/projects/ACME/scratch-paints", "/api/v2/projects/BRONZE/scratch-paints"} {
+			project := strings.Split(path, "/")[4]
+			items := func(names ...string) string {
+				var page strings.Builder
+				for index, name := range names {
+					if index > 0 {
+						page.WriteString(",")
+					}
+					fmt.Fprintf(&page, `{"name":"%s %s",`, project, name)
+				}
+				return page.String()
+			}
+			for _, listed := range []struct{ query, first string }{
+				{"", items("blue")},
+				{"?issue=" + project + "-1", items("red")},
+				{"?issue=", items("green")},
+				{"?shade=light", items("blue")},
+				{"?shade=none", items("red")},
+				{"?name=" + project + "+red&name=" + project + "+green", items("green")},
+				{"?sort=-name", items("red")},
+				{"?sort=issue", items("green")},
+				{"?limit=1&offset=2", items("red")},
+			} {
+				forms.answers(t, path+listed.query, scratchRead(path+listed.query, "alice"), http.StatusOK, `{"items":[`+listed.first)
+			}
+			forms.answers(t, path+", no matching paint", scratchRead(path+"?name=zinc", "alice"), http.StatusOK, `{"items":[],"total":0,"limit":2,"offset":0}`)
+			forms.answers(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), http.StatusBadRequest, `{"code":"INVALID_LIMIT",`)
+			forms.answers(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), http.StatusBadRequest, `{"code":"INVALID_QUERY",`)
+		}
+		const path = "/api/v2/projects/ACME/scratch-paints"
+		tag := forms.same(t, "a tagged list", scratchRead(path, "alice")).Header().Get("ETag")
+		if matching := forms.answers(t, "its tag sent back", scratchRead(path, "alice", "If-None-Match", tag), http.StatusNotModified, ""); tag == "" || matching.Body.Len() != 0 {
+			t.Errorf("the row answered its own tag %q with %q, want no body", tag, matching.Body)
+		}
+		for _, project := range []string{"HIDDEN", "MISSING"} {
+			forms.answers(t, "the project "+project, scratchRead("/api/v2/projects/"+project+"/scratch-paints", "alice"), http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
+		}
+
+		answer, err := scratchops.ListPaints.Call(t.Context(), client, address, []string{"ACME"}, scratchops.ListPaintsQuery{
+			Limit: 5, Issue: new(""), Shade: routing.QueryFilter[string]{Set: true, Value: "dark"}, Sort: routing.QuerySort{Field: "name"},
+		}, nil)
+		want := scratchops.PaintPage{Items: []scratchops.ListedPaint{{Name: "ACME green", Shade: "dark"}}, Total: 1, Limit: 5}
+		if err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
+			t.Errorf("the called operation answered %+v, %v, want %+v", answer.Output, err, want)
+		}
+	})
+
+	t.Run("the upload", func(t *testing.T) {
+		t.Parallel()
+		bytesOf := []byte("\x00\xffred & <blue>\n")
+		var form bytes.Buffer
+		parts := multipart.NewWriter(&form)
+		file, err := parts.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="file"; filename="dusk.png"`}, "Content-Type": {"image/png"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = file.Write(bytesOf)
+		if err := parts.WriteField("name", "dusk"); err != nil {
+			t.Fatal(err)
+		}
+		if err := parts.Close(); err != nil {
+			t.Fatal(err)
+		}
+		stored := `"content":"` + base64.StdEncoding.EncodeToString(bytesOf) + `"`
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			path := prefix + "/projects/ACME/scratch-swatches"
+			upload := func(body string, headers ...string) scratchRequest {
+				return scratchRequest{method: http.MethodPost, path: path, person: "alice", body: body, headers: headers}
+			}
+			forms.answers(t, prefix+", as JSON", upload(`{"name":"dusk","content":"red"}`), http.StatusCreated,
+				`{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","write_recipients":{`)
+			forms.answers(t, prefix+", with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
+			keyed := []string{"Content-Type", parts.FormDataContentType(), "Idempotency-Key", "a-swatch" + strings.ReplaceAll(prefix, "/", "-")}
+			first := forms.answers(t, prefix+", as a file", upload(form.String(), keyed...), http.StatusCreated,
+				`{"name":"dusk","file_name":"dusk.png","content_type":"image/png",`+stored)
+			again := forms.answers(t, prefix+", the file again under its key", upload(form.String(), keyed...), http.StatusCreated, first.Body.String())
+			if again.Header().Get("Idempotency-Replayed") != "?1" {
+				t.Errorf("%s: the row's second answer under one key has the headers %v, want it replayed", prefix, again.Header())
+			}
+		}
+
+		answer, err := scratchops.AddSwatch.Call(t.Context(), client, address, []string{"ACME"}, nil, scratchops.NewSwatch{Name: "dusk", Content: new("red")})
+		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
+			t.Errorf("the called operation answered %+v, %v, want %+v", answer.Output, err, want)
+		}
+	})
+
+	t.Run("the read with its own reader", func(t *testing.T) {
+		t.Parallel()
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			path := prefix + "/projects/ACME/scratch-drying"
+			for _, read := range []struct {
+				why, query string
+				status     int
+				starting   string
+			}{
+				{"an unknown key", "?hours=2&colour=red", http.StatusOK, `{"hours":2,"issue":null}`},
+				{"an empty filter", "?hours=2&issue=", http.StatusOK, `{"hours":2,"issue":""}`},
+				{"a filter", "?hours=2&issue=ACME-1", http.StatusOK, `{"hours":2,"issue":"ACME-1"}`},
+				{"a fractional window", "?hours=1.5", http.StatusOK, `{"hours":1.5,"issue":null}`},
+				{"no window", "", http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"hours must be a number"}`},
+				{"a malformed query", "?hours=%zz", http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"the query is not readable"}`},
+			} {
+				forms.answers(t, prefix+", "+read.why, scratchRead(path+read.query, "alice"), read.status, read.starting)
+			}
+			forms.answers(t, prefix+", a malformed query with no caller", scratchRead(path+"?hours=%zz", ""), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`)
+			forms.answers(t, prefix+", a malformed query of a missing project", scratchRead(prefix+"/projects/MISSING/scratch-drying?hours=%zz", "alice"),
+				http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
+			forms.answers(t, prefix+", a malformed query with another project's credential",
+				scratchRequest{method: http.MethodGet, path: prefix + "/projects/HIDDEN/scratch-drying?hours=%zz", token: ofACME},
+				http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
+		}
+
+		answer, err := scratchops.ReadDrying.Call(t.Context(), client, address, []string{"ACME"}, scratchops.DryingQuery{Hours: "1.5"}, nil)
+		if err != nil || answer.Output.Body.Hours != 1.5 || answer.Output.Body.Issue != nil {
+			t.Errorf("the called operation answered %+v, %v, want 1.5 hours and no issue", answer.Output, err)
 		}
 	})
 }

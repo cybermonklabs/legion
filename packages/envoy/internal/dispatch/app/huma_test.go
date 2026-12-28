@@ -17,8 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+// scratchHooks name each project by its key, and HIDDEN alone private.
 var scratchHooks = routing.Hooks{
-	Project: func(_ context.Context, r *http.Request) (string, bool, error) { return r.PathValue("key"), false, nil },
+	Project: func(_ context.Context, r *http.Request) (string, bool, error) {
+		return r.PathValue("key"), r.PathValue("key") == "HIDDEN", nil
+	},
 }
 
 func scratchModule() app.Module {
