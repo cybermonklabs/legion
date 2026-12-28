@@ -39,11 +39,15 @@ pub enum Class {
     Give,
     /// Frees the memory of the engine (trial).
     Free,
+    /// Works out which unit reads what another one made (trial).
+    Reads,
+    /// Asks which units there are (trial).
+    Units,
     /// All else on the thread of the engine (trial).
     Rest,
 }
 
-const COUNT: usize = 14;
+const COUNT: usize = 16;
 const CLASSES: [Class; COUNT] = [
     Class::Look,
     Class::Hash,
@@ -58,6 +62,8 @@ const CLASSES: [Class; COUNT] = [
     Class::Open,
     Class::Give,
     Class::Free,
+    Class::Reads,
+    Class::Units,
     Class::Rest,
 ];
 static NS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
@@ -128,6 +134,8 @@ impl Class {
             Self::Open => "open",
             Self::Give => "give",
             Self::Free => "free",
+            Self::Reads => "reads",
+            Self::Units => "units",
             Self::Rest => "rest",
         }
     }

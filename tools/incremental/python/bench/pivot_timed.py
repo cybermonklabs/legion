@@ -80,6 +80,10 @@ def patch():
     if DONE:
         return
     DONE.append(1)
+    if os.environ.get("LP_GC") == "off":  # to see what Python's search for unused memory costs
+        import gc
+
+        gc.disable()
     get = importlib.import_module
     wrap(get("pivot.discovery"), "discover_pipeline", "load the project")
     wrap(get("pivot.engine.start"), "plan", "checks of the start")

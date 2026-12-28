@@ -101,6 +101,10 @@ def table(rows):
             took = [row["ms"] for row in rows if row["kind"] == kind and row["case"] == case]
             cells.append(f"{statistics.median(took):.0f} ({min(took):.0f} to {max(took):.0f}), n={len(took)}")
         print(f"| {case} | " + " | ".join(cells) + " |")
+    table_of_parts(rows)
+
+
+def table_of_parts(rows):
     for kind in SPLIT:
         runs = [row["parts"] for row in rows if row["kind"] == kind and row["case"] == "split"]
         wholes = [one["whole"] for one in runs]

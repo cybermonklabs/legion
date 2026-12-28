@@ -10,6 +10,8 @@ import collections, json, os, pathlib, sys, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import lp
 
+COUNTS = {}  # how often the engine did what, in the last run
+
 
 def segments(log, thread):
     """(begin, end, cpu, kind) of this thread, in order."""
@@ -83,9 +85,10 @@ def split_trial(found, log, main, prof, ms, kind):
     # The answers, on whichever thread gives them, and the text on Pivot's side.
     answers, text = collections.Counter(), 0.0
     for thread in {one[0] for one in log}:
-        for start, end, _, what in segments(log, thread):
+        for start, end, cpu, what in segments(log, thread):
             if what.startswith("answer"):
-                answers[what] += ms(end - start)
+                answers[what] += ms(cpu)
+                answers["answer (waiting for Python's lock or for a CPU)"] += ms(end - start) - ms(cpu)
             elif what == "text":
                 text += ms(end - start)
     begun = max(end for start, end, _, what in mine if what in ("start the engine", "load the library"))
@@ -111,7 +114,11 @@ def split_trial(found, log, main, prof, ms, kind):
     found["engine: compare"] += own["compare"]
     found["engine: give out each result that holds"] += own["give"]
     found["engine: free its memory"] += own["free"]
+    found["engine: order: which stage reads what another one makes"] += own["reads"]
+    found["engine: order: the list of the stages"] += own["units"]
     found["engine: order, and all else"] += own["rest"]
+    COUNTS.clear()
+    COUNTS.update({name: one["calls"] for name, one in engine["classes"].items()}, **engine["counts"])
     found["engine: read the store"] += own["records"] + own["layers"] + own["open"]
     found["engine: write the store"] += own["write"]
 

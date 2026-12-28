@@ -506,6 +506,7 @@ impl<'a> Engine<'a> {
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
     ) -> BTreeMap<String, BTreeSet<String>> {
+        let _span = profile::Span::new(profile::Class::Reads);
         let made = || {
             let mut made = BTreeSet::new();
             for unit in makers {
@@ -647,6 +648,7 @@ impl<'a> Engine<'a> {
 
     /// The units of the project, or those that a unit makes.
     pub fn units(&mut self, of: Option<&str>) -> Result<Vec<Unit>> {
+        let _span = profile::Span::new(profile::Class::Units);
         let question = self.number(Question::Units(of.map(str::to_owned)));
         let now = self.now()?;
         self.today.begin(now, self.ended());

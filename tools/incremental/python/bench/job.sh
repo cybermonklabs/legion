@@ -6,6 +6,18 @@ cd $D || exit 90
 export PATH=$C/pivot/.venv/bin:/usr/local/bin:/usr/bin:/bin TMPDIR=/work/tmp/t LANG=C.UTF-8 HOME=/work/tmp/home
 mkdir -p $TMPDIR $HOME /work/evidence
 echo "== $(date -u +%FT%TZ) $(nproc) CPUs, cpu.max $(cat /sys/fs/cgroup/cpu.max 2>/dev/null), $(python -V), nice $(nice), $(uname -r)"
+if [ "$1" = split ]; then
+	python -m compileall -q $C/base/packages $C/frozen/j/packages $D/pivot/packages $C/pivot/.venv/lib >/dev/null 2>&1
+	python tools/split.py /work/tmp/split "$2" 2>&1 | tee /work/evidence/split.log
+	code=${PIPESTATUS[0]}
+	cp /work/tmp/split/rows.json /work/evidence/split.json
+	exit "$code"
+fi
+if [ "$1" = crash ]; then
+	python -m compileall -q $D/pivot/packages $C/pivot/.venv/lib >/dev/null 2>&1
+	python tools/crash.py /work/tmp/crash "$2" 2>&1 | tee /work/evidence/crash.log
+	exit "${PIPESTATUS[0]}"
+fi
 bench=0 same=0 planted=0
 if [ "$1" != 0 ]; then
 # Compiled files first: a run that writes them makes the next run repeat everything.
