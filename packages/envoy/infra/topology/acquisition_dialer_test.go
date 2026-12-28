@@ -5,6 +5,7 @@ package topology
 import (
 	"context"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -130,4 +132,20 @@ func TestTopologyRefusedGrantDisposesConnectionOutsideReturn(t *testing.T) {
 	assert.ErrorIs(t, ctx.Err(), context.Canceled)
 	release()
 	testwait.Eventually(t, "the refused-grant connection to close", conn.IsClosed)
+}
+
+func TestTopologyFirstConnectEndsATLSHandshakeTheServerNeverAnswers(t *testing.T) {
+	t.Parallel()
+	listener, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	defer listener.Close()
+	dialer := acquisitionDialer{state: newAcquisition(testwait.Context(t)), dialer: net.Dialer{Timeout: 100 * time.Millisecond}}
+	returned := make(chan error, 1)
+	go func() {
+		_, err := nats.Connect("wss://"+listener.Addr().String(), nats.SetCustomDialer(&dialer), nats.SkipHostLookup())
+		returned <- err
+	}()
+	var timeout net.Error
+	require.ErrorAs(t, testwait.Receive(t, "the connect to give up on a server that never answers the handshake", returned), &timeout)
+	assert.True(t, timeout.Timeout())
 }

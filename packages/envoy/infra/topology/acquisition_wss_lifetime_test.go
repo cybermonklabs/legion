@@ -117,6 +117,7 @@ websocket { port: -1, no_tls: true }
 	clk.Advance(12 * time.Second)
 	require.NoError(t, held.conn.FlushWithContext(testwait.Context(t)))
 	testnats.OwnConnectTimeout(t, held.conn)
+	began := testwait.Now()
 	first.Cut()
 	testwait.Receive(t, "the accepted WSS attempt to dial its alternate TCP socket", accepted)
 	require.Equal(t, byte(22), testwait.Receive(t, "the alternate socket to receive a TLS handshake record", hello))
@@ -128,6 +129,7 @@ websocket { port: -1, no_tls: true }
 	}()
 	testwait.Receive(t, "the accepted WSS attempt's disposal to return while the native reconnect lock is held", closed)
 	assert.NoError(t, testwait.Receive(t, "the disposal to end the alternate socket while the fixture holds its TLS", ended))
+	require.Less(t, testwait.Now().Sub(began), connectTimeout, "the socket ended by its handshake deadline, not by the disposal")
 	stop()
 	testwait.Eventually(t, "the disposed WSS connection to close asynchronously", held.conn.IsClosed)
 }
