@@ -659,6 +659,15 @@ def site(call):
 
 
 
+def literal_rows(answer):
+    """The rows a scanned file registers under a literal name, or None where the file registers a
+    name the code computes: only a complete census of a file can prove a name went away, and a
+    file with a computed name has none, however many literal names it holds beside it."""
+    if not answer or answer.get("computedNames"):
+        return None
+    return answer.get("staticRows")
+
+
 def stale_source_rows(previous, current, existing):
     """Only a complete literal registration census can prove a name went away."""
     if previous is None or current is None:
@@ -807,9 +816,9 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 table_bounds=old_tables.get(path),
             )
         for path in changed & by_file.keys():
-            prior = scanned.get(before_ids.get(path), {}).get("staticRows")
+            prior = literal_rows(scanned.get(before_ids.get(path)))
             current = (
-                scanned.get(after_ids.get(path), {}).get("staticRows") if path in head_files else []
+                literal_rows(scanned.get(after_ids.get(path))) if path in head_files else []
             )
             lost = set(stale_source_rows(prior, current, [case for _, case in by_file[path]]))
             for target, case in by_file[path]:

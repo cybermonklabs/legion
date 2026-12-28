@@ -23,15 +23,6 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
-dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
-cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
-envoy-dispatch built offline with those files edited and each baseline that covers one of them
-left out, beside the edited files and <set>.left-out, the list of those baselines. The edits and
-that list are an action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the
-store's migrations; the build copies this command's go_source_tree, puts the edits in it, leaves
-those baselines out of it and runs the declared go with the workspace's modules
-(@go_module_proxy), so a test gets the binaries and compiles nothing.
-
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
 source files (pmdoc's corpus and block manifest, text's reference-form fixtures), its server and
@@ -50,7 +41,6 @@ load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
     ":release_builds.bzl",
-    _dispatch_next_release_build = "dispatch_next_release_build",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_inputs = "dispatch_release_inputs",
     _dispatch_tree_build = "dispatch_tree_build",
@@ -216,7 +206,5 @@ def _inner_data(inner):
 dispatch_release_inputs = _dispatch_release_inputs
 
 dispatch_release_build = _dispatch_release_build
-
-dispatch_next_release_build = _dispatch_next_release_build
 
 dispatch_tree_build = _dispatch_tree_build
