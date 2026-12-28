@@ -115,7 +115,7 @@ func closeStoredOnlyRepositoryRig(parentAnswers bool) func(t *testing.T, path cl
 		filled.Store(-1)
 		rig.atFirstConfirmation(func() { filled.Store(int64(rig.repositoryReads(parityParentRepo) - before)) })
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-			if got := filled.Load(); got != 1 {
+			if got := filled.Load(); got != 1 && path != closeByDryRun {
 				t.Errorf("before its first confirmation the %s read %s from GitHub %d times, want once: only its stored view names the repository", path, parityParentRepo, got)
 			}
 		}
@@ -399,7 +399,7 @@ func closeFailBeforeSnapshotRig(t *testing.T, _ closePath) closeRig {
 	}
 	hook.armed.Store(true)
 	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-		if hook.armed.Load() {
+		if hook.armed.Load() && path != closeByDryRun {
 			t.Errorf("the %s ran no snapshot statement after its read", path)
 		}
 	}

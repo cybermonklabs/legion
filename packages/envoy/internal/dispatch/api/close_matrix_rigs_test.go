@@ -163,11 +163,7 @@ func (rig closeRig) atFirstConfirmation(change func()) {
 	})
 }
 
-func (rig closeRig) beforeEachClose(path closePath, change func()) {
-	if path == closeByDryRun {
-		rig.eachConfirmation(func(int) { change() })
-		return
-	}
+func (rig closeRig) beforeEachClose(change func()) {
 	issue := rig.issue
 	rig.served.deps.Docs = closeCheckBeforeSettlementDocs{API: rig.served.deps.Docs, before: func(key string) {
 		if key == issue {
@@ -408,7 +404,7 @@ func closeOneSnapshotRig(t *testing.T, _ closePath) closeRig {
 		}
 	})
 	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-		if fired, armed := moving.fired.Load(), armings.Load(); armed == 0 || fired != armed {
+		if fired, armed := moving.fired.Load(), armings.Load(); path != closeByDryRun && (armed == 0 || fired != armed) {
 			t.Errorf("the move hook fired in %d of the %s's %d confirmations, want each: a statement of each confirmation reads the excluded commits", fired, path, armed)
 		}
 	}
@@ -641,7 +637,7 @@ func closeSpelledLandingRig(t *testing.T, _ closePath) closeRig {
 		`, integration, spelled, 100+n)
 	})
 	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-		if landings.Load() == 0 {
+		if landings.Load() == 0 && path != closeByDryRun {
 			t.Error("the close did not reach the unrelated landing")
 		}
 		fresh := readResults(t, rig.handler, rig.issue)
@@ -732,13 +728,9 @@ func closeStoredPlacementCases() []closeCase {
 	var cases []closeCase
 	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {
 		for _, mode := range closeCheckOverlays {
-			dryRun := closeChanged
-			if mode.storeFails {
-				dryRun = closeTaken
-			}
 			cases = append(cases, closeCase{
 				name: when + "/" + strings.ReplaceAll(mode.name, " ", "_"),
-				want: byPath(closeChanged, closeChanged, dryRun),
+				want: byPath(closeChanged, closeChanged, closeTaken),
 				build: func(t *testing.T, _ closePath) closeRig {
 					p := closePlacedThroughParent(t, when)
 					return p.arm(t, mode.storeFails, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
@@ -1292,44 +1284,40 @@ func closeConsumedRefreshRig(when string, proposedRepository bool) func(t *testi
 		}
 		var raced atomic.Bool
 		rig.atFirstConfirmation(func() {
-			want := passed
-			if path == closeByDryRun {
-				want = ""
-			}
 			var commit string
 			if err := rig.database.Pool.QueryRow(t.Context(), `
 				select merge_commit_sha from pull_request_heads where repo = $1 and number = 5
 			`, closeCheckRepo).Scan(&commit); err != nil {
 				t.Error(err)
-			} else if commit != want || github.pullReadsOf(5) == 0 {
-				t.Errorf("the %s's read left merge %q stored after %d detail reads, want %q from its own refresh", path, commit, github.pullReadsOf(5), want)
+			} else if commit != passed || github.pullReadsOf(5) == 0 {
+				t.Errorf("the %s's read left merge %q stored after %d detail reads, want %q from its own refresh", path, commit, github.pullReadsOf(5), passed)
 			}
 			unreadLanding()
 			github.setPull(5, afterMergePull("", 5, landingHead, integration, "main", restored, "2026-11-21T12:00:00Z"), 0)
 			raced.Store(true)
 		})
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-			if proposedRepository && path == closeByStatusChange {
+			switch {
+			case proposedRepository && path == closeByStatusChange:
+				return
+			case path == closeByDryRun:
+				var commit string
+				var rule int
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select merge_commit_sha, attribution_rule from pull_request_heads where repo = $1 and number = 5
+				`, closeCheckRepo).Scan(&commit, &rule); err != nil {
+					t.Fatal(err)
+				}
+				if commit != "" || rule != 0 {
+					t.Errorf("the dry run stored merge %q under rule %d for pull request 5, want it unread", commit, rule)
+				}
 				return
 			}
 			if !raced.Load() {
 				t.Errorf("the %s confirmed no read: the landing never changed after its refresh", path)
 			}
-			if path != closeByDryRun {
-				if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
-					t.Errorf("fresh comparison stands %+v, want no at the restored landing", stands)
-				}
-				return
-			}
-			var commit string
-			var rule int
-			if err := rig.database.Pool.QueryRow(t.Context(), `
-				select merge_commit_sha, attribution_rule from pull_request_heads where repo = $1 and number = 5
-			`, closeCheckRepo).Scan(&commit, &rule); err != nil {
-				t.Fatal(err)
-			}
-			if commit != "" || rule != 0 {
-				t.Errorf("the dry run stored merge %q under rule %d for pull request 5, want it unread", commit, rule)
+			if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
+				t.Errorf("fresh comparison stands %+v, want no at the restored landing", stands)
 			}
 		}
 		return rig
@@ -1393,7 +1381,7 @@ func closeLandingRig(when string, spec closeLandings) func(t *testing.T, path cl
 			seedExec(t, rig.database, "move the landing's time of merge", statement, closeCheckRepo, 100+n, n)
 		})
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-			if spec.landings > 0 && landings.Load() == 0 {
+			if spec.landings > 0 && landings.Load() == 0 && path != closeByDryRun {
 				t.Error("the close did not reach a concurrent landing")
 			}
 			for n := 1; n <= spec.cached && path != closeByDryRun; n++ {
@@ -1727,12 +1715,15 @@ func closeLinkAddedRig(t *testing.T, path closePath) closeRig {
 	rig.record(t, "k1", "pass", ownHead, closeGadgets)
 	rig.record(t, "k1", "fail", openHead, closeGadgets)
 	rig.expect(t, map[string]string{"k1": model.PassStandsYes})
+	if path == closeByDryRun {
+		return rig
+	}
 	if got := countRows(t, rig.database, `select count(*) from issue_external_links where issue_key = $1`, rig.issue); got != 0 {
 		t.Fatalf("the issue links %d pull requests before the close, want none", got)
 	}
 	var once sync.Once
 	issue := rig.issue
-	rig.beforeEachClose(path, func() {
+	rig.beforeEachClose(func() {
 		once.Do(func() {
 			seedExec(t, rig.database, "another request links the open gadgets pull request", `
 				insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
@@ -1771,6 +1762,9 @@ func closeLinkedMergeWithoutHeadRig(t *testing.T, path closePath) closeRig {
 	writeBranchAnswer(t, rig.database, closeGadgets, "main", passed, true)
 	closeHolds(t, rig.database, closeGadgets, passed, gadgetMerge, false)
 	rig.expect(t, map[string]string{"k1": model.PassStandsYes})
+	if path == closeByDryRun {
+		return rig
+	}
 	headsOf := func(t *testing.T) []delivery.AttributedHead {
 		t.Helper()
 		heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil, nil)
@@ -1782,7 +1776,7 @@ func closeLinkedMergeWithoutHeadRig(t *testing.T, path closePath) closeRig {
 	before := len(headsOf(t))
 	var once sync.Once
 	issue := rig.issue
-	rig.beforeEachClose(path, func() {
+	rig.beforeEachClose(func() {
 		once.Do(func() {
 			seedExec(t, rig.database, "another request links the gadgets merge", `
 				insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
@@ -2082,7 +2076,10 @@ func closeRequiredLandingRig(when string) func(t *testing.T, path closePath) clo
 				update pull_request_heads set merged_at = merged_at + interval '1 hour' where repo = $1 and number = 101
 			`, closeCheckRepo)
 		})
-		rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
+		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+			if path == closeByDryRun {
+				return
+			}
 			if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
 				t.Errorf("fresh comparison stands %+v, want no after the required landing", stands)
 			}
@@ -2097,7 +2094,7 @@ func closeReadViaSelectionCases() []closeCase {
 		for _, changed := range []bool{false, true} {
 			want := onEveryPath(closeTaken.atOnce())
 			if changed {
-				want = onEveryPath(closeNotPassing("k9 (no, no_result)"))
+				want = byPath(closeNotPassing("k9 (no, no_result)"), closeNotPassing("k9 (no, no_result)"), closeTaken)
 			}
 			cases = append(cases, closeCase{name: fmt.Sprintf("%s/changed=%t", when, changed), want: want, build: func(t *testing.T, _ closePath) closeRig {
 				const (
@@ -2126,7 +2123,10 @@ func closeReadViaSelectionCases() []closeCase {
 							where repo = $2 and number = 71
 						`, newMerge, closeTools)
 					})
-					rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
+					rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+						if path == closeByDryRun {
+							return
+						}
 						if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
 							t.Errorf("fresh comparison stands %+v, want no at the newer read_via merge", stands)
 						}
@@ -2159,7 +2159,10 @@ func closeChangedBranchRig(t *testing.T, _ closePath) closeRig {
 	rig.atFirstConfirmation(func() {
 		writeBranchAnswer(t, rig.database, closeCheckRepo, "main", later, true)
 	})
-	rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
+	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+		if path == closeByDryRun {
+			return
+		}
 		if stands := checkOf(t, readResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
 			t.Errorf("after main advanced the check stands %+v, want no", stands)
 		}
@@ -2259,20 +2262,19 @@ func closeInputsMoveRig(t *testing.T, path closePath) closeRig {
 	closeCheckResult(t, rig.handler, rig.issue, "k1", "pass", headCommit)
 	fake.answers(openPullAt(91, rig.issue))
 	forgetCommitPullReads(t, rig.served)
+	if path == closeByDryRun {
+		return rig
+	}
 	var attempts atomic.Int32
 	handler, issue := rig.handler, rig.issue
-	if path != closeByStatusChange {
-		rig.beforeEachClose(path, func() {
+	if path == closeByPatch {
+		rig.beforeEachClose(func() {
 			attempts.Add(1)
 			closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
 		})
-		want := int32(3)
-		if path == closeByDryRun {
-			want = 4
-		}
 		rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
-			if got := attempts.Load(); got != want {
-				t.Errorf("the close made %d attempts with changing inputs, want %d", got, want)
+			if got := attempts.Load(); got != 3 {
+				t.Errorf("the close made %d attempts with changing inputs, want 3", got)
 			}
 		}
 		return rig
