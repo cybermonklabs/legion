@@ -3,14 +3,15 @@
 package native_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -39,9 +40,10 @@ type roleServiceVectors struct {
 		Refusal string                     `json:"refusal"`
 	} `json:"refused"`
 	Texts []struct {
-		Name  string `json:"name"`
-		Codec string `json:"codec"`
-		Text  string `json:"text"`
+		Name    string `json:"name"`
+		Codec   string `json:"codec"`
+		Text    string `json:"text"`
+		Refusal string `json:"refusal"`
 	} `json:"texts"`
 	Bounds []struct {
 		Codec string `json:"codec"`
@@ -79,17 +81,17 @@ type roleServiceVectors struct {
 		Scope   native.CanonicalScope `json:"scope"`
 		MaySend bool                  `json:"may_send"`
 	} `json:"may_send"`
-	Sources []struct {
-		Kind   string `json:"kind"`
-		Source string `json:"source"`
-		Status int    `json:"status"`
-	} `json:"sources"`
 }
 
 func readRoleServiceVectors(t *testing.T) roleServiceVectors {
 	t.Helper()
 	var vectors roleServiceVectors
 	readVectors(t, "role-service", &vectors)
+	for i, row := range vectors.Accepted {
+		var body bytes.Buffer
+		require.NoError(t, json.Compact(&body, row.Body))
+		vectors.Accepted[i].Body = body.Bytes()
+	}
 	return vectors
 }
 
@@ -110,26 +112,27 @@ var roleCodecs = map[string]roleCodec{
 
 func changedRecord(t *testing.T, body []byte, set map[string]json.RawMessage, unset []string) []byte {
 	t.Helper()
-	var record map[string]any
-	require.NoError(t, json.Unmarshal(body, &record))
-	parent := func(path string) (map[string]any, string) {
-		tokens := strings.Split(path, ".")
-		at := record
-		for _, token := range tokens[:len(tokens)-1] {
-			child, ok := at[token].(map[string]any)
-			require.True(t, ok, "%s names no object", path)
-			at = child
-		}
-		return at, tokens[len(tokens)-1]
-	}
 	for path, value := range set {
-		at, key := parent(path)
-		at[key] = value
+		body = changedMember(t, body, strings.Split(path, "."), value)
 	}
 	for _, path := range unset {
-		at, key := parent(path)
-		require.Contains(t, at, key)
-		delete(at, key)
+		body = changedMember(t, body, strings.Split(path, "."), nil)
+	}
+	return body
+}
+
+func changedMember(t *testing.T, body []byte, path []string, value json.RawMessage) []byte {
+	t.Helper()
+	var record map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &record), "%q names no object", path)
+	switch {
+	case len(path) > 1:
+		record[path[0]] = changedMember(t, record[path[0]], path[1:], value)
+	case value == nil:
+		require.Contains(t, record, path[0])
+		delete(record, path[0])
+	default:
+		record[path[0]] = value
 	}
 	changed, err := json.Marshal(record)
 	require.NoError(t, err)
@@ -181,6 +184,11 @@ func TestRoleServiceRefusesEachChangedBodyForItsReason(t *testing.T) {
 			t.Parallel()
 			_, err := roleCodecs[row.Codec]([]byte(row.Text))
 			require.Error(t, err)
+			if row.Refusal != "" {
+				var fault *native.RoleAuthorityError
+				require.ErrorAs(t, err, &fault)
+				require.ErrorContains(t, err, row.Refusal)
+			}
 		})
 	}
 }
@@ -231,6 +239,41 @@ func TestASendWhoseAuthorityAloneIsAtFaultIsReadWithoutIt(t *testing.T) {
 			require.ErrorContains(t, err, "envelope is not a supported envelope")
 			require.False(t, errors.As(err, &fault), "the message's own fault wins")
 			require.Zero(t, request)
+		})
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun counts the allocations of the whole program and refuses a parallel test.
+func TestASendIsRefusedWithoutReadingAListOfProjectsToItsEnd(t *testing.T) {
+	var body []byte
+	for _, row := range readRoleServiceVectors(t).Accepted {
+		if row.Name == "a send" {
+			body = row.Body
+		}
+	}
+	keys := make([]string, 90_000)
+	for i := range keys {
+		keys[i] = fmt.Sprintf(`"P%05d"`, i)
+	}
+	sorted := json.RawMessage("[" + strings.Join(keys, ",") + "]")
+	faulty := json.RawMessage("[" + strings.Repeat(`"",`, 200_000) + `""]`)
+	for _, row := range []struct {
+		name, member, refusal string
+		projects              json.RawMessage
+	}{
+		{"projects past their bound", "projects", "projects holds more than 64 keys", sorted},
+		{"projects with a fault at their start", "projects", "projects holds no project key", faulty},
+		{"an authority past its bound", "authority.scope.projects", "authority is longer than 16384 bytes", sorted},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			long := changedRecord(t, body, map[string]json.RawMessage{row.member: row.projects}, nil)
+			require.Less(t, len(long), native.RoleServiceRequestMaxBytes)
+			var err error
+			allocations := testing.AllocsPerRun(1, func() { _, err = native.DecodeRoleSendRequest(long) })
+			require.ErrorContains(t, err, row.refusal)
+			require.Less(t, allocations, 1000.0)
+			var fault *native.RoleAuthorityError
+			require.Equal(t, row.member != "projects", errors.As(err, &fault))
 		})
 	}
 }
@@ -322,18 +365,38 @@ func TestRoleServiceSubjectsAndReplies(t *testing.T) {
 	}
 }
 
-func TestRoleServiceSendRightsAndSources(t *testing.T) {
+func TestRoleServiceSendRights(t *testing.T) {
 	t.Parallel()
-	vectors := readRoleServiceVectors(t)
-	for _, row := range vectors.MaySend {
+	for _, row := range readRoleServiceVectors(t).MaySend {
 		require.Equal(t, row.MaySend, row.Scope.MaySend(), "%+v", row.Scope)
 	}
-	for _, row := range vectors.Sources {
-		require.Equal(t, row.Status, native.RolePublisherSourceStatus(row.Kind, row.Source), "%s from %s", row.Source, row.Kind)
+}
+
+func TestAStatedEnvelopeHoldsItsOwnMembersUnderTheirExactNames(t *testing.T) {
+	t.Parallel()
+	const (
+		rest = `"event_id":"event-a","source_event_id":"source-a","topic":"notifications.role.INFRA.controller","dedupe_key":"publish.a","issued_at":1,"payload_summary":"a <b> & c","trace_id":"trace-a"`
+		own  = `"source":"agent",` + rest
+	)
+	for _, row := range []struct{ name, envelope, want string }{
+		{"its own members alone", `{` + own + `}`, `{` + own + `}`},
+		{"another spelling after its own", `{` + own + `,"Source":"dispatch"}`, `{` + own + `}`},
+		{"another spelling before its own", `{"SOURCE":"dispatch",` + own + `}`, `{` + own + `}`},
+		{"a member of another spelling alone", `{` + own + `,"Source_session":"ses_b"}`, `{` + own + `}`},
+		{"a member twice", `{` + own + `,"source":"human"}`, `{"source":"human",` + rest + `}`},
+		{"an unknown member", `{` + own + `,"later":{"source":"dispatch"}}`, `{` + own + `}`},
+		{"another spelling in the sender", `{` + own + `,"sender":{"session_id":"ses_a","Session_id":"ses_b","later":1}}`, `{` + own + `,"sender":{"session_id":"ses_a"}}`},
+		{"a session's own mention key", `{` + own + `,"mention_dedupe_keys":{"ses_a":"key-a","SES_A":"key-b"}}`, `{` + own + `,"mention_dedupe_keys":{"ses_a":"key-a","SES_A":"key-b"}}`},
+	} {
+		require.JSONEq(t, row.want, string(native.StatedEnvelope([]byte(row.envelope))), row.name)
 	}
-	for _, source := range []string{"dispatch", "github", "legion-daemon"} {
-		_, reserved := contracts.PublisherOf(source)
-		require.True(t, reserved, source)
+	for name, body := range map[string]string{
+		"no JSON": `{`, "no object": `[]`, "null": `null`, "no source": `{` + rest + `}`,
+		"a source of another spelling alone": `{"Source":"agent",` + rest + `}`,
+		"an unknown source":                  `{"source":"nobody",` + rest + `}`,
+		"text that is not UTF-8":             `{` + own + `,"payload":"` + "\xff" + `"}`,
+	} {
+		require.Nil(t, native.StatedEnvelope([]byte(body)), name)
 	}
 }
 
@@ -360,16 +423,13 @@ func TestARoleSendSubjectRefusesAMachineIDWithADot(t *testing.T) {
 	require.ErrorContains(t, err, "is no role service caller")
 }
 
-func TestADispatchStatesItsScopeAndItsRowOfTheRoleService(t *testing.T) {
+func TestADispatchStatesItsScopeForEverySend(t *testing.T) {
 	t.Parallel()
 	scope, err := native.RoleServiceDispatchScope("dispatch-a")
 	require.NoError(t, err)
 	stated, err := native.EncodeTokenAnswer(scope)
 	require.NoError(t, err)
 	require.Equal(t, `{"scope":"all","read_only":false,"approve_only":false,"projects":[],"binding_generation":0,"on_behalf_of":"dispatch:dispatch-a"}`, string(stated))
-	row, err := native.RoleServiceDispatchRow("dispatch-a")
-	require.NoError(t, err)
-	require.Equal(t, `{"kind":"dispatch","identity":"dispatch-a","scope":{"scope":"all","read_only":false,"approve_only":false,"projects":[],"binding_generation":0}}`, string(row))
 
 	for name, machineID := range map[string]string{
 		"empty": "", "with a dot": "dispatch.a", "with a space": "dispatch a", "a wildcard": "*",
@@ -378,8 +438,5 @@ func TestADispatchStatesItsScopeAndItsRowOfTheRoleService(t *testing.T) {
 		scope, err := native.RoleServiceDispatchScope(machineID)
 		require.Error(t, err, name)
 		require.Zero(t, scope, name)
-		row, err := native.RoleServiceDispatchRow(machineID)
-		require.Error(t, err, name)
-		require.Nil(t, row, name)
 	}
 }

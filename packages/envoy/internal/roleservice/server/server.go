@@ -25,6 +25,8 @@ import (
 // send its answer and close.
 const DrainLimit = native.RolePassWait + 2*time.Second
 
+const writeDeadline = answerBound / 2
+
 // Run serves until ctx ends, and then drains. The NATS connection is made in the background and
 // again after each loss, so Run ends early only where a setting or the HTTP address does not serve.
 func Run(ctx context.Context, values Values, logger *slog.Logger) error {
@@ -44,7 +46,8 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 func dial(values Values, logger *slog.Logger) (*nats.Conn, error) {
 	option, keeper := natscred.RoleService(values.credential)
 	return bus.Dial("envoy-role-service", values.NATSURLs, values.lookup, bus.WithCredential(option, keeper),
-		bus.WithInboxPrefix(natsgrant.RoleServiceInbox), bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
+		bus.WithInboxPrefix(natsgrant.RoleServiceInbox), bus.WithConnectInBackground(), bus.WithSilentCutDetection(),
+		bus.WithWriteDeadline(writeDeadline), bus.WithLogger(logger))
 }
 
 func runOn(ctx context.Context, conn *nats.Conn, listener net.Listener, trusted TrustedScopes, logger *slog.Logger) error {
@@ -56,15 +59,10 @@ func runOn(ctx context.Context, conn *nats.Conn, listener net.Listener, trusted 
 	}
 	var stopping atomic.Bool
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: routes(registry, func() string {
-		switch {
-		case stopping.Load():
+		if stopping.Load() {
 			return "stopping"
-		case !conn.IsConnected():
-			return "no NATS connection"
-		case !endpoint.subscribed():
-			return "NATS has not confirmed the subscription"
 		}
-		return ""
+		return endpoint.notSubscribed()
 	})}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()

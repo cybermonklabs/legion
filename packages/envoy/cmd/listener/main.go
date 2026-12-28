@@ -1589,8 +1589,8 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
 	}
-	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())

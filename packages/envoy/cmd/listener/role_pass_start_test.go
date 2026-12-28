@@ -329,7 +329,11 @@ func TestAListenerProcessTakesHandOversWithWebhooksAndWithout(t *testing.T) {
 			env := append([]string{bus.ServiceTokenFileEnvVar + "=" + hub.credential(t, row.kind+"/"+row.machine+"/*"), bus.AllowRemoteEnvVar + "=1"}, row.env...)
 			listener := startListenerProcessAsIs(t, binary, hub.URL(), row.machine, env...)
 			listener.waitHealthy(t)
-			listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
+			const opened, subscribed = `"msg":"envoy-listener /v1 open"`, `"msg":"role pass subscribed"`
+			listener.WaitForOutput(t, subscribed)
+			if output := listener.Output.String(); !strings.Contains(output, opened) || strings.Index(output, opened) > strings.Index(output, subscribed) {
+				t.Fatalf("the listener took role sends before it opened its own routes:\n%s", output)
+			}
 			testwait.Eventually(t, "the listener to be ready", func() bool {
 				status, _ := callListener(t, listener.port, http.MethodGet, "/readyz", "")
 				return status == http.StatusOK

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -59,6 +61,16 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 		want.Holder = &native.RoleSendHolder{Session: "ses_holder", Process: "process-a", HolderEpoch: 7, HolderState: state}
 		return want
 	}
+	lapsedIn := func(process string) listenerwire.RoleRefusal {
+		body := lapsed("unresponsive")
+		body.ClientInstanceID = process
+		return body
+	}
+	holderLapsedIn := func(process string) answered {
+		want := holderLapsed("unresponsive")
+		want.Holder.Process = process
+		return want
+	}
 	for i, row := range []struct {
 		name          string
 		status        int
@@ -80,9 +92,13 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 		{name: "acceptance that names no message", status: 200, body: map[string]any{}, want: unavailable(native.RoleUnavailableMaybeStored, 1000)},
 		{name: "no holder", status: 404, body: listenerwire.RoleRefusal{Error: "no holder", Reason: "unclaimed"}, want: refused(native.RoleSendRefusalUnclaimed)},
 		{name: "lapsed holder", status: 404, body: lapsed("unresponsive"), want: holderLapsed("unresponsive")},
-		{name: "no source session", status: 404, body: listenerwire.RoleRefusal{Error: "no holder; nothing was kept", Reason: "unclaimed"}, fields: map[string]any{"source_session": nil},
+		{name: "lapsed holder with the longest process that fits", status: 404, body: lapsedIn(strings.Repeat("p", 64)), want: holderLapsedIn(strings.Repeat("p", 64))},
+		{name: "lapsed holder with a process that does not fit", status: 404, body: lapsedIn(strings.Repeat("p", 65)), want: holderLapsedIn("")},
+		{name: "no source session", status: 404, body: listenerwire.RoleRefusal{Code: listenerwire.CodeRoleNotKept, Error: "no holder; nothing was kept", Reason: "unclaimed"},
 			want: refused(native.RoleSendRefusalNoSourceSession)},
-		{name: "no source session, connected only", status: 404, connectedOnly: true, body: listenerwire.RoleRefusal{Error: "no holder", Reason: "unclaimed"}, fields: map[string]any{"source_session": nil},
+		{name: "no source session and a lapsed holder", status: 404, body: listenerwire.RoleRefusal{Code: listenerwire.CodeRoleNotKept, Error: "lapsed; nothing was kept", Reason: "holder_lapsed", Holder: "ses_holder", HolderState: "gone"},
+			want: refused(native.RoleSendRefusalNoSourceSession)},
+		{name: "no holder for a message that names no source session", status: 404, body: listenerwire.RoleRefusal{Error: "no holder", Reason: "unclaimed"}, fields: map[string]any{"source_session": nil},
 			want: refused(native.RoleSendRefusalUnclaimed)},
 		{name: "no holder for a daemon", status: 404, fromDaemon: true, body: listenerwire.RoleRefusal{Error: "no holder", Reason: "unclaimed"}, fields: map[string]any{"source_session": nil},
 			want: refused(native.RoleSendRefusalUnclaimed)},
@@ -103,6 +119,8 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 		{name: "another refusal with no reason", status: 403, body: listenerwire.APIError{Error: "only the daemon may use this key"}, want: answered{code: "403", text: "only the daemon may use this key"}},
 		{name: "key of another message", status: 409, body: listenerwire.APIError{Error: "use a new key"}, want: answered{code: "409", text: "use a new key"}},
 		{name: "refusal with no text", status: 400, body: map[string]any{}, want: answered{code: "400", text: "Bad Request"}},
+		{name: "refusal that cannot be read", status: 404, body: map[string]any{"error": "no holder", "reason": 7}, want: unavailable(native.RoleUnavailableMaybeStored, 1000)},
+		{name: "too large that cannot be read", status: 413, body: map[string]any{"error": 7}, want: unavailable(native.RoleUnavailableMaybeStored, 1000)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			listenerAnswers := answersWith(row.status, row.body)(native.RolePassRequest{})
@@ -170,6 +188,7 @@ func TestASendThatIsNotItsCallersOwnReachesNoListener(t *testing.T) {
 	daemon, dispatch := newCaller(t, url, native.RoleCallerDaemon, "infra", ""), newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", "")
 	contextID, err := native.ListenerContextID("listener-a", ceiling)
 	require.NoError(t, err)
+	fromDispatch := map[string]any{"source": "dispatch", "source_session": nil}
 	alone := sendOf(t, "listener-alone", scope, nil)
 	alone.Authority = native.RoleRequestAuthority{Ceiling: &ceiling}
 	otherRole := sendOf(t, "other-role", scope, nil)
@@ -189,11 +208,9 @@ func TestASendThatIsNotItsCallersOwnReachesNoListener(t *testing.T) {
 		{"person that the subject does not prove", session, sendOf(t, "forged-person", behind("person:babbage@example.com", scope), nil), "", native.RoleSendRefusalForbiddenCaller},
 		{"session with every project", session, sendOf(t, "forged-all", everyProject(), nil), "", native.RoleSendRefusalForbiddenCaller},
 		{"service with another scope than its configured one", daemon, sendOf(t, "forged-service", behind("daemon:infra", everyProject()), nil), "", native.RoleSendRefusalForbiddenCaller},
-		{"Dispatch on behalf of another one", dispatch, sendOf(t, "forged-dispatch", behind("dispatch:dispatch-b", everyProject()), nil), "", native.RoleSendRefusalForbiddenCaller},
-		{"Dispatch on behalf of a person", dispatch, sendOf(t, "forged-dispatch-person", everyProject(), nil), "", native.RoleSendRefusalForbiddenCaller},
+		{"Dispatch on behalf of another one", dispatch, sendOf(t, "forged-dispatch", behind("dispatch:dispatch-b", everyProject()), fromDispatch), "", native.RoleSendRefusalForbiddenCaller},
+		{"Dispatch on behalf of a person", dispatch, sendOf(t, "forged-dispatch-person", everyProject(), fromDispatch), "", native.RoleSendRefusalForbiddenCaller},
 		{"service that no row names", newCaller(t, url, native.RoleCallerDaemon, "docs", ""), sendOf(t, "unlisted", behind("daemon:docs", scope), nil), "", native.RoleSendRefusalForbiddenCaller},
-		{"source dispatch from a session", session, sendOf(t, "source-dispatch", scope, map[string]any{"source": "dispatch"}), "403", ""},
-		{"source github", session, sendOf(t, "source-github", scope, map[string]any{"source": "github"}), "400", ""},
 		{"topic of another role", session, otherRole, "400", ""},
 		{"topic of no role", session, sendOf(t, "team-topic", scope, map[string]any{"topic": "notifications.team.a"}), "400", ""},
 		{"id that is not the envelope's key", session, attempt, "400", ""},
@@ -207,6 +224,55 @@ func TestASendThatIsNotItsCallersOwnReachesNoListener(t *testing.T) {
 	}
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "own", scope, nil)).Outcome)
 	require.EqualValues(t, 1, listener.count.Load(), "only the caller's own send was handed over")
+}
+
+func TestEachCallerStatesItsOwnSourceAlone(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	newRig(t, url)
+	listener := newStandIn(t, url, accepted())
+	scope, ceiling := named("INFRA"), behind("listener:listener-a", everyProject())
+	ofDaemon, ofOperator, ofDispatch := behind("daemon:infra", scope), behind("operator:operator-a", scope), behind("dispatch:dispatch-a", everyProject())
+	contextID, err := native.ListenerContextID("listener-a", ceiling)
+	require.NoError(t, err)
+	session, speaker := newSession(t, url, sender, scope), newCaller(t, url, native.RoleCallerListener, "listener-a", contextID)
+	delegating := func(caller native.VerifiedDelegatedCaller) native.RoleRequestAuthority {
+		return native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &caller}
+	}
+	handedOver := 0
+	for _, from := range []struct {
+		name      string
+		caller    *caller
+		authority native.RoleRequestAuthority
+		own       string
+	}{
+		{"session", session, native.RoleRequestAuthority{Scope: &scope}, "agent"},
+		{"daemon", newCaller(t, url, native.RoleCallerDaemon, "infra", ""), native.RoleRequestAuthority{Scope: &ofDaemon}, "agent"},
+		{"operator", newCaller(t, url, native.RoleCallerOperator, "operator-a", ""), native.RoleRequestAuthority{Scope: &ofOperator}, "agent"},
+		{"dispatch", newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", ""), native.RoleRequestAuthority{Scope: &ofDispatch}, "dispatch"},
+		{"listener for a session", speaker, delegating(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Scope: scope}), "agent"},
+		{"listener for a dispatch", speaker, delegating(native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: behind("dispatch:dispatch-a", scope)}), "dispatch"},
+	} {
+		for _, source := range []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"} {
+			request := sendOf(t, "publish.source", scope, map[string]any{"source": source, "source_session": nil})
+			request.Authority = from.authority
+			answer := from.caller.send(t, request)
+			if source == from.own {
+				require.Equal(t, native.RoleSendOutcomeDelivered, answer.Outcome, "%s from a %s: %+v", source, from.name, answer)
+				handedOver++
+				continue
+			}
+			require.Equal(t, "403", answer.code, "%s from a %s: %+v", source, from.name, answer)
+		}
+	}
+	thenSpelled := func(id, source, other string) native.RoleSendRequest {
+		request := sendOf(t, id, scope, map[string]any{"source": source})
+		request.Envelope = append(bytes.TrimSuffix(request.Envelope, []byte("}")), fmt.Sprintf(`,"Source":%q}`, other)...)
+		return request
+	}
+	require.Equal(t, "403", session.send(t, thenSpelled("source-twice", "dispatch", "agent")).code)
+	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, thenSpelled("own-spelling", "agent", "human")).Outcome, "another spelling of a name states nothing")
+	require.EqualValues(t, handedOver+1, listener.count.Load())
 }
 
 func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing.T) {
@@ -240,12 +306,12 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 		fromGitHub := maps.Clone(from.fields)
 		fromGitHub["source"] = "github"
 		messages := []struct {
-			name, member string
-			value        json.RawMessage
+			name, member, code string
+			value              json.RawMessage
 		}{
-			{"broken envelope", "envelope", raw("{}")},
-			{"id that is not the envelope's key", "publication_id", raw("publish.other")},
-			{"source of another publisher", "envelope", raw(string(envelope(t, id, fromGitHub)))},
+			{"broken envelope", "envelope", "400", raw("{}")},
+			{"id that is not the envelope's key", "publication_id", "400", raw("publish.other")},
+			{"source of another publisher", "envelope", "403", raw(string(envelope(t, id, fromGitHub)))},
 		}
 		ask := func(request map[string]json.RawMessage) answered {
 			answer, err := from.caller.ask(t, raw(request))
@@ -255,7 +321,7 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 		for _, message := range messages {
 			request := maps.Clone(sound)
 			request[message.member] = message.value
-			require.Equal(t, "400", ask(request).code, "%s: sound authority, %s", from.name, message.name)
+			require.Equal(t, message.code, ask(request).code, "%s: sound authority, %s", from.name, message.name)
 		}
 		for _, fault := range []struct{ name, authority string }{
 			{"missing", ""},
@@ -274,7 +340,7 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 			for _, message := range messages {
 				both := maps.Clone(request)
 				both[message.member] = message.value
-				require.Equal(t, "400", ask(both).code, "%s: authority %s, %s", from.name, fault.name, message.name)
+				require.Equal(t, message.code, ask(both).code, "%s: authority %s, %s", from.name, fault.name, message.name)
 			}
 		}
 	}
@@ -283,12 +349,23 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 	require.NoError(t, err)
 	attempt := sendOf(t, "publish.kept", ceiling, map[string]any{"source": "dispatch", "source_session": nil})
 	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
-	var delegated map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(encoded(t, attempt), &delegated))
-	delegated["authority"] = json.RawMessage(`"none"`)
-	answer, err := newCaller(t, url, native.RoleCallerListener, "listener-a", contextID).ask(t, raw(delegated))
-	require.NoError(t, err)
-	require.Equal(t, forbidden(attempt.PublicationID), answer, "a listener may have sent it for Dispatch")
+	speaker := newCaller(t, url, native.RoleCallerListener, "listener-a", contextID)
+	for _, row := range []struct {
+		name    string
+		request native.RoleSendRequest
+		want    answered
+	}{
+		{"Dispatch", attempt, forbidden(attempt.PublicationID)},
+		{"a session", sendOf(t, "publish.session", ceiling, nil), forbidden("publish.session")},
+		{"nobody", sendOf(t, "publish.nobody", ceiling, map[string]any{"source": "human"}), answered{code: "403", text: "a dispatch states the source dispatch, not human"}},
+	} {
+		var delegated map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(encoded(t, row.request), &delegated))
+		delegated["authority"] = json.RawMessage(`"none"`)
+		answer, err := speaker.ask(t, raw(delegated))
+		require.NoError(t, err)
+		require.Equal(t, row.want, answer, "a listener may have sent it for %s", row.name)
+	}
 	require.Zero(t, listener.count.Load())
 }
 
@@ -304,6 +381,9 @@ func TestAnAnswerGoesOnlyToTheCallersOwnReplySubject(t *testing.T) {
 	of := func(authority native.RoleRequestAuthority) func(id string) []byte {
 		return func(id string) []byte {
 			request := sendOf(t, id, scope, nil)
+			if authority.Scope == &ofDispatch {
+				request = sendOf(t, id, scope, map[string]any{"source": "dispatch", "source_session": nil})
+			}
 			request.Authority = authority
 			return encoded(t, request)
 		}
@@ -366,7 +446,11 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 		{"another key", "publish.post-2", nil},
 	} {
 		for _, kind := range kinds {
-			request := sendOf(t, key, everyProject(), map[string]any{"source_session": nil})
+			source := "agent"
+			if kind == native.RoleCallerDispatch {
+				source = "dispatch"
+			}
+			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
 			request.PublicationID = row.id
 			_, refusal := checkMessage(kind, request)
 			var takes bool
@@ -461,6 +545,55 @@ func TestASilentListenerHoldsUpNoOtherSend(t *testing.T) {
 	require.Empty(t, silent)
 }
 
+type faulty struct {
+	name         string
+	request      native.RoleSendRequest
+	code, reason string
+}
+
+func faultyFrom(t *testing.T) []faulty {
+	t.Helper()
+	scope := named("INFRA")
+	otherRole, attempt := sendOf(t, "other-role", scope, nil), sendOf(t, "publish.kept", scope, nil)
+	otherRole.Role = "implementer"
+	attempt.PublicationID = bus.KeptAttemptMsgID("publish.kept", "INFRA.reviewer", 2)
+	return []faulty{
+		{"topic of another role", otherRole, "400", ""},
+		{"topic of no role", sendOf(t, "team-topic", scope, map[string]any{"topic": "notifications.team.a"}), "400", ""},
+		{"id that is not the envelope's key", attempt, "400", ""},
+		{"source of another publisher", sendOf(t, "source-github", scope, map[string]any{"source": "github"}), "403", ""},
+		{"another session as the source", sendOf(t, "source-session", scope, map[string]any{"source_session": "ses_other"}), "", native.RoleSendRefusalSenderMismatch},
+		{"scope that the subject does not prove", sendOf(t, "forged-scope", named("INFRA", "SECRET"), nil), "", native.RoleSendRefusalForbiddenCaller},
+	}
+}
+
+type recorder chan string
+
+func (r recorder) Send(_ context.Context, _ Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
+	r <- request.PublicationID
+	return native.RoleSendAnswer{PublicationID: request.PublicationID, Outcome: native.RoleSendOutcomeStored, EventID: "event-stored"}, nil
+}
+
+func TestNoSenderGetsASendAtFault(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	conn, given := testnats.Connect(t, url), make(recorder, 32)
+	_, err := Serve(conn, given, trustedHere(), NewSends(metrics.New()), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+	readOnly := named("INFRA")
+	readOnly.ReadOnly = true
+	session, reader := newSession(t, url, sender, named("INFRA")), newSession(t, url, sender, readOnly)
+	for _, row := range faultyFrom(t) {
+		answer := session.send(t, row.request)
+		require.Equal(t, []string{row.code, row.reason}, []string{answer.code, answer.Reason}, "%s: %+v", row.name, answer)
+	}
+	require.Equal(t, native.RoleSendRefusalForbiddenCaller, reader.send(t, sendOf(t, "read-only", readOnly, nil)).Reason)
+	require.Equal(t, native.RoleSendOutcomeStored, session.send(t, sendOf(t, "sound", named("INFRA"), nil)).Outcome)
+	require.Equal(t, "sound", testwait.Receive(t, "the sound send", given))
+	require.Empty(t, given)
+}
+
 func TestASendPastTheBoundIsAnsweredAtOnce(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -475,6 +608,10 @@ func TestASendPastTheBoundIsAnsweredAtOnce(t *testing.T) {
 	}
 	answer := session.send(t, sendOf(t, "publish.over", named("INFRA"), nil))
 	require.Equal(t, answered{RoleSendAnswer: native.RoleSendAnswer{PublicationID: "publish.over", Outcome: native.RoleSendOutcomeUnavailable, RetryAfterMS: native.RoleUnavailableRetryMS}}, answer)
+	for _, row := range faultyFrom(t) {
+		answer := session.send(t, row.request)
+		require.Equal(t, []string{row.code, row.reason}, []string{answer.code, answer.Reason}, "%s: %+v", row.name, answer)
+	}
 	require.Empty(t, listener.passes)
 }
 

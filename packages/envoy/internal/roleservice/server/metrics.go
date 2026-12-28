@@ -5,16 +5,24 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// SendsMetric counts each send that the service took, once, by outcome and reason. The outcome is
-// the send answer's own, or "error" for a send answered with an error status or with nothing. The
-// reason is a word of sendReasons: a refusal's is the wire's, and an unavailable send's says more
-// than the wire, which leaves it empty for causes that an operator must tell apart.
+// SendsMetric counts each send that the service took, once, by the caller's kind, outcome and reason.
+// The kind is that of the caller that a listener speaks for, once the send proves it, else that of the
+// subject, or "unknown" where the subject names no caller. The outcome is the send answer's own, or
+// "error" for a send answered with an error status or with nothing. The reason is a word of
+// sendReasons: a refusal's is the wire's, and an unavailable send's says more than the wire, which
+// leaves it empty for causes that an operator must tell apart.
 const SendsMetric = "envoy_role_service_sends_total"
 
 // ReadyMetric is 1 while /readyz answers 200, and 0 while it does not.
 const ReadyMetric = "envoy_role_service_ready"
 
 const outcomeError = "error"
+
+const unknownCaller = "unknown"
+
+var callerKinds = []string{
+	native.RoleCallerSession, native.RoleCallerListener, native.RoleCallerDispatch, native.RoleCallerDaemon, native.RoleCallerOperator,
+}
 
 const (
 	noReason = ""
@@ -54,19 +62,24 @@ var sendReasons = map[string][]string{
 // away, and the Sender what it is given.
 type Sends struct{ counter *metrics.Counter }
 
-// NewSends registers the count, with every outcome and reason at 0.
+// NewSends registers the count, with every kind of caller, outcome and reason at 0.
 func NewSends(registry *metrics.Registry) *Sends {
-	s := &Sends{registry.NewCounter(SendsMetric, "Role sends that the role service took, by outcome and by the reason that the service decided it for.")}
+	s := &Sends{registry.NewCounter(SendsMetric, "Role sends that the role service took, by the kind of the caller, by outcome and by the reason that the service decided it for.")}
 	for outcome, reasons := range sendReasons {
 		for _, reason := range reasons {
-			s.counter.Declare(labels(outcome, reason)...)
+			for _, kind := range callerKinds {
+				s.counter.Declare(labels(kind, outcome, reason)...)
+			}
 		}
 	}
+	s.counter.Declare(labels(unknownCaller, outcomeError, foreignReply)...)
 	return s
 }
 
-func (s *Sends) count(outcome, reason string) { s.counter.Inc(labels(outcome, reason)...) }
+func (s *Sends) count(kind, outcome, reason string) {
+	s.counter.Inc(labels(kind, outcome, reason)...)
+}
 
-func labels(outcome, reason string) [][2]string {
-	return [][2]string{{"outcome", outcome}, {"reason", reason}}
+func labels(kind, outcome, reason string) [][2]string {
+	return [][2]string{{"caller_kind", kind}, {"outcome", outcome}, {"reason", reason}}
 }

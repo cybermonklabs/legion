@@ -625,7 +625,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
 		if err != nil {
-			return fail(fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err))
+			return fail(keptCopyUnread{fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err)})
 		}
 		if inside {
 			held.repeat = !ownSend || held.item.EventID != item.EventID
@@ -634,6 +634,10 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
 	}
 }
+
+type keptCopyUnread struct{ error }
+
+func (e keptCopyUnread) Unwrap() error { return e.error }
 
 func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) int64 {
 	stored, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)

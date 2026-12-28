@@ -3,6 +3,8 @@
 
 package native
 
+import "time"
+
 const (
 	RoleSendVerb               = "send"
 	RoleReplyToken             = "roles"
@@ -13,6 +15,11 @@ const (
 	RoleAuthorityMaxBytes      = 16384
 	RoleUnavailableRetryMS     = 1000
 )
+
+// RolePassWait is how long the role service waits for a listener's answer to a send: the listener's
+// longest answer, 8 seconds, and one for the two hops. A caller of the role service waits longer
+// than this.
+const RolePassWait = 9000 * time.Millisecond
 
 const (
 	RoleCallerSession  = "session"

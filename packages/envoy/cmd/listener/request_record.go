@@ -68,6 +68,7 @@ type requestRecord struct {
 	charge                      *senderCharge
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
+	mayBeStored, turned         bool
 }
 
 type requestRecordKey struct{}
@@ -213,7 +214,11 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")
+	code := ""
+	if rec.credential == credentialRolePass {
+		code = listenerwire.CodeRoleNotKept
+	}
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, code)
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
@@ -235,8 +240,21 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 	rec.refuseWith(w, http.StatusTooManyRequests, outcomeSenderRateLimited, refusal.answer())
 }
 
+func (rec *requestRecord) tried(err error) {
+	var unread keptCopyUnread
+	rec.mayBeStored = rec.mayBeStored || mayHaveStored(err) || earlierAttemptInProcess(err) ||
+		errors.Is(err, errStoredCopyUnread) || errors.Is(err, bus.ErrDuplicateWithoutSequence) || errors.As(err, &unread)
+}
+
+func (rec *requestRecord) turns(status int) bool {
+	return rec.mayBeStored && rec.credential == credentialRolePass && status >= http.StatusMultipleChoices
+}
+
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.logged = true
+	if rec.turns(status) {
+		rec.turned, status, outcome = true, http.StatusServiceUnavailable, outcomeBusUnavailable
+	}
 	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {
 		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession

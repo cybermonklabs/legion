@@ -120,6 +120,8 @@ func readRoleMessage(args []string, stderr io.Writer) (roleMessage, error) {
 		}
 		return roleMessage{}, err
 	}
+	emptyID := false
+	flags.Visit(func(set *flag.Flag) { emptyID = emptyID || set.Name == "id" && message.id == "" })
 	switch {
 	case flags.NArg() > 0:
 		return roleMessage{}, fmt.Errorf("unexpected argument %q", flags.Arg(0))
@@ -129,6 +131,8 @@ func readRoleMessage(args []string, stderr io.Writer) (roleMessage, error) {
 		return roleMessage{}, fmt.Errorf("--role is required: a role as its topic names it after the project, %s", roles.PatternString)
 	case strings.TrimSpace(message.text) == "":
 		return roleMessage{}, errors.New("--text holds no text")
+	case emptyID:
+		return roleMessage{}, errors.New("--id is empty: name the publication_id of the send to repeat, or leave --id out for a new message")
 	}
 	if _, err := contracts.ClaimProject(message.role, message.project); err != nil {
 		return roleMessage{}, err

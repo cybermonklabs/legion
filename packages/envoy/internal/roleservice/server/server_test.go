@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,16 +279,84 @@ func TestTheServiceStopsWithNoNATSServer(t *testing.T) {
 	require.NoError(t, stop())
 }
 
+func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	base, _ := startServer(t, url)
+	awaitReady(t, base, http.StatusOK)
+	newStandIn(t, url, accepted())
+	dispatch := newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", "")
+	fields := map[string]any{"source": "dispatch", "source_session": nil}
+	require.Equal(t, native.RoleSendOutcomeDelivered, dispatch.send(t, sendOf(t, "publish.dispatch", behind("dispatch:dispatch-a", everyProject()), fields)).Outcome)
+	require.Equal(t, native.RoleSendRefusalForbiddenCaller, dispatch.send(t, sendOf(t, "publish.narrow", behind("dispatch:dispatch-a", named("INFRA")), fields)).Reason)
+}
+
+func TestAWriteThatNATSDoesNotTakeEndsWhileItsAnswerCanStillGoOut(t *testing.T) {
+	t.Parallel()
+	values, err := ReadSettings([]string{"NATS_URLS=nats://" + testport.Refused(t), "NATS_SERVICE_TOKEN_FILE=" + filepath.Join(t.TempDir(), "token")})
+	require.NoError(t, err)
+	conn, err := dial(values, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	require.LessOrEqual(t, conn.Opts.FlusherTimeout, answerBound/2, "half of an answer's time is left to connect again and send it")
+}
+
+func runHere(t *testing.T, conn *nats.Conn) (base string, stop context.CancelFunc, ended <-chan error) {
+	t.Helper()
+	address, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runOn(ctx, conn, address, nil, slog.New(slog.DiscardHandler)) }()
+	return "http://" + address.Addr().String(), stop, done
+}
+
+func TestTheServiceIsNotReadyWhereNATSRefusesItsSubscription(t *testing.T) {
+	t.Parallel()
+	granted := natsgrant.RoleService()
+	for _, row := range []struct {
+		name      string
+		subscribe []string
+	}{
+		{"of sends", slices.DeleteFunc(slices.Clone(granted.Subscribe), func(subject string) bool { return strings.HasPrefix(subject, native.RoleServicePrefix) })},
+		{"of all but its inbox", []string{natsgrant.RoleServiceInbox + ".>"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			config := func(subscribe []string) string {
+				return testnats.GrantedUsersConfig(testnats.StaticUser{NKey: public, Publish: granted.Publish, Subscribe: subscribe})
+			}
+			hub, url := testnats.StartConfig(t, config(row.subscribe), []string{"-js"}, false)
+			conn, err := nats.Connect(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.ReconnectWait(time.Millisecond), nats.MaxReconnects(-1))
+			require.NoError(t, err)
+			t.Cleanup(conn.Close)
+			reconnect := func() {
+				before := conn.Stats().Reconnects
+				require.NoError(t, conn.ForceReconnect())
+				testwait.Eventually(t, "a new connection", func() bool { return conn.IsConnected() && conn.Stats().Reconnects > before })
+			}
+			base, stop, ended := runHere(t, conn)
+			for range 5 {
+				awaitReady(t, base, http.StatusServiceUnavailable)
+				_, body := health(t, base, "/readyz")
+				require.Equal(t, "NATS refused a subscription of the service", body.Error)
+				reconnect()
+			}
+			require.NoError(t, hub.Reload(t, config(granted.Subscribe)))
+			reconnect()
+			awaitReady(t, base, http.StatusOK)
+			stop()
+			require.NoError(t, testwait.Receive(t, "the service to stop", ended))
+		})
+	}
+}
+
 func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	address, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	base := "http://" + address.Addr().String()
-	ctx, stop := context.WithCancel(t.Context())
-	ended := make(chan error, 1)
-	go func() { ended <- runOn(ctx, conn, address, nil, slog.New(slog.DiscardHandler)) }()
+	base, stop, ended := runHere(t, conn)
 	awaitReady(t, base, http.StatusOK)
 	held, answer := make(chan struct{}), accepted()
 	release := sync.OnceFunc(func() { close(held) })
@@ -324,7 +393,7 @@ func TestSettings(t *testing.T) {
 	require.Equal(t, []string{"nats://a:4222", "nats://b:4222"}, values.NATSURLs)
 	require.Equal(t, ":9040", values.Listen)
 	require.Equal(t, behind("daemon:infra", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}))
-	require.Nil(t, values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "infra"}))
+	require.Nil(t, values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerOperator, Identity: "infra"}))
 	remote, set := values.lookup("ENVOY_ALLOW_REMOTE_NATS")
 	require.True(t, set)
 	require.Equal(t, "1", remote)
@@ -336,16 +405,9 @@ func TestSettings(t *testing.T) {
 		return `{"kind":"` + kind + `","identity":"` + identity + `","scope":` + scope + `}`
 	}
 	const otherLayout = `{ "approve_only": false, "binding_generation": 0, "owner": "", "projects": ["INFRA"], "read_only": false, "scope": "named" }`
-	values, err = ReadSettings(trusted("[ " + row("dispatch", "dispatch-a", otherLayout) + " ]"))
+	values, err = ReadSettings(trusted("[ " + row("daemon", "infra", otherLayout) + " ]"))
 	require.NoError(t, err)
-	require.Equal(t, behind("dispatch:dispatch-a", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a"}))
-	deployed, err := native.RoleServiceDispatchRow("dispatch-b")
-	require.NoError(t, err)
-	stated, err := native.RoleServiceDispatchScope("dispatch-b")
-	require.NoError(t, err)
-	values, err = ReadSettings(trusted("[" + string(deployed) + "]"))
-	require.NoError(t, err)
-	require.Equal(t, stated, *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-b"}))
+	require.Equal(t, behind("daemon:infra", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}))
 	for _, refused := range []struct {
 		name, names string
 		environ     []string
@@ -370,6 +432,8 @@ func TestSettings(t *testing.T) {
 		{"daemon of no one project", "names its one project", trusted(`[` + row("daemon", "infra", strings.Replace(scope, `"named","read_only":false,"approve_only":false,"projects":["INFRA"]`, `"all","read_only":false,"approve_only":false,"projects":[]`, 1)) + `]`)},
 		{"session row", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("session", "ses_a", scope) + `]`)},
 		{"listener row", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("listener", "a", scope) + `]`)},
+		{"dispatch row", "ENVOY_ROLE_TRUSTED_SCOPES: row 1: take the row out: the auth service proves which dispatch sends",
+			trusted(`[` + row("dispatch", "dispatch-a", `{"scope":"all","read_only":false,"approve_only":false,"projects":[],"binding_generation":0}`) + `]`)},
 		{"identity of two tokens", "is no role service caller", trusted(`[` + row("daemon", "a.b", scope) + `]`)},
 		{"one identity twice", "a second time", trusted(`[` + row("daemon", "infra", scope) + `,` + row("daemon", "infra", scope) + `]`)},
 	} {

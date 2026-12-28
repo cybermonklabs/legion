@@ -11,7 +11,7 @@
  	"time"
  
  	"github.com/nats-io/jwt/v2"
-@@ -379,6 +380,9 @@
+@@ -373,6 +374,9 @@
  	if err := json.Unmarshal(authority, &stated); err != nil {
  		return grant, err
  	}

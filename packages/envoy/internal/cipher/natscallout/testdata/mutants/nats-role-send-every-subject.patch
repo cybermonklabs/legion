@@ -13,7 +13,7 @@
 # must fail: TestDispatchPublishesItsOwnRoleSendAndNoOthers/as-answered/daemon
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -48,7 +48,7 @@
+@@ -59,7 +59,7 @@
  }
  
  func roleCaller(kind, identity, contextID string) (Permissions, error) {
@@ -22,7 +22,7 @@
  	if err != nil {
  		return Permissions{}, err
  	}
-@@ -56,7 +56,7 @@
+@@ -67,7 +67,7 @@
  	if err != nil {
  		return Permissions{}, err
  	}

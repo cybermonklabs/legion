@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -17,11 +16,6 @@ const (
 	RolePassSubject = "envoy.roles.v1.pass.send"
 	RolePassQueue   = "envoy-role-pass"
 )
-
-// RolePassWait is how long the role service waits for a listener's answer to a send: the listener's
-// longest answer, 8 seconds, and one for the two hops. A caller of the role service waits longer
-// than this.
-const RolePassWait = 9 * time.Second
 
 const rolePassProtocol = 1
 
@@ -61,27 +55,6 @@ func RoleServiceDispatchScope(machineID string) (CanonicalScope, error) {
 		return CanonicalScope{}, err
 	}
 	return scope, nil
-}
-
-// RoleServiceDispatchRow is that Dispatch's row of the role service's ENVOY_ROLE_TRUSTED_SCOPES. The
-// row names no on_behalf_of, which the service makes from its kind and identity.
-func RoleServiceDispatchRow(machineID string) (json.RawMessage, error) {
-	scope, err := RoleServiceDispatchScope(machineID)
-	if err != nil {
-		return nil, err
-	}
-	type rowScope struct {
-		Scope             string   `json:"scope"`
-		ReadOnly          bool     `json:"read_only"`
-		ApproveOnly       bool     `json:"approve_only"`
-		Projects          []string `json:"projects"`
-		BindingGeneration uint64   `json:"binding_generation"`
-	}
-	return encodeRecord(struct {
-		Kind     string   `json:"kind"`
-		Identity string   `json:"identity"`
-		Scope    rowScope `json:"scope"`
-	}{RoleCallerDispatch, machineID, rowScope{scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, scope.BindingGeneration}})
 }
 
 // RoleRequestAuthority is the scope metadata of a role service request: a direct caller's Scope, or
@@ -255,7 +228,6 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	return true
 }
 
-// readRoleWord reads a word of an authority. Its refusal quotes no value, unlike recordReader.word's.
 func readRoleWord(r *recordReader, key string, words []string) string {
 	var value string
 	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
@@ -446,19 +418,36 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 	return verified, nil
 }
 
-// RolePublisherSourceStatus is the status that the role service answers a send's envelope source
-// with before it passes anything on: 403 for dispatch from another kind of caller, 400 for another
-// publisher's source, and 0 for a source that it takes.
-func RolePublisherSourceStatus(kind, source string) int {
-	switch source {
-	case "dispatch":
-		if kind != RoleCallerDispatch {
-			return 403
-		}
-	case "github", "legion-daemon":
-		return 400
+// StatedEnvelope is envelope with an envelope's own members alone, each under its exact name, those of
+// its sender among them, as a TypeScript reader takes them. A decoder of encoding/json also takes a
+// member for a field whose name differs in case, so a program that decodes an envelope into a struct
+// decodes this text. It is nil for a body that is no supported envelope.
+func StatedEnvelope(envelope []byte) []byte {
+	fields := statedEnvelopeFields(envelope)
+	if fields == nil {
+		return nil
 	}
-	return 0
+	text, err := json.Marshal(ownMembers(envelopeWireShape, fields))
+	if err != nil {
+		return nil
+	}
+	return text
+}
+
+func ownMembers(shape envelopeShape, fields map[string]json.RawMessage) map[string]any {
+	own := make(map[string]any, len(fields))
+	for name, value := range fields {
+		member, known := shape.properties[name]
+		if !known {
+			continue
+		}
+		own[name] = value
+		if member.properties != nil {
+			nested, _ := jsObjectMembers(value)
+			own[name] = ownMembers(member, nested)
+		}
+	}
+	return own
 }
 
 func readRoleEnvelope(r *recordReader) []byte {
@@ -469,7 +458,28 @@ func readRoleEnvelope(r *recordReader) []byte {
 	return []byte(envelope)
 }
 
-// DecodeRoleSendRequest strictly decodes a role send. Where the authority alone is at fault, it
+func readStatedAuthority(r *recordReader) RoleRequestAuthority {
+	stated := r.fields["authority"]
+	switch {
+	case !r.has("authority"):
+		r.fail("missing field authority")
+	case len(stated) > RoleAuthorityMaxBytes:
+		r.fail("authority is longer than %d bytes", RoleAuthorityMaxBytes)
+	}
+	if r.failed() != nil {
+		return RoleRequestAuthority{}
+	}
+	authority := readRoleAuthority(r.object("authority", stated))
+	if r.failed() == nil {
+		if text, err := encodeRecord(authority); err != nil || !bytes.Equal(text, stated) {
+			r.fail("authority is %s", notCanonical)
+		}
+	}
+	return authority
+}
+
+// DecodeRoleSendRequest strictly decodes a role send, whose authority has the one text that
+// EncodeRoleRequestAuthority writes for what it holds. Where the authority alone is at fault, it
 // returns the request that it read, with no Authority, and a *RoleAuthorityError. Any other fault is
 // an ordinary error, also beside a fault of the authority.
 func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
@@ -488,10 +498,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	if err := r.failed(); err != nil {
 		return RoleSendRequest{}, err
 	}
-	if !r.has("authority") {
-		r.fail("missing field authority")
-	}
-	authority := readRoleAuthority(r.object("authority", r.fields["authority"]))
+	authority := readStatedAuthority(r)
 	if err := r.failed(); err != nil {
 		return request, &RoleAuthorityError{fault: err}
 	}

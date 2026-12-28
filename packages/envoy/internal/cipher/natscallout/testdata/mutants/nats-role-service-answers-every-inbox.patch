@@ -10,7 +10,7 @@
 # must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/operator-inbox
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -24,10 +24,10 @@
+@@ -35,10 +35,10 @@
  	return built(Permissions{
  		Publish: []string{
  			native.RolePassSubject,

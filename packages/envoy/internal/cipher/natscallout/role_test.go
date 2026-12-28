@@ -644,7 +644,6 @@ func TestASessionsRoleSubjectsNameItsVerifiedAuthority(t *testing.T) {
 	}
 }
 
-// The context id is context.json's for this authority, so both languages give the session this subject.
 func TestASessionOfAPersonWhoseNameJSONEscapesGetsItsRoleSend(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, "ses_a", time.Hour)

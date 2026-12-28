@@ -3,7 +3,7 @@
 # must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/daemon
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -151,7 +151,7 @@
+@@ -149,7 +149,7 @@
  		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
  		return grant
  	case config.NATSDaemon:

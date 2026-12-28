@@ -66,8 +66,6 @@ func (a *TokenAnswer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// doubledMember is a name that a JSON object holds twice, of which a decoded map keeps the last value
-// alone.
 func doubledMember(object []byte) (string, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(object))
 	_, _ = decoder.Token()
@@ -154,18 +152,27 @@ func readTokenAnswer(r *recordReader) TokenAnswer {
 }
 
 func readProjects(r *recordReader, max int) []string {
-	values := r.array("projects")
-	if len(values) > max {
-		r.fail("projects holds more than %d keys", max)
+	if r.failed() != nil {
+		return nil
 	}
-	projects := make([]string, 0, len(values))
-	for _, value := range values {
+	decoder := json.NewDecoder(bytes.NewReader(r.fields["projects"]))
+	if open, _ := decoder.Token(); open != json.Delim('[') {
+		r.fail("projects is not a list")
+		return nil
+	}
+	projects := []string{}
+	for decoder.More() {
 		var project string
-		if json.Unmarshal(value, &project) != nil || !projectKeyPattern.MatchString(project) {
+		switch {
+		case len(projects) == max:
+			r.fail("projects holds more than %d keys", max)
+		case decoder.Decode(&project) != nil || !projectKeyPattern.MatchString(project):
 			r.fail("projects holds no project key")
-		}
-		if n := len(projects); n > 0 && projects[n-1] >= project {
+		case len(projects) > 0 && projects[len(projects)-1] >= project:
 			r.fail("projects is not sorted and unique")
+		}
+		if r.failed() != nil {
+			return nil
 		}
 		projects = append(projects, project)
 	}

@@ -9,7 +9,7 @@ import {
 } from "./envoy-native-context";
 import { RecordReader } from "./envoy-native-record-reader";
 import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
-import { readNativeJson } from "./envoy-native-text";
+import { type NativeJsonSource, readNativeJson } from "./envoy-native-text";
 
 /** The bound of each text field of a token answer, in bytes. */
 export const TOKEN_ANSWER_LIMITS = {
@@ -23,21 +23,22 @@ export const TOKEN_ANSWER_LIMITS = {
  *
  * Its text is one JSON object with no white space, with the members in the order below. One
  * authority has one text.
+ *
+ * `projects` holds the token's project keys, each once and in the order of their bytes. `owner` is
+ * absent where the session has none, and `binding_generation` is 0 where it has no binding.
+ *
+ * `on_behalf_of` is who stands behind the token: `person:<person>`, `service:<service>`,
+ * `consented:<person>:<sign-in>`, or `<kind>:<identity>` for a program that sends as itself. It is one
+ * opaque text, which a reader only compares, and personal data, which no log line, metric or error
+ * holds.
  */
 export interface TokenAnswer {
   readonly scope: string;
   readonly read_only: boolean;
   readonly approve_only: boolean;
-  /** The token's project keys, each once and in the order of their bytes. */
   readonly projects: readonly string[];
-  /** The session's owner, absent where it has none. */
   readonly owner?: string;
-  /** The session's binding generation, 0 where it has no binding. */
   readonly binding_generation: number;
-  /** Who stands behind the token: `person:<person>`, `service:<service>`,
-   *  `consented:<person>:<sign-in>`, or `<kind>:<identity>` for a program that sends as itself. It is
-   *  one opaque text, which a reader only compares, and personal data, which no log line, metric or
-   *  error holds. */
   readonly on_behalf_of: string;
 }
 
@@ -118,10 +119,10 @@ export function decodeTokenAnswer(text: string): TokenAnswer | undefined {
  *  white space and order, are the matter of the program that wrote it. Undefined where the answer has
  *  no authority, or one with a missing, unknown, doubled or malformed member. */
 export function decodeSignInAuthority(answer: string): TokenAnswer | undefined {
-  const doubled = new WeakSet<object>();
+  const sources = new WeakMap<object, NativeJsonSource>();
   try {
-    const { authority } = readNativeJson(answer, doubled) as { readonly authority: object };
-    if (doubled.has(authority)) return undefined;
+    const { authority } = readNativeJson(answer, sources) as { readonly authority: object };
+    if (sources.get(authority)?.doubled) return undefined;
     return readTokenAnswer(RecordReader.of("sign-in authority", authority));
   } catch {
     return undefined;

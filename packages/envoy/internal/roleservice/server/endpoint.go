@@ -1,11 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -15,26 +17,25 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const maxSends = 32
-
-// answerBound is how long after its arrival a send's answer may still go out. A caller waits longer
-// than native.RolePassWait, and DrainLimit covers it.
-const answerBound = native.RolePassWait + time.Second
-
-const confirmWait = time.Second
+const (
+	maxSends    = 32
+	answerBound = native.RolePassWait + time.Second
+	confirmWait = time.Second
+)
 
 // Endpoint takes role sends from a NATS connection as the micro service native.RoleServiceName. It
-// serves at most 32 at once and answers each further one unavailable.
+// serves at most 32 at once and answers each further one unavailable. A Sender gets only the sends
+// that it finds no fault in.
 type Endpoint struct {
-	conn    *nats.Conn
-	sender  Sender
-	trusted TrustedScopes
-	sends   *Sends
-	logger  *slog.Logger
-	service micro.Service
-	slots   chan struct{}
-	// confirmed is the connection, counted from 1, on which NATS has the subscription.
-	confirmed atomic.Uint64
+	conn        *nats.Conn
+	sender      Sender
+	trusted     TrustedScopes
+	sends       *Sends
+	logger      *slog.Logger
+	service     micro.Service
+	slots       chan struct{}
+	confirmedOn atomic.Uint64
+	refusedOn   atomic.Uint64
 }
 
 // Serve subscribes the endpoint on conn. A connection that is not made yet subscribes once it is.
@@ -53,21 +54,24 @@ func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, 
 	return e, nil
 }
 
-// subscribed reports whether NATS has the endpoint's subscription on the present connection, which
-// counts as made a moment before NATS has read the subscription.
-func (e *Endpoint) subscribed() bool {
+func (e *Endpoint) notSubscribed() string {
 	if !e.conn.IsConnected() {
-		return false
+		return "no NATS connection"
 	}
 	connection := e.conn.Stats().Reconnects + 1
-	if e.confirmed.Load() == connection {
-		return true
+	if e.confirmedOn.Load() != connection {
+		if e.conn.FlushTimeout(confirmWait) != nil {
+			return "NATS has not confirmed the subscription"
+		}
+		e.confirmedOn.Store(connection)
 	}
-	if e.conn.FlushTimeout(confirmWait) != nil {
-		return false
+	if last := e.conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), "Subscription to ") {
+		e.refusedOn.Store(connection)
 	}
-	e.confirmed.Store(connection)
-	return true
+	if e.refusedOn.Load() == connection {
+		return "NATS refused a subscription of the service"
+	}
+	return ""
 }
 
 // Stop takes no new send and returns once each send that it took is answered, or once ctx ends.
@@ -87,7 +91,7 @@ func (e *Endpoint) take(message micro.Request) {
 	reply, data := message.Reply(), message.Data()
 	verb, caller, ok := native.ParseRoleServiceSubject(message.Subject())
 	if !ok || verb != native.RoleSendVerb || !native.ValidRoleServiceReply(reply, caller) {
-		e.sends.count(outcomeError, foreignReply)
+		e.sends.count(cmp.Or(caller.Kind, unknownCaller), outcomeError, foreignReply)
 		e.logger.Warn("role send not answered: its subject and its reply subject are not one caller's own",
 			"subject", message.Subject(), "reply", reply, "outcome", outcomeError, "reason", foreignReply)
 		return
@@ -109,9 +113,7 @@ func (e *Endpoint) turnAway(subject native.RoleServiceCaller, data []byte) *nats
 	if refusal != nil {
 		return refusal
 	}
-	end := unavailable(request, "", tooManySends)
-	e.record(caller, request, end.outcome(), end.reason, slog.String("error", "every place for a running send is taken"))
-	return e.answer(end.answer)
+	return e.end(caller, request, unavailable(request, "", tooManySends), slog.String("error", "every place for a running send is taken"))
 }
 
 func (e *Endpoint) serve(subject native.RoleServiceCaller, data []byte) *nats.Msg {
@@ -128,42 +130,40 @@ func (e *Endpoint) serve(subject native.RoleServiceCaller, data []byte) *nats.Ms
 
 func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller Caller, request native.RoleSendRequest, refusal *nats.Msg) {
 	caller.Subject = subject
-	request, err := native.DecodeRoleSendRequest(data)
-	var unreadable *native.RoleAuthorityError
-	if err != nil && !errors.As(err, &unreadable) {
-		return caller, request, e.refuse(caller, request, &RequestError{Status: http.StatusBadRequest, Message: err.Error()})
+	request, unproven := native.DecodeRoleSendRequest(data)
+	var authority *native.RoleAuthorityError
+	if unproven != nil && !errors.As(unproven, &authority) {
+		return caller, request, e.refuse(caller, request, &RequestError{Status: http.StatusBadRequest, Message: unproven.Error()})
 	}
-	if err == nil {
-		caller.Verified, err = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
+	if unproven == nil {
+		caller.Verified, unproven = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
 	}
-	if err == nil {
-		return caller, request, nil
-	}
-	if _, fault := checkMessage(kindThatMayHaveSent(subject), request); fault != nil {
+	stated, fault := checkMessageOf(caller, request)
+	if fault != nil {
 		return caller, request, e.refuse(caller, request, fault)
 	}
-	end := refused(request, native.RoleSendRefusalForbiddenCaller)
-	e.record(caller, request, end.outcome(), end.reason, slog.String("error", err.Error()))
-	return caller, request, e.answer(end.answer)
-}
-
-func kindThatMayHaveSent(subject native.RoleServiceCaller) string {
-	if subject.Kind == native.RoleCallerListener {
-		return native.RoleCallerDispatch
+	if unproven != nil {
+		return caller, request, e.end(caller, request, refused(request, native.RoleSendRefusalForbiddenCaller), slog.String("error", unproven.Error()))
 	}
-	return subject.Kind
+	if reason := refusalOf(caller.Verified, stated); reason != "" {
+		return caller, request, e.end(caller, request, refused(request, reason))
+	}
+	return caller, request, nil
 }
 
 func (e *Endpoint) refuse(caller Caller, request native.RoleSendRequest, err *RequestError) *nats.Msg {
-	e.record(caller, request, outcomeError, invalidRequest, slog.Int("status", err.Status), slog.String("error", err.Message))
-	return errorAnswer(err)
+	return e.end(caller, request, ended{err: err, reason: invalidRequest}, slog.Int("status", err.Status), slog.String("error", err.Message))
 }
 
-func (e *Endpoint) record(caller Caller, request native.RoleSendRequest, outcome, reason string, more ...slog.Attr) {
-	e.sends.count(outcome, reason)
+func (e *Endpoint) end(caller Caller, request native.RoleSendRequest, end ended, more ...slog.Attr) *nats.Msg {
+	e.sends.count(caller.kind(), end.outcome(), end.reason)
 	attrs := append(callerAttrs(caller),
-		slog.String("publication_id", request.PublicationID), slog.String("outcome", outcome), slog.String("reason", reason))
+		slog.String("publication_id", request.PublicationID), slog.String("outcome", end.outcome()), slog.String("reason", end.reason))
 	e.logger.LogAttrs(context.Background(), slog.LevelWarn, "role send refused", append(attrs, more...)...)
+	if end.err != nil {
+		return errorAnswer(end.err)
+	}
+	return e.answer(end.answer)
 }
 
 func (e *Endpoint) answer(answer native.RoleSendAnswer) *nats.Msg {
@@ -186,8 +186,6 @@ func errorAnswer(err error) *nats.Msg {
 	}}
 }
 
-// publish sends the answer, once the connection is back where it is lost and comes back by until: the
-// connection refuses a publish while it is made again, which each end of this service's login does.
 func (e *Endpoint) publish(reply string, answer *nats.Msg, until time.Time) {
 	answer.Subject = reply
 	err := e.conn.PublishMsg(answer)

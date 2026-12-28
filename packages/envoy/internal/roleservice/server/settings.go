@@ -32,16 +32,23 @@ func Settings() []serviceboot.Setting {
 		{Name: natscred.ServiceGoogleAudienceEnvVar, Type: "string", Default: "unset", Required: "unless " + natscred.ServiceTokenFileEnvVar + " is set", RuleText: "one of the two alone", Description: "the audience of the service's Google identity token for NATS"},
 		{Name: remoteSetting, Type: "boolean", Default: "unset", RuleText: "1 allows a NATS server on another machine", Description: "whether the NATS servers may be remote"},
 		{Name: listenSetting, Type: "listen address", Default: defaultListen, RuleText: "host:port; decimal port 1 to 65535", Description: "the HTTP address of the health, readiness and metrics routes"},
-		{Name: trustedSetting, Type: "JSON array", Default: "[]", RuleText: "rows of kind, identity and scope; kind dispatch, daemon or operator; a dispatch's identity is the machine id of its BROKER_NATS_SERVICES entry, and a daemon's is its project's token; one row for each identity; no on_behalf_of, which is <kind>:<identity>", Description: "the scope of each service that sends as itself"},
+		{Name: trustedSetting, Type: "JSON array", Default: "[]", RuleText: "rows of kind, identity and scope; kind daemon or operator; a daemon's identity is its project's token; one row for each identity; no on_behalf_of, which is <kind>:<identity>", Description: "the scope of each daemon and operator that sends as itself"},
 	}
 }
 
 type serviceIdentity struct{ kind, identity string }
 
-// TrustedScopes is the configured scope of each service that sends as itself.
+// TrustedScopes is the configured scope of each daemon and operator, which send as themselves.
 type TrustedScopes map[serviceIdentity]native.CanonicalScope
 
 func (s TrustedScopes) scopeOf(caller native.RoleServiceCaller) *native.CanonicalScope {
+	if caller.Kind == native.RoleCallerDispatch {
+		scope, err := native.RoleServiceDispatchScope(caller.Identity)
+		if err != nil {
+			return nil
+		}
+		return &scope
+	}
 	scope, found := s[serviceIdentity{caller.Kind, caller.Identity}]
 	if !found {
 		return nil
@@ -160,8 +167,11 @@ func readTrustedScopes(table []byte) (TrustedScopes, error) {
 	}
 	scopes := make(TrustedScopes, len(rows))
 	for i, row := range rows {
-		if row.Kind == native.RoleCallerSession || row.Kind == native.RoleCallerListener {
+		switch row.Kind {
+		case native.RoleCallerSession, native.RoleCallerListener:
 			return nil, fmt.Errorf("row %d: a %s proves its own scope", i+1, row.Kind)
+		case native.RoleCallerDispatch:
+			return nil, fmt.Errorf("row %d: take the row out: the auth service proves which dispatch sends, and each may send to every project", i+1)
 		}
 		if _, err := native.RoleSendSubject(row.Kind, row.Identity, ""); err != nil {
 			return nil, fmt.Errorf("row %d: %w", i+1, err)
