@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,25 +26,6 @@ func delegationTextControl(t *testing.T, rig *delegationAPIRig, own projectFixtu
 		path: "/api/v1/issues/" + own.issue + "/comments", kind: "comment", event: "comment.created",
 		body: map[string]any{"body": what + ": text alone remains allowed."}}
 	rig.requireRecordedOperation(t, operation, rig.send(t, operation.method, operation.path, operation.body, ""))
-}
-
-func delegationPrivateProject(t *testing.T, rig *delegationAPIRig, key string) {
-	t.Helper()
-	tx, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, key, "alice", by); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, key, model.ProjectPrivate, by); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestDelegationForbiddenOperations(t *testing.T) {
@@ -120,17 +100,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	t.Run("body refusals precede keyed replay", func(t *testing.T) {
 		t.Parallel()
+		rig := newDelegationAPIRig(t)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			for _, name := range []string{"issue comment", "document anchored comment", "mention delivery reply", "issue message", "message delivery reply", "resolve thread"} {
-				t.Run(prefix+" "+name, func(t *testing.T) {
-					t.Parallel()
-					rig := newDelegationAPIRig(t)
-					own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
-					operations := slices.DeleteFunc(delegationOperations(prefix, rig.scene(t, own)), func(operation delegationOperation) bool { return operation.name != name })
-					if len(operations) != 1 {
-						t.Fatalf("%d delegation operations are named %q; want 1", len(operations), name)
-					}
-					operation := operations[0]
+			scene := rig.scene(t, own)
+			for _, operation := range delegationOperations(prefix, scene) {
+				if operation.name != "issue comment" && operation.name != "document anchored comment" && operation.name != "issue message" &&
+					operation.name != "mention delivery reply" && operation.name != "message delivery reply" && operation.name != "resolve thread" {
+					continue
+				}
+				t.Run(prefix+" "+operation.name, func(t *testing.T) {
 					key := "body-gate-" + strings.TrimPrefix(prefix, "/api/") + "-" + strings.ReplaceAll(operation.name, " ", "-")
 					positive := rig.send(t, operation.method, operation.path, operation.body, key)
 					rig.requireRecordedOperation(t, operation, positive)
@@ -357,19 +336,28 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	t.Run("strict primary and secondary project targets", func(t *testing.T) {
 		t.Parallel()
+		rig := newDelegationAPIRig(t)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own project text")
+		public := seedProject(t, rig.brokerTokenRig, "OTHER", "Other public project")
+		private := seedProject(t, rig.brokerTokenRig, "VAULT", "Other private project")
+		tx, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", "alice", by); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			for _, target := range []struct {
-				key, name string
-				private   bool
-			}{{"OTHER", "Other public project", false}, {"VAULT", "Other private project", true}} {
-				t.Run(prefix+" "+target.key, func(t *testing.T) {
-					t.Parallel()
-					rig := newDelegationAPIRig(t)
-					own := seedProject(t, rig.brokerTokenRig, "ACME", "Own project text")
-					foreign := seedProject(t, rig.brokerTokenRig, target.key, target.name)
-					if target.private {
-						delegationPrivateProject(t, rig, target.key)
-					}
+			for _, foreign := range []projectFixture{public, private} {
+				t.Run(prefix+" "+foreign.key, func(t *testing.T) {
 					ownScene, foreignScene := rig.scene(t, own), rig.scene(t, foreign)
 					allowed := delegationOperations(prefix, ownScene)
 					for index, operation := range delegationOperations(prefix, foreignScene) {
@@ -377,7 +365,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							settlePendingDocuments(t, rig.database, rig.served)
 							before := delegationEffectSnapshot(t, rig)
 							refused := rig.send(t, operation.method, operation.path, operation.body, "foreign-project-key")
-							if target.private && operation.name == "message delivery reply" {
+							if foreign.key == private.key && operation.name == "message delivery reply" {
 								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
 								missing := rig.send(t, operation.method, strings.Replace(operation.path, foreignScene.delivered, nobodysMessage, 1),
 									operation.body, "foreign-project-key")
@@ -438,11 +426,26 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		}
 	})
 
+	// byte for byte (withinProjectScope's document check answers projectScopeRefusal), so the
 	t.Run("own private project document hidden from the subject's person", func(t *testing.T) {
 		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own private project")
-		delegationPrivateProject(t, rig, "ACME")
+		tx, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "ACME", "alice", by); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				body := map[string]any{"body": "A remark on a document the subject's person does not read."}
