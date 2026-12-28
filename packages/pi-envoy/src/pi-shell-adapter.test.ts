@@ -352,4 +352,97 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(finishedIds).toContain("ses_switch_A");
     expect(finishedIds).toContain("ses_switch_B");
   });
+
+  test("new command accepted on the switched-to session after session_switch stops the old one", async () => {
+    let sessionID = "ses_old";
+    const stopRunningShellCommands = piShellShutdownCallback(() => sessionID);
+
+    const startedOld = Promise.withResolvers<void>();
+    const stateOld = piState("ses_old", directory);
+    const adapterOld = createPiShellAdapter(stateOld, {
+      onCommandStarted: () => startedOld.resolve(),
+    });
+
+    const promiseOld = executeShellCommand(adapterOld, "ses_old", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_old",
+    });
+    await startedOld.promise;
+    expect(getRunningCommand("ses_old")).toBeDefined();
+
+    stopRunningShellCommands();
+
+    const outcomeOld = await promiseOld;
+    expect(outcomeOld.result?.status).toContain("stopped");
+    expect(getRunningCommand("ses_old")).toBeUndefined();
+
+    sessionID = "ses_new";
+
+    const startedNew = Promise.withResolvers<void>();
+    const stateNew = piState("ses_new", directory);
+    const adapterNew = createPiShellAdapter(stateNew, {
+      onCommandStarted: () => startedNew.resolve(),
+    });
+
+    const promiseNew = executeShellCommand(
+      adapterNew,
+      "ses_new",
+      "printf switched_ok",
+      "!printf switched_ok",
+      { limitMs: 10_000, messageId: "msg_new" }
+    );
+    await startedNew.promise;
+
+    const outcomeNew = await promiseNew;
+    expect(outcomeNew.result?.output).toContain("switched_ok");
+    expect(outcomeNew.refusal).toBeUndefined();
+    expect(outcomeNew.report).not.toContain("not handed");
+    expect(getRunningCommand("ses_new")).toBeUndefined();
+  });
+
+  test("shutdown-stopped command report is handed, not withheld", async () => {
+    const startedA = Promise.withResolvers<void>();
+    const startedB = Promise.withResolvers<void>();
+
+    const stateA = piState("ses_hand_A", directory);
+    const adapterA = createPiShellAdapter(stateA, {
+      onCommandStarted: () => startedA.resolve(),
+    });
+
+    const stateB = piState("ses_hand_B", directory);
+    const adapterB = createPiShellAdapter(stateB, {
+      onCommandStarted: () => startedB.resolve(),
+    });
+
+    const promiseA = executeShellCommand(adapterA, "ses_hand_A", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_hand_A",
+    });
+    await startedA.promise;
+
+    const promiseB = executeShellCommand(
+      adapterB,
+      "ses_hand_B",
+      "sleep 1 && printf hand_B_output",
+      "!sleep 1 && printf hand_B_output",
+      { limitMs: 10_000, messageId: "msg_hand_B" }
+    );
+    await startedB.promise;
+
+    const stopA = piShellShutdownCallback(() => "ses_hand_A");
+    stopA();
+
+    const outcomeA = await promiseA;
+    expect(outcomeA.result?.status).toContain("stopped");
+    expect(outcomeA.report).toContain("The command was stopped");
+    expect(outcomeA.report).not.toContain("not handed");
+    expect(outcomeA.report).not.toContain("no longer the one open");
+    expect(getRunningCommand("ses_hand_A")).toBeUndefined();
+
+    expect(getRunningCommand("ses_hand_B")).toBeDefined();
+    const outcomeB = await promiseB;
+    expect(outcomeB.result?.output).toContain("hand_B_output");
+    expect(outcomeB.report).not.toContain("not handed");
+    expect(getRunningCommand("ses_hand_B")).toBeUndefined();
+  });
 });

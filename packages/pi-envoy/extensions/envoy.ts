@@ -2534,7 +2534,7 @@ function installPersonTurns(
         {
           sessionId: () => vars.sessionID,
           isShuttingDown: () => vars.shuttingDown,
-          isSessionOpen: (sid) => !vars.shuttingDown && sessionOpen(sid),
+          isSessionOpen: (sid) => sessionOpen(sid),
           isSessionCurrent: (sid) => sid === vars.sessionID,
           workingDirectory: () => vars.sessionDirectory || process.cwd(),
         },
