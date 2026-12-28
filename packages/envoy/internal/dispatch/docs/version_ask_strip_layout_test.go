@@ -253,6 +253,54 @@ func TestTheVersionStripStripsEveryWaitingType(t *testing.T) {
 	}
 }
 
+// TestTheVersionStripStripsTheWaitingTypeItsSchemaInstalled holds the strip of a version rendered
+// under the schema installed when it started, in which poll waits on a person and ask does not,
+// to that schema, though another is installed before the strip: the poll's answer leaves the
+// version, and the answer of the ask, a type that does not wait under it, stays.
+//
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestTheVersionStripStripsTheWaitingTypeItsSchemaInstalled(t *testing.T) {
+	served := servedBlockSchema(t)
+	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
+	schema := pmdoc.CurrentSchemaContext()
+	tree, err := schema.ParseRendering("Intro paragraph.\n\n:::poll{#vote urgency=\"low\" multiple=\"false\" answer=\"Discard these words.\"}\nWhich?\n:::\n\n" +
+		":::ask{#kept urgency=\"low\" multiple=\"false\" answer=\"Keep these words.\"}\nShip?\n:::\n\nTail paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, layout, err := schema.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(markdown, "Discard these words.") || !strings.Contains(markdown, "Keep these words.") {
+		t.Fatalf("the rendering holds no answer of the poll or the ask: %q", markdown)
+	}
+	if err := pmdoc.Install(served); err != nil {
+		t.Fatal(err)
+	}
+	if !pmdoc.CurrentSchemaContext().TypeWaitsOnPerson("ask") || pmdoc.CurrentSchemaContext().TypeWaitsOnPerson("poll") {
+		t.Fatal("the install leaves poll the waiting type")
+	}
+	rendered := renderedTree{tree: sparseHolding(t, tree, 1), markdown: markdown, offsets: offsets, layout: layout, schema: schema}
+	stripped, err := (&Service{}).strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(schema, offsets))
+	if err != nil || len(stripped) != 1 || stripped[1] == nil {
+		t.Fatalf("the strip changed holders %v (%v), want the poll's holder at index 1 alone", stripped, err)
+	}
+	stored, err := spliceStrippedBlocks(nil, rendered, stripped, func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+		read := make(map[int]*pmdoc.Node, len(tops))
+		for top := range tops {
+			read[top] = tree.Children[top]
+		}
+		return read, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stored.markdown, "Discard these words.") || !strings.Contains(stored.markdown, "Keep these words.") {
+		t.Fatalf("the version strip stored %q, want the poll's answer gone and the ask's kept", stored.markdown)
+	}
+}
+
 // TestADeclinedStripSpliceRendersTheSparseVersionWhole holds a version strip whose splice declines
 // over an agent edit's sparse document - one holding a block the narrowed rule flags, which the
 // splice declines with the cause "verbatim text" - to the whole render of the stripped document:

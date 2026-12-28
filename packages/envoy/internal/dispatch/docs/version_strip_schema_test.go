@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -252,5 +255,113 @@ func TestAnInstallInsideAnEditKeepsItsOpenAskRefusal(t *testing.T) {
 	}
 	if state, _ := askRowState(t, service, askID); state != "open" {
 		t.Fatalf("the refused delete left the ask %q, want it open", state)
+	}
+}
+
+// An install that makes callout's kind creatable lands after an agent's retype of a paragraph
+// into a callout took a schema in which it is not. The retype writes the defaults of the schema it
+// took, so the edit is taken and the room's callout holds no kind, not the kind the install writes.
+//
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnInstallInsideAnEditKeepsTheRetypeDefaultsItTook(t *testing.T) {
+	staged, served := servedBlockSchema(t), servedBlockSchema(t)
+	for index := range staged.Types {
+		if staged.Types[index].Name != "callout" {
+			continue
+		}
+		for attribute := range staged.Types[index].Attributes {
+			if staged.Types[index].Attributes[attribute].Name == "kind" {
+				staged.Types[index].Attributes[attribute].CreatableSince = staged.Version + 1
+			}
+		}
+	}
+	pmdoctest.UseBlockSchema(t, staged)
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "Retype me.\n\nTail.\n")
+	paragraph := liveTree(t, service, artifactID).Children[0].ID()
+	var hook func()
+	installed := false
+	service.afterForkRead = func(room string) {
+		if room == artifactID && !installed {
+			installed = true
+			hook = installAsTheInstaller(t, service, served)
+		}
+	}
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "retype", Block: paragraph, Type: "callout"}}, editingSession, nil)
+	service.afterForkRead = nil
+	if hook != nil {
+		hook()
+	}
+	if !installed {
+		t.Fatal("the edit made no fork read, so no install landed inside it")
+	}
+	if err != nil {
+		t.Fatalf("the retype across the install = %v, want it taken under the schema it took", err)
+	}
+	retyped, holdsKind := false, false
+	live := service.srv.GetDoc(artifactID)
+	fragment := live.GetXmlFragment(fragmentName)
+	live.View(func(view *crdt.ApplyView) {
+		eachTypedElement(pmdoc.CurrentSchemaContext(), view, fragment, func(element *crdt.YXmlElement, id string) {
+			if id == paragraph && element.NodeName == "callout" {
+				retyped = true
+				_, holdsKind = view.XMLAttribute(element, "kind")
+			}
+		})
+	})
+	if !retyped || holdsKind {
+		t.Fatalf("the room holds block %s retyped %t, holding a kind %t; want a callout with no kind, as the schema the edit took writes it", paragraph, retyped, holdsKind)
+	}
+}
+
+// An install that drops the callout type lands between a settlement's first read and the read it
+// takes after writing its repair. Both reads take the settlement's schema, so the second still
+// reads the callout, and the settlement stores the repaired version beside it.
+//
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestASettlementsSecondReadKeepsItsSchemaAcrossAnInstall(t *testing.T) {
+	served := servedBlockSchema(t)
+	withoutCallout := servedBlockSchema(t)
+	withoutCallout.Types = slices.DeleteFunc(withoutCallout.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "callout" })
+	pmdoctest.UseBlockSchema(t, served)
+	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\n"+
+		":::callout{#box kind=\"note\" title=\"\"}\n- item\n:::\n")
+	service.settleRoom(artifactID, 0)
+	answerBlockAsk(t, service, artifactID)
+	var hook func()
+	installed := false
+	service.afterSettleRead = func(room string) {
+		if room == artifactID && !installed {
+			installed = true
+			hook = installAsTheInstaller(t, service, withoutCallout)
+		}
+	}
+	secondRead := false
+	service.afterSettleVersionRead = func(room string) {
+		if room == artifactID && installed {
+			secondRead = true
+		}
+	}
+	before := latestVersionNumber(t, service, artifactID)
+	settleCurrentGeneration(t, service, artifactID)
+	service.afterSettleRead, service.afterSettleVersionRead = nil, nil
+	if hook != nil {
+		hook()
+	}
+	if !secondRead {
+		t.Fatal("the settlement made no version read after the install, want its read after its repair")
+	}
+	if pmdoc.CurrentSchemaContext().IsTypedBlock("callout") {
+		t.Fatal("the install leaves callout a typed block")
+	}
+	if after := latestVersionNumber(t, service, artifactID); after <= before {
+		t.Fatalf("the settlement across the install stored no version: the latest is %d, as before it", after)
+	}
+	markdown := latestVersionMarkdown(t, service, artifactID)
+	if !strings.Contains(markdown, `state="answered"`) || !strings.Contains(markdown, "- item") {
+		t.Fatalf("the latest version is %q, want the settlement's repaired ask beside the callout", markdown)
 	}
 }
