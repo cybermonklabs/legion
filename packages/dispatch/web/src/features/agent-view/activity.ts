@@ -71,6 +71,17 @@ export function splitSubagents(subagents: readonly AgentStreamSubagent[]): {
   };
 }
 
+export function withEndedOf(
+  open: AgentStreamSubagentsFrame,
+  next: AgentStreamSubagentsFrame
+): AgentStreamSubagentsFrame {
+  const listed = new Set(next.subagents.map(({ id }) => id));
+  const left = open.subagents.filter(
+    (subagent) => agentStreamSubagentEnded(subagent) && !listed.has(subagent.id)
+  );
+  return left.length === 0 ? next : { ...next, subagents: [...left, ...next.subagents] };
+}
+
 export function ranWords(
   subagent: Pick<AgentStreamSubagent, "endedAt" | "startedAt" | "state">,
   now: number

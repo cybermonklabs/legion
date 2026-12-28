@@ -173,6 +173,11 @@ test("a session whose work was cleared says so in the pane", () => {
   expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
     "No to-do list and no subagents."
   );
+  cleanup();
+  render(<ActivityPane id="pane" />);
+  expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
+    "Waiting for the session to report its work."
+  );
 });
 
 describe("the pills", () => {
@@ -231,6 +236,24 @@ describe("the pills", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(pills()).toEqual([]);
+    expect(document.body).not.toHaveFocus();
+  });
+
+  test("an open list keeps the subagents that ended when the next turn's list leaves them out", async () => {
+    const ended = child("A", { state: "completed" });
+    const view = render(pillsPage({ subagents: subagentsOf([ended, child("B")]) }));
+    await openPill(/2 subagents/u, "Subagents");
+    view.rerender(pillsPage({ subagents: subagentsOf([child("B"), child("C")]) }));
+    const list = screen.getByRole("dialog", { name: "Subagents" });
+    expect(
+      within(list)
+        .getAllByTestId("agent-subagent")
+        .map((row) => row.textContent)
+    ).toEqual(["Task Brunning", "Task Crunning", "Task Adone"]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(pills()).toEqual(["2 subagents · 2 running"]));
+    await openPill(/2 subagents/u, "Subagents");
+    expect(screen.getAllByTestId("agent-subagent")).toHaveLength(2);
   });
 
   test("a list that is open when the pane takes its place stays, and follows the work, until the reader closes it", async () => {

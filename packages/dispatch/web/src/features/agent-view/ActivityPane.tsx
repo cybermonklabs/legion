@@ -51,7 +51,11 @@ export function ActivityPane({ id, plan, subagents }: Activity & { id: string })
           </Section>
         ) : null}
         {planned || delegated ? null : (
-          <p className={`text-sm ${textMutedOnCanvas}`}>No to-do list and no subagents.</p>
+          <p className={`text-sm ${textMutedOnCanvas}`}>
+            {plan === undefined && subagents === undefined
+              ? "Waiting for the session to report its work."
+              : "No to-do list and no subagents."}
+          </p>
         )}
       </div>
     </aside>

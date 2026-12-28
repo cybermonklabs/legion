@@ -13,7 +13,6 @@ const PARAGRAPHS = Array.from(
     `Paragraph ${index}. ${"The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. ".repeat(3)}`
 );
 
-/** The paragraph across the middle of the thread, and its top under the thread's own. */
 function middleParagraph(thread: Locator): Promise<{ text: string; top: number }> {
   return thread.evaluate((box) => {
     const edge = box.getBoundingClientRect().top;
@@ -64,6 +63,7 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
     await page.goto(`/agents/${SESSION_ID}/live`);
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");

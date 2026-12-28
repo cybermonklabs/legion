@@ -58,6 +58,7 @@ import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { interruptWrite } from "./interrupt-write";
+import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
@@ -199,25 +200,30 @@ export function AgentConversationPage({
     useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
   const lineHold = useRef<LineHold>(null);
-  const keepLine = useCallback((change: () => void) => {
-    const release = lineHold.current?.();
-    change();
-    if (release !== undefined) afterResize(release);
-  }, []);
+  const views = useLiveViews();
   const active = hasPlan(plan) || hasSubagents(subagents);
-  const [seenActive, setSeenActive] = useState<string | null>(null);
+  const [seenActive, setSeenActive] = useState(() => views.hadActivity(sessionId));
+  if (active && !seenActive) setSeenActive(true);
   useLayoutEffect(() => {
-    if (active) keepLine(() => setSeenActive(sessionId));
-  }, [active, keepLine, sessionId]);
+    if (active) views.rememberActivity(sessionId);
+  }, [active, sessionId, views]);
   const [panes, setPanes] = useState<HTMLDivElement | null>(null);
-  const width = useColumnWidth(panes) ?? 0;
-  const paneFits = seenActive === sessionId && width >= ACTIVITY_PANE_FITS_PX;
+  const width = useColumnWidth(panes);
+  const paneFits = seenActive && width !== null && width >= ACTIVITY_PANE_FITS_PX;
   const [paneOpen, setPaneOpen] = useUserPreference(
     "agents.activity-pane",
     (stored) => stored !== "closed",
     (open) => (open ? "open" : "closed")
   );
-  const paneShown = paneFits && paneOpen;
+  const paneWanted = width === null ? null : paneFits && paneOpen;
+  const [paneDrawn, setPaneDrawn] = useState<boolean | null>(null);
+  useLayoutEffect(() => {
+    if (paneWanted === paneDrawn) return;
+    const release = paneDrawn === null ? undefined : lineHold.current?.();
+    setPaneDrawn(paneWanted);
+    if (release !== undefined) afterResize(release);
+  }, [paneDrawn, paneWanted]);
+  const paneShown = paneDrawn === true;
   const paneId = useId();
   let stopUnavailable: string | undefined;
   if (status === "live") {
@@ -454,7 +460,7 @@ export function AgentConversationPage({
               aria-controls={paneShown ? paneId : undefined}
               aria-expanded={paneShown}
               data-testid="agent-activity-toggle"
-              onClick={() => keepLine(() => setPaneOpen(!paneOpen))}
+              onClick={() => setPaneOpen(!paneOpen)}
               variant="secondary-compact"
             >
               Activity
