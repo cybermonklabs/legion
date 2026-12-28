@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -84,6 +85,19 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 		values[name] = value
 	}
 	return values
+}
+
+func TestResolveBootConfigRunsAllWithNoRolesAndRefusesAnUnknownWord(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	all := resolveWith(t, map[string]string{"DISPATCH_ROLES": "all"})
+	if unset.Roles != roles.All || !reflect.DeepEqual(unset, all) {
+		t.Errorf("unset roles = %v, explicit all = %v, want identical boot configs with all roles", unset.Roles, all.Roles)
+	}
+	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != roles.Of(roles.API, roles.Rooms) {
+		t.Errorf("DISPATCH_ROLES=api,rooms: roles = %v", boot.Roles)
+	}
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "web"}, `DISPATCH_ROLES: unknown role "web"`)
 }
 
 func headerIdentityEnvironment(overrides map[string]string) map[string]string {
@@ -154,26 +168,6 @@ func iapWhoami(handler http.Handler, assertion string, headers map[string]string
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-// A test build's githubRateFirstAfterBuild is a duration above zero, and buildSettings refuses any
-// other value, naming the setting; every other build leaves it empty, which keeps the github_rate
-// pass's whole-minute schedule. It sets the package's setting, so it runs alone.
-func TestBuildSettingsReadTheGitHubRateFirstRunAndRefuseOneThatIsNoDurationAboveZero(t *testing.T) {
-	saved := githubRateFirstAfterBuild
-	t.Cleanup(func() { githubRateFirstAfterBuild = saved })
-	for value, want := range map[string]time.Duration{"": 0, "3s": 3 * time.Second} {
-		githubRateFirstAfterBuild = value
-		if build, err := buildSettings(); err != nil || build.githubRateFirstAfter != want {
-			t.Errorf("buildSettings with main.githubRateFirstAfterBuild=%q: first run after %s, err %v; want %s", value, build.githubRateFirstAfter, err, want)
-		}
-	}
-	for _, value := range []string{"soon", "0s", "-1s"} {
-		githubRateFirstAfterBuild = value
-		if _, err := buildSettings(); err == nil || !strings.Contains(err.Error(), "main.githubRateFirstAfterBuild=") {
-			t.Errorf("buildSettings with main.githubRateFirstAfterBuild=%q: err %v, want the setting's refusal", value, err)
-		}
-	}
 }
 
 func TestResolveBootConfigReadsIAPIdentity(t *testing.T) {
@@ -1772,9 +1766,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
-	if set && lazyTemplates != "1" {
-		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+	if set && lazyTemplates != "1" && lazyTemplates != "filled" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
+	}
+	eager, filled := !set, []storetest.Filled{restoreTemplate}
+	if lazyTemplates == "filled" {
+		eager, filled = true, nil
 	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
@@ -1782,20 +1780,13 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
-	var filled []storetest.Filled
-	if selectedTopLevel("TestDispatchBootFillsIssueSessionsBeforeItStartsAReader") {
-		filled = append(filled, issueSessionsBootTemplate)
-	}
-	if selectedTopLevel("TestKeywordVersionsRestoreWritesEachWholeVectorBack") {
-		filled = append(filled, restoreTemplate)
-	}
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, !set, filled...)
+			}, eager, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
@@ -2730,6 +2721,22 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 	if !strings.Contains(explained.Error(), "deployment's bootstrap") {
 		t.Errorf("explainMigrateError(%v) = %v, want it to name the deployment bootstrap", original, explained)
+	}
+}
+
+func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied to create role",
+		Detail: "Only roles with the CREATEROLE attribute may create roles."}
+	original := fmt.Errorf("apply migration 20261224052013: execute migration: migration 20261224052013_dispatch_reader_columns.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
 	}
 }
 

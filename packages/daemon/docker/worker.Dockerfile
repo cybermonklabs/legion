@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
+ARG OMP_SHA256=3789e6172d0a9002c8bfe6f43cfe2f714d79f2555ed1c08276da991a61376738
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -40,6 +40,10 @@ ARG YQ_VERSION=4.54.1
 ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
 ARG GCLOUD_VERSION=594.0.0
 ARG GCLOUD_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde
+ARG GKE_AUTH_PLUGIN_SDK_VERSION=594.0.0
+ARG GKE_AUTH_PLUGIN_ARCHIVE=google-cloud-sdk-gke-gcloud-auth-plugin-linux-x86_64-20261030071842.tar.gz
+ARG GKE_AUTH_PLUGIN_SHA256=b8d3bf3ebce3aff0146d85457146869ea66da7dc62d291e176cb88b6e73dd452
+ARG CLOUD_PROVIDER_GCP_COMMIT=b501ae55ece88511bfb26bc0cd4fe828a857fa8d
 ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 ARG AGENT_BROWSER_VERSION=0.45.0
 ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
@@ -437,6 +441,20 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     ln -s /opt/google-cloud-sdk/bin/gcloud /opt/google-cloud-sdk/bin/bq /out/bin/; \
     cp /opt/google-cloud-sdk/LICENSE /out/licenses/google-cloud-sdk-LICENSE; \
     cp /opt/google-cloud-sdk/platform/bundledpythonunix/lib/python3.*/LICENSE.txt /out/licenses/google-cloud-sdk-python-LICENSE.txt
+ARG GKE_AUTH_PLUGIN_SDK_VERSION
+ARG GKE_AUTH_PLUGIN_ARCHIVE
+ARG GKE_AUTH_PLUGIN_SHA256
+ARG CLOUD_PROVIDER_GCP_COMMIT
+RUN set -eu; \
+    test "$(cat /opt/google-cloud-sdk/VERSION)" = "$GKE_AUTH_PLUGIN_SDK_VERSION"; \
+    t="$(mktemp -d)"; \
+    curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$t/plugin.tar.gz" \
+      "https://dl.google.com/dl/cloudsdk/channels/rapid/components/${GKE_AUTH_PLUGIN_ARCHIVE}"; \
+    printf '%s  %s\n' "$GKE_AUTH_PLUGIN_SHA256" "$t/plugin.tar.gz" | sha256sum --check --strict; \
+    tar -xzf "$t/plugin.tar.gz" -C /opt/google-cloud-sdk --no-same-owner bin/gke-gcloud-auth-plugin; \
+    /opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin --version | grep -F -- "-g$(printf %.9s "$CLOUD_PROVIDER_GCP_COMMIT")"; \
+    ln -s /opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin /out/bin/; \
+    rm -rf "$t"
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     set -eu; \
@@ -698,6 +716,17 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
+# Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
+FROM runtime-base AS virtual-git
+WORKDIR /build/virtual-git
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
+      libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git,target=/tmp/virtual-git \
+    sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
+    && rm -rf /build/virtual-git /var/lib/apt/lists/*
+
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
     --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
@@ -719,6 +748,7 @@ ARG WATCHMAN_TOOL
 ARG UV_VERSION
 ARG AWS_CLI_VERSION
 ARG KUBECTL_VERSION
+ARG CLOUD_PROVIDER_GCP_COMMIT
 ARG YQ_VERSION
 ARG AGENT_BROWSER_VERSION
 ARG GO_VERSION
@@ -730,6 +760,13 @@ COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.b
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 RUN --network=none set -eu; \
+    test -s /in/worker-notice-pins; \
+    while IFS='=' read -r name pinned; do \
+      if ! actual="$(printenv "$name")" || [ "$actual" != "$pinned" ]; then \
+        printf 'Worker notice sources do not match the image argument %s\n' "$name" >&2; exit 1; \
+      fi; \
+    done < /in/worker-notice-pins; \
+    rm /in/worker-notice-pins; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -761,6 +798,7 @@ RUN --network=none set -eu; \
     printf 'agent-browser embeds a static build of its packages/dashboard web app. The npm packages it is built from are the\ndependencies listed under the packages/dashboard importer of\nhttps://github.com/vercel-labs/agent-browser/blob/v%s/pnpm-lock.yaml, the lockfile of the release this image\ninstalls, and the packages that lockfile resolves them to; the license of each is published with it on npmjs.com.\n' "$AGENT_BROWSER_VERSION" > /in/agent-browser-dashboard-npm; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
     printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
+    printf 'gke-gcloud-auth-plugin links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/cloud-provider-gcp/blob/%s/go.mod, the module file of the commit its version names; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$CLOUD_PROVIDER_GCP_COMMIT" > /in/gke-gcloud-auth-plugin-modules; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
     printf 'watchman links statically every library it uses but glibc and the GCC runtime, and its release ships none of\ntheir license texts. They are the Ubuntu 24.04 packages\nhttps://github.com/%s/blob/%s/.github/workflows/linux.yml installs for the release build, and the projects the\nCMake build at that tag fetches, folly and Boost among them; the license of each is published with its source.\n' "$watchman_repo" "$watchman_tag" > /in/watchman-libraries; \
@@ -799,6 +837,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNo
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
+COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -817,6 +856,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
+      "Git for virtual workspaces: source and license locations" /in/virtual-git-source \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
@@ -857,6 +897,8 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "azure-cli: the Python distributions it installs" /in/azure-cli-distributions \
       "kubectl v${KUBECTL_VERSION}, /usr/local/bin/kubectl: LICENSE of github.com/kubernetes/kubernetes at v${KUBECTL_VERSION}" /in/kubectl-LICENSE \
       "kubectl: the Go modules it links" /in/kubectl-modules \
+      "gke-gcloud-auth-plugin, /usr/local/bin/gke-gcloud-auth-plugin: LICENSE of github.com/kubernetes/cloud-provider-gcp at ${CLOUD_PROVIDER_GCP_COMMIT}, the same bytes as that of kubectl" /in/kubectl-LICENSE \
+      "gke-gcloud-auth-plugin: the Go modules it links" /in/gke-gcloud-auth-plugin-modules \
       "yq v${YQ_VERSION}, /usr/local/bin/yq: LICENSE of github.com/mikefarah/yq at v${YQ_VERSION}" /in/yq-LICENSE \
       "yq: the Go modules it links" /in/yq-modules \
       "agent-browser v${AGENT_BROWSER_VERSION}, /opt/agent-browser (/usr/local/bin/agent-browser): the LICENSE its npm package ships" /in/agent-browser-LICENSE \
@@ -987,6 +1029,7 @@ COPY --from=bazel /out/bin/bazelisk /usr/local/bin/bazelisk
 RUN ln -s bazelisk /usr/local/bin/bazel
 COPY --from=bazel /out/bazelisk /opt/bazelisk
 COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
+COPY --chmod=0644 packages/daemon/docker/bazel.bazelrc /etc/bazel.bazelrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 COPY --from=plugin-deps /opt/omp-plugins /opt/omp-plugins
 COPY --from=tools /opt/omp /opt/omp
@@ -1026,7 +1069,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
       CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
     uv --version; uvx --version; node --version; npm --version; npx --version; corepack --version; \
     aws --version; kubectl version --client; yq --version; \
-    gcloud --version; bq version; az version; \
+    gcloud --version; bq version; gke-gcloud-auth-plugin --version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
     sh /tmp/retry-fetch.sh pnpm --version; \
@@ -1096,15 +1139,22 @@ COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
-USER root
-RUN install -d -m 0755 /opt/legion/lib/kubectl-incluster
-COPY --chmod=0755 packages/daemon/docker/kubectl/kubectl /opt/legion/bin/kubectl
-COPY --chmod=0644 packages/daemon/docker/kubectl/fallback.sh packages/daemon/docker/kubectl/in-cluster.kubeconfig /opt/legion/lib/kubectl-incluster/
-USER 1000:1000
-RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,target=/tmp/kubectl-image-check.go \
-    set -eu; scratch="$(mktemp -d)"; \
-    GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
-    rm -rf "$scratch"
+COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
+    set -eu; \
+    git=/opt/legion/virtual-git/bin/git; \
+    sh /tmp/virtual-git-check.sh "$git"; \
+    test "$("$git" config --system --get core.packedGitWindowSize)" = 32m; \
+    unset GIT_EXEC_PATH; \
+    exec_path="$("$git" --exec-path)"; \
+    helper="$(realpath -e "$exec_path/git-remote-https")"; \
+    case "$helper" in \
+      /opt/legion/virtual-git/*) test -x "$helper" ;; \
+      *) echo "virtual workspace Git resolved its HTTPS helper outside its prefix: $helper" >&2; exit 1 ;; \
+    esac; \
+    printf 'capabilities\n\n' | "$git" remote-https fixture https://example.invalid > /tmp/virtual-git-capabilities; \
+    grep -Fx fetch /tmp/virtual-git-capabilities; \
+    rm /tmp/virtual-git-capabilities
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
@@ -1113,6 +1163,8 @@ COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/gith
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-work /opt/legion/githooks/prepush-work
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
+ARG LEAK_CHECK_READ_TARGET=
+ENV LEAK_CHECK_READ_TARGET=${LEAK_CHECK_READ_TARGET}
 ARG GH_STACK_TOOL
 RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
     sh /tmp/legion-carry-check.sh
@@ -1158,12 +1210,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     done; \
     plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
-    kubectl="$(command -v kubectl)"; test "$kubectl" = /opt/legion/bin/kubectl; \
-    for path in /opt/legion/lib /opt/legion/lib/kubectl-incluster /opt/legion/bin/kubectl \
-      /opt/legion/lib/kubectl-incluster/fallback.sh /opt/legion/lib/kubectl-incluster/in-cluster.kubeconfig; do \
-      test "$(stat -c '%u:%g' "$path")" = 0:0; test ! -w "$path"; \
-    done; \
-    kubectl version --client; /usr/local/bin/kubectl version --client; \
+    kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
     git="$(command -v git)"; echo "git: $git"; test "$git" = /opt/legion/bin/git; /usr/bin/git --version; \
@@ -1208,7 +1255,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     npm="$(command -v npm)"; echo "npm: $npm"; test "$npm" = /usr/local/bin/npm; \
     bazel="$(command -v bazel)"; echo "bazel: $bazel"; test "$bazel" = /usr/local/bin/bazel; \
     test "$(readlink /usr/local/bin/bazel)" = bazelisk; \
-    bazel_files="$(find /usr/local/bin/bazelisk /opt/bazelisk /home/legion/.bazeliskrc \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    bazel_files="$(find /usr/local/bin/bazelisk /opt/bazelisk /home/legion/.bazeliskrc /etc/bazel.bazelrc \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "bazelisk and Bazel files not root's alone: ${bazel_files:-none}"; test -z "$bazel_files"; \
     bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \

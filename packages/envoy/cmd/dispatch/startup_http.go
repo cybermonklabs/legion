@@ -7,14 +7,14 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
+	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -32,10 +33,10 @@ func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
 	}
-	listener, err := state.listen()
+	listener, err := listenDispatch(state.boot)
 	if err != nil {
 		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
-		state.exit(1)
+		os.Exit(1)
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
@@ -64,9 +65,9 @@ func (state *startupState) exitBoot() {
 	}
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
-		state.exit(0)
+		os.Exit(0)
 	}
-	state.exit(1)
+	os.Exit(1)
 }
 
 func (state *startupState) registerBeforeLoops() bool {
@@ -108,8 +109,7 @@ func (state *startupState) prepareServer() {
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
-	leases := state.leases
-	textVersionsLeases := leases.textVersions
+	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
 	if natsClient != nil {
@@ -123,69 +123,56 @@ func (state *startupState) prepareServer() {
 		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
 	})
 
-	routesHandler, background := routes.New(appCtx)
-	if err := background.PrepareOpenAPI(); err != nil {
-		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
-		cancel()
-		waitIntakes()
-		state.stopGitHubRate()
-		state.exitBoot()
-	}
-	go state.listenerHub.Run(ctx)
-	serving := state.serving
-	fillStopped := make(chan struct{})
-	if boot.SearchFillOff {
-		close(fillStopped)
-		bounds := searchFillBounds(boot.SearchFillLockTimeout)
-		if boot.SearchFillReadTimeout > 0 {
-			bounds.client = boot.SearchFillReadTimeout
+	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
+	if boot.Roles.Has(dispatchroles.API) {
+		if err := background.PrepareOpenAPI(); err != nil {
+			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+			cancel()
+			waitIntakes()
+			state.stopGitHubRate()
+			state.exitBoot()
 		}
-		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
-			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
-	} else {
-		go func() {
-			defer close(fillStopped)
-			if err := textversions.Run(ctx, textversions.Config{
-				Leases:         textVersionsLeases,
-				Horizon:        background.EventHorizon(),
-				Latency:        answersLatency,
-				Serving:        serving,
-				Events:         textVersionsEventsWake,
-				Released:       textVersionsReleasedWake,
-				StandbyRetry:   boot.SearchFillStandbyRetry,
-				ShortTestHold:  boot.SearchFillShortHold,
-				ReleaseTimeout: boot.SearchFillReleaseTimeout,
-			}); err != nil {
-				slog.Error("dispatch: start the keyword fill", "error", err)
+	}
+	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	serving := state.serving
+	var fillStopped <-chan struct{}
+	if runner.allows(jobKeywordFill) {
+		if boot.SearchFillOff {
+			bounds := searchFillBounds(boot.SearchFillLockTimeout)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
 			}
-		}()
+			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
+				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+		} else {
+			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
+				if err := textversions.Run(ctx, textversions.Config{
+					Leases:         leases.keywordFill,
+					Horizon:        background.EventHorizon(),
+					Latency:        answersLatency,
+					Serving:        serving,
+					Events:         textVersionsEventsWake,
+					Released:       textVersionsReleasedWake,
+					StandbyRetry:   boot.SearchFillStandbyRetry,
+					ShortTestHold:  boot.SearchFillShortHold,
+					ReleaseTimeout: boot.SearchFillReleaseTimeout,
+				}); err != nil {
+					slog.Error("dispatch: start the keyword fill", "error", err)
+				}
+			})
+		}
 	}
-	waitFill := func() { <-fillStopped }
-	if boot.CoverageFillTimeout > 0 {
-		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
-	}
-	if boot.CoverageFillBackoff > 0 {
-		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageFillBackoff)
-	}
+	waitFill := func() { waitForJob(fillStopped) }
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
 	}
-	if boot.CoverageFillFailures > 0 {
-		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
-	}
-	countsStopped := make(chan struct{})
-	go func() {
-		defer close(countsStopped)
+	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
-	}()
-	waitCounts := func() { <-countsStopped }
+	})
+	waitCounts := func() { waitForJob(countsStopped) }
 	waitPush := state.startPush()
-	sharesStopped := make(chan struct{})
-	go func() {
-		defer close(sharesStopped)
-		state.shares.Run(ctx)
-	}()
-	waitShares := func() { <-sharesStopped }
+	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
+	waitShares := func() { waitForJob(sharesStopped) }
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -211,23 +198,23 @@ func (state *startupState) serve() {
 	ctx, cancel, database := state.ctx, state.cancel, state.database
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
-	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
-	exitAfterIntakes, leases := state.exitAfterIntakes, state.leases
+	announcer, issuerHealth, signIn := state.announcer, state.issuerHealth, state.signIn
+	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
-	appCfg, sweeper := state.appCfg, state.sweeper
+	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	var reads *gitHubReads
-	if appCfg != nil {
+	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
-			githubreads.DeliveryReconcile:  reconcile.HasApp(),
+			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 		}, ciReconcileActive: state.ciPollingActive.Load}
 	}
 	var release *readiness.Build
@@ -237,14 +224,14 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuerHealth, reads)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		if boot.TestHooksEnabled {
 			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 		}
 		var err error
-		if state.listener, err = state.listen(); err != nil {
+		if state.listener, err = listenDispatch(boot); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
@@ -269,7 +256,9 @@ func (state *startupState) serve() {
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
-	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
+	runner.startJob(jobRegistryPrune, func() {
+		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
+	})
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
@@ -288,30 +277,18 @@ func (state *startupState) serve() {
 		state.startAnnouncer()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
-			go decisionStep.Run(ctx, decisionsStepInterval(boot))
+			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}
 	var repairWorkers sync.WaitGroup
-	startBootRepairs(ctx, &repairWorkers, leases.bootRepairs, &bootRepairDeps{
+	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
-		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
+		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
+		repairParentStatuses: boot.MigrateStep,
 	})
+	deferredIndexesDone := state.startDeferredIndexMigrations()
+	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	deferredIndexesDone := make(chan struct{})
-	if boot.MigrateStep {
-		close(deferredIndexesDone)
-	} else {
-		go func() {
-			defer close(deferredIndexesDone)
-			slog.Info(deferredIndexBuildLine)
-			if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("dispatch: apply deferred index migrations", "error", err)
-			}
-			if boot.TestHooksEnabled {
-				slog.Info(deferredIndexBuildDoneLine)
-			}
-		}()
-	}
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
@@ -321,7 +298,7 @@ func (state *startupState) serve() {
 		waitShares()
 		waitCancel()
 		state.waitPush()
-		<-deferredIndexesDone
+		waitForJob(deferredIndexesDone)
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
@@ -333,15 +310,20 @@ func (state *startupState) serve() {
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
-		state.exit(1)
+		os.Exit(1)
 	}
 }
 
 func (state *startupState) startEmbeddingQueue() {
+	if !state.runner.allows(jobEmbeddingQueue) {
+		return
+	}
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	state.runner.startJob(jobEmbeddingQueue, func() {
+		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	})
 }
 
 const (
@@ -358,19 +340,6 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 	return net.Listen("tcp", boot.ListenAddr)
 }
 
-func (state *startupState) listen() (net.Listener, error) {
-	listener, err := listenDispatch(state.boot)
-	if err == nil && state.serveFailure {
-		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGUSR2)
-		go func() {
-			<-received
-			_ = listener.Close()
-		}()
-	}
-	return listener, err
-}
-
 const announcerStartLine = "dispatch: starting the build announcer"
 
 const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
@@ -379,5 +348,20 @@ const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ende
 
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
-	go state.announcer.Run(state.ctx)
+	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
+}
+
+func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
+	if state.boot.MigrateStep {
+		return nil
+	}
+	return state.runner.startTrackedJob(jobDeferredIndexMigrations, func() {
+		slog.Info(deferredIndexBuildLine)
+		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
+			slog.Error("dispatch: apply deferred index migrations", "error", err)
+		}
+		if state.boot.TestHooksEnabled {
+			slog.Info(deferredIndexBuildDoneLine)
+		}
+	})
 }

@@ -99,7 +99,6 @@ TOOLS = {
     }),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
-    "duckdb": struct(path = ["//bazel/tools:duckdb"], files = {"DUCKDB": "//bazel/tools:duckdb"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
     "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "git": struct(
@@ -135,6 +134,8 @@ TOOLS = {
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    "go_jsonschema": struct(files = {"LEGION_GO_JSONSCHEMA": "//bazel/tools:go-jsonschema"}),
+    "golangci_lint": struct(path = ["//bazel/tools:golangci_lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
@@ -143,6 +144,7 @@ TOOLS = {
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
     ),
+    "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",

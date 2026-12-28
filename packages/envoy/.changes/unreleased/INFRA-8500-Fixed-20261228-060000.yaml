@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch no longer loses a call to the listener that it sends just as the listener closes the
+  connection. The listener closes a connection that has carried no request after 10 seconds, and
+  Dispatch kept idle connections for 90, so a delivery sent at that moment could fail with
+  `connection reset by peer` or `EOF`. Dispatch now closes an idle connection after 5 seconds.
+time: 2026-12-28T06:00:00Z
+custom:
+  Issue: INFRA-8500

@@ -95,7 +95,7 @@ func (projectionStore) WaitingRuns(context.Context, pgx.Tx, string) ([]record.Ru
 	return nil, nil
 }
 
-func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+func (projectionStore) DeclaredWaitReleases(context.Context, pgx.Tx, []string) (map[string]struct{}, error) {
 	return nil, nil
 }
 
@@ -118,14 +118,15 @@ func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string]
 }
 
 type storedRunSet struct {
-	open, entries []record.Run
+	open    []record.Run
+	entries []record.ProjectedRun
 }
 
 func (s projectionStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
 	return s.runs.open, nil
 }
 
-func (s projectionStore) EntryRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+func (s projectionStore) ProjectionEntryRuns(context.Context, pgx.Tx, []string) ([]record.ProjectedRun, error) {
 	return s.runs.entries, nil
 }
 

@@ -56,6 +56,7 @@ type recordWatchRig struct {
 	attaches atomic.Int64
 	barriers atomic.Uint64
 	between  atomic.Pointer[func()]
+	keyed    *Intake
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
@@ -103,7 +104,7 @@ func (r *recordWatchRig) openBucket(opts ...cistore.Option) {
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Now().UTC().Format(time.RFC3339)
-	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
 		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
 		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
@@ -113,7 +114,7 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		_, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -211,6 +212,9 @@ func (r *recordWatchRig) awaitAttaches(n int64) {
 	waitFor(r.t, func() bool { return r.attaches.Load() >= n }, func() string {
 		return fmt.Sprintf("the record watch attached %d times, want %d", r.attaches.Load(), n)
 	})
+	if r.keyed != nil {
+		r.keyed.openHeads.running.Wait()
+	}
 	r.barrier()
 }
 
@@ -246,8 +250,9 @@ func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	startIntake(r.t, newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor()))
+	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
+	startIntake(r.t, r.keyed)
 	return client
 }
 
@@ -255,11 +260,17 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 	r.t.Helper()
 	var client *bus.Client
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*bus.Client, error) {
-		var err error
-		client, err = bus.Connect([]string{url}, bus.WithName(name))
-		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			var err error
+			client, err = bus.Connect([]string{url}, bus.WithName(name))
+			return client, err
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(r.t, pool),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -333,7 +344,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
@@ -349,8 +360,9 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r := newRecordWatchRig(t, testnats.URL(t))
 		seedDeliverySettings(t, r.ctx, r.pool)
 		clearMarks(t, r.ctx, r.pool)
+		logs := captureIntakeLogs(t)
 		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
+		awaitOpenHeadsMarked(t, logs, 1)
 		if marks := marksByIssue(t, r.ctx, r.pool); len(marks) != 3 || marks[marksIssue] != 1 || marks[marksLinked] != 1 || marks[watchSentinel] != 1 {
 			t.Fatalf("the take-over with no watch attached left the marks %v, want one of each issue holding an open head: ACME-1, ACME-2 and %s", marks, watchSentinel)
 		}
@@ -465,7 +477,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 
 func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	r.t.Helper()
-	if _, err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
+	if err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
 		SHA: watchH1, SuiteID: "100", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9001",
 		Attempt: attempt, RunStartedAt: startedAt}); err != nil {
 		r.t.Fatalf("fold attempt %d of suite 100 into acme/tools#%d: %v", attempt, watchedPull, err)
@@ -634,10 +646,16 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	keyed := storetest.SecondProcess(t, &store.Store{Pool: r.pool})
 	client := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.url}, bus.WithName(name))
-	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil)
+	stop, err := StartIntakes(runCtx, IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{r.url}, bus.WithName(name))
+		},
+		Pool:       keyed.Pool,
+		Leases:     deliveryTestIntakeLeases(t, keyed.Pool),
+		GitHub:     newFakeGitHub(t).newTestClient(),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)
@@ -702,10 +720,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
 		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
 	lost := make(chan error, 1)
-	go func() {
-		_, err := r.listener.Record(ctx, run)
-		lost <- err
-	}()
+	go func() { lost <- r.listener.Record(ctx, run) }()
 	select {
 	case <-held.Withheld():
 	case err := <-lost:
@@ -719,7 +734,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	if err := testwait.Receive(t, "the write whose answer is withheld to give up at its record wait", lost); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the write whose answer is withheld ended with %v, want it given up at the record wait", err)
 	}
-	if _, err := r.listener.Record(ctx, run); err != nil {
+	if err := r.listener.Record(ctx, run); err != nil {
 		t.Fatalf("write run 901 of acme/tools#%d again: %v", watchedPull, err)
 	}
 	final, err := r.bucket().Get(ctx, key)
