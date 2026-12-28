@@ -2648,7 +2648,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags "
+readonly cluster_test_static_parts=" start-sites all-flags tree-fill-refusals "
 check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
   marked_processes_gone term >/dev/null || true
@@ -4807,8 +4807,8 @@ jobs_created() {
     awk -v n="$1" -v a="$2" '$1 == n && $2 > a { print $2, $3 }'
 }
 
-part_tree_fill_wait() {
-local cmd bad problems="" rec pod pods
+part_tree_fill_refusals() {
+local cmd bad problems=""
 for cmd in replay-mix tenfold; do
   for bad in 90 1x '5 m' 1h-2m m; do
     reset_fake
@@ -4828,7 +4828,10 @@ for cmd in replay-mix tenfold; do
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
 pass "replay-mix and tenfold refuse a --tree-fill-wait that is no Go duration, by name, before any kubectl or runner call"
+}
 
+part_tree_fill_wait() {
+local rec pod pods
 replay_mix_setup "$tmp/root-tree-fill"
 pods=$(jq -r '.items[].metadata.name' "$fake/pods.role.dispatch.json")
 [ -n "$pods" ] || fail "the fake lists no Dispatch pod whose log the wait reads"

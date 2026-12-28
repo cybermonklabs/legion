@@ -14,6 +14,10 @@ _COPY_PROTOCOL_CASES = [
     "TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText",
 ]
 
+_COPY_ORIGIN_CASES = [
+    "TestACopyHoldsNoActorOriginOfAPublicProject",
+]
+
 _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayResultsExcludeDetachedAncestors",
     "TestReplayAnswerFamiliesSurviveSpentOriginals",
@@ -82,6 +86,7 @@ _MIX_TARGET_CASES = [
 
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
+    _COPY_ORIGIN_CASES +
     _MIX_TARGET_IDENTITY_CASES +
     _SEED_CASES +
     _SEED_PHASE_CASES +
@@ -1282,6 +1287,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_COPY_PROTOCOL_CASES),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_origin_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_ORIGIN_CASES),
     ],
     deadline = 60,
     shared = True,

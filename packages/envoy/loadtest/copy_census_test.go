@@ -262,8 +262,8 @@ func TestASetHeldThreeTimesKeepsItsQuantiles(t *testing.T) {
 // takes [recovery point - 24 h, recovery point): a session at the window's start is counted, one at
 // its end and one a microsecond before its start are not, a person's event is not, and a session
 // with two events is counted once. The copy's count takes the same window moved by the copy's time
-// shift and reads the rows the shift moved, so the same edges hold; the replicas keep each event's
-// actor, so the copy counts the same three sessions.
+// shift and reads the rows the shift moved, so the same edges hold; each replica holds sessions of
+// its own, so the copy counts the three sessions once for each of its copyTestMultiple replicas.
 func TestCopyCensusCountsTheSessionsThatWroteAnEventInTheDayBeforeTheSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -301,7 +301,7 @@ func TestCopyCensusCountsTheSessionsThatWroteAnEventInTheDayBeforeTheSnapshot(t 
 	if c := got.Clone; !c.From.Equal(from) || !c.To.Equal(recovery) || c.Count != 3 {
 		t.Errorf("the clone's live sessions are %d from %s to %s, want 3 from %s to %s", c.Count, c.From, c.To, from, recovery)
 	}
-	if c := got.Copy; c.Count != 3 || c.To.Sub(c.From) != 24*time.Hour || c.To.Sub(rec.StartedAt).Abs() >= time.Microsecond {
-		t.Errorf("the copy's live sessions are %d from %s to %s, want 3 over the 24 hours before the copy's start at %s", c.Count, c.From, c.To, rec.StartedAt)
+	if c := got.Copy; c.Count != 3*copyTestMultiple || c.To.Sub(c.From) != 24*time.Hour || c.To.Sub(rec.StartedAt).Abs() >= time.Microsecond {
+		t.Errorf("the copy's live sessions are %d from %s to %s, want %d over the 24 hours before the copy's start at %s", c.Count, c.From, c.To, 3*copyTestMultiple, rec.StartedAt)
 	}
 }

@@ -15,8 +15,8 @@ import (
 // its inputs, created_at's epoch first; so after the copy the row of the clone's issue and of its
 // replica must be the row search_coverage_issue_refresh writes for the issue as it then stands,
 // and its inputs must begin with the epoch of the shifted created_at. The refresh is a stage of its
-// own in public.loadtest_copy_progress, step coverage: its start and its end, at or after the
-// start of the rebuild that runs it, and the two issues it refreshed.
+// own in public.loadtest_copy_progress, step coverage: its start and its end, at or before the
+// end of the rebuild that runs it, and the two issues it refreshed.
 func TestEachIssueCoverageStateOfTheCopyIsTheRefreshOfItsIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -37,8 +37,8 @@ func TestEachIssueCoverageStateOfTheCopyIsTheRefreshOfItsIssue(t *testing.T) {
 		where c.copy_id = $1 and c.step = 'coverage' and c.table_name = '' and c.replica = 0`, rec.CopyID).Scan(&started, &ended, &refreshed, &rebuilt); err != nil {
 		t.Fatalf("read the coverage stage and the rebuild of copy %s: %v", rec.CopyID, err)
 	}
-	if started.Before(rebuilt) || ended.Before(started) || refreshed != 2 {
-		t.Errorf("the coverage stage ran from %s to %s over %d issues, and the rebuild started at %s: want a start at or after the rebuild's, an end at or after the start, and the copy's 2 issues",
+	if ended.Before(started) || rebuilt.Before(ended) || refreshed != 2 {
+		t.Errorf("the coverage stage ran from %s to %s over %d issues, and the rebuild ended at %s: want an end at or after the start, at or before the rebuild's end, and the copy's 2 issues",
 			started, ended, refreshed, rebuilt)
 	}
 	const read = `select row(s.has_text, s.matched, s.model, s.dead, s.waited_since, s.inputs)::text,

@@ -10,6 +10,7 @@ CLUSTER_TEST_PARTS = [
     "runner-job",
     "runner-memory",
     "tree-fill-wait",
+    "tree-fill-refusals",
     "cloudsql-up",
     "github-fake-up",
     "cloudsql-broker",

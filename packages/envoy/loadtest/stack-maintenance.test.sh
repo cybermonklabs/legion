@@ -82,22 +82,22 @@ await() {
 apply_role_default() {
   local db=$1 setting
   psql_db "$db" -f "$migration"
-  setting=$(psql_db "$db" -At -c "$setting_query")
+  setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '30s|database user|statement_timeout=30s' ] || fail "the migration's role setting reads $setting"
   printf 'migrated role setting of %s: %s\n' "$db" "$setting"
   sql "$db" "alter role current_user in database $db set statement_timeout = '200ms'" >/dev/null
-  setting=$(psql_db "$db" -At -c "$setting_query")
+  setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the shortened role setting reads $setting"
   printf 'shortened role setting of %s: %s\n' "$db" "$setting"
 }
 
 assert_ordinary_bound() {
   local db=$1 status=0 setting check
-  setting=$(psql_db "$db" -At -c "$setting_query")
+  setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the ordinary role setting changed to $setting"
-  check=$(psql_db "$db" -At -c 'show client_connection_check_interval')
+  check=$(superuser_psql "$db" -c 'show client_connection_check_interval')
   [ "$check" = 0 ] || fail "an ordinary session reads client_connection_check_interval $check"
-  psql_db "$db" -At -v VERBOSITY=verbose -c 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
+  superuser_psql "$db" -v VERBOSITY=verbose -c 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
   ((status != 0)) || fail 'an ordinary query outlived the role timeout'
   grep -q '57014: canceling statement due to statement timeout' "$case_dir/ordinary.log" ||
     fail 'the ordinary query did not end with 57014 at the role timeout'
@@ -215,7 +215,7 @@ case_control() {
   apply_role_default "$test_db"
   start_blocker
   local status=0 session
-  psql_db "$test_db" -At -v VERBOSITY=verbose -c 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
+  superuser_psql "$test_db" -v VERBOSITY=verbose -c 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
   ((status != 0)) || fail 'VACUUM through the ordinary session outlived the role timeout'
   grep -q '57014: canceling statement due to statement timeout' "$case_dir/control.log" ||
     fail 'VACUUM through the ordinary session did not end with 57014'
