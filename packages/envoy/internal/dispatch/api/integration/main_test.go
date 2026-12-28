@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
-	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+	if err := apitest.SendDefaultLoggerToFile(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api integration tests: %v\n", err)
 		os.Exit(1)
 	}

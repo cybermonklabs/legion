@@ -90,7 +90,7 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
-	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+	if err := apitest.SendDefaultLoggerToFile(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
