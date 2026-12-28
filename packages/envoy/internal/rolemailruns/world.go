@@ -222,6 +222,7 @@ type present struct {
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
+	ownAt         time.Time
 	claimedAgain  time.Time
 
 	holdOpen, mailOpen *sent

@@ -54,6 +54,8 @@ type held struct {
 	told       rolemailruns.Told
 
 	asking     *call
+	look       *call
+	hard       bool
 	claim      bool
 	asked      bool
 	claimAfter time.Time
@@ -425,6 +427,7 @@ func (h *held) sendClaim() {
 	} else {
 		seen = nil
 	}
+	h.hard = mode == native.RoleClaimModeHard
 	h.force, h.seen = false, nil
 	h.claim = false
 	h.lastClaim = time.Now()
@@ -470,6 +473,9 @@ func (h *held) sendClaim() {
 			}
 			return true
 		}})
+	if c.breaks("asks who holds the role beside any claim") {
+		h.lookBeside()
+	}
 }
 
 func (c *sample) process() string {
@@ -509,6 +515,10 @@ func (h *held) claimAgain() {
 }
 
 func (h *held) gotHold(epoch uint64, wanted bool) {
+	if h.look != nil {
+		h.endLook()
+		h.who = ""
+	}
 	h.pendings = 0
 	h.previous, h.noLease = "", false
 	if !wanted && !h.c.breaks("keeps a role that nobody wants") {
@@ -704,6 +714,41 @@ func (h *held) askWho() {
 		}})
 }
 
+func (h *held) lookBeside() {
+	h.endLook()
+	h.look = h.c.send(&call{r: h, verb: native.RoleCallVerbRead, key: native.RoleCallVerbRead,
+		body: func() ([]byte, error) {
+			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
+		},
+		answer: func(raw []byte) bool {
+			a, err := native.DecodeRoleLeaseRead(raw)
+			if err != nil {
+				return false
+			}
+			h.look = nil
+			own := a.Holder != nil && a.Holder.Session == h.c.env.Session && !a.Holder.HandedBack && a.Holder.ClientInstanceID == h.c.env.Process
+			if claims := h.asking != nil && h.asking.verb == native.RoleCallVerbClaim; !claims || !own {
+				h.learnWho("lost", a)
+			} else if !h.c.breaks("says lost although it holds the role") {
+				h.losses++
+			}
+			return true
+		}})
+	look := h.look
+	h.c.later(4900*time.Millisecond, func() {
+		if h.look == look {
+			h.endLook()
+		}
+	})
+}
+
+func (h *held) endLook() {
+	if h.look != nil {
+		h.look.end()
+		h.look, h.who = nil, "lost"
+	}
+}
+
 func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 	c := h.c
 	own := a.Holder != nil && a.Holder.Session == c.env.Session && !a.Holder.HandedBack
@@ -812,6 +857,9 @@ func (h *held) superseded(epoch uint64) {
 		h.dropWaitingClaim()
 	}
 	h.who = "lost"
+	if k := h.asking; k != nil && k.verb == native.RoleCallVerbClaim && !h.hard && !h.c.breaks("waits for its claim before it asks who holds the role") {
+		h.lookBeside()
+	}
 	h.losses++
 	loss := h.losses
 	h.c.later(5*time.Second, func() {
@@ -1213,6 +1261,7 @@ func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 	h := c.role(r)
 	h.want, h.asked, h.claim, h.lastBack = false, false, false, handBack
 	h.told = ""
+	h.endLook()
 	h.dropWaitingClaim()
 	if h.held && c.breaks("says held after the host gave the role up") {
 		c.later(time.Millisecond, func() { h.tell(rolemailruns.ToldHeld) })
@@ -1240,6 +1289,7 @@ func (c *sample) Rights(rights string) {
 	}
 	c.changed, c.down = time.Now(), false
 	for _, h := range c.order {
+		h.endLook()
 		h.barred = false
 		if h.kept {
 			h.force, h.kept = true, false
@@ -1276,6 +1326,9 @@ func (c *sample) Rights(rights string) {
 func (c *sample) Down() {
 	defer c.lock()()
 	c.down, c.broke = true, true
+	for _, h := range c.order {
+		h.endLook()
+	}
 	if !c.breaks("goes on with a page from before a reconnect") {
 		for _, h := range c.order {
 			h.fresh()
