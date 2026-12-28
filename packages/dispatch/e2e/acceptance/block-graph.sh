@@ -545,7 +545,7 @@ node_facts "the reply" "$reply_ref" \
   "$(wanted "$me" "$me" "$(parent_of comment "$head" "$head_ref")" null)"
 node_facts "the message" "$message_ref" "$(wanted "$me" "$me" "$of_child" null)"
 node_facts "the reply message" "$reply_message_ref" \
-  "$(wanted "$me" "$me" "$(parent_of message "$message" "$message_ref")" null)"
+  "$(wanted "$me" "$me" "$(parent_of comment "$message" "$child_ref/comment/$message")" null)"
 
 node_facts "paragraph P of changes.md" "$(block_ref "$changes" "$p")" \
   "$(wanted "$me" "$me" "$(parent_of artifact "$changes_id" "$changes")" "$p_version")"
@@ -750,6 +750,7 @@ posted A7 "message M of two paragraphs" message
 mx="$posted"
 mx_ref="dispatch://$key/message/$mx"
 mx_b2="$mx_ref#b-b2"
+mx_comment_ref="dispatch://$key/comment/$mx"
 run A7 "message reply to M's block b2" message --issue "$key" --in-reply-to "$mx_b2" \
   --body "On Delta alone."
 posted A7 "message reply to M's block b2" message
@@ -768,12 +769,12 @@ get "/api/v1/references?to=$(q "$mx_ref")&kind=replies_to"
 want_status 200 A7 "?to=M&kind=replies_to answers"
 expect A7 "?to=M&kind=replies_to lists the reply naming b2 once, under b2, and the plain reply" \
   "$(jq -cn --arg b "$message_block_reply" --arg p "$message_plain_reply" \
-    '[[$b, "b2", "block"], [$p, null, "message"]] | sort')" \
+    '[[$b, "b2", "block"], [$p, null, "comment"]] | sort')" \
   '[.edges[] | [.node.id, .block.block_id, .node.parent.kind]] | sort'
 get "/api/v1/messages/$mx"
 want_status 200 A7 "read M's thread"
 expect A7 "the message reply naming b2 carries reply_block b2, the plain one none" \
-  "$(jq -cn --arg r "$mx_b2" '[["b2", $r, "Delta.", false], null]')" \
+  "$(jq -cn --arg r "$mx_comment_ref#b-b2" '[["b2", $r, "Delta.", false], null]')" \
   --arg b "$message_block_reply" --arg p "$message_plain_reply" \
   '[(.replies[] | select(.id == $b) | .reply_block | [.block_id, .ref, .text, .removed]),
     (.replies[] | select(.id == $p) | .reply_block)]'
@@ -815,11 +816,11 @@ node_facts "block b2 of comment X" "$cx_b2" \
 expect A11 "block b2 of comment X, never edited, was last changed when it was made" true \
   '.node.made_at == .node.changed_at'
 node_facts "block b1 of message M" "$mx_ref#b-b1" \
-  "$(wanted "$me" "$me" "$(parent_of message "$mx" "$mx_ref")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of comment "$mx" "$mx_comment_ref")" 1)" A11
 node_facts "the reply naming b2 of X" "$block_reply_ref" \
   "$(wanted "$me" "$me" "$(parent_of block "comment/$cx#b2" "$cx_b2")" null)" A11
 node_facts "the message reply naming b2 of M" "$message_block_reply_ref" \
-  "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2")" null)" A11
+  "$(wanted "$me" "$me" "$(parent_of block "comment/$mx#b2" "$mx_comment_ref#b-b2")" null)" A11
 
 node_of A11 "$cx_b2"
 get "/api/v1/references?from=$(q "$block_reply_ref")&kind=replies_to"
@@ -844,7 +845,7 @@ node_line A11 "dispatch read --ref <X#b-b2> prints its facts" \
   "Node: block $cx_b2 · made by session $session" " at " " · part of $cx_ref (revision 1)"
 run A11 "dispatch read --ref <M#b-b1>" read --ref "$mx_ref#b-b1"
 node_line A11 "dispatch read --ref <M#b-b1> prints its facts" \
-  "Node: block $mx_ref#b-b1 · made by session $session" " at " " · part of $mx_ref"
+  "Node: block $mx_comment_ref#b-b1 · made by session $session" " at " " · part of $mx_comment_ref (revision 1)"
 
 if [[ -n "$dev_login" ]]; then
   dev_signin A13

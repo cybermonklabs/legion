@@ -1,9 +1,9 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
-import type { AgentConversationRead, AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
+import type { AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
-import type { LiveServerFrame } from "../../web/src/api/types";
+import type { AgentCommentRow, LiveServerFrame } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { nextFrames } from "../frames";
 import { isLiveSocketUrl } from "../live-socket-watch";
@@ -11,7 +11,7 @@ import { contextOptions, input, origin } from "./live-stack";
 
 const session = input("SEND_ROW_OMP");
 const liveURL = new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href;
-const messagesURL = new URL(`/api/v1/agents/${encodeURIComponent(session)}/messages`, origin).href;
+const commentsURL = new URL(`/api/v1/agents/${encodeURIComponent(session)}/comments`, origin).href;
 const replyLabel = "Reply via Dispatch";
 const replayLoads = 10;
 const timeout = 25_000;
@@ -30,7 +30,7 @@ async function send(page: Page, body: string): Promise<string> {
   await page.getByTestId("agent-composer").locator("textarea").fill(body);
   const [posted] = await Promise.all([
     page.waitForResponse(
-      (response) => response.url() === messagesURL && response.request().method() === "POST"
+      (response) => response.url() === commentsURL && response.request().method() === "POST"
     ),
     page.getByRole("button", { exact: true, name: "Send" }).click(),
   ]);
@@ -38,6 +38,13 @@ async function send(page: Page, body: string): Promise<string> {
   const { id } = (await posted.json()) as { id: string };
   expect(id, `stored root ID for ${body}`).toBeTruthy();
   return id;
+}
+
+async function conversationRows(page: Page): Promise<AgentCommentRow[]> {
+  const response = await page.request.get(commentsURL);
+  await expect(response).toBeOK();
+  const { items } = (await response.json()) as { readonly items?: AgentCommentRow[] };
+  return items ?? [];
 }
 
 async function storedReply(
@@ -50,11 +57,9 @@ async function storedReply(
   await expect
     .poll(
       async () => {
-        const response = await page.request.get(messagesURL);
-        await expect(response).toBeOK();
-        const rows: AgentConversationRead[] = await response.json();
+        const rows = await conversationRows(page);
         id = rows
-          .find(({ message }) => message.id === rootId)
+          .find((row) => row.id === rootId)
           ?.replies?.find(
             (reply) =>
               reply.author.kind === "session" && reply.author.id === session && matches(reply.body)
@@ -485,13 +490,10 @@ async function seedWithInterveningSend(browser: Browser) {
       storedReply(page, commandId, (body) => body === report, "gated shell report"),
       storedReply(page, interveningId, (body) => body.trim() !== "", "/model reply"),
     ]);
-    const response = await page.request.get(messagesURL);
-    await expect(response).toBeOK();
-    const rows: AgentConversationRead[] = await response.json();
-    const commandRead = rows.find(({ message }) => message.id === commandId);
-    const pressAt = commandRead?.message.created_at;
-    const interveningAt = rows.find(({ message }) => message.id === interveningId)?.message
-      .created_at;
+    const rows = await conversationRows(page);
+    const commandRead = rows.find((row) => row.id === commandId);
+    const pressAt = commandRead?.created_at;
+    const interveningAt = rows.find((row) => row.id === interveningId)?.created_at;
     const reportAt = commandRead?.replies?.find((reply) => reply.id === reportReplyId)?.created_at;
     const times = { pressAt, interveningAt, reportAt };
     if (pressAt === undefined || interveningAt === undefined || reportAt === undefined) {
