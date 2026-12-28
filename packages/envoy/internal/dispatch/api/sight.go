@@ -34,21 +34,21 @@ const (
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
 // message.
-func (class sightClass) String() string {
+func (class SightClass) String() string {
 	switch class {
-	case sightPath:
+	case SightPath:
 		return "sightPath"
-	case sightFiltered:
+	case SightFiltered:
 		return "sightFiltered"
-	case sightUntilPrivate:
+	case SightUntilPrivate:
 		return "sightUntilPrivate"
-	case sightOpenOnly:
+	case SightOpenOnly:
 		return "sightOpenOnly"
-	case sightOwn:
+	case SightOwn:
 		return "sightOwn"
-	case sightDeployment:
+	case SightDeployment:
 		return "sightDeployment"
-	case sightProjectSettings:
+	case SightProjectSettings:
 		return "sightProjectSettings"
 	}
 	return "sightUnset"
@@ -373,8 +373,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
+<<<<<<< 70c2b3fbc28a0034a84f8ffce0625b8e31b65d46
 		notFound, message := sightNotFound(route.ProjectOf, route.IDs)
 		browserLate := route.Caller.Kind.facts().browserLate
+||||||| ce31f9b3036ef
+		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
+		browserLate := route.Caller.Kind.facts().browserLate
+=======
+		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
+		browserLate := callerKindFactsOf(route.Caller.Kind).browserLate
+>>>>>>> refs/t/15479
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := admittedCallerOf(r)
 			if browserLate && human {
@@ -540,7 +548,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
 		case pathHeld && !addressed:
 			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
-		case route.Caller.Kind.facts().noCredential && route.Sight != sightDeployment:
+		case callerKindFactsOf(route.Caller.Kind).noCredential && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && !pathHeld:
