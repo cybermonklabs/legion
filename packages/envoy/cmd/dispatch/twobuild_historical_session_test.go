@@ -4,12 +4,21 @@ package main
 
 import (
 	"cmp"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"math"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,13 +29,27 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const historicalSessionPlace = "ELSEWHERE"
+// The rule of transcripts that historicalSessionBuild runs is the one that the migrations replace.
+const historicalSessionBuild = "5d31354332e46caf706d01c6787d93132781d175"
+
+const (
+	historicalSessionPlace = "ELSEWHERE"
+	historicalOwner        = "owner@example.com"
+)
+
+type historicalSession struct{ name, project, handle string }
+
+func (c historicalSession) session() string { return "session-" + c.name }
+
+func (c historicalSession) person() string { return c.handle + "@example.com" }
 
 var historicalPrefixControl = flag.String("historical-prefix-control", "",
 	"late-history applies the session history migration only just before the historical restrictions, so that the earlier build's messages to a session fail between the two")
@@ -34,14 +57,14 @@ var historicalPrefixControl = flag.String("historical-prefix-control", "",
 func newHistoricalSessionBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	if _, set := os.LookupEnv(previousBuildVariable); !set {
-		t.Fatalf("%s is unset, and this proof runs the earlier build %s", previousBuildVariable, lostProjectReaderCommit)
+		t.Fatalf("%s is unset, and this proof runs the earlier build %s", previousBuildVariable, historicalSessionBuild)
 	}
 	build := openPreviousBuild(t)
 	if _, commit := twoBuildCurrentSource(t); build.commit == commit {
 		t.Skipf("%s holds this source's own build, so there is no earlier build to migrate beside", previousBuildVariable)
 	}
-	if build.commit != lostProjectReaderCommit {
-		t.Fatalf("%s holds a build of %s, and this proof runs the earlier build %s", previousBuildVariable, build.commit, lostProjectReaderCommit)
+	if build.commit != historicalSessionBuild {
+		t.Fatalf("%s holds a build of %s, and this proof runs the earlier build %s", previousBuildVariable, build.commit, historicalSessionBuild)
 	}
 	builds := twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), previousOnlyDatabase(t, build))
 	requireEarlierBuildAlone(t, builds.database, build.commit)
@@ -53,21 +76,20 @@ func TestTheEarlierBuildsTranscriptRestrictionOutlastsTheSwitch(t *testing.T) {
 	builds := newHistoricalSessionBuilds(t)
 	dispatchSlots.reserve(t, 2)
 
-	reached := lostProjectCase{name: "historical-reached", project: "HISTRQ", handle: "historyq"}
-	free := lostProjectCase{name: "historical-free", handle: "historyf"}
-	cases := []lostProjectCase{reached, free}
-	credentials := lostProjectCredentials(t, builds.database, cases)
-	owner := credentials[lostProjectOwner]
-	env := lostProjectProcessEnvironment(t, cases)
-	env["ENVOY_URL"] = historicalSessionListener(t, cases)
+	reached := historicalSession{name: "historical-reached", project: "HISTRQ", handle: "historyq"}
+	free := historicalSession{name: "historical-free", handle: "historyf"}
+	cases := []historicalSession{reached, free}
+	credentials := historicalCredentials(t, builds.database, cases)
+	owner := credentials[historicalOwner]
+	env := historicalProcessEnvironment(t, cases)
 	earlier := builds.startPrevious(t, env)
 	seedHistoricalSessions(t, builds.database, earlier, owner, reached, free)
 
 	want := map[string]bool{
 		reached.person() + " " + reached.session(): false,
 		reached.person() + " " + free.session():    true,
-		lostProjectOwner + " " + reached.session(): true,
-		lostProjectOwner + " " + free.session():    true,
+		historicalOwner + " " + reached.session():  true,
+		historicalOwner + " " + free.session():     true,
 	}
 	if got := historicalTranscripts(t, builds.database, "session_content_visible", reached, free); !maps.Equal(got, want) {
 		t.Fatalf("before the migration the earlier build's rule shows the transcripts %v, want %v", got, want)
@@ -86,7 +108,7 @@ func TestTheEarlierBuildsTranscriptRestrictionOutlastsTheSwitch(t *testing.T) {
 	}
 
 	candidate := builds.startCurrent(t, env)
-	for _, person := range []string{reached.person(), lostProjectOwner} {
+	for _, person := range []string{reached.person(), historicalOwner} {
 		titles := historicalSessionTitles(t, candidate, credentials[person], cases)
 		for _, c := range cases {
 			title := ""
@@ -102,10 +124,10 @@ func TestTheEarlierBuildsTranscriptRestrictionOutlastsTheSwitch(t *testing.T) {
 	for _, process := range []*dispatchProcess{earlier, candidate} {
 		requireHistoricalAgents(t, process, owner)
 		for _, c := range cases {
-			requireLostProjectRoster(t, builds.database, c.session())
+			requireHistoricalRoster(t, builds.database, c.session())
 		}
 	}
-	lostProjectWrite(t, earlier, owner, http.MethodPost, "/api/v2/projects",
+	historicalWrite(t, earlier, owner, http.MethodPost, "/api/v2/projects",
 		`{"key":"HISTLATE","name":"Written by the earlier build after the switch"}`, http.StatusCreated)
 	if read := candidate.send(t, http.MethodGet, laneReadProjects, "", owner); read.status != http.StatusOK || !strings.Contains(string(read.body), "HISTLATE") {
 		t.Errorf("the candidate reads the project that the earlier build wrote after the switch: %s, want 200 naming HISTLATE", read)
@@ -208,7 +230,7 @@ func historicalPrefixes(t *testing.T, database *store.Store) []pgmigrate.Migrati
 	return prefixes
 }
 
-func historicalSessionListener(t *testing.T, cases []lostProjectCase) string {
+func historicalSessionListener(t *testing.T, cases []historicalSession) string {
 	t.Helper()
 	rows := make([]map[string]any, 0, len(cases))
 	for _, c := range cases {
@@ -231,7 +253,7 @@ func historicalSessionListener(t *testing.T, cases []lostProjectCase) string {
 	return listener.URL
 }
 
-func seedHistoricalSessions(t *testing.T, database *store.Store, earlier *dispatchProcess, owner http.Header, reached, free lostProjectCase) {
+func seedHistoricalSessions(t *testing.T, database *store.Store, earlier *dispatchProcess, owner http.Header, reached, free historicalSession) {
 	t.Helper()
 	execute := func(statement string, args ...any) {
 		t.Helper()
@@ -240,28 +262,28 @@ func seedHistoricalSessions(t *testing.T, database *store.Store, earlier *dispat
 		}
 	}
 	for _, project := range []string{historicalSessionPlace, reached.project} {
-		lostProjectWrite(t, earlier, owner, http.MethodPost, "/api/v2/projects", jsonBody(t, map[string]string{"key": project, "name": project}), http.StatusCreated)
+		historicalWrite(t, earlier, owner, http.MethodPost, "/api/v2/projects", jsonBody(t, map[string]string{"key": project, "name": project}), http.StatusCreated)
 	}
-	lostProjectWrite(t, earlier, owner, http.MethodPost, "/api/v1/issues",
+	historicalWrite(t, earlier, owner, http.MethodPost, "/api/v1/issues",
 		jsonBody(t, map[string]any{"project": historicalSessionPlace, "title": "Where the older sessions wrote", "spec": "Older work.", "force": true}), http.StatusCreated)
 	var issue string
 	if err := database.Pool.QueryRow(t.Context(), `select key from issues where project_key = $1`, historicalSessionPlace).Scan(&issue); err != nil {
 		t.Fatalf("read the seeded issue: %v", err)
 	}
-	for _, c := range []lostProjectCase{reached, free} {
+	for _, c := range []historicalSession{reached, free} {
 		seedAgentCall(t, earlier, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 			"body": "Written before the switch.", "actor": map[string]string{"kind": "session", "id": c.session()},
 		}, http.StatusCreated)
 	}
 	grant := "/api/v2/projects/" + reached.project + "/access/persons/" + reached.person()
-	lostProjectWrite(t, earlier, owner, http.MethodPut, grant, "", http.StatusOK)
+	historicalWrite(t, earlier, owner, http.MethodPut, grant, "", http.StatusOK)
 	execute(`update projects set visibility = 'private' where key = $1`, reached.project)
 	execute(`insert into session_owners (session_id, login) values ($1, $2), ($3, $4)`, reached.session(), reached.person(), free.session(), free.person())
 	execute(`insert into session_projects_filled (filled_at) values (now())`)
-	lostProjectWrite(t, earlier, owner, http.MethodDelete, grant, "", http.StatusOK)
+	historicalWrite(t, earlier, owner, http.MethodDelete, grant, "", http.StatusOK)
 	requireHistoricalAgents(t, earlier, owner)
-	for _, c := range []lostProjectCase{reached, free} {
-		requireLostProjectRoster(t, database, c.session())
+	for _, c := range []historicalSession{reached, free} {
+		requireHistoricalRoster(t, database, c.session())
 		var wrote, named, titled bool
 		var pairs string
 		if err := database.Pool.QueryRow(t.Context(), `select
@@ -279,15 +301,15 @@ func seedHistoricalSessions(t *testing.T, database *store.Store, earlier *dispat
 	}
 }
 
-func historicalTranscripts(t *testing.T, database *store.Store, rule string, reached, free lostProjectCase) map[string]bool {
+func historicalTranscripts(t *testing.T, database *store.Store, rule string, reached, free historicalSession) map[string]bool {
 	t.Helper()
 	shown := map[string]bool{}
 	for person, sees := range map[string][]string{
 		reached.person(): {historicalSessionPlace},
-		lostProjectOwner: {historicalSessionPlace, reached.project},
+		historicalOwner:  {historicalSessionPlace, reached.project},
 	} {
 		viewer := access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: true, Person: person, Sees: sees})
-		for _, c := range []lostProjectCase{reached, free} {
+		for _, c := range []historicalSession{reached, free} {
 			var visible bool
 			if err := database.Pool.QueryRow(t.Context(), `select public.`+rule+`($1, $2::jsonb)`, c.session(), viewer).Scan(&visible); err != nil {
 				t.Fatalf("read the transcript rule: %v", err)
@@ -317,7 +339,7 @@ func requireHistoricalAgents(t *testing.T, process *dispatchProcess, credential 
 	}
 }
 
-func historicalSessionTitles(t *testing.T, process *dispatchProcess, credential http.Header, cases []lostProjectCase) map[string]string {
+func historicalSessionTitles(t *testing.T, process *dispatchProcess, credential http.Header, cases []historicalSession) map[string]string {
 	t.Helper()
 	asked := url.Values{}
 	for _, c := range cases {
@@ -341,4 +363,180 @@ func historicalSessionTitles(t *testing.T, process *dispatchProcess, credential 
 		}
 	}
 	return titles
+}
+
+func historicalCredentials(t *testing.T, database *store.Store, cases []historicalSession) map[string]http.Header {
+	t.Helper()
+	keys := auth.SingleSigningKey(multiprocessSigningKey)
+	people := peoplestore.NewPgPeopleStore(database.Pool, keys, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	credentials := make(map[string]http.Header, len(cases)+1)
+	logins := []string{historicalOwner}
+	for _, c := range cases {
+		logins = append(logins, c.person())
+	}
+	for _, login := range logins {
+		if err := people.SignInSubject(t.Context(), login, "subject-"+login, "not-a-secret-refresh", ""); err != nil {
+			t.Fatalf("record the fixture's sign-in: %v", err)
+		}
+		generation, err := sessions.EnsureSession(t.Context(), login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		credentials[login] = http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}
+	}
+	return credentials
+}
+
+func historicalWrite(t *testing.T, process *dispatchProcess, credential http.Header, method, path, body string, status int) {
+	t.Helper()
+	header := credential.Clone()
+	header.Set("Origin", process.url(""))
+	answer := process.send(t, method, path, body, header)
+	if answer.status != status {
+		t.Fatalf("%s %s: %s, want %d", method, path, answer, status)
+	}
+}
+
+func requireHistoricalRoster(t *testing.T, database *store.Store, session string) {
+	t.Helper()
+	var listed, projected bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (
+		select from route_roster, jsonb_array_elements(sessions) entry
+		where answered and entry->>'session_id' = $1 and not (entry ? 'projects')),
+		coalesce((select projects ? $1 from route_roster_session_projects where id = true), false)`, session).Scan(&listed, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if !listed || projected {
+		t.Fatalf("session %s: roster entry without projects = %t, legacy projection entry = %t; want true, false", session, listed, projected)
+	}
+}
+
+func historicalProcessEnvironment(t *testing.T, cases []historicalSession) map[string]string {
+	t.Helper()
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/token" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"not-a-secret-monitoring","token_type":"Bearer","expires_in":3600}`)
+	}))
+	t.Cleanup(tokens.Close)
+	certificate, roots := historicalCertificate(t)
+	monitoring := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Host == "accounts.google.com" && r.URL.Path == "/.well-known/openid-configuration" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer": "https://accounts.google.com", "authorization_endpoint": "https://accounts.google.com/authorize",
+				"token_endpoint": "https://accounts.google.com/token", "jwks_uri": "https://accounts.google.com/keys",
+				"revocation_endpoint": "https://accounts.google.com/revoke", "id_token_signing_alg_values_supported": []string{"RS256"},
+			})
+			return
+		}
+		if r.Host != "monitoring.googleapis.com" || r.Method != http.MethodPost ||
+			r.URL.Path != "/v1/projects/example-project/location/global/prometheus/api/v1/query" || r.ParseForm() != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer not-a-secret-monitoring" {
+			http.Error(w, "the fixture requires its own monitoring token", http.StatusUnauthorized)
+			return
+		}
+		query := r.Form.Get("query")
+		var samples []map[string]any
+		sample := func(labels map[string]string) map[string]any {
+			return map[string]any{"metric": labels, "value": []any{float64(time.Now().UnixMilli()) / 1000, "1"}}
+		}
+		if strings.Contains(query, "kube_customresource_sandbox_info") {
+			samples = append(samples, sample(map[string]string{
+				"project_id": "example-project", "cluster": "example-cluster", "namespace": "pod-owner-metrics",
+				"job": "pod-owner-metrics", "podview_exporter_health": "1",
+			}))
+		}
+		if !strings.Contains(query, "timestamp(up{") || !strings.Contains(query, "time() - 90") {
+			http.Error(w, "the fixture requires a fresh owner-exporter query", http.StatusBadRequest)
+			return
+		}
+		for _, c := range cases {
+			labels := map[string]string{
+				"project_id": "example-project", "cluster": "example-cluster", "exported_namespace": "example-sessions",
+				"namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "pod": "pod-" + c.handle,
+			}
+			switch {
+			case strings.Contains(query, "kube_customresource_sandbox_info"):
+				labels["recorded_omp_session"], labels["label_owner"] = c.session(), c.handle
+			case strings.Contains(query, "kube_pod_labels"):
+				labels["label_agent_session_owner"] = c.handle
+			default:
+				http.Error(w, "the fixture serves binding queries alone", http.StatusBadRequest)
+				return
+			}
+			samples = append(samples, sample(labels))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": samples}})
+	}))
+	monitoring.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+	monitoring.StartTLS()
+	t.Cleanup(monitoring.Close)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "monitoring.googleapis.com:443" && r.Host != "accounts.google.com:443" {
+			http.Error(w, "the fixture reaches only Monitoring and Google sign-in", http.StatusForbidden)
+			return
+		}
+		upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", monitoring.Listener.Addr().String())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer upstream.Close()
+		connection, buffered, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		if _, err := io.WriteString(connection, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			return
+		}
+		go func() {
+			_, _ = io.Copy(upstream, buffered)
+			_ = upstream.(*net.TCPConn).CloseWrite()
+		}()
+		_, _ = io.Copy(connection, upstream)
+	}))
+	t.Cleanup(proxy.Close)
+	return map[string]string{
+		"ENVOY_URL": historicalSessionListener(t, cases), "DISPATCH_IDENTITY": "cookie", "DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com",
+		"DISPATCH_SIGNIN_CLIENT_ID": "fixture-client", "DISPATCH_SIGNIN_CLIENT_SECRET": "not-a-secret", "DISPATCH_SIGNIN_DOMAIN": "example.com",
+		"DISPATCH_POD_VIEW_PROJECT": "example-project", "DISPATCH_POD_VIEW_LOCATIONS": "example-cluster/example-sessions",
+		"HTTPS_PROXY": proxy.URL, "SSL_CERT_FILE": roots,
+		"GOOGLE_APPLICATION_CREDENTIALS": writeFile(t, "monitoring-credential.json", jsonBody(t, map[string]string{
+			"type": "authorized_user", "client_id": "fixture-client", "client_secret": "not-a-secret",
+			"refresh_token": "not-a-secret-refresh", "token_uri": tokens.URL + "/token",
+		})),
+	}
+}
+
+func historicalCertificate(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{"monitoring.googleapis.com", "accounts.google.com"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := writeFile(t, "monitoring-roots.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
 }

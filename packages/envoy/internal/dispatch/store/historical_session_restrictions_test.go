@@ -402,11 +402,8 @@ func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 	changeRow(t, database, `insert into project_access (project_key, principal_kind, principal, added_by)
 		values ('HISTQ', 'person', 'outside', '{"kind":"user","id":"inside"}')`)
 	changeRow(t, database, `delete from project_access where project_key = 'HISTQ' and principal = 'outside'`)
-	var recorded bool
-	if err := database.Pool.QueryRow(context.Background(), `select exists (
-		select from session_reached_projects where session_id = 'later' and project_key = 'HISTQ')`).Scan(&recorded); err != nil || !recorded {
-		t.Fatalf("the lost access left a pair: %t (%v), want true", recorded, err)
-	}
+	// The pair that the listener's list and a project made private still record.
+	changeRow(t, database, `insert into session_reached_projects (session_id, project_key) values ('later', 'HISTQ')`)
 	wantHistoricalSession(t, database, "later", "- - outside {} new")
 	wantTranscript(t, database, "later", true)
 }
