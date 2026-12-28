@@ -143,7 +143,7 @@ Their race parts run the reduced scopes; `-short` is a developer cut, not the pl
 Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
 Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, and `orderSplits` deals the orders of each of the six largest walks to two tests.
 Each of the two lists every order in the same sequence and plays its own blocks of them; the digests of the list that they log are equal.
-The plain parts run with `GOGC=400`: a walk makes garbage at a high rate, and fewer collections shorten it.
+The plain parts and `consumernames_found_none_walk_test` run with `GOGC=400`: a walk makes garbage at a high rate, and fewer collections shorten it.
 
 The last parts of `listener_order_norace_test` and `consumernames_found_none_walk_test` walk every short order of the calls that reach the restart count.
 [The walks of the restart count](docs/restart-walks.md) says how they work and lists what they leave out.

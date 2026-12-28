@@ -93,6 +93,10 @@ go_test_part(
     of = "consumernames_test",
     args = ["-test.run=" + anchored(_FOUND_NONE_WALK)],
     deadline = 60,
+    env = {"GOGC": "400"},
     race = "off",
-    tags = ["cpu:4"],
+    tags = [
+        "cpu:4",
+        "resources:memory:600",
+    ],
 )
