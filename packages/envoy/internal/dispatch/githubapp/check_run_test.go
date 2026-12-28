@@ -399,7 +399,12 @@ func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 			if request := fake.last(t); request.method != http.MethodPost || request.path != "/graphql" {
 				t.Fatalf("StatusContextJSON sent %s %s, want POST /graphql", request.method, request.path)
 			}
-			if compact := strings.Join(strings.Fields(sent.Query), ""); !strings.Contains(compact, "context(name:$context)") || !strings.Contains(compact, "rateLimit{cost}") {
+			var compact strings.Builder
+			for _, line := range strings.Split(sent.Query, "\n") {
+				selected, _, _ := strings.Cut(line, "#")
+				compact.WriteString(strings.Join(strings.Fields(selected), ""))
+			}
+			if !strings.Contains(compact.String(), "context(name:$context)") || !strings.Contains(compact.String(), "rateLimit{cost}") {
 				t.Fatalf("query = %q, want one status context by name and the query's rateLimit { cost }", sent.Query)
 			}
 			want := map[string]any{"owner": "acme", "name": "web", "oid": checkRunCommit, "context": "ci/marked"}
@@ -466,13 +471,13 @@ func TestAStatusQueryAnsweredWithItsDataAndAWaitIsTheAnswer(t *testing.T) {
 // A status query GitHub refuses with a rate limit is that *RateLimitError and no answer, recorded
 // as a wait for the next query: 403 with no points remaining, 429, a 429 with a Retry-After whose
 // body is cut off before its declared length, and a 200 whose errors entry says the budget is
-// spent or names a secondary limit, cut off after the entry or inside it once the entry's type or
-// message has arrived whole, an entry whose type GitHub's JSON escapes counting as its decoded
-// value. A 200 cut off inside its data, inside an entry that names no limit, or inside the name
-// of the entry's type is no limit: the read failed, with no wait recorded. The controls: a client
-// that returned a cut-off body's read error returns no limit and records no wait for the
-// refusals, and one that read RATE_LIMITED anywhere in a cut-off 200 holds the answer whose data
-// carries it.
+// spent or names a secondary limit, whole, cut off after the entry, or cut off inside it once the
+// entry's type or message has arrived whole, an entry whose type GitHub's JSON escapes counting as
+// its decoded value. A 200 cut off inside its data, inside an entry that names no limit, or
+// inside the name of the entry's type is no limit: the read failed, with no wait recorded. The
+// controls: a client that returned a cut-off body's read error returns no limit and records no
+// wait for the refusals, and one that read RATE_LIMITED anywhere in a cut-off 200 holds the
+// answer whose data carries it.
 func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	cutOff := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -495,6 +500,10 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 		{"too many requests", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			fmt.Fprint(w, `{"message":"Too Many Requests"}`)
+		}, true},
+		{"a 200 refusal whose type is escaped", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED","message":"API rate limit exceeded for installation"}]}`)
 		}, true},
 		{"too many requests, cut off", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "30")
