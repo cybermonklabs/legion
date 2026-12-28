@@ -185,9 +185,8 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			t.Parallel()
 			url, conn, js := ownServer(t)
 			before := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-			carried := before.Subjects
 			isPrivateRecord := func(subject string) bool { return subject == privateRecordFilter }
-			before.Subjects = slices.DeleteFunc(slices.Clone(carried), isPrivateRecord)
+			before.Subjects = slices.DeleteFunc(slices.Clone(before.Subjects), isPrivateRecord)
 			before.Retention = row.retention
 			before.Metadata = map[string]string{
 				streamGenerationKey: strconv.Itoa(streamConfigGeneration - 1),
@@ -218,7 +217,7 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 				got := deployedStream(t, js).Config
 				got.Metadata = OwnMetadata(got.Metadata, 0)
 				want := made
-				want.Subjects = carried
+				want.Subjects = append(slices.Clone(made.Subjects), privateRecordFilter)
 				want.Metadata = OwnMetadata(made.Metadata, 0)
 				want.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration)
 				if !reflect.DeepEqual(got, want) {
