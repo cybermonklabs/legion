@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -275,70 +276,272 @@ func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssu
 	}
 }
 
-// GET /api/v1/references and GET /api/v2/references read a direct message, whatever issue key its
-// reference spells, only to a caller GET /api/v1/messages/{id} admits: one acting for a person, or
-// one naming a session in the conversation. Every other caller is refused with none of the
-// message's node or text, and so is a reference to a block of one.
-func TestTheReferencesRouteReadsADirectMessageOnlyAsItsConversationReads(t *testing.T) {
-	t.Parallel()
+type directReadCaller struct {
+	name    string
+	request func(path string) *http.Request
+}
+
+type directReadFixture struct {
+	handler            http.Handler
+	database           *store.Store
+	direct, roleDirect string
+	citing             []string
+	outsiders          []directReadCaller
+	insiders           map[string][]directReadCaller
+}
+
+func (f directReadFixture) read(caller directReadCaller, path string, trees bool) *httptest.ResponseRecorder {
+	return readDirectAs(f.handler, caller, path, trees)
+}
+
+func readDirectAs(handler http.Handler, caller directReadCaller, path string, trees bool) *httptest.ResponseRecorder {
+	request := caller.request(path)
+	if trees {
+		request.Header.Set("Dispatch-Trees", "1")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func bearerCaller(name, token, session string) directReadCaller {
+	return directReadCaller{name, func(path string) *http.Request {
+		if session != "" {
+			separator := "?"
+			if strings.Contains(path, "?") {
+				separator = "&"
+			}
+			path += separator + "session=" + session
+		}
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		return request
+	}}
+}
+
+func personCaller(name, login string) directReadCaller {
+	return directReadCaller{name, func(path string) *http.Request {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-Dispatch-User", login)
+		return request
+	}}
+}
+
+func newDirectReadFixture(t *testing.T) directReadFixture {
+	t.Helper()
 	handler, database, direct, _, _ := directConversationFrom(t, "alice")
-	const roleDirect = "00000000-0000-4000-8000-000000000543"
+	const roleDirect, roleReply = "00000000-0000-4000-8000-000000000543", "00000000-0000-4000-8000-000000000544"
 	seedExec(t, database, "a direct message to a role", `
 		insert into messages (id, issue_key, author, body, target)
 		values ($1::uuid, null, '{"kind":"user","id":"alice"}'::jsonb, 'Who reviews the dashboard?', 'role:reviewer')
 	`, roleDirect)
-	scopeless := personalTokenOwnedBy(t, database, "carol")
-	refusals := []struct {
-		caller   string
-		response func(path string) *httptest.ResponseRecorder
-		status   int
-		code     string
-	}{
-		{"a person token without the person scope, its person not in the conversation", func(path string) *httptest.ResponseRecorder {
-			return agentRequest(t, handler, http.MethodGet, path, nil, scopeless)
-		}, http.StatusBadRequest, "SESSION_REQUIRED"},
-		{"a session outside the conversation", func(path string) *httptest.ResponseRecorder {
-			return bearerRequest(t, handler, http.MethodGet, path+"&session=s2", nil)
-		}, http.StatusForbidden, "THREAD_FORBIDDEN"},
-		{"a session the message to the role did not reach", func(path string) *httptest.ResponseRecorder {
-			return bearerRequest(t, handler, http.MethodGet, path+"&session=s-reviewer", nil)
-		}, http.StatusForbidden, "THREAD_FORBIDDEN"},
+	seedExec(t, database, "its delivery to s-reviewer", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		values ($1::uuid, 1, 'aside', 's-reviewer', 'sent')
+	`, roleDirect)
+	seedExec(t, database, "a reply s-replier wrote in its conversation", `
+		insert into messages (id, issue_key, author, body, in_reply_to, target)
+		values ($1::uuid, null, '{"kind":"session","id":"s-replier"}'::jsonb, 'I review it.', $2::uuid, 'role:reviewer')
+	`, roleReply, roleDirect)
+	issue := createInteractionIssue(t, handler, "TEST", "Cites two direct messages", "A spec.")
+	cites := "See dispatch://" + issue.Key + "/message/" + direct.ID + " and dispatch://" + issue.Key + "/message/" + roleDirect + "."
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": cites}, "alice")
+	comment := createReferenceAPIComment(t, handler, issue.Key, cites)
+	person := personCaller("a person", "bob")
+	personToken := bearerCaller("a person token holding the person scope", personalTokenOwnedBy(t, database, "dave", model.ScopePerson), "")
+	return directReadFixture{
+		handler: handler, database: database, direct: direct.ID, roleDirect: roleDirect,
+		citing: []string{"dispatch://" + issue.Key + "/message/" + message.ID, "dispatch://" + issue.Key + "/comment/" + comment.ID},
+		outsiders: []directReadCaller{
+			bearerCaller("a person token without the person scope", personalTokenOwnedBy(t, database, "carol"), ""),
+			bearerCaller("the shared token naming no session", "agent-token", ""),
+			bearerCaller("a session in neither conversation", "agent-token", "s2"),
+			bearerCaller("a session the message to the role reached that wrote no reply in it", "agent-token", "s-reviewer"),
+		},
+		insiders: map[string][]directReadCaller{
+			direct.ID:  {bearerCaller("its recipient", "agent-token", "s1"), person, personToken},
+			roleDirect: {bearerCaller("a session that replied in it", "agent-token", "s-replier"), person, personToken},
+		},
 	}
-	for _, id := range []string{direct.ID, roleDirect} {
+}
+
+// GET /api/v1/references and GET /api/v2/references read a direct message, whatever issue key its
+// reference spells, only to a caller GET /api/v1/messages/{id} admits: one holding the person scope,
+// or one naming in session the session the conversation was sent to or one that replied in it.
+// Every other caller is refused with none of the message's node or text, and so is a reference to a
+// block of one; a session the message reached is refused while it holds no reply in the conversation.
+func TestTheReferencesRouteReadsADirectMessageOnlyAsItsConversationReads(t *testing.T) {
+	t.Parallel()
+	f := newDirectReadFixture(t)
+	refusals := map[string]struct {
+		status int
+		code   string
+	}{
+		"a person token without the person scope":                             {http.StatusBadRequest, "SESSION_REQUIRED"},
+		"the shared token naming no session":                                  {http.StatusBadRequest, "SESSION_REQUIRED"},
+		"a session in neither conversation":                                   {http.StatusForbidden, "THREAD_FORBIDDEN"},
+		"a session the message to the role reached that wrote no reply in it": {http.StatusForbidden, "THREAD_FORBIDDEN"},
+	}
+	for _, id := range []string{f.direct, f.roleDirect} {
 		for _, reference := range []string{"dispatch://TEST-1/message/" + id, "dispatch://TEST-1/message/" + id + "#b-b1"} {
 			for _, route := range []string{"/api/v1/references", "/api/v2/references"} {
 				path := route + "?to=" + url.QueryEscape(reference)
-				for _, refused := range refusals {
-					response := refused.response(path)
-					if response.Code != refused.status || !strings.Contains(response.Body.String(), `"code":"`+refused.code+`"`) ||
+				for _, caller := range f.outsiders {
+					want := refusals[caller.name]
+					response := f.read(caller, path, false)
+					if response.Code != want.status || !strings.Contains(response.Body.String(), `"code":"`+want.code+`"`) ||
 						strings.Contains(response.Body.String(), "dashboard") || strings.Contains(response.Body.String(), `"node"`) {
 						t.Errorf("%s reading %s on %s: status=%d body=%s, want %d %s with none of the message's node or text",
-							refused.caller, reference, route, response.Code, response.Body.String(), refused.status, refused.code)
+							caller.name, reference, route, response.Code, response.Body.String(), want.status, want.code)
 					}
 				}
 			}
 		}
 	}
 
-	for _, read := range []struct {
-		caller, id string
-		response   func(path string) *httptest.ResponseRecorder
-	}{
-		{"its session", direct.ID, func(path string) *httptest.ResponseRecorder {
-			return bearerRequest(t, handler, http.MethodGet, path+"&session=s1", nil)
-		}},
-		{"a person", direct.ID, func(path string) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
-		}},
-		{"a person reading the message to the role", roleDirect, func(path string) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
-		}},
-	} {
-		reference := "dispatch://TEST-1/message/" + read.id
-		response := read.response("/api/v1/references?view=node&to=" + url.QueryEscape(reference))
-		if response.Code != http.StatusOK || decodeBody[graphReferencesRead](t, response).Node.ID != read.id {
-			t.Errorf("%s reading %s: status=%d body=%s, want 200 with the message's node", read.caller, reference, response.Code, response.Body.String())
+	for id, callers := range f.insiders {
+		reference := url.QueryEscape("dispatch://TEST-1/message/" + id)
+		for _, caller := range callers {
+			for _, path := range []string{
+				"/api/v1/references?view=node&to=" + reference, "/api/v1/references?to=" + reference,
+				"/api/v2/references?to=" + reference, "/api/v1/references?from=" + reference, "/api/v2/references?from=" + reference,
+			} {
+				response := f.read(caller, path, false)
+				if response.Code != http.StatusOK || decodeBody[graphReferencesRead](t, response).Node.ID != id {
+					t.Errorf("%s reading %s: status=%d body=%s, want 200 with the message's node", caller.name, path, response.Code, response.Body.String())
+				}
+			}
 		}
+	}
+}
+
+// An edge whose other end is a direct message is listed only to a caller its conversation admits
+// (GET /api/v1/messages/{id}), on both routes, with or without display trees: to any other caller the
+// item that cites the message lists no edge to it, so its answer carries none of the message's node,
+// author, time or text, as an edge to a node the caller may not read is left out.
+func TestAnEdgeToADirectMessageIsListedOnlyToACallerItsConversationAdmits(t *testing.T) {
+	t.Parallel()
+	f := newDirectReadFixture(t)
+	edgesOf := func(route string, response *httptest.ResponseRecorder) []graphEdgeRead {
+		if strings.HasPrefix(route, "/api/v2/") {
+			return decodeBody[referencesV2](t, response).Items
+		}
+		return decodeBody[graphReferencesRead](t, response).Edges
+	}
+	for _, citing := range f.citing {
+		for _, route := range []string{"/api/v1/references", "/api/v2/references"} {
+			for _, trees := range []bool{false, true} {
+				path := route + "?from=" + url.QueryEscape(citing)
+				for _, caller := range f.outsiders {
+					response := f.read(caller, path, trees)
+					if response.Code != http.StatusOK {
+						t.Errorf("%s reading %s (trees %t): status=%d body=%s, want 200", caller.name, path, trees, response.Code, response.Body.String())
+						continue
+					}
+					for _, edge := range edgesOf(route, response) {
+						if edge.Node.ID == f.direct || edge.Node.ID == f.roleDirect {
+							t.Errorf("%s reading %s (trees %t) lists the edge to direct message %s: %+v", caller.name, path, trees, edge.Node.ID, edge)
+						}
+					}
+					if strings.Contains(response.Body.String(), "dashboard") {
+						t.Errorf("%s reading %s (trees %t) carries a direct message's text: %s", caller.name, path, trees, response.Body.String())
+					}
+				}
+				for id, callers := range f.insiders {
+					for _, caller := range callers {
+						response := f.read(caller, path, trees)
+						listed := response.Code == http.StatusOK && slices.ContainsFunc(edgesOf(route, response), func(edge graphEdgeRead) bool {
+							return edge.Node.ID == id && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, "dashboard")
+						})
+						if !listed {
+							t.Errorf("%s reading %s (trees %t): status=%d body=%s, want the edge to %s with its text",
+								caller.name, path, trees, response.Code, response.Body.String(), id)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// GET /api/v1/reference-targets and GET /api/v2/reference-targets name a direct message only to a
+// caller its conversation admits (GET /api/v1/messages/{id}); to any other caller its member is gone,
+// with no name and no author, as a member naming a node the caller may not read is.
+func TestAReferenceTargetNamesADirectMessageOnlyToACallerItsConversationAdmits(t *testing.T) {
+	t.Parallel()
+	f := newDirectReadFixture(t)
+	membersOf := func(route string, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
+		if strings.HasPrefix(route, "/api/v2/") {
+			return decodeBody[page[displaymodel.ReferenceTarget]](t, response).Items
+		}
+		return decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	}
+	bodies := map[string]string{f.direct: "Where is the dashboard?", f.roleDirect: "Who reviews the dashboard?"}
+	for _, route := range []string{"/api/v1/reference-targets", "/api/v2/reference-targets"} {
+		for id, body := range bodies {
+			path := route + "?ref=" + url.QueryEscape("dispatch://TEST-1/message/"+id)
+			for _, caller := range f.outsiders {
+				response := f.read(caller, path, false)
+				members := membersOf(route, response)
+				if response.Code != http.StatusOK || len(members) != 1 || !members[0].Gone || members[0].Name != "" ||
+					members[0].Author != nil || strings.Contains(response.Body.String(), "dashboard") {
+					t.Errorf("%s reading %s: status=%d body=%s, want its member gone with no name and no author",
+						caller.name, path, response.Code, response.Body.String())
+				}
+			}
+			for _, caller := range f.insiders[id] {
+				response := f.read(caller, path, false)
+				members := membersOf(route, response)
+				if response.Code != http.StatusOK || len(members) != 1 || members[0].Gone || members[0].Name != body ||
+					members[0].Author == nil || members[0].Author.ID != "alice" {
+					t.Errorf("%s reading %s: status=%d body=%s, want the member named %q by alice",
+						caller.name, path, response.Code, response.Body.String(), body)
+				}
+			}
+		}
+	}
+}
+
+// A session that replaced the session a direct message was sent to reads the message by reference
+// as GET /api/v1/messages/{id} reads it: its node, an edge to it and its name. While the Envoy
+// listener cannot say who replaced the recipient, a read of the message's node is 503
+// ENVOY_UNAVAILABLE, and an edge to it or its name is left out as for a session outside it.
+func TestTheSessionThatReplacedARecipientReadsItsDirectMessageByReference(t *testing.T) {
+	t.Parallel()
+	listener := newRoleRouteListener(t)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	const direct = "00000000-0000-4000-8000-000000000545"
+	seedExec(t, database, "a direct message to s-old", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1::uuid, null, '{"kind":"user","id":"alice"}'::jsonb, 'Where is the dashboard?', 'session:s-old')
+	`, direct)
+	listener.replace("s-old", "s-new")
+	issue := createInteractionIssue(t, handler, "TEST", "Cites a direct message", "A spec.")
+	reference := "dispatch://" + issue.Key + "/message/" + direct
+	comment := createReferenceAPIComment(t, handler, issue.Key, "See "+reference+".")
+	from := "?from=" + url.QueryEscape("dispatch://"+issue.Key+"/comment/"+comment.ID)
+	read := func(path, session string) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodGet, path+"&session="+session, nil)
+	}
+	reads := func(session string) (node int, edge bool, name string) {
+		node = read("/api/v1/references?to="+url.QueryEscape(reference), session).Code
+		listed := read("/api/v1/references"+from, session)
+		edge = slices.ContainsFunc(decodeBody[graphReferencesRead](t, listed).Edges, func(edge graphEdgeRead) bool { return edge.Node.ID == direct })
+		targets := decodeBody[displaymodel.ReferenceTargets](t, read("/api/v1/reference-targets?ref="+url.QueryEscape(reference), session)).Targets
+		if len(targets) == 1 {
+			name = targets[0].Name
+		}
+		return node, edge, name
+	}
+	if node, edge, name := reads("s-new"); node != http.StatusOK || !edge || name != "Where is the dashboard?" {
+		t.Errorf("s-new, which replaced s-old, reads node %d, edge %t, name %q; want 200, the edge and the message's text", node, edge, name)
+	}
+	if node, edge, name := reads("s-other"); node != http.StatusForbidden || edge || name != "" {
+		t.Errorf("s-other reads node %d, edge %t, name %q; want 403 and neither the edge nor the text", node, edge, name)
+	}
+	listener.silence()
+	if node, edge, name := reads("s-new"); node != http.StatusServiceUnavailable || edge || name != "" {
+		t.Errorf("s-new while the listener is silent reads node %d, edge %t, name %q; want 503 and neither the edge nor the text", node, edge, name)
 	}
 }
 

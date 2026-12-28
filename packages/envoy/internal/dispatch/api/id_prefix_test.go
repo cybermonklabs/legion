@@ -554,80 +554,112 @@ func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {
 	}
 }
 
-// TestADirectMessagePrefixKeepsTheConversationGuard: a prefix is looked for among the same
-// messages a whole id is, and the route then applies its own rule to what it found — so a
-// session not in the conversation is refused by the prefix exactly as by the whole id, and a
-// refusal listing such a message carries no line of its text for that caller.
-func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
+// A short id names only the messages its caller may read. A direct message, a message on no issue,
+// is among the items a prefix names only to a caller GET /api/v1/messages/{id} admits to its
+// conversation, so the 409 of an ambiguous prefix lists to any other caller none of its direct
+// messages: on GET /api/v1/messages/{id}, GET /api/v2/messages/{id} and GET
+// /api/v1/references/questions alike, a prefix that names one direct message and one message of an
+// issue names that issue's message alone for it, and reads it, and a prefix that only a direct message
+// it may not read carries answers the 404 of a prefix nothing carries. A caller the conversation admits
+// is given each direct message it reads with its first line and that line's tree. A direct message's
+// whole id is still refused with the conversation's own code, carrying none of its text.
+func TestAMessagePrefixNamesADirectMessageOnlyToACallerItsConversationAdmits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	for nth, id := range []string{chosenID("e0000001", 1), chosenID("e0000002", 1), chosenID("e0000002", 2)} {
-		seedExec(t, database, "a direct message", `
-			insert into messages (id, issue_key, author, body, target)
-			values ($1::uuid, null, $2::jsonb, $3, 'session:s1')
-		`, id, idPrefixAuthor, fmt.Sprintf("Where is the dashboard %d?", nth))
+	issue := createInteractionIssue(t, handler, "TEST", "Messages under one prefix", "A spec.")
+	direct, roleDirect, onIssue, roleReply := chosenID("e1527700", 1), chosenID("e1527700", 2), chosenID("e1527700", 3), chosenID("f1527700", 1)
+	seedExec(t, database, "a direct message to s1", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1::uuid, null, $2::jsonb, 'Where is the *dashboard*?', 'session:s1')
+	`, direct, idPrefixAuthor)
+	seedExec(t, database, "a direct message to a role", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1::uuid, null, $2::jsonb, 'Who reviews the *dashboard*?', 'role:reviewer')
+	`, roleDirect, idPrefixAuthor)
+	seedExec(t, database, "its delivery to s-reviewer", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		values ($1::uuid, 1, 'aside', 's-reviewer', 'sent')
+	`, roleDirect)
+	seedExec(t, database, "a reply s-replier wrote in its conversation", `
+		insert into messages (id, issue_key, author, body, in_reply_to, target)
+		values ($1::uuid, null, '{"kind":"session","id":"s-replier"}'::jsonb, 'I review it.', $2::uuid, 'role:reviewer')
+	`, roleReply, roleDirect)
+	seedExec(t, database, "a message of the issue", `
+		insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'A note.')
+	`, onIssue, issue.Key, idPrefixAuthor)
+	alone := chosenID("d1527700", 1)
+	seedExec(t, database, "a direct message to s1 that no other item shares a prefix with", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1::uuid, null, $2::jsonb, 'Is the *dashboard* done?', 'session:s1')
+	`, alone, idPrefixAuthor)
+
+	routes := []string{"/api/v1/messages/e1527700", "/api/v2/messages/e1527700", "/api/v1/references/questions?kind=message&id=e1527700"}
+	for _, caller := range []directReadCaller{
+		bearerCaller("a person token without the person scope", personalTokenOwnedBy(t, database, "carol"), ""),
+		bearerCaller("the shared token naming no session", "agent-token", ""),
+		bearerCaller("a session in neither conversation", "agent-token", "s2"),
+		bearerCaller("a session the message to the role reached that wrote no reply in it", "agent-token", "s-reviewer"),
+	} {
+		for _, route := range routes {
+			response := readDirectAs(handler, caller, route, true)
+			if body := response.Body.String(); response.Code == http.StatusConflict ||
+				strings.Contains(body, direct) || strings.Contains(body, roleDirect) || strings.Contains(body, "dashboard") {
+				t.Errorf("%s reading %s: status=%d body=%s, want an answer naming neither direct message", caller.name, route, response.Code, body)
+			}
+		}
+		read := readDirectAs(handler, caller, "/api/v1/messages/e1527700", false)
+		if response := decodeBody[messageRead](t, read); read.Code != http.StatusOK || response.Message.ID != onIssue {
+			t.Errorf("%s reading /api/v1/messages/e1527700: status=%d body=%s, want 200 with the issue's message %s",
+				caller.name, read.Code, read.Body.String(), onIssue)
+		}
+		for _, route := range []string{"/api/v1/messages/d1527700", "/api/v2/messages/d1527700"} {
+			response := readDirectAs(handler, caller, route, false)
+			if body := response.Body.String(); response.Code != http.StatusNotFound || strings.Contains(body, alone) || strings.Contains(body, "dashboard") {
+				t.Errorf("%s reading %s, a prefix only a direct message it may not read carries: status=%d body=%s, want the 404 of a prefix nothing carries",
+					caller.name, route, response.Code, body)
+			}
+		}
+	}
+	for _, route := range []string{"/api/v1/messages/d1527700", "/api/v2/messages/d1527700"} {
+		response := readDirectAs(handler, bearerCaller("the session the direct message was sent to", "agent-token", "s1"), route, false)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), alone) {
+			t.Errorf("s1 reading %s: status=%d body=%s, want 200 with %s", route, response.Code, response.Body.String(), alone)
+		}
+	}
+	personToken := bearerCaller("a person token holding the person scope", personalTokenOwnedBy(t, database, "bob", model.ScopePerson), "")
+	for _, insider := range []struct {
+		caller directReadCaller
+		reads  []string
+	}{
+		{bearerCaller("the session the direct message was sent to", "agent-token", "s1"), []string{direct, onIssue}},
+		{bearerCaller("a session that replied to the message to the role", "agent-token", "s-replier"), []string{roleDirect, onIssue}},
+		{personCaller("a person", "bob"), []string{direct, roleDirect, onIssue}},
+		{personToken, []string{direct, roleDirect, onIssue}},
+	} {
+		for _, route := range routes {
+			response := readDirectAs(handler, insider.caller, route, true)
+			answer := decodeBody[ambiguousIDError](t, response)
+			listed := make([]string, len(answer.Candidates))
+			for index, candidate := range answer.Candidates {
+				listed[index] = candidate.ID
+				if candidate.FirstLine == "" {
+					t.Errorf("%s reading %s: candidate %+v carries no first line", insider.caller.name, route, candidate)
+					continue
+				}
+				requireFirstLineTree(t, candidate)
+			}
+			if response.Code != http.StatusConflict || answer.Code != contracts.IDAmbiguous || !slices.Equal(listed, insider.reads) {
+				t.Errorf("%s reading %s: status=%d body=%s, want 409 %s listing %v", insider.caller.name, route,
+					response.Code, response.Body.String(), contracts.IDAmbiguous, insider.reads)
+			}
+		}
 	}
 
-	for _, spelling := range []struct{ name, written string }{{"the whole id", chosenID("e0000001", 1)}, {"its prefix", "e0000001"}} {
-		name, written := spelling.name, spelling.written
-		refused := bearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+written+"?session=s2", nil)
-		if refused.Code != http.StatusForbidden || decodeBody[refusedAnswer](t, refused).Code != "THREAD_FORBIDDEN" {
-			t.Fatalf("s2 reading s1's conversation by %s: status=%d body=%s, want 403 THREAD_FORBIDDEN",
-				name, refused.Code, refused.Body.String())
-		}
-		if strings.Contains(refused.Body.String(), "Where is the dashboard") {
-			t.Fatalf("s2 reading s1's conversation by %s carried its text: %s", name, refused.Body.String())
-		}
-	}
-
-	outside := bearerRequest(t, handler, http.MethodGet, "/api/v1/messages/e0000002?session=s2", nil)
-	if outside.Code != http.StatusConflict {
-		t.Fatalf("an ambiguous prefix as s2: status=%d body=%s, want 409", outside.Code, outside.Body.String())
-	}
-	ambiguous := decodeBody[ambiguousIDError](t, outside)
-	if ambiguous.Code != contracts.IDAmbiguous || len(ambiguous.Candidates) != 2 {
-		t.Fatalf("refusal = %+v, want %s with both messages", ambiguous, contracts.IDAmbiguous)
-	}
-	for nth, candidate := range ambiguous.Candidates {
-		if candidate.FirstLine != "" {
-			t.Fatalf("candidate %d = %+v, want no first line for a conversation s2 is not in", nth, candidate)
-		}
-		if candidate.Ref != "" || candidate.IssueKey != "" || candidate.Document != "" {
-			t.Fatalf("candidate %d = %+v, want a direct message's empty address and owner", nth, candidate)
-		}
-	}
-
-	person := dispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/e0000002", nil, "alice")
-	if person.Code != http.StatusConflict {
-		t.Fatalf("an ambiguous prefix as a person: status=%d body=%s, want 409", person.Code, person.Body.String())
-	}
-	for nth, candidate := range decodeBody[ambiguousIDError](t, person).Candidates {
-		if candidate.FirstLine == "" {
-			t.Fatalf("candidate %d = %+v, want the line a person reads to tell them apart", nth, candidate)
-		}
-	}
-}
-
-// TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree: a direct message's first
-// line is withheld from a session that is not in its conversation, and so is the tree of that
-// line, though the caller asked for the trees; a person, who reads any conversation, is given
-// both.
-func TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	for nth := 1; nth <= 2; nth++ {
-		seedExec(t, database, "a direct message", `
-			insert into messages (id, issue_key, author, body, target)
-			values ($1::uuid, null, $2::jsonb, $3, 'session:s1')
-		`, chosenID("e0000002", nth), idPrefixAuthor, fmt.Sprintf("Where is the *dashboard* %d?", nth))
-	}
-	for _, candidate := range ambiguousCandidates(t, handler, "/api/v1/messages/e0000002?session=s2", true, true) {
-		if candidate.FirstLine != "" || candidate.FirstLineTree != nil {
-			t.Errorf("s2's candidate under the header = %+v, want neither the line nor its tree of a conversation s2 is not in", candidate)
-		}
-	}
-	for _, candidate := range ambiguousCandidates(t, handler, "/api/v1/messages/e0000002", false, true) {
-		requireFirstLineTree(t, candidate)
+	refused := bearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+direct+"?session=s2", nil)
+	if refused.Code != http.StatusForbidden || decodeBody[refusedAnswer](t, refused).Code != "THREAD_FORBIDDEN" ||
+		strings.Contains(refused.Body.String(), "dashboard") {
+		t.Errorf("s2 reading s1's conversation by its whole id: status=%d body=%s, want 403 THREAD_FORBIDDEN with none of its text",
+			refused.Code, refused.Body.String())
 	}
 }
 
