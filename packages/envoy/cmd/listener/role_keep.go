@@ -1050,7 +1050,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil || !withdrawn {
 			return err
 		}
-		frame.HolderEpoch = forward.HolderEpoch
+		frame.HolderEpoch, frame.KeptAt = forward.HolderEpoch, forward.KeptAt
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
 		keep := bus.ForwardKeep(walked.Origin, stored.Keep)
 		keep.OriginDropped = walked.OriginDropped

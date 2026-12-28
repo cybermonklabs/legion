@@ -99,10 +99,10 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if again.EventID != answer.EventID {
 				t.Fatalf("the second retry's 200 names event %s, the first's %s", again.EventID, answer.EventID)
 			}
+			rig.idle(*third.delivery, role)
 			if got := pastForwards(t, rig, agent); got != past {
 				t.Fatalf("%s's subject holds %d forwards past a withdrawn frame after the second retry, %d before it: the id past the withdrawn frame differs between listeners", a, got, past)
 			}
-			rig.idle(*third.delivery, role)
 			heardUnderItsEventID(t, toHolder, a+", after the second retry", message, shown)
 		})
 	}
@@ -161,10 +161,12 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	agent := contracts.LegacyAgentSubject(a)
 	back := comeBack(t, rig, a, role, message, rig.awaitStored(agent, first.EventID, "the late forward on "+a+"'s own subject").seq, true)
 
-	retry := requireAnswered(t, "the retry", rig.send(rig.routesOf(listenerURL, "another-machine"), http.MethodPost, "/v1/messages/publish", body), a)
+	another, anotherRoutes := rig.listenerOn(listenerURL, "another-machine")
+	retry := requireAnswered(t, "the retry", rig.send(anotherRoutes, http.MethodPost, "/v1/messages/publish", body), a)
 	if retry.EventID != first.EventID {
 		t.Fatalf("the retry's 200 names event %s, the copied forward's is %s", retry.EventID, first.EventID)
 	}
+	rig.idle(*another.delivery, role)
 	if got := copiesOf(rig.stored(agent), first.EventID); got != 1 {
 		t.Fatalf("%s's subject holds %d forwards of %s after the retry, want the one the takeover copied", a, got, first.EventID)
 	}
@@ -214,7 +216,9 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	if n := copiesOf(rig.stored(agent), withdrawn.eventID); n != 3 {
 		t.Fatalf("%s's subject holds %d forwards of %s, want 3: the withdrawn one, the one past it, and the one past that", a, n, withdrawn.eventID)
 	}
-	requireAnswered(t, "a retry on yet another listener", rig.send(rig.routesOf(listenerURL, "a-third-machine"), http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+	third, thirdRoutes := rig.listenerOn(listenerURL, "a-third-machine")
+	requireAnswered(t, "a retry on yet another listener", rig.send(thirdRoutes, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+	rig.idle(*third.delivery, role)
 	if n := copiesOf(rig.stored(agent), withdrawn.eventID); n != 3 {
 		t.Fatalf("%s's subject holds %d forwards of %s after the last retry, want still 3", a, n, withdrawn.eventID)
 	}

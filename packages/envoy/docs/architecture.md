@@ -1625,10 +1625,15 @@ with the drop line (`listener dropped a kept role message older than the keep wi
 notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end
 with an expiry notice to Dispatch in place of a dead letter. A
 holder can be handed one message more than once under one event id, which its host shows once: a
-holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
-forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
-judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
-holder's subject and the mark on
+holder whose own consumer still holds a frame whose takeover copy stands, and a holder of the
+publish route's forward past a withdrawn frame, which keeps that frame's `issued_at` and carries no
+`kept_at`, so a later duplicate of it is judged late and its takeover copy stands too. The drain's
+forward past a withdrawn frame carries `kept_at`, as each of its forwards does, so a later duplicate
+of it is answered at once and hands the holder nothing more. Dispatch's outbox can cause one such
+extra frame too: when it forwards an event at least 54 minutes old, loses the acknowledgement and
+then keeps the message, the drain meets that forward as a duplicate, judges it late by the event's
+`issued_at`, and hands the holder its takeover copy under the same event id. Nothing is deleted: the
+forward stays on the holder's subject and the mark on
 the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
 last attempt ended while the stream still refused its forward as in process is answered instead
 `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of
@@ -1960,7 +1965,9 @@ from each of its callers: the takeover pass, the session relay and the settlemen
 forward. A copy of a copy keeps both too, so after any number of takeovers the expiry notice names
 the send's own key, where the copy's message id names only the key of the frame one takeover
 copied. A second forward of a late frame, by `forwardPastLateFrame` or by the publish route's
-retry past a withdrawal, keeps the stored frame's headers. The takeover pass reads back 3 hours
+retry past a withdrawal, keeps the stored frame's headers, so the drain's names the time the
+message was first kept in `kept_at` alone, and a takeover's copy of it takes the time from there.
+The takeover pass reads back 3 hours
 before the larger of its record's claim time and holder-seen time, copies a frame with a keep time
 stored within that keep time before it and a frame with none stored within 1 hour before it; each
 cutoff counts from the record, never from the time a pass runs. A listener of an earlier build

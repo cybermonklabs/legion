@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A role message sent again under its key no longer stores a further frame for the role's holder
+  after the listener withdrew a late forward of it and handed it to the holder from the role's kept
+  messages. That forward now carries the time the message was kept (`kept_at`), as every other
+  forward of a kept message does. The listener took it for a late one, by the first send's
+  `issued_at`, and copied and forwarded it once more. A copy that a takeover makes of it now ends
+  its keep time counted from when the message was first kept.
+time: 2026-12-28T06:51:00Z
+custom:
+  Issue: INFRA-7052

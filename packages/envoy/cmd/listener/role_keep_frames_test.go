@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -239,6 +240,7 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 		t.Fatalf("late forward = %d %s, want 503", first.Code, first.Body.String())
 	}
 	agent := contracts.LegacyAgentSubject(a)
+	rig.idle(rig.cfg(), role)
 	frames := rig.stored(agent)
 	if len(frames) != 1 {
 		t.Fatalf("%s holds %d frames after the late forward, want one", agent, len(frames))
@@ -269,13 +271,18 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 		t.Fatalf("cursor = %+v (%v), want it past %d", cursor, err, copy.seq)
 	}
 	if mark {
+		held := rig.stored("notifications.envoy.kept.for.180.role." + role)
 		stored := rig.stored(agent)
 		if len(stored) != 2 || stored[1].item.EventID != frame.item.EventID {
 			t.Fatalf("after the kept lane forwarded past the withdrawal, %s holds %v, want two copies of %s", agent, stored, frame.item.EventID)
 		}
 		requireKeepFrame(t, rig.harness.client, agent, stored[1].seq, "publish.late")
-		if drainRetry {
-			return
+		walked := slices.IndexFunc(held, func(copy storedEnvelope) bool { return copy.item.DedupeKey == "publish.late" })
+		if walked < 0 {
+			t.Fatalf("role %s's 3-hour lane holds %v, want the copy the publish route kept", role, held)
+		}
+		if keptAt := held[walked].at.UnixMilli(); stored[1].item.KeptAt == nil || *stored[1].item.KeptAt != keptAt {
+			t.Errorf("the kept lane's forward past the withdrawal is %+v, want its kept_at %d, the time the message was kept", stored[1].item, keptAt)
 		}
 	}
 	before := len(rig.stored(agent))
@@ -284,6 +291,7 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	if retry.EventID != frame.item.EventID {
 		t.Fatalf("retry answered %s, want event %s", retry.EventID, frame.item.EventID)
 	}
+	rig.idle(rig.cfg(), role)
 	if stored := rig.stored(agent); len(stored) != before {
 		t.Fatalf("retry after the frame was copied or forwarded past stored %d additional frames, want none", len(stored)-before)
 	}
@@ -315,6 +323,7 @@ func TestAMarkedSendToAHolderThatIsNotLiveIsKept(t *testing.T) {
 	if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil || answer.Code != http.StatusAccepted || !kept.Kept || kept.Holder != a {
 		t.Errorf("send to unresponsive holder = %d %s (%v), want 202 kept for %s", answer.Code, answer.Body.String(), err, a)
 	} else {
+		rig.idle(rig.cfg(), role)
 		copies := rig.stored(subject)
 		if len(copies) != 1 || kept.KeptUntil != copies[0].at.Add(3*time.Hour).UnixMilli() || kept.EventID != copies[0].item.EventID || len(rig.stored(agent)) != 0 {
 			t.Fatalf("202 did not name the sole copy with its three-hour deadline: %+v, stored %v", kept, copies)

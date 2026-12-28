@@ -268,6 +268,7 @@ func TestASendWhoseWithdrawalMeetsAnUnreadCopyStoresNoSecondForward(t *testing.T
 			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
 			comeBack(t, rig, a, role, message, first[0].seq, true)
 			again := requireAnswered(t, "the send again, once the read answers", rig.send(rig.mux, http.MethodPost, publishRoute, body), a)
+			rig.idle(rig.cfg(), role)
 			if got := copiesOf(rig.stored(agent), first[0].item.EventID); again.EventID != first[0].item.EventID || got != row.forwards {
 				t.Errorf("the send again names event %s, and %s holds %d forwards of %s; want that event and %d", again.EventID, a, got, first[0].item.EventID, row.forwards)
 			}

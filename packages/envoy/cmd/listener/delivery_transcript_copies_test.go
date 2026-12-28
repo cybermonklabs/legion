@@ -642,20 +642,21 @@ func transcriptLateFrame(t *testing.T, in *transcriptInput, kind string, size tr
 		return frame
 	}
 	seq := rig.nextSeq(t)
-	since := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	keptAt := time.Now().UnixMilli()
 	input := sized(t, in.copyOf(kind, topic, "the input"), size.target(transcriptCap), func(item contracts.Envelope) int {
 		frame, msgID := late(item), handed(item).msgID(agent)
 		switch {
 		case !size.path:
 			return storedBytes(transcriptHeader(kind, msgID), transcriptMarshal(t, frame))
 		case withdrawn:
+			frame.KeptAt = &keptAt
 			return storedBytes(transcriptHeader(kind, withdrawnForwardMsgID(msgID, seq)), transcriptMarshal(t, frame))
 		}
 		key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
 		kept := frame
 		kept.DedupeKey, kept.HolderEpoch = takenFrameDedupeKey(key, kept.Source, seq), nil
 		header := transcriptHeader(kind, takenFrameMsgID(key, role, seq))
-		header.Set(bus.KeptSinceHeader, since)
+		header.Set(bus.KeptSinceHeader, strconv.FormatInt(keptAt, 10))
 		return storedBytes(header, transcriptMarshal(t, kept))
 	})
 	frame := late(input)
