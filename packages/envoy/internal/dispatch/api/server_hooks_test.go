@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const buildTags = "testhooks"
-
 func hookV2Pattern(pattern string) string { return testHookV2Pattern(pattern) }
 
 func applyTestServerHooks(input *DepsInput, options testServerOptions, safeDelete *safedeletehooks.Switches) {

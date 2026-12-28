@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 )
 
-const buildTags = ""
-
 func hookV2Pattern(string) string { return "" }
 
 func applyTestServerHooks(*DepsInput, testServerOptions, *safedeletehooks.Switches) {}
