@@ -43,6 +43,9 @@ HOST_WORDS = [
     "TestEverySequenceOfTheHostsWordsAndEvents",
 ]
 
+# keep
+EVENT_ORDERS = ["TestEveryOrderOfEventsOnARole"]
+
 go_test(
     name = "nativeclient_test",
     size = "small",
@@ -59,6 +62,7 @@ go_test(
         "forms_test.go",
         "holder_test.go",
         "nats_live_test.go",
+        "orders_test.go",
         "rights_test.go",
         "role_mail_runs_test.go",
         "service_test.go",
@@ -68,7 +72,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS),
+        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS),
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
@@ -129,6 +133,20 @@ go_test_part(
         anchored(HOST_WORDS),
     ],
     deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_orders_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_ORDERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
     shared = True,
 )
 

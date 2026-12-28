@@ -3283,3 +3283,107 @@ func TestCase_K21_ALossThatNobodyHasNoticed(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOlderLookStopsTheMailOfALostRole(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		for i := range 40 {
+			r.svc.store(reviewer, fmt.Sprint("m", i))
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.svc.take(reviewer)
+		_ = r.Claim(reviewer, true)
+		after(3 * lag / 2)
+		_ = r.Claim(reviewer, true)
+		after(lag)
+		given := len(r.host.texts(reviewer))
+		for _, g := range r.host.open(reviewer)[:4] {
+			r.host.answer(g, nativeclient.Handled)
+		}
+		after(lag / 2)
+		if more := len(r.host.texts(reviewer)) - given; more > 0 {
+			t.Errorf("a look has named another holder, and the host gets %d messages more", more)
+		}
+		after(time.Minute)
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+			t.Errorf("the host has asked by force, and does not get the role: %+v", l)
+		}
+	})
+}
+
+func TestASecondLossNamesTheOtherHolder(t *testing.T) {
+	t.Parallel()
+	const third = "01a2a80a-e8ad-7241-9081-1218b905fdaf"
+	refused := func(session string) []byte {
+		return claimAnswer(native.RoleClaimAnswer{
+			Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther,
+			Holder: &native.RoleLeaseHolder{Session: session, ClientInstanceID: "other", HolderState: native.HolderLive}, HolderEpoch: 1001,
+		})
+	}
+	for _, run := range []struct {
+		name          string
+		first, second []byte
+		want          []string
+	}{
+		{"another one", refused(otherSession), refused(third), []string{otherSession, third}},
+		{"the same one", refused(otherSession), refused(otherSession), []string{otherSession}},
+		{"none", refused(otherSession), claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther}), []string{otherSession}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.take(reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb != native.RoleCallVerbClaim:
+						return nil
+					case n == 1:
+						return &treatment{delay: 2 * time.Second, answer: run.first}
+					}
+					return &treatment{answer: run.second}
+				}
+				r.start(t)
+				after(time.Second)
+				_ = r.Claim(reviewer, false)
+				after(time.Minute)
+				var got []string
+				for _, w := range wordsOf(r, reviewer, nativeclient.WordLost) {
+					got = append(got, w.Holder.Session)
+				}
+				if !slices.Equal(got, run.want) {
+					t.Errorf("the host hears that the role is lost to %q, want %q", got, run.want)
+				}
+			})
+		})
+	}
+}
+
+func TestAnOlderLookGivesNoEpochForAClaimByForce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		first := r.svc.take(reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbRead && n == 1 {
+				return &treatment{delay: 3 * time.Second, answer: leaseAnswer(native.RoleLeaseRead{
+					Result: native.LeaseResultLease, HolderEpoch: first,
+					Holder: &native.RoleLeaseHolder{Session: otherSession, ClientInstanceID: "other", HolderState: native.HolderLive},
+				})}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		_ = r.Claim(reviewer, true)
+		after(time.Second)
+		r.svc.take(reviewer)
+		_ = r.Claim(reviewer, true)
+		after(time.Minute)
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+			t.Errorf("the host has asked by force after the role changed hands, and does not get it: %+v; it hears %q", l, r.host.heard(reviewer))
+		}
+	})
+}

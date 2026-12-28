@@ -1141,7 +1141,16 @@ func TestCase_E3_TheHostWantsTheRoleBeforeTheReleaseGoes(t *testing.T) {
 				r.Release(reviewer)
 				after(time.Second)
 				reads := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+				verb := native.RoleCallVerbClaim
+				if byForce {
+					verb = native.RoleCallVerbRead
+				}
+				calls := len(r.svc.sent(verb, reviewer))
 				tenureClaim(t, r, reviewer, byForce)
+				after(time.Second)
+				if len(r.svc.sent(verb, reviewer)) == calls {
+					t.Errorf("no %s went out for what the host asked", verb)
+				}
 				after(5 * time.Minute)
 				tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 0)
 				for _, q := range r.svc.sent(native.RoleCallVerbClaim, reviewer) {

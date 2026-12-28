@@ -100,7 +100,7 @@ const (
 	WordPending WordKind = "pending"
 	// WordLost says that the session does not hold the role, and claims it again only where the host asks,
 	// or has asked and has no answer yet.
-	// Word.Holder says who holds it, where the session may know it.
+	// Word.Holder says who holds it, where the session may know it. The word comes again where it names another holder.
 	WordLost WordKind = "lost"
 	// WordNotAllowed says that the session's rights do not reach the role's project, or that it may not
 	// claim roles.

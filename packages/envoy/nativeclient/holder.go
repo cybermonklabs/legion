@@ -94,6 +94,7 @@ type holder struct {
 	savedGap   time.Time
 
 	told     WordKind
+	loser    native.RoleLeaseHolder
 	ending   bool
 	lastCall lastCall
 	still    stillness
@@ -382,7 +383,7 @@ func (h *holder) knowsHolder() {
 
 func (h *holder) newWish(w wish) {
 	w.number = h.wish.number + 1
-	h.wish = w
+	h.wish, h.claimDue = w, false
 }
 
 func (h *holder) answers(c *call) bool {
@@ -516,7 +517,7 @@ func (h *holder) forbid(now time.Time) {
 	h.drop()
 	h.knowsHolder()
 	h.newWish(wish{})
-	h.claimDue, h.forbidden, h.checkOwn = false, true, !held
+	h.forbidden, h.checkOwn = true, !held
 	if held {
 		h.release(epoch, now)
 	}
@@ -678,10 +679,14 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 }
 
 func (h *holder) tell(w Word) {
-	if h.told == w.Kind {
+	var loser native.RoleLeaseHolder
+	if w.Holder != nil {
+		loser = native.RoleLeaseHolder{Session: w.Holder.Session, ClientInstanceID: w.Holder.ClientInstanceID}
+	}
+	if h.told == w.Kind && (w.Holder == nil || loser == h.loser) {
 		return
 	}
-	h.told = w.Kind
+	h.told, h.loser = w.Kind, loser
 	w.Role = h.role
 	h.row.say(w)
 }
@@ -721,7 +726,7 @@ func (h *holder) claims() bool {
 
 func (h *holder) released(mode string) {
 	h.newWish(wish{})
-	h.wanted, h.told, h.claimDue, h.checkOwn, h.releaseMode = false, "", false, false, mode
+	h.wanted, h.told, h.checkOwn, h.releaseMode = false, "", false, mode
 	h.knowsHolder()
 	switch {
 	case h.held && h.leaseless:

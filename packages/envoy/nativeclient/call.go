@@ -161,7 +161,10 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbClaim:
 		return !h.wanted || h.forbidden || h.ending || c.wish != h.wish.number
 	case native.RoleCallVerbRead:
-		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.wish.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
+		if c.why == beforeForce {
+			return h.releasing != 0 || !h.wish.force || c.wish != h.wish.number
+		}
+		return h.releasing != 0 || h.outlived(c) || h.wish.force || c.why != afterLoss && h.claimIsDue()
 	case native.RoleCallVerbRelease:
 		return h.releasing != c.epoch || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
 	}
@@ -173,7 +176,7 @@ func (h *holder) claimIsDue() bool {
 }
 
 func (h *holder) outlived(c *call) bool {
-	return c.verb == native.RoleCallVerbRead && (c.why == afterLoss && h.lossBy.IsZero() || c.why == beforeForce && (!h.wish.force || c.wish != h.wish.number))
+	return c.verb == native.RoleCallVerbRead && c.why == afterLoss && h.lossBy.IsZero()
 }
 
 func (h *holder) forget(c *call) {
@@ -339,10 +342,14 @@ func (h *holder) newAsk(why purpose) *call {
 				default:
 					h.suspend()
 				}
-				h.wish.seen, h.wish.seenRead = seen, true
+				if h.answers(c) {
+					h.wish.seen, h.wish.seenRead = seen, true
+				}
 				return
 			}
-			h.wish.force = false
+			if h.answers(c) {
+				h.wish.force = false
+			}
 			h.react(c, v)
 		}
 	}

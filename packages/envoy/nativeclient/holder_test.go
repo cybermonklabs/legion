@@ -140,3 +140,75 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 		t.Errorf("a %s goes again on the new connection beside the receipt of what the host had handled before it came", c.verb)
 	}
 }
+
+func TestAnOlderAnswerLeavesTheClaimOfTheWishAsItIs(t *testing.T) {
+	t.Parallel()
+	for name, v := range map[string]verdict{
+		"pending": {do: pend}, "held for a dead epoch": {do: hold, epoch: 3}, "claim in turn": {do: claimInTurn}, "claim softly": {do: claimSoftly},
+	} {
+		for _, out := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the claim is out %t", name, out), func(t *testing.T) {
+				t.Parallel()
+				h := loneHolder()
+				h.dead, h.lastAgain = 3, time.Now()
+				older := &call{verb: native.RoleCallVerbClaim, wish: h.wish.number}
+				h.claimed(false)
+				if out {
+					h.asking = h.nextAsk(time.Now())
+				}
+				h.react(older, v)
+				if !h.wish.open || h.claimIsDue() == out || h.claimDue == out {
+					t.Errorf("the wish is open %t, and its claim is due %t at %s, want it due %t", h.wish.open, h.claimDue, h.claimAt, !out)
+				}
+			})
+		}
+	}
+}
+
+func TestNewRightsForgetAnOlderBlindClaim(t *testing.T) {
+	t.Parallel()
+	for _, older := range []bool{false, true} {
+		h := loneHolder()
+		h.claimed(true)
+		h.asking = h.newAsk(afterBlind)
+		if older {
+			h.claimed(false)
+		}
+		h.connected(&link{}, true)
+		if h.wish.blind == older {
+			t.Errorf("the host has asked again %t: the holder is asked for the claim without an epoch %t, want %t", older, h.wish.blind, !older)
+		}
+	}
+}
+
+func TestAClaimByForceTakesThePlaceOfASoftOne(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.claimed(false)
+	h.claimed(true)
+	if c := h.nextAsk(time.Now()); c == nil || c.why != beforeForce {
+		t.Fatalf("the call for a claim by force is %+v, want a look before it", c)
+	}
+	h.wish.seenRead = true
+	h.askBlindly()
+	if c := h.nextAsk(time.Now()); c == nil || c.why != afterBlind {
+		t.Errorf("the call after a claim without an epoch that has no answer is %+v, want a look", c)
+	}
+	if h.claimDue {
+		t.Error("the soft claim is due beside the claim by force")
+	}
+}
+
+func TestALookBeforeAnOlderClaimByForceDoesNotGoAgain(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.claimed(true)
+	look := h.nextAsk(time.Now())
+	if h.needless(look) {
+		t.Fatal("the look before the claim by force is needless")
+	}
+	h.claimed(true)
+	if !h.needless(look) {
+		t.Error("the look for the first claim by force goes again after the second one")
+	}
+}
