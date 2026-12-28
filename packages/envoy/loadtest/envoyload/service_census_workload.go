@@ -68,11 +68,14 @@ func (w *loadWorkload) observeConsumer(readAt time.Time, info *jetstream.Consume
 		return
 	}
 	w.streamReads.observe(readAt, info)
-	if strings.HasPrefix(info.Name, consumernames.SessionFixedPrefix) ||
-		info.Config.Metadata[consumernames.SessionIDMetadataKey] != "" {
+	if isSessionConsumer(info) {
 		return
 	}
 	w.ledger.ObserveServiceConsumer(readAt, info)
+}
+
+func isSessionConsumer(info *jetstream.ConsumerInfo) bool {
+	return strings.HasPrefix(info.Name, consumernames.SessionFixedPrefix) || info.Config.Metadata[consumernames.SessionIDMetadataKey] != ""
 }
 
 type serviceConsumerPhase struct {

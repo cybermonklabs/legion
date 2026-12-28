@@ -3,18 +3,17 @@
 package testnats
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/natsstream"
 )
 
 type relay struct {
@@ -36,12 +35,12 @@ type relay struct {
 
 type joined struct {
 	upstream net.Conn
-	sent     protocolStream
+	sent     natsstream.Stream
 	writing  bool
 	injected int64
 	pongs    int64
 	drop     map[int64]bool
-	received protocolStream
+	received natsstream.Stream
 }
 
 func (j *joined) port() int { return j.upstream.LocalAddr().(*net.TCPAddr).Port }
@@ -91,7 +90,7 @@ func (r *relay) join(client net.Conn) {
 }
 
 func (r *relay) joinClient(client, upstream net.Conn) {
-	j := &joined{upstream: upstream, drop: map[int64]bool{}, received: protocolStream{fromServer: true, announce: r.announce}}
+	j := &joined{upstream: upstream, drop: map[int64]bool{}, received: natsstream.Stream{FromServer: true, Announce: r.announce}}
 	r.mu.Lock()
 	r.joins[j] = struct{}{}
 	r.mu.Unlock()
@@ -109,7 +108,7 @@ func (r *relay) joinClient(client, upstream net.Conn) {
 		r.passReplies()
 		read, err := upstream.Read(buffer)
 		if read > 0 {
-			passed := j.received.filter(buffer[:read], func() bool { return r.pong(j) })
+			passed := j.received.Filter(buffer[:read], func() bool { return r.pong(j) })
 			if len(passed) > 0 && delivering {
 				r.passReplies()
 				if _, err := client.Write(passed); err != nil {
@@ -254,11 +253,11 @@ func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 	err := r.await(t, end, "every client's bytes to the server to stop at the end of an operation", func() (string, bool, error) {
 		var partway []string
 		for j := range r.joins {
-			if j.sent.broken != nil {
-				return "", false, fmt.Errorf("the relay cannot read what the client on port %d sends as NATS protocol: %w", j.port(), j.sent.broken)
+			if j.sent.Broken != nil {
+				return "", false, fmt.Errorf("the relay cannot read what the client on port %d sends as NATS protocol: %w", j.port(), j.sent.Broken)
 			}
-			if j.writing || !j.sent.atBoundary() {
-				partway = append(partway, fmt.Sprintf("port %d (writing %t, at the end of an operation %t)", j.port(), j.writing, j.sent.atBoundary()))
+			if j.writing || !j.sent.AtBoundary() {
+				partway = append(partway, fmt.Sprintf("port %d (writing %t, at the end of an operation %t)", j.port(), j.writing, j.sent.AtBoundary()))
 			}
 		}
 		slices.Sort(partway)
@@ -271,19 +270,19 @@ func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 func (r *relay) enter(j *joined, data []byte) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for r.holds > 0 && !r.closed && j.sent.atBoundary() {
+	for r.holds > 0 && !r.closed && j.sent.AtBoundary() {
 		r.moved.Wait()
 	}
 	j.writing = true
 	if r.holds > 0 && !r.closed {
-		return j.sent.toBoundary(data)
+		return j.sent.ToBoundary(data)
 	}
 	return len(data)
 }
 
 func (r *relay) leave(j *joined, written []byte) {
 	r.mu.Lock()
-	j.sent.wrote(written)
+	j.sent.Wrote(written)
 	j.writing = false
 	r.mu.Unlock()
 }
@@ -297,11 +296,11 @@ func (r *relay) barrier(t testing.TB, end waitEnd) error {
 	var pings []ping
 	r.mu.Lock()
 	for j := range r.joins {
-		if !j.sent.connected {
+		if !j.sent.Connected {
 			continue
 		}
 		j.injected++
-		number := j.sent.pings + j.injected
+		number := j.sent.Pings + j.injected
 		j.drop[number] = true
 		pings = append(pings, ping{j, number})
 	}
@@ -367,182 +366,4 @@ func (r *relay) Close(t testing.TB) {
 		r.moved.Broadcast()
 		r.mu.Unlock()
 	})
-}
-
-const maxControlLine = 1 << 20
-
-type protocolStream struct {
-	fromServer bool
-	line       []byte
-	payload    int
-	broken     error
-	connected  bool
-	pings      int64
-	announce   string
-}
-
-func (p *protocolStream) atBoundary() bool {
-	return p.broken == nil && len(p.line) == 0 && p.payload == 0
-}
-
-func (p *protocolStream) toBoundary(data []byte) int {
-	if p.broken != nil {
-		return len(data)
-	}
-	if p.payload > 0 {
-		return min(p.payload, len(data))
-	}
-	end := bytes.IndexByte(data, '\n')
-	if end < 0 {
-		return len(data)
-	}
-	line := append(p.line[:len(p.line):len(p.line)], data[:end+1]...)
-	payload, err := payloadAfter(line, p.fromServer)
-	if err != nil {
-		return len(data)
-	}
-	return min(end+1+payload, len(data))
-}
-
-func (p *protocolStream) wrote(piece []byte) {
-	p.lines(piece, func(line []byte) {
-		switch operation(line) {
-		case "CONNECT":
-			p.connected = true
-		case "PING":
-			p.pings++
-		}
-	})
-}
-
-func (p *protocolStream) lines(piece []byte, whole func(line []byte)) {
-	for len(piece) > 0 && p.broken == nil {
-		if p.payload > 0 {
-			taken := min(p.payload, len(piece))
-			p.payload -= taken
-			piece = piece[taken:]
-			continue
-		}
-		rest, done := p.read(piece)
-		piece = rest
-		if !done {
-			return
-		}
-		whole(p.line)
-		p.payload, p.broken = payloadAfter(p.line, p.fromServer)
-		p.line = p.line[:0]
-	}
-}
-
-func (p *protocolStream) filter(piece []byte, drop func() bool) []byte {
-	var passed []byte
-	for len(piece) > 0 {
-		if p.broken != nil {
-			return append(passed, piece...)
-		}
-		if p.payload > 0 {
-			taken := min(p.payload, len(piece))
-			passed = append(passed, piece[:taken]...)
-			p.payload -= taken
-			piece = piece[taken:]
-			continue
-		}
-		rest, whole := p.read(piece)
-		piece = rest
-		if !whole {
-			if p.broken != nil {
-				passed = append(passed, p.line...)
-				p.line = nil
-			}
-			return passed
-		}
-		switch op := operation(p.line); {
-		case op == "PONG" && drop():
-		case op == "INFO" && p.announce != "":
-			line, err := announced(p.line, p.announce)
-			if err != nil {
-				p.broken = err
-				line = p.line
-			}
-			passed = append(passed, line...)
-		default:
-			passed = append(passed, p.line...)
-			p.payload, p.broken = payloadAfter(p.line, p.fromServer)
-		}
-		p.line = p.line[:0]
-	}
-	return passed
-}
-
-func announced(line []byte, version string) ([]byte, error) {
-	body := bytes.TrimSpace(line)
-	if len(body) < len("INFO") {
-		return nil, fmt.Errorf("an INFO line holds no object: %q", line)
-	}
-	var info map[string]json.RawMessage
-	if err := json.Unmarshal(bytes.TrimSpace(body[len("INFO"):]), &info); err != nil {
-		return nil, fmt.Errorf("an INFO line's object does not decode: %w: %q", err, line)
-	}
-	quoted, err := json.Marshal(version)
-	if err != nil {
-		return nil, err
-	}
-	info["version"] = quoted
-	object, err := json.Marshal(info)
-	if err != nil {
-		return nil, err
-	}
-	return append(append([]byte("INFO "), object...), "\r\n"...), nil
-}
-
-func (p *protocolStream) read(piece []byte) ([]byte, bool) {
-	end := bytes.IndexByte(piece, '\n')
-	if end < 0 {
-		p.line = append(p.line, piece...)
-		if len(p.line) > maxControlLine {
-			p.broken = fmt.Errorf("a control line runs past %d bytes", maxControlLine)
-		}
-		return nil, false
-	}
-	p.line = append(p.line, piece[:end+1]...)
-	return piece[end+1:], true
-}
-
-func operation(line []byte) string {
-	fields := bytes.Fields(line)
-	if len(fields) == 0 {
-		return ""
-	}
-	return strings.ToUpper(string(fields[0]))
-}
-
-func payloadAfter(line []byte, fromServer bool) (int, error) {
-	fields := bytes.Fields(line)
-	if len(fields) == 0 {
-		return 0, nil
-	}
-	arguments := len(fields) - 1
-	switch op := strings.ToUpper(string(fields[0])); {
-	case !fromServer && (op == "PUB" || op == "HPUB"):
-		_, _, size, err := messageLine(line)
-		if err != nil {
-			return 0, err
-		}
-		return size + len("\r\n"), nil
-	case fromServer && op == "MSG":
-		if arguments != 3 && arguments != 4 {
-			return 0, fmt.Errorf("a MSG line has %d arguments: %q", arguments, line)
-		}
-	case fromServer && op == "HMSG":
-		if arguments != 4 && arguments != 5 {
-			return 0, fmt.Errorf("an HMSG line has %d arguments: %q", arguments, line)
-		}
-	default:
-		return 0, nil
-	}
-	size, ok := messageSize(fields[len(fields)-1])
-	if !ok {
-		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
-	}
-	return size + len("\r\n"), nil
 }

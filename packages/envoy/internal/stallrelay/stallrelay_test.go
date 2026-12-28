@@ -23,8 +23,9 @@ import (
 //
 // Each row connects a client through a relay to a server of its own, sends a first whole
 // operation, which the server must read, then stalls the relay (Stall or Freeze) and has the
-// client write a 64 KiB PUB, from a goroutine, since that write waits once the windows are full.
-// Once the relay's reader has stopped at its stall (AwaitParked), what the relay read and holds
+// client write an 8 KiB PUB, several times the relay's window, from a goroutine, since that write may
+// wait once the windows are full.
+// Once the relay's reader has stopped at its stall (Stalled), what the relay read and holds
 // unread (ReadByRelay) must be a start of the PUB shorter than it, and the server must have read
 // nothing of the PUB: the relay forwards whole operations only, and its reader read at most one
 // buffer of the PUB after the stall began. While stalled, the server writes a message to the
@@ -76,7 +77,7 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 			}
 
 			link.stall(relay)
-			payload := bytes.Repeat([]byte("0123456789abcdef"), (64<<10)/16)
+			payload := bytes.Repeat([]byte("0123456789abcdef"), (8<<10)/16)
 			pub := append(fmt.Appendf(nil, "PUB stallrelay.message %d\r\n", len(payload)), payload...)
 			pub = append(pub, "\r\n"...)
 			written := make(chan error, 1)
@@ -84,9 +85,11 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 				_, err := client.Write(pub)
 				written <- err
 			}()
-			if err := relay.AwaitParked(testwait.Context(t)); err != nil {
-				t.Fatal(err)
+			stalled := relay.Stalled()
+			if len(stalled) != 1 {
+				t.Fatalf("the relay stalled %d connections, want the client's one", len(stalled))
 			}
+			testwait.Receive(t, "the relay's reader of the client to stop at its stall", stalled[0].Parked)
 			read, err := relay.ReadByRelay()
 			if err != nil {
 				t.Fatal(err)
@@ -117,9 +120,7 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 			if err := client.CloseWrite(); err != nil {
 				t.Fatalf("end the client's side: %v", err)
 			}
-			if err := relay.AwaitEnded(testwait.Context(t)); err != nil {
-				t.Fatal(err)
-			}
+			testwait.Receive(t, "the client's connection to end at both ends once the relay moved", stalled[0].Ended)
 			testwait.Receive(t, "the server to read the end of the client's stream", server.ended)
 			if got, want := server.bytes(), append([]byte(first), pub...); !bytes.Equal(got, want) {
 				t.Fatalf("the server read %d bytes once the relay moved, want the client's %d bytes whole and in order", len(got), len(want))
@@ -142,14 +143,15 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 }
 
 // A connection whose client ended before the stall has no reader left to stop at the stall's gate.
-// The stall stops it with the others, but takes it as parked at once, so AwaitParked does not wait
-// for a reader that will never come and fail at its bound; and ReadByRelay reads nothing more of
+// The stall stops it with the others, but takes it as parked at once, so a wait on Parked does not
+// wait for a reader that will never come and fail at its bound; and ReadByRelay reads nothing more of
 // it rather than fail on its closed socket.
 //
 // Each row connects a client through a relay to a server of its own, sends whole operations and
 // ends the client. Once the server has read the end of the stream, it stalls the relay (Stall or
-// Freeze), and once the connection has ended at both ends, which closes the relay's socket of the
-// client, it reads what the relay holds.
+// Freeze). It moves the relay again, since a Freeze may still hold the server's side, and once the
+// connection has ended at both ends, which closes the relay's socket of the client, it reads what the
+// relay holds.
 func TestTheStallRelayTakesAConnectionEndedBeforeTheStallAsParked(t *testing.T) {
 	t.Parallel()
 	for _, link := range []struct {
@@ -196,12 +198,10 @@ func TestTheStallRelayTakesAConnectionEndedBeforeTheStallAsParked(t *testing.T) 
 			select {
 			case <-stalled[0].Parked:
 			default:
-				t.Fatal("the stall left the connection of a client that ended before it unparked, so AwaitParked waits for it to its bound")
+				t.Fatal("the stall left the connection of a client that ended before it unparked, so a wait on Parked waits for it to its bound")
 			}
+			relay.Move()
 			testwait.Receive(t, "the ended client's connection to end at both ends", stalled[0].Ended)
-			if err := relay.AwaitParked(testwait.Context(t)); err != nil {
-				t.Fatalf("a connection whose client ended before the stall: %v", err)
-			}
 			read, err := relay.ReadByRelay()
 			if err != nil {
 				t.Fatalf("read what the relay holds of a connection whose client ended before the stall: %v", err)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -75,7 +74,7 @@ const watchdogDelete = `
         systemctl daemon-reload
       `
 
-var watchdogScript = `#!/usr/bin/env bash
+const watchdogScript = `#!/usr/bin/env bash
 # envoy-watchdog — detects and recovers from container removal.
 # Deployed by Pulumi. Run by systemd timer every 60s.
 set -euo pipefail
@@ -106,7 +105,7 @@ case "$STATE" in
         NETWORK=$(jq -r '.network_mode' "$CONFIG")
         HC_CMD=$(jq -r '.healthcheck_cmd' "$CONFIG")
 
-        ARGS=(--name "$CONTAINER_NAME" --restart unless-stopped --stop-timeout ` + strconv.Itoa(stopTimeout) + ` --network "$NETWORK" --env-file "$ENV_FILE")
+        ARGS=(--name "$CONTAINER_NAME" --restart unless-stopped --network "$NETWORK" --env-file "$ENV_FILE")
 
         if [ -n "$HC_CMD" ] && [ "$HC_CMD" != "null" ]; then
             ARGS+=(--health-cmd "$HC_CMD" --health-interval 10s --health-timeout 3s --health-retries 3 --health-start-period 30s)

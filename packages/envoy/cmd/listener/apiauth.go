@@ -655,18 +655,8 @@ func isStopRequest(r *http.Request) bool {
 }
 
 func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
-	caller := r.Context()
-	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller), stopCallerKey{}, caller), stopRequestBound())
+	ctx, release := clock.WithShownTimeout(clk, context.WithoutCancel(r.Context()), stopRequestBound())
 	return r.WithContext(ctx), release
-}
-
-type stopCallerKey struct{}
-
-func callerContext(r *http.Request) context.Context {
-	if caller, ok := r.Context().Value(stopCallerKey{}).(context.Context); ok {
-		return caller
-	}
-	return r.Context()
 }
 
 func stopRequestBound() time.Duration {

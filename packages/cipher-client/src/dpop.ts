@@ -89,10 +89,12 @@ function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
   };
 }
 
-function publicJwkOf(privateKey: KeyObject, name: string): JWK {
+type KeyRefusal = new (message: string) => Error;
+
+function publicJwkOf(privateKey: KeyObject, name: string, Refusal: KeyRefusal = Error): JWK {
   const { kty, crv, x, y } = createPublicKey(privateKey).export({ format: "jwk" });
   if (kty !== "EC" || crv !== "P-256" || typeof x !== "string" || typeof y !== "string") {
-    throw new Error(
+    throw new Refusal(
       `${name} is not a P-256 key (${kty} ${crv ?? "with no curve"}), and a DPoP proof is signed ${ALGORITHM}`
     );
   }
@@ -108,17 +110,22 @@ export function dpopKeyOf(privateKey: KeyObject, name: string): DpopKey {
   return dpopKey(privateKey, publicJwkOf(privateKey, name));
 }
 
-function pkcs8Key(pkcs8Pem: string, name: string): KeyObject {
+function pkcs8Key(pkcs8Pem: string, name: string, Refusal: KeyRefusal): KeyObject {
   try {
     return createPrivateKey(pkcs8Pem);
   } catch {
-    throw new Error(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
+    throw new Refusal(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
   }
 }
 
-export async function importDpopKey(pkcs8Pem: string, name: string): Promise<DpopKey> {
-  const privateKey = pkcs8Key(pkcs8Pem, name);
-  return dpopKey(privateKey, publicJwkOf(privateKey, name));
+/** Use `SettingError` only when `name` contains no unredacted setting or file content. */
+export async function importDpopKey(
+  pkcs8Pem: string,
+  name: string,
+  Refusal: KeyRefusal = Error
+): Promise<DpopKey> {
+  const privateKey = pkcs8Key(pkcs8Pem, name, Refusal);
+  return dpopKey(privateKey, publicJwkOf(privateKey, name, Refusal));
 }
 
 export const SESSION_PROOF_TYPE = "agent-secrets-proof+jwt";
@@ -128,13 +135,14 @@ export function sessionProof(
   name: string,
   enrollmentId: string,
   method: string,
-  url: string
+  url: string,
+  Refusal: KeyRefusal = Error
 ): string {
   if (enrollmentId === "") throw new Error(`${name} names no enrollment to prove`);
-  const privateKey = pkcs8Key(pkcs8Pem, name);
+  const privateKey = pkcs8Key(pkcs8Pem, name, Refusal);
   return signedJws(
     privateKey,
-    { alg: ALGORITHM, jwk: publicJwkOf(privateKey, name), typ: SESSION_PROOF_TYPE },
+    { alg: ALGORITHM, jwk: publicJwkOf(privateKey, name, Refusal), typ: SESSION_PROOF_TYPE },
     {
       jti: randomUUID(),
       iat: Math.floor(Date.now() / 1000),

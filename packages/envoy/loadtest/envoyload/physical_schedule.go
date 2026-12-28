@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +61,6 @@ type resolvedSchedule struct {
 	sessionTopics      map[int][]string
 	registrationTopics [][]string
 	serviceFilters     map[int][]string
-	roleSends          []resolvedPublication
 	profile            *peakConstruction
 }
 
@@ -89,28 +87,22 @@ func physicalTopics(required []string, count int) []string {
 func physicalSubjectFamily(subject string) string { return eventline.SubjectFamily(subject) }
 
 func (s Schedule) physicalRoles() []ProfileRole {
-	roles := s.Roles
-	if s.resolved != nil && s.resolved.profile != nil {
-		roles = slices.Clone(roles)
-		for _, keep := range s.resolved.profile.keeps {
-			roles = append(roles, ProfileRole{ID: keep.role, Session: keep.holder})
-		}
+	roles := slices.Clone(s.Roles)
+	for _, keep := range s.resolved.profile.keeps {
+		roles = append(roles, ProfileRole{ID: keep.role, Session: keep.holder})
 	}
 	return roles
 }
 func (s Schedule) validateWebhookRetries(window time.Duration) error {
 	originals := map[int]int{}
 	for i, hook := range s.Webhooks {
-		if hook.recipe == nil {
-			continue
-		}
 		if hook.At < 0 || hook.At >= s.Duration {
 			return fmt.Errorf("physical schedule: webhook %d is outside its phase", i)
 		}
-		serial := hook.recipe.serial
-		if serial <= 0 {
+		if hook.recipe == nil || hook.recipe.serial <= 0 {
 			return fmt.Errorf("physical schedule: webhook %d has no stable identity", i)
 		}
+		serial := hook.recipe.serial
 		if _, duplicate := originals[serial]; duplicate {
 			return fmt.Errorf("physical schedule: duplicate webhook identity %d", serial)
 		}
@@ -119,9 +111,6 @@ func (s Schedule) validateWebhookRetries(window time.Duration) error {
 	counts := map[int]int{}
 	for i, hook := range s.Webhooks {
 		recipe := hook.recipe
-		if recipe == nil {
-			continue
-		}
 		if recipe.retryOf == 0 {
 			if recipe.retries < 0 || recipe.retries > 3 {
 				return fmt.Errorf("physical schedule: webhook %d has an invalid retry count", i)
@@ -148,16 +137,13 @@ func (s Schedule) validateWebhookRetries(window time.Duration) error {
 		if original.At >= hook.At || hook.At-original.At >= window {
 			return fmt.Errorf("physical schedule: webhook %d is not after its original inside the duplicate window", i)
 		}
-		if s.resolved.profile != nil {
-			ramp := s.resolved.profile.ramp
-			if (original.At < ramp) != (hook.At < ramp) {
-				return fmt.Errorf("physical schedule: webhook %d crosses its original's phase", i)
-			}
+		if ramp := s.resolved.profile.ramp; (original.At < ramp) != (hook.At < ramp) {
+			return fmt.Errorf("physical schedule: webhook %d crosses its original's phase", i)
 		}
 		counts[recipe.retryOf]++
 	}
 	for i, hook := range s.Webhooks {
-		if hook.recipe != nil && counts[hook.recipe.serial] != hook.recipe.retries {
+		if counts[hook.recipe.serial] != hook.recipe.retries {
 			return fmt.Errorf("physical schedule: webhook %d retry count does not match its original", i)
 		}
 	}
@@ -166,14 +152,14 @@ func (s Schedule) validateWebhookRetries(window time.Duration) error {
 
 func (s Schedule) validatePhysical() error {
 	r := s.resolved
-	if r == nil {
+	if r == nil || r.profile == nil {
 		return errors.New("physical schedule: no resolved construction; resolve subjects, follows, reader filters and API actions before execution")
 	}
 	if s.Seed == 0 || s.Duration <= 0 {
 		return errors.New("physical schedule: seed and positive duration are required")
 	}
-	if len(r.messages) != len(s.Messages) || len(r.registrationTopics) != len(s.Registrations) || len(r.roleSends) != len(s.RoleSends) {
-		return errors.New("physical schedule: resolved publications, registrations or role sends do not match their schedule")
+	if len(r.messages) != len(s.Messages) || len(r.registrationTopics) != len(s.Registrations) {
+		return errors.New("physical schedule: resolved publications or registrations do not match their schedule")
 	}
 	if err := s.validateWebhookRetries(contracts.DeliveryDuplicateWindow); err != nil {
 		return err
@@ -257,20 +243,19 @@ func (s Schedule) validatePhysical() error {
 			}
 		}
 	}
-	if r.profile != nil {
-		for id, reader := range r.profile.serviceReaders {
-			if reader.role < 0 || reader.role >= len(r.profile.serviceRoles) || reader.replica < 0 ||
-				!slices.Equal(r.serviceFilters[id], r.profile.serviceRoles[reader.role].filters) {
-				return fmt.Errorf("physical schedule: service reader %d has no matching role and replica", id)
-			}
+	for id, reader := range r.profile.serviceReaders {
+		if reader.role < 0 || reader.role >= len(r.profile.serviceRoles) || reader.replica < 0 ||
+			!slices.Equal(r.serviceFilters[id], r.profile.serviceRoles[reader.role].filters) {
+			return fmt.Errorf("physical schedule: service reader %d has no matching role and replica", id)
 		}
 	}
 	checkPublication := func(publication resolvedPublication, family string) error {
 		if publication.subject == "" || len(publication.subject) > contracts.SubjectMaxBytes || strings.ContainsAny(publication.subject, "*> \t\r\n") || eventline.SubjectFamily(publication.subject) != family {
 			return fmt.Errorf("physical schedule: subject %q is not a concrete %s-family subject", publication.subject, family)
 		}
-		if publication.sender != "" && !sessions[publication.sender] {
-			return fmt.Errorf("physical schedule: sender %s is absent", publication.sender)
+		sent := publication.path == publicationDirect || publication.path == publicationRole
+		if (sent || publication.sender != "") && !sessions[publication.sender] {
+			return fmt.Errorf("physical schedule: sender %q is absent", publication.sender)
 		}
 		switch publication.path {
 		case publicationTopic:
@@ -287,9 +272,6 @@ func (s Schedule) validatePhysical() error {
 				return errors.New("physical schedule: a role store needs its holder's agent subject and a sender other than its holder")
 			}
 		case publicationObserved, publicationState, publicationRate, publicationDispatch, publicationRefused, publicationKeep, publicationWebhook:
-			if r.profile == nil {
-				return errors.New("physical schedule: causal publication has no executable source")
-			}
 		default:
 			return errors.New("physical schedule: unknown publication path")
 		}
@@ -300,38 +282,36 @@ func (s Schedule) validatePhysical() error {
 		if err := checkPublication(publication, message.Family); err != nil {
 			return fmt.Errorf("message %d: %w", i, err)
 		}
-		if r.profile != nil {
-			cause := publication.cause
-			switch cause.kind {
-			case causeSelf:
-				if publication.path == publicationObserved || publication.path == publicationWebhook {
-					return fmt.Errorf("physical schedule: effect %d has no producing action", i)
-				}
-			case causeMessage:
-				if cause.index < 0 || cause.index >= len(s.Messages) || r.messages[cause.index].cause.kind != causeSelf ||
-					s.Messages[cause.index].At > message.At {
-					return fmt.Errorf("physical schedule: effect %d has no earlier message action", i)
-				}
-			case causeWebhook:
-				if cause.index < 0 || cause.index >= len(s.Webhooks) || s.Webhooks[cause.index].At > message.At ||
-					s.Webhooks[cause.index].recipe == nil || !s.Webhooks[cause.index].recipe.notifying {
-					return fmt.Errorf("physical schedule: effect %d has no notifying webhook", i)
-				}
-			case causeKeepClaim:
-				if cause.index < 0 || cause.index >= len(r.profile.keeps) || r.profile.keeps[cause.index].claimAt > message.At {
-					return fmt.Errorf("physical schedule: effect %d has no earlier keep claim", i)
-				}
-			case causeChurn:
-				if cause.index < 0 || cause.index >= len(s.Churn) || s.Churn[cause.index].At > message.At {
-					return fmt.Errorf("physical schedule: effect %d has no earlier session end", i)
-				}
-			case causePeriodic:
-				if publication.path != publicationObserved {
-					return fmt.Errorf("physical schedule: periodic effect %d is an authored publication", i)
-				}
-			default:
-				return fmt.Errorf("physical schedule: effect %d has unknown cause", i)
+		cause := publication.cause
+		switch cause.kind {
+		case causeSelf:
+			if publication.path == publicationObserved || publication.path == publicationWebhook {
+				return fmt.Errorf("physical schedule: effect %d has no producing action", i)
 			}
+		case causeMessage:
+			if cause.index < 0 || cause.index >= len(s.Messages) || r.messages[cause.index].cause.kind != causeSelf ||
+				s.Messages[cause.index].At > message.At {
+				return fmt.Errorf("physical schedule: effect %d has no earlier message action", i)
+			}
+		case causeWebhook:
+			if cause.index < 0 || cause.index >= len(s.Webhooks) || s.Webhooks[cause.index].At > message.At ||
+				!s.Webhooks[cause.index].recipe.notifying {
+				return fmt.Errorf("physical schedule: effect %d has no notifying webhook", i)
+			}
+		case causeKeepClaim:
+			if cause.index < 0 || cause.index >= len(r.profile.keeps) || r.profile.keeps[cause.index].claimAt > message.At {
+				return fmt.Errorf("physical schedule: effect %d has no earlier keep claim", i)
+			}
+		case causeChurn:
+			if cause.index < 0 || cause.index >= len(s.Churn) || s.Churn[cause.index].At > message.At {
+				return fmt.Errorf("physical schedule: effect %d has no earlier session end", i)
+			}
+		case causePeriodic:
+			if publication.path != publicationObserved {
+				return fmt.Errorf("physical schedule: periodic effect %d is an authored publication", i)
+			}
+		default:
+			return fmt.Errorf("physical schedule: effect %d has unknown cause", i)
 		}
 		seen := map[string]map[int]bool{}
 		for _, group := range message.Recipients {
@@ -352,21 +332,7 @@ func (s Schedule) validatePhysical() error {
 			}
 		}
 	}
-	for i, publication := range r.roleSends {
-		if publication.path != publicationRole || publication.target != scheduleRoleID(s.RoleSends[i].Role) {
-			return fmt.Errorf("physical schedule: role send %d does not match its API action", i)
-		}
-		if err := checkPublication(publication, "agent"); err != nil {
-			return fmt.Errorf("role send %d: %w", i, err)
-		}
-	}
-	return s.walkPhysical(func(message, roleSend int, _ time.Duration, _ resolvedPublication, eligible EligibleResult) error {
-		if roleSend >= 0 {
-			if eligible.ByKind[RecipientRole] != 1 {
-				return fmt.Errorf("physical schedule: role send %d has no eligible holder", roleSend)
-			}
-			return nil
-		}
+	return s.walkPhysical(func(message int, _ time.Duration, _ resolvedPublication, eligible EligibleResult) error {
 		for _, kind := range recipientKinds {
 			var expected []string
 			for _, id := range physicalRecipientIDs(s.Messages[message], kind) {
@@ -395,25 +361,20 @@ func (s Schedule) validatePhysical() error {
 	})
 }
 
-func (s Schedule) walkPhysical(visit func(message, roleSend int, at time.Duration, publication resolvedPublication, eligible EligibleResult) error) error {
+func (s Schedule) walkPhysical(visit func(message int, at time.Duration, publication resolvedPublication, eligible EligibleResult) error) error {
 	type action struct {
-		at                                    time.Duration
-		message, roleSend, registration, keep int
+		at                          time.Duration
+		message, registration, keep int
 	}
-	actions := make([]action, 0, len(s.Messages)+len(s.RoleSends)+len(s.Registrations))
+	actions := make([]action, 0, len(s.Messages)+len(s.Registrations))
 	for i, registration := range s.Registrations {
-		actions = append(actions, action{at: registration.At, message: -1, roleSend: -1, registration: i, keep: -1})
+		actions = append(actions, action{at: registration.At, message: -1, registration: i, keep: -1})
 	}
 	for i, message := range s.Messages {
-		actions = append(actions, action{at: message.At, message: i, roleSend: -1, registration: -1, keep: -1})
+		actions = append(actions, action{at: message.At, message: i, registration: -1, keep: -1})
 	}
-	for i, send := range s.RoleSends {
-		actions = append(actions, action{at: send.At, message: -1, roleSend: i, registration: -1, keep: -1})
-	}
-	if s.resolved.profile != nil {
-		for i, keep := range s.resolved.profile.keeps {
-			actions = append(actions, action{at: keep.claimAt, message: -1, roleSend: -1, registration: -1, keep: i})
-		}
+	for i, keep := range s.resolved.profile.keeps {
+		actions = append(actions, action{at: keep.claimAt, message: -1, registration: -1, keep: i})
 	}
 	slices.SortStableFunc(actions, func(a, b action) int { return cmp.Compare(a.at, b.at) })
 	ledger := NewRecipientLedger()
@@ -450,12 +411,7 @@ func (s Schedule) walkPhysical(visit func(message, roleSend int, at time.Duratio
 				Topics: s.resolved.registrationTopics[action.registration], State: SessionLive, ValidRow: true})
 			continue
 		}
-		var publication resolvedPublication
-		if action.message >= 0 {
-			publication = s.resolved.messages[action.message]
-		} else {
-			publication = s.resolved.roleSends[action.roleSend]
-		}
+		publication := s.resolved.messages[action.message]
 		stored := StoredMessage{Subject: publication.subject, SenderSession: publication.sender, RecipientKind: publication.recipientKind}
 		if publication.path == publicationRole {
 			stored.RecipientKind = RecipientRole
@@ -475,21 +431,9 @@ func (s Schedule) walkPhysical(visit func(message, roleSend int, at time.Duratio
 		for _, id := range readers {
 			eligible.add(RecipientServiceDurable, serviceDurableName(id))
 		}
-		if err := visit(action.message, action.roleSend, action.at, publication, eligible); err != nil {
+		if err := visit(action.message, action.at, publication, eligible); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (s Schedule) roleSendMessage(i int) ProfileMessage {
-	publication := s.resolved.roleSends[i]
-	message := ProfileMessage{At: s.RoleSends[i].At, Family: "agent",
-		Recipients: []ProfileRecipients{{Kind: RecipientRole, IDs: []int{s.RoleSends[i].Role}}}}
-	for _, id := range slices.Sorted(maps.Keys(s.resolved.serviceFilters)) {
-		if serviceFilterMatches(s.resolved.serviceFilters[id], publication.subject) {
-			message.Recipients = append(message.Recipients, ProfileRecipients{Kind: RecipientServiceDurable, IDs: []int{id}})
-		}
-	}
-	return message
 }

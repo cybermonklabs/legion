@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -20,28 +19,28 @@ type failingStore struct {
 	writes int
 }
 
-func (s *failingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (s *failingStore) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	s.writes++
 	return nil, s.err
 }
 
-func (s *failingStore) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+func (s *failingStore) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	s.writes++
+	return 0, s.err
+}
+
+func (s *failingStore) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
 	s.writes++
 	return nil, s.err
 }
-
-func (s *failingStore) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (s *failingStore) NoteDroppedRun(context.Context, contracts.CIObservation) error {
 	s.writes++
-	return nil, s.err
-}
-func (s *failingStore) NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	s.writes++
-	return "", s.err
+	return s.err
 }
 
-func (s *failingStore) NoteJobAttempt(context.Context, contracts.JobAttempt) (cistore.Decision, error) {
+func (s *failingStore) NoteJobAttempt(context.Context, contracts.JobAttempt) error {
 	s.writes++
-	return "", s.err
+	return s.err
 }
 
 type settledMessage struct {

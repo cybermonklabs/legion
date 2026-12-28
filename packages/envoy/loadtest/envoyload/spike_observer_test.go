@@ -157,6 +157,7 @@ func (r *observerRun) finish(t *testing.T) string {
 // with one PONG wherever its reads split it, answers no PING text inside a MSG or HMSG frame's
 // headers or payload, and records every byte the peer sent, unchanged.
 func TestTheSpikeObserverHandlesFragmentedControlFrames(t *testing.T) {
+	t.Parallel()
 	const info = `INFO {"server_id":"NDXZ4","server_name":"nats-0","version":"2.15.3","proto":1,"headers":true,"max_payload":1048576}` + "\r\n"
 
 	t.Run("a server PING split across reads gets its PONG", func(t *testing.T) {

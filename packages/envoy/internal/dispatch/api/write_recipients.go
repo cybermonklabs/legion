@@ -274,9 +274,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if slices.ContainsFunc(interest.Topics, func(topic string) bool {
-					return topicMatchesSubject(topic, subject)
-				}) {
+				if len(interest.Topics) > 0 {
 					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
@@ -570,7 +568,7 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case shapedComment, model.Comment:
+	case shapedComment, model.Comment, replayedComment:
 		kind = "comment.created"
 	case shapedMessage, model.Message:
 		kind = "message.created"

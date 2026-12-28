@@ -39,6 +39,14 @@ func validateDropBuild(tags []string, flags map[string]string, ldflags []string,
 	return nil
 }
 
+type dropProcess struct {
+	InstanceID string      `json:"instance_id"`
+	MachineID  string      `json:"machine_id"`
+	PID        int         `json:"pid"`
+	StartedAt  time.Time   `json:"started_at"`
+	Build      BuildResult `json:"build"`
+}
+
 func (w *loadWorkload) dropBuild(every int) (any, error) {
 	run := w.oc.Run
 	if len(run.Phases) != 1 || len(run.Phases[0].Profiles) != 1 || len(run.Phases[0].Events) != 0 {
@@ -47,29 +55,11 @@ func (w *loadWorkload) dropBuild(every int) (any, error) {
 	w.oc.Recorder.mu.Lock()
 	results := slices.Clone(w.oc.Recorder.builds)
 	w.oc.Recorder.mu.Unlock()
-	type processBuild struct {
-		InstanceID string      `json:"instance_id"`
-		MachineID  string      `json:"machine_id"`
-		PID        int         `json:"pid"`
-		StartedAt  time.Time   `json:"started_at"`
-		Build      BuildResult `json:"build"`
-	}
-	builds := []processBuild{}
+	builds := []dropProcess{}
 	for _, replica := range w.liveReplicas() {
-		program, _, ok := w.generationOf(replica.InstanceID)
-		if !ok || len(program.Generations) != 1 {
-			return builds, fmt.Errorf("drop_after_storage: listener %s must keep its one process generation", replica.InstanceID)
-		}
-		i := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program && r.Drive == "" })
-		if i < 0 {
-			return builds, fmt.Errorf("drop_after_storage: listener %s has no recorded build", replica.InstanceID)
-		}
-		result := results[i]
-		if err := validateDropBuild(result.Tags, result.Flags, result.LDFlags, every); err != nil {
+		result, err := run.dropBuildOf(results, replica.InstanceID, every)
+		if err != nil {
 			return builds, err
-		}
-		if result.BinarySHA256 == nil {
-			return builds, errors.New("drop_after_storage: listener build records no binary SHA-256")
 		}
 		w.programMu.RLock()
 		child := w.children[replica.InstanceID]
@@ -81,12 +71,31 @@ func (w *loadWorkload) dropBuild(every int) (any, error) {
 		if output.PID == nil || *output.PID <= 0 || output.WaitResult != nil {
 			return builds, fmt.Errorf("drop_after_storage: listener %s is not the same running process", replica.InstanceID)
 		}
-		builds = append(builds, processBuild{InstanceID: replica.InstanceID, MachineID: replica.MachineID, PID: *output.PID, StartedAt: output.StartedAt, Build: result})
+		builds = append(builds, dropProcess{InstanceID: replica.InstanceID, MachineID: replica.MachineID, PID: *output.PID, StartedAt: output.StartedAt, Build: result})
 	}
 	if len(builds) == 0 {
 		return builds, errors.New("drop_after_storage: no live listener")
 	}
 	return builds, nil
+}
+
+func (run *EffectiveRun) dropBuildOf(results []BuildResult, listener string, every int) (BuildResult, error) {
+	program, _, ok := run.generationOf(listener)
+	if !ok || len(program.Generations) != 1 {
+		return BuildResult{}, fmt.Errorf("drop_after_storage: listener %s must keep its one process generation", listener)
+	}
+	i := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program && r.Drive == "" })
+	if i < 0 {
+		return BuildResult{}, fmt.Errorf("drop_after_storage: listener %s has no recorded build", listener)
+	}
+	result := results[i]
+	if err := validateDropBuild(result.Tags, result.Flags, result.LDFlags, every); err != nil {
+		return BuildResult{}, err
+	}
+	if result.BinarySHA256 == nil {
+		return BuildResult{}, errors.New("drop_after_storage: listener build records no binary SHA-256")
+	}
+	return result, nil
 }
 
 func (w *loadWorkload) dropStreamID(ctx context.Context) (string, error) {
