@@ -741,6 +741,7 @@ function codexEnvoyTool(
 ) {
   if (tool.name === "envoy_whoami")
     return { ...tool, annotations: { ...tool.annotations, readOnlyHint: true } }
+  // Codex can refuse the call before this server has a chance to explain the result.
   if (tool.name === "envoy_send")
     return {
       ...tool,
