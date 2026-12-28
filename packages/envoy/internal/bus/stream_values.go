@@ -12,12 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// ErrNoMessage is wrapped by the error of a read that the stream answered with no message. It never
-// proves the message absent: nats-server v2.15.4 gives the same answer for a load error and from a
-// leader that lost its quorum (server/jetstream_api.go). LastValue settles it by the stream's index, and
-// a caller of NextValue by ListSubjects: a value that the server cannot read hides all behind it.
-var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
-
 // StreamSummary is what a stream's leader says of it: its identity and its last sequence.
 type StreamSummary struct {
 	ID      string
@@ -66,7 +60,8 @@ func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (
 }
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of
-// stream. It answers ErrNoMessage where the leader returns none.
+// stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
+// server cannot read hides all behind it. A caller settles that by ListSubjects.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
 	stored, err := storedValue(ctx, api, stream, struct {
 		Seq     uint64 `json:"seq"`
