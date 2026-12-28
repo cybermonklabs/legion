@@ -19,7 +19,7 @@ Exclude these from findings:
 
 1. **Puffery.** A sentence adds importance to an ordinary fact, as in "marks a turning point", "plays a vital role", "a testament to" or "in today's landscape". Keep the fact and remove the claim of importance.
 2. **Trailing -ing analysis.** A clause at the end of a sentence says why the fact matters: "highlighting", "ensuring", "reflecting", "showcasing", "underscoring". Remove that clause. The sentence is complete without it.
-3. **Promotional adjectives.** Words that sell, such as "vibrant", "seamless", "robust", "groundbreaking", "stunning", "thoughtfully designed" or "powerful yet simple". Give the property that the reader can measure or see, or remove the claim.
+3. **Promotional adjectives.** Words that sell, such as "vibrant", "seamless", "robust", "groundbreaking", "stunning", "thoughtfully designed" or "powerful yet simple". Give the property, or remove the claim.
 4. **Vague attribution.** A claim credited to an unnamed or vague source: "experts believe", "industry reports suggest", "widely regarded", "studies show". Name the source, or remove the claim. Do not make up a source.
 5. **Formulaic outlook.** "Despite challenges, continues to thrive"; a closing paragraph about the bright future. State any real limitation or plan in plain words. End on the last concrete fact.
 6. **Setup-reversal copy.** "Ten features. Zero headaches." "Everything changed. Your invoice didn't." State the facts directly. Cut the sentence if it has no facts.
@@ -36,9 +36,9 @@ Exclude these from findings:
 14. **Synonym cycling.** One thing gets three names in one passage. Choose one term and use it each time. In technical text, the same word each time tells the reader that it is the same thing.
 15. **A span that is really a list.** "From onboarding to billing", where onboarding and billing are two separate items and not two ends of a range. List the items.
 16. **Filler.** Write "to" for "in order to", "because" for "due to the fact that" and "now" for "at this point in time". Remove "it is important to note that".
-17. **Stacked hedges.** "Could potentially possibly" means "may". Use one hedge, and only when you are not sure.
+17. **Stacked hedges.** "Could potentially possibly" means "may". Use one hedge, and only when the uncertainty is real.
 18. **Adverbs doing a verb's work.** "Runs quickly" and "significantly improves" hide the measurement. Write "finishes in 40 ms", or give the measured change. If the adverb holds the meaning, change the verb or give the number.
-19. **Verbs turned into nouns.** "The demotion of the grid is the change" means "demote the grid". Use the verb.
+19. **Verbs turned into nouns.** "The demotion of the grid is the change" means "demote the grid". Prefer the verb.
 20. **Borrowed metaphors for ordinary operations.** A word from physics, strategy or machines names a plain code action. Examples: a "vector" for a method, a "surface" for an API, a "primitive" for a function, a "lever" or "wedge" for a change, a "north star" for a goal, a "flywheel" for a feedback loop, "evacuating" for moving code, a "substrate" for a base layer, "gold-plating" for more than the job needs, a "ratchet" for a limit that only gets tighter, an "endgame" for the last phase. Say the operation or the thing.
 21. **Feeling instead of mechanism.** "Deploys feel effortless", "errors are handled gracefully", "the API gets out of your way". Say what the reader can do or check, for example "a failed deploy rolls back within one minute" or "the parser skips a malformed row and logs its line number".
 
