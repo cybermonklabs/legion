@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,6 +24,9 @@ func earlierRepackRun(t *testing.T) (dir, suffix string) {
 	dir = filepath.Join(os.TempDir(), repackRunPrefix+suffix)
 	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
 		t.Fatalf("make an earlier run's directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data", "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
+		t.Fatalf("make an earlier run's cluster: %v", err)
 	}
 	return dir, suffix
 }
@@ -61,6 +65,93 @@ func TestAnEarlierRunWhoseServerIsGoneIsDeletedWithItsSocketDirectory(t *testing
 	}
 	if _, err := os.Stat(live); err != nil {
 		t.Errorf("the run whose server is live is gone after the cleanup: %v", err)
+	}
+}
+
+// TestTheCleanupLeavesWhatNoRunMade: a directory of this user under a run's name stays, with all it
+// holds, when it holds a file that no run makes, or a run's file names beside no PostgreSQL cluster,
+// and so does a dead run's socket directory that holds more than a socket. A run that was killed
+// before it made its cluster is deleted, and an empty directory, which a run that is starting has not
+// locked yet, stays. The cleanup names each directory it leaves for a file in it, and no other.
+func TestTheCleanupLeavesWhatNoRunMade(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	write := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("kept\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	var kept, named []string
+	for name, files := range map[string][]string{
+		"results":  {"notes.md"},
+		"log":      {"postgres.log"},
+		"table":    {"data/table.csv"},
+		"notes":    {"data/PG_VERSION", "postgres.log", "notes.md"},
+		"socketed": {"data/PG_VERSION", "socket/notes.md"},
+	} {
+		named = append(named, filepath.Join(os.TempDir(), repackRunPrefix+name))
+		for _, file := range files {
+			kept = append(kept, write(filepath.Join(os.TempDir(), repackRunPrefix+name, file)))
+		}
+	}
+	dead, suffix := earlierRepackRun(t)
+	socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix)
+	t.Cleanup(func() { _ = os.RemoveAll(socket) })
+	kept, named = append(kept, write(filepath.Join(socket, repackSocketName)), write(filepath.Join(socket, "notes.md"))), append(named, socket)
+	starting := filepath.Join(os.TempDir(), repackRunPrefix+"starting")
+	if err := os.Mkdir(starting, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, starting)
+	killedEarly := filepath.Join(os.TempDir(), repackRunPrefix+"early")
+	for _, empty := range []string{"data", "socket"} {
+		if err := os.MkdirAll(filepath.Join(killedEarly, empty), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var said strings.Builder
+	removeDeadRepackRuns(io.Discard, &said, os.Getuid())
+
+	lines, wanted := strings.Split(strings.TrimSuffix(said.String(), "\n"), "\n"), make([]string, 0, len(named))
+	for _, path := range named {
+		wanted = append(wanted, "versions-repack-check: left "+path+", which holds a file that no run makes")
+	}
+	slices.Sort(lines)
+	slices.Sort(wanted)
+	if !slices.Equal(lines, wanted) {
+		t.Errorf("the cleanup said %q, want %q", lines, wanted)
+	}
+	for _, path := range kept {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("%s, which no run made or which stands beside such a file, is gone after the cleanup: %v", path, err)
+		}
+	}
+	for _, path := range []string{dead, killedEarly} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s, a dead run's, is still there after the cleanup (%v), want it deleted", path, err)
+		}
+	}
+}
+
+// TestTheSocketDirectoryIsOneThatPostgresReadsAsOne: PostgreSQL splits unix_socket_directories at
+// commas and reads a double quote as a quoting mark, so a run whose own directory's path holds
+// either, or is too long for a socket, puts its socket under the short base.
+func TestTheSocketDirectoryIsOneThatPostgresReadsAsOne(t *testing.T) {
+	short := filepath.Join(repackSocketBase, repackSocketPrefix+"0123")
+	for temporary, want := range map[string]string{
+		"/scratch":                               "/scratch/" + repackRunPrefix + "0123/socket",
+		"/scratch/a,b":                           short,
+		`/scratch/a"b`:                           short,
+		"/scratch/" + strings.Repeat("long", 30): short,
+	} {
+		if got := repackSocketDirectory(filepath.Join(temporary, repackRunPrefix+"0123")); got != want {
+			t.Errorf("under %s the socket's directory is %s, want %s", temporary, got, want)
+		}
 	}
 }
 

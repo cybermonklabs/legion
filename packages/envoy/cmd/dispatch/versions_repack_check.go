@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,6 +45,9 @@ login's own statement and idle timeouts hold. It prints how many statements it s
 longest one. When the source refuses a connection for the login's connection limit, it waits 30 s
 and tries again, until --connect-for has passed.
 
+At its start it deletes the directories that a killed run of this user left in the temporary
+directory. It leaves one that holds a file no run makes, and names it on standard error.
+
   --source-url-file  a file holding the source database's URL, which no command line carries
   --pg-bin           the directory of PostgreSQL 18's initdb and postgres, whose library holds
                      pg_textsearch and pgvector
@@ -68,6 +72,8 @@ const (
 const repackSocketBase = "/tmp"
 
 const repackPort = "5432"
+
+const repackSocketName = ".s.PGSQL." + repackPort
 
 const repackDatabase = "repack_check"
 
@@ -297,12 +303,8 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 	if err := syscall.Flock(int(cluster.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return cluster, fmt.Errorf("lock the cluster's directory: %w", err)
 	}
-	socketName := ".s.PGSQL." + repackPort
-	socket := filepath.Join(dir, "socket")
-	if len(filepath.Join(socket, socketName)) > repackSocketPathMax {
-		socket = filepath.Join(repackSocketBase, repackSocketPrefix+strings.TrimPrefix(filepath.Base(dir), repackRunPrefix))
-	}
-	if len(filepath.Join(socket, socketName)) > repackSocketPathMax {
+	socket := repackSocketDirectory(dir)
+	if len(filepath.Join(socket, repackSocketName)) > repackSocketPathMax {
 		return cluster, fmt.Errorf("no directory leaves room for the socket's path within the %d bytes a unix socket path holds: %s is too long", repackSocketPathMax, socket)
 	}
 	if err := os.Mkdir(socket, 0o700); err != nil {
@@ -360,6 +362,14 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 			return cluster, fmt.Errorf("%s took no connection within a minute: %w", server.Path, err)
 		}
 	}
+}
+
+func repackSocketDirectory(dir string) string {
+	socket := filepath.Join(dir, "socket")
+	if len(filepath.Join(socket, repackSocketName)) <= repackSocketPathMax && !strings.ContainsAny(socket, `,"`) {
+		return socket
+	}
+	return filepath.Join(repackSocketBase, repackSocketPrefix+strings.TrimPrefix(filepath.Base(dir), repackRunPrefix))
 }
 
 func (c *repackCluster) url(database string) string {
@@ -420,12 +430,24 @@ func removeDeadRepackRuns(out, errOut io.Writer, uid int) {
 			continue
 		}
 		dir := filepath.Join(os.TempDir(), entry.Name())
-		if !ownDirectory(dir, uid) || !repackRunGone(dir) {
+		if !ownDirectory(dir, uid) {
+			continue
+		}
+		held, err := os.ReadDir(dir)
+		if err != nil || len(held) == 0 || !repackRunGone(dir) {
+			continue
+		}
+		if !repackRunMade(dir, held) {
+			repackSay(errOut, "versions-repack-check: left %s, which holds a file that no run makes\n", dir)
 			continue
 		}
 		var socketErr error
 		if socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix); ownDirectory(socket, uid) {
-			socketErr = os.RemoveAll(socket)
+			if repackSocketMade(socket) {
+				socketErr = os.RemoveAll(socket)
+			} else {
+				repackSay(errOut, "versions-repack-check: left %s, which holds a file that no run makes\n", socket)
+			}
 		}
 		if err := errors.Join(socketErr, os.RemoveAll(dir)); err != nil {
 			repackSay(errOut, "versions-repack-check: delete an earlier run's directory %s: %v\n", dir, err)
@@ -442,6 +464,36 @@ func ownDirectory(path string, uid int) bool {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(stat.Uid) == uid
+}
+
+func repackRunMade(dir string, held []os.DirEntry) bool {
+	data := filepath.Join(dir, "data")
+	_, err := os.Lstat(filepath.Join(data, "PG_VERSION"))
+	cluster := err == nil
+	for _, entry := range held {
+		made := false
+		switch entry.Name() {
+		case "data":
+			made = cluster || holdsOnly(data)
+		case "postgres.log":
+			made = cluster
+		case "socket":
+			made = repackSocketMade(filepath.Join(dir, "socket"))
+		}
+		if !made {
+			return false
+		}
+	}
+	return true
+}
+
+func repackSocketMade(dir string) bool {
+	return holdsOnly(dir, repackSocketName, repackSocketName+".lock")
+}
+
+func holdsOnly(dir string, names ...string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return !slices.Contains(names, entry.Name()) })
 }
 
 func repackRunGone(dir string) bool {
