@@ -43,8 +43,7 @@ type CapturePublishers struct {
 // Its error names each such user of a judged row that the row's Writers do not name, and a user
 // whose name auth.conf does not give is named by no row; with that error it still returns the
 // whole census. Where captured overlaps no row's capture it returns an empty census and no error.
-// It refuses an empty families, an empty captured, an auth.conf it cannot read and an import of
-// neither one service nor one stream.
+// It refuses an empty families, an empty captured and an auth.conf that ReadStaticUsers refuses.
 func StaticUserCensus(authConf string, families []Family, captured []string) ([]CapturePublishers, error) {
 	switch {
 	case len(families) == 0:
@@ -79,9 +78,15 @@ func ReleasedFamilies() []Family { return natsgrant.ProtectedFamilies() }
 // land on.
 type StaticUsers struct{ users []staticUser }
 
-// ReadStaticUsers reads the static users of a rendered auth.conf as StaticUserCensus reads them.
-// nats-server keeps no name for an nkey user, so an entry without a user field takes its name from
-// the comment line of one word that the render writes above it.
+// ReadStaticUsers reads the static users of a rendered auth.conf as StaticUserCensus reads them, each
+// field under any key nats-server reads it under. nats-server keeps no name for an nkey user, so an
+// entry without a user field takes its name from the comment line of one word that the render writes
+// above it, where the entry's line holds no other user.
+//
+// It refuses what it cannot judge: an auth.conf that declares no user, a credential of the
+// authorization block itself, one field under two keys, of which nats-server keeps either, and a
+// list, object or subject of another form. A refusal quotes no value, since auth.conf holds
+// credentials.
 func ReadStaticUsers(authConf string) (StaticUsers, error) {
 	users, err := staticUsersOf(authConf)
 	return StaticUsers{users: users}, err
