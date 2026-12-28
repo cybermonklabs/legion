@@ -97,6 +97,24 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
+func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
+	t.Parallel()
+	service, artifactID, fake := newFakeSettleService(t)
+	seedServiceText(t, service, artifactID, "Before.\n")
+	settleCurrentGeneration(t, service, artifactID)
+
+	editLiveTree(t, service, artifactID, replaceRun("Before.", "During."))
+	first := fake.Now().Add(service.settle)
+	requireDueAt(t, fake, "the settlement after the first edit", first)
+	editLiveTree(t, service, artifactID, replaceRun("During.", "After."))
+	const restarted = "the settlement a whole delay after the second edit"
+	second := fake.Now().Add(service.settle)
+	if armed := fake.AwaitArmedAt(t, restarted, second); slices.ContainsFunc(armed, first.Equal) {
+		t.Fatalf("the settlement of the first edit, due at %v, is still pending beside the second edit's (pending: %v)", first, armed)
+	}
+	requireDueAt(t, fake, restarted, second)
+}
+
 func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour

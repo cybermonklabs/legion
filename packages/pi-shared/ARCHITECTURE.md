@@ -40,7 +40,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
-- A person's message becomes the user's own turn only through `acceptUserTurn`, which every host runs.
+- A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
