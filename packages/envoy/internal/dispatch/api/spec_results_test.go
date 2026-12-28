@@ -474,9 +474,7 @@ func TestTheSpecFileRouteTakesTheCheckRunFromDispatchsRecord(t *testing.T) {
 
 func TestOnlyTheNamedJobOrLegWritesASpecCheck(t *testing.T) {
 	t.Parallel()
-	rig := newSpecResultsRig(t)
 	const otherWorkflow = ".github/workflows/other.yaml"
-	rig.github.workflows[specResultsCommit][otherWorkflow] = "jobs:\n" + job("other", "    name: m (a)\n")
 	for _, row := range []struct {
 		label, runName, workflow, check, wantJob, wantLeg string
 		id                                                int64
@@ -487,8 +485,10 @@ func TestOnlyTheNamedJobOrLegWritesASpecCheck(t *testing.T) {
 		{label: "named job", runName: "go-checks", workflow: specResultsWorkflowPath, check: probeCheck, id: 104, wantJob: "go-checks"},
 		{label: "leg of the named matrix job", runName: "m (a)", workflow: specResultsWorkflowPath, check: matrixCheck, id: 105, wantJob: "m", wantLeg: "a"},
 	} {
-		rig.ci.Runs(specResultCheckRun(row.id, row.runName, specResultsCommit))
 		t.Run(row.label, func(t *testing.T) {
+			rig := newSpecResultsRig(t)
+			rig.github.workflows[specResultsCommit][otherWorkflow] = "jobs:\n" + job("other", "    name: m (a)\n")
+			rig.ci.Runs(specResultCheckRun(row.id, row.runName, specResultsCommit))
 			token := rig.token(func(answer *ciphertoken.Introspection) {
 				workflow := specResultsRepository + "/" + row.workflow
 				answer.Session = "ci-results:" + workflow
@@ -504,10 +504,10 @@ func TestOnlyTheNamedJobOrLegWritesASpecCheck(t *testing.T) {
 			if p := result.Attestation.Predicate; p.Check != row.check || p.Job != row.wantJob || p.Leg != row.wantLeg {
 				t.Fatalf("stored result is for check %q, job %q and leg %q, want %q, %q and %q", p.Check, p.Job, p.Leg, row.check, row.wantJob, row.wantLeg)
 			}
+			if held := rig.stored(t); held != 1 {
+				t.Fatalf("stored %d results, want one", held)
+			}
 		})
-	}
-	if held := rig.stored(t); held != 2 {
-		t.Fatalf("stored %d results, want the named job's and the named leg's", held)
 	}
 }
 

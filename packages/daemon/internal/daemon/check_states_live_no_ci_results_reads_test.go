@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,8 @@ import (
 )
 
 const statesRetiredReads = "no-ci-results-reads"
+
+var statesRetiredWorkflowRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/(\.github(%2[Ff]|/)workflows(%2[Ff]|/))?ci-results(-push)?\.yaml(/|$)`)
 
 func init() {
 	const fastLegacyReconcile = "fast-legacy-ci-reconcile"
@@ -41,8 +44,8 @@ func (r *statesProof) retiredWorkflowReads() {
 			return current > passed, fmt.Sprintf("delivery completed %d passes, want more than %d", current, passed)
 		})
 		for _, read := range r.github.since(time.Time{}) {
-			if statesCIResultsListing.MatchString(read.path) {
-				r.fail("reconcile", "delivery reconcile listed a retired workflow: %s", read.path)
+			if statesRetiredWorkflowRead.MatchString(read.path) {
+				r.fail("reconcile", "delivery reconcile read a retired workflow: %s", read.path)
 			}
 		}
 	})
