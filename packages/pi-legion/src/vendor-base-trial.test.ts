@@ -357,12 +357,15 @@ describe("tools and maxTokens passthrough", () => {
     });
     const withAll: TrialModel = { ...model, api: "anthropic-messages", maxTokens: 64000 };
     const tools = ["read", "write"];
-    // First call: full data
     await t.blocks({ blocks: ["base"], model: withAll, subagent: true, issueKey, tools });
-    // Second call: switched to no tools, no maxTokens
     await t.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
     expect(seen).toHaveLength(2);
-    expect(seen[0].model).toEqual({ provider: "anthropic", id: "claude-example", api: "anthropic-messages", maxTokens: 64000 });
+    expect(seen[0].model).toEqual({
+      provider: "anthropic",
+      id: "claude-example",
+      api: "anthropic-messages",
+      maxTokens: 64000,
+    });
     expect(seen[0].options).toEqual({ subagent: true, tools: ["read", "write"] });
     expect(seen[1].model).toEqual({ provider: "anthropic", id: "claude-example" });
     expect(seen[1].options).toEqual({ subagent: false });

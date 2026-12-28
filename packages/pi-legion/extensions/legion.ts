@@ -714,9 +714,7 @@ export default function legionExtension(pi: PiApi): void {
     let tools: readonly string[] | undefined;
     try {
       tools = pi.getActiveTools();
-    } catch {
-      // tools stays undefined when omp cannot say
-    }
+    } catch {}
     return {
       subagent,
       issueKey,
