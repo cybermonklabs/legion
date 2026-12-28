@@ -119,6 +119,7 @@ type zzWorld struct {
 	times    []zzTimes
 	started  time.Time
 	timing   bool
+	settings []string
 }
 
 func (w *zzWorld) stage(name string) {
@@ -359,6 +360,14 @@ func zzWalk(node map[string]any, plan *zzPlan) {
 func (w *zzWorld) explain(conn *pgx.Conn, statements []zzStatement) []zzPlan {
 	w.t.Helper()
 	var plans []zzPlan
+	if len(w.settings) > 0 {
+		for _, statement := range append([]string{"begin"}, w.settings...) {
+			if _, err := conn.Exec(w.t.Context(), statement); err != nil {
+				w.t.Fatal(err)
+			}
+		}
+		defer func() { _, _ = conn.Exec(w.t.Context(), "rollback") }()
+	}
 	for _, statement := range statements {
 		head := strings.ToLower(strings.TrimSpace(statement.sql))
 		if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") && !strings.HasPrefix(head, "/*") || strings.Contains(head, "set_config") {

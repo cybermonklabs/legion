@@ -465,6 +465,11 @@ func searchAsOfHiddenNode(kind string, seen int) string {
 }
 
 func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
+	if asof.ZZOn(asof.ZZWindowTests) {
+		return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
+                  from (select (select `+kept+check+` and `+key+` = `+windowItemUUID+` limit 1) as kept offset 0) entry, q
+                 where case when entry.kept is null then false else `+held+` end`, limit)
+	}
 	return `(
       with item_tests as materialized (
         select jsonb_object_agg(` + key + `::text, ` + kept + `) as kept` + check + `

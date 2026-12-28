@@ -26,6 +26,7 @@ const (
 	ZZPostOnce
 	ZZCountRow
 	ZZIssueRow
+	ZZWindowTests
 )
 
 var zzMask atomic.Int64

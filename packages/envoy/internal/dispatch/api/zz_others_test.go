@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -161,6 +162,8 @@ func TestZZSearchNow(t *testing.T) {
 
 func TestZZSearch(t *testing.T) { zzSearches(t, asOfProductionCounts) }
 
+var zzSearchVolatile = regexp.MustCompile(`"(took_ms|search_id)":("[^"]*"|[0-9]+|null),?`)
+
 func zzSearches(t *testing.T, counts asOfSyntheticCounts) {
 	out, err := os.Create(os.Getenv("ZZ_OUT") + ".plans.jsonl")
 	if err != nil {
@@ -214,39 +217,61 @@ func zzSearches(t *testing.T, counts asOfSyntheticCounts) {
 	}
 	defer conn.Release()
 	w.timing = true
-	at := w.times[0].at
+	w.settings = searchMeaningScan
 	fmt.Printf("ZZCORPUS %s\n", w.texts(`select format('%s issues, %s asks, %s comments, %s messages, %s text versions, %s windows', (select count(*) from public.issues), (select count(*) from public.asks),
 		(select count(*) from public.comments), (select count(*) from public.messages), (select count(*) from public.search_text_versions), (select count(*) from public.embeddings))`)[0])
-	for _, kind := range []string{"", "issue", "document", "comment", "ask", "message"} {
-		for number, query := range queries {
-			if kind != "" && number > 3 {
-				break
-			}
-			target := "/api/v1/search?limit=50&q=" + url.QueryEscape(query)
-			name := "every kind"
-			if kind != "" {
-				target, name = target+"&kind="+kind, kind
-			}
-			var past, now []float64
-			var held string
-			for range 3 {
-				took, answer := w.ask(serve, target, at)
-				past, held = append(past, float64(took.Microseconds())/1000), answer
-				took, _ = w.ask(serve, target, time.Time{})
-				now = append(now, float64(took.Microseconds())/1000)
-			}
-			capture.take()
-			w.ask(record, target, at)
-			statements := capture.take()
-			fmt.Printf("ZZSEARCH %-10s %d of %d words: past %.0f ms, now %.0f ms, %d bytes, %d statements\n", name, number, len(strings.Fields(query)), zzMedian(past), zzMedian(now), len(held), len(statements))
-			for _, plan := range w.explain(conn.Conn(), statements) {
-				if plan.planning+plan.execution < 20 {
-					continue
+	var half time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from public.events order by id offset (select count(*) / 2 from public.events) limit 1`).Scan(&half); err != nil {
+		t.Fatal(err)
+	}
+	w.times = append(w.times, zzTimes{"half", half})
+	project := w.texts(`select project_key from public.issues group by 1 order by count(*) desc limit 1`)[0]
+	base := map[string]string{}
+	for _, trial := range []struct {
+		name string
+		mask int64
+	}{{"today", 0}, {"each window's item", asof.ZZWindowTests}, {"that, and unchanged issues", asof.ZZWindowTests | asof.ZZIssueRow}} {
+		asof.ZZSet(trial.mask)
+		different, compared := 0, 0
+		for _, at := range w.times {
+			for _, shape := range []struct{ name, filter string }{{"every kind", ""}, {"one project", "&project=" + project}, {"issue", "&kind=issue"}, {"document", "&kind=document"}, {"comment", "&kind=comment"}, {"ask", "&kind=ask"}, {"message", "&kind=message"}} {
+				var past, now []float64
+				for number, query := range queries {
+					target := "/api/v1/search?limit=50&q=" + url.QueryEscape(query) + shape.filter
+					for turn := range 3 {
+						took, answer := w.ask(serve, target, at.at)
+						past = append(past, float64(took.Microseconds())/1000)
+						if turn == 0 {
+							answer = zzSearchVolatile.ReplaceAllString(answer, "")
+							if id := at.name + target; trial.mask == 0 {
+								base[id] = answer
+							} else if compared++; base[id] != answer {
+								different++
+								fmt.Printf("ZZDIFFERENT %s %s %s\n", trial.name, at.name, target)
+							}
+						}
+						took, _ = w.ask(serve, target, time.Time{})
+						now = append(now, float64(took.Microseconds())/1000)
+					}
+					if number > 1 {
+						continue
+					}
+					capture.take()
+					w.ask(record, target, at.at)
+					for _, plan := range w.explain(conn.Conn(), capture.take()) {
+						if plan.planning+plan.execution < 20 {
+							continue
+						}
+						fmt.Printf("ZZPART %-28s %-6s %-11s %d planning %.0f execution %.0f ms buffers %.0f rows of events %.0f sql %d\n", trial.name, at.name, shape.name, number, plan.planning, plan.execution, plan.buffers, plan.eventRows, len(plan.text))
+						line, _ := json.Marshal(map[string]any{"variant": trial.name + " " + shape.name, "at": at.name, "route": fmt.Sprint(number), "plan": json.RawMessage(plan.raw), "sql": plan.text})
+						fmt.Fprintln(out, string(line))
+					}
 				}
-				fmt.Printf("ZZPART %-10s %d planning %.0f execution %.0f ms buffers %.0f rows of events %.0f | %.90s ... %.60s\n", name, number, plan.planning, plan.execution, plan.buffers, plan.eventRows, plan.text, plan.text[max(0, len(plan.text)-60):])
-				line, _ := json.Marshal(map[string]any{"variant": name, "at": "recent", "route": fmt.Sprint(number), "plan": json.RawMessage(plan.raw), "sql": plan.text})
-				fmt.Fprintln(out, string(line))
+				fmt.Printf("ZZSEARCH %-28s %-6s %-11s past median %.0f ms, max %.0f of %d | now %.0f ms\n", trial.name, at.name, shape.name, zzMedian(past), slices.Max(past), len(past), zzMedian(now))
 			}
+		}
+		if trial.mask != 0 {
+			fmt.Printf("ZZSAME %s: %d answers, %d different\n", trial.name, compared, different)
 		}
 	}
 	w.stage("searches measured")
