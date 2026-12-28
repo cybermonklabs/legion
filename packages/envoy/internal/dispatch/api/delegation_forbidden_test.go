@@ -126,12 +126,11 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 					t.Parallel()
 					rig := newDelegationAPIRig(t)
 					own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
-					operations := delegationOperations(prefix, rig.scene(t, own))
-					index := slices.IndexFunc(operations, func(operation delegationOperation) bool { return operation.name == name })
-					if index < 0 {
-						t.Fatalf("no delegation operation is named %q", name)
+					operations := slices.DeleteFunc(delegationOperations(prefix, rig.scene(t, own)), func(operation delegationOperation) bool { return operation.name != name })
+					if len(operations) != 1 {
+						t.Fatalf("%d delegation operations are named %q; want 1", len(operations), name)
 					}
-					operation := operations[index]
+					operation := operations[0]
 					key := "body-gate-" + strings.TrimPrefix(prefix, "/api/") + "-" + strings.ReplaceAll(operation.name, " ", "-")
 					positive := rig.send(t, operation.method, operation.path, operation.body, key)
 					rig.requireRecordedOperation(t, operation, positive)
