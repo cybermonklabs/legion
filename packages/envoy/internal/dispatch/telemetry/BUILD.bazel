@@ -49,6 +49,15 @@ CONTAINER_PARTS = {
     "telemetry_containers_acceptance_edges_test": [
         "TestAStackedPrerequisiteIsABlockedByEdge",
     ],
+    "telemetry_containers_follows_probe_test": [
+        "TestZZFollowsProbeSequential",
+        "TestZZFollowsProbeReplay03",
+        "TestZZFollowsProbeReplay06",
+        "TestZZFollowsProbeReplay09",
+        "TestZZFollowsProbeReplay12",
+        "TestZZFollowsProbeReplay16",
+        "TestZZFollowsProbeReplay18",
+    ],
     "telemetry_containers_acceptance_public_test": [
         "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
     ],
@@ -411,6 +420,7 @@ CONTAINER_PARTS = {
 
 # keep
 _PART_BUDGETS = {
+    "telemetry_containers_follows_probe_test": ("large", 840),
     "telemetry_containers_1_test": ("small", 60),
     "telemetry_containers_4_test": ("small", 60),
     "telemetry_containers_50_test": ("medium", 150),
@@ -522,6 +532,7 @@ _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 _TIMELINE_HELD_CLICKHOUSE = ("clickhouse_volume_timeline_held", 2500)
 
 _CLICKHOUSE_SERVICE = {
+    "telemetry_containers_follows_probe_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
@@ -699,6 +710,7 @@ go_test(
         "timeline_unknown_test.go",
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",
+        "zz_follows_probe_test.go",
         "timeline_waits_test.go",
         "tree_facts_stored_test.go",
         "versions_blockers_test.go",
@@ -763,6 +775,7 @@ _PART_CASE_CAPS = {
         "5",
         "7",
         "49",
+        "follows_probe",
         "issue_prs",
         "no_loss_controls",
         "no_loss",
