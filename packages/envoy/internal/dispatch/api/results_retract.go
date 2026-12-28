@@ -285,6 +285,10 @@ func insertCheckResultRetraction(ctx context.Context, tx pgx.Tx, retraction *mod
 		return err
 	}
 	return tx.QueryRow(ctx, `
+		with advanced as (
+			update spec_query_heads set revision=revision+1 where issue_key=(
+				select check_issue_key from check_results where id=$1 and check_artifact_id is null)
+		)
 		insert into check_result_retractions (result_id, reason, session, actor, event_seq)
 		values ($1, $2, $3, $4, $5)
 		returning created_at

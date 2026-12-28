@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -183,4 +184,13 @@ func ThreadParties(rootAuthor model.Actor, rootTarget *string) []string {
 		parties = append(parties, *rootTarget)
 	}
 	return parties
+}
+
+func ConversationAddress(node NodeKey) string {
+	if node.Kind == "block" {
+		document, id, _ := strings.Cut(node.ID, "#")
+		issue, slug, _ := strings.Cut(document, "/")
+		return "dispatch://" + issue + "/artifact/" + slug + "#b-" + text.EncodeBlockID(id)
+	}
+	return "dispatch://" + node.Kind + "/" + node.ID
 }

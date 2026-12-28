@@ -461,6 +461,19 @@ func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple)
 		queueConversationSource(b, *changes[key])
 	}
 	queueSpecHeadLocks(b, keys, changes)
+	var sources []NodeKey
+	for _, node := range nodes {
+		if node.Kind == blockKind || node.Kind == KindAsk || node.Kind == KindRequirement {
+			sources = append(sources, NodeKey{Kind: node.Kind, ID: node.ID})
+		}
+	}
+	var shaped []string
+	for _, tuple := range tuples {
+		if tuple.Kind == "shaped" && tuple.ToKind == KindRequirement {
+			shaped = append(shaped, tuple.ToID)
+		}
+	}
+	QueueSpecSources(b, sources, shaped)
 }
 
 func queueConversationSource(b *store.WriteBatch, change conversationChange) {

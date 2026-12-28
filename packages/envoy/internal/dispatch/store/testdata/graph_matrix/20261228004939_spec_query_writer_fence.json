@@ -1,0 +1,15 @@
+{
+  "basis": "The fact count column locks spec_query_heads. Creating the deferred admission trigger locks server_processes. Neither action touches graph_nodes or graph_tuples.",
+  "mode": "transactional",
+  "allowed": [
+    "spec_query_heads",
+    "server_processes"
+  ],
+  "required": [
+    "spec_query_heads",
+    "server_processes"
+  ],
+  "first": [
+    "spec_query_heads"
+  ]
+}

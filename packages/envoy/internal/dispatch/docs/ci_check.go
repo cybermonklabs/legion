@@ -166,9 +166,12 @@ func refuseNodeBlocks(ctx context.Context, tx pgx.Tx, artifactID string, prior *
 		if block.ID != "" && held[block.ID] == block.Type {
 			continue
 		}
-		var marked bool
-		if err := tx.QueryRow(ctx, `select exists (select from artifacts a where a.id=$1
-			and `+graphstore.RequirementsAsNodesSQL("a.issue_key")+`)`, artifactID).Scan(&marked); err != nil {
+		address, err := addressOfDocument(ctx, tx, artifactID)
+		if err != nil || address.IssueKey == "" {
+			return err
+		}
+		marked, err := graphstore.Marked(ctx, tx, address.IssueKey)
+		if err != nil {
 			return err
 		}
 		if marked {

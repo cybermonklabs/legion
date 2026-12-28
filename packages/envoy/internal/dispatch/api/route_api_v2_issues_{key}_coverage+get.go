@@ -11,14 +11,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/issues/{key}/coverage"),
-		Description: "What each requirement of the issue's spec lacks. " +
-			"A requirement is a `requirement` block of the spec; requirements lists them in document " +
-			"order, each with its reference, its words - a link's text, never its target, and each dispatch:// address " +
-			"as written - and how many `check` and " +
-			"`plan_task` blocks of any document of the issue or of any descendant issue, at any status, name it in " +
-			"serves. gaps is one line per gap - `<block id> has no check`, and `<block id> has no plan task` only once " +
-			"the issue has a plan document - or the single line `the spec marks no requirements` for an issue with no " +
-			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
+		Description: "List requirements from the spec document and the conversation with their references, words, states and counts of checks and plan tasks on this issue and its visible descendants. " +
+			"Settled conversation requirements report a missing check or a missing plan task even before there is a Plan. " +
+			"Document requirements report a missing check immediately and a missing task only once the issue has a Plan. Proposals raise neither gap. " +
+			"Each gap names the node reference or document block ID. With neither kind of requirement the answer says `the spec marks no requirements`. A gap never refuses a read. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.getIssueCoverageV2,
 		Resource: "coverage", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},

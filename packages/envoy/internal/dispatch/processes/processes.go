@@ -239,17 +239,25 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 // 0, is of an earlier build, which takes its project's rank lock before the owner locks.
 const RankLockOrder = 1
 
-// SpecQueryHeadsReady reads the registered writers under the admission lock.
-// An announcement records an earlier agreement, so it cannot rule out an
-// older writer that has joined the fleet since that announcement.
+// SpecQueryHeadsReady locks admission through the mark's commit. Even a
+// lapsed process can still serve. Require a fresh, unanimous registry and
+// fence later arrivals in this same transaction.
 func SpecQueryHeadsReady(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if err := LockRegistry(ctx, tx); err != nil {
 		return false, err
 	}
 	var ready bool
-	err := tx.QueryRow(ctx, `select count(*)>0 and count(*)=count(s.instance)
-		from server_processes p left join server_process_spec_query_heads s using (instance)
-		where p.heartbeat_at > now() - make_interval(secs => $1)`, LiveWindow.Seconds()).Scan(&ready)
+	err := tx.QueryRow(ctx, `with agreed as (
+		select commit from server_build_announcements order by seq desc limit 1
+	), ready as (
+		select count(*)>0 and count(*)=count(s.instance) and
+			bool_and(p.commit<>'' and p.commit=a.commit and
+				p.heartbeat_at>statement_timestamp()-make_interval(secs => $1) and p.heartbeat_at<=statement_timestamp()) as ok
+		from server_processes p cross join agreed a left join server_process_spec_query_heads s on s.instance=p.instance
+	), fence as (
+		insert into spec_query_writer_fence (singleton) select true from ready where ok on conflict do nothing
+	)
+	select ok from ready`, LiveWindow.Seconds()).Scan(&ready)
 	return ready, err
 }
 

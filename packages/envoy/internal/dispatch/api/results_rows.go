@@ -22,6 +22,9 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 		return err
 	}
 	return tx.QueryRow(ctx, `
+		with advanced as (
+			update spec_query_heads set revision=revision+1 where issue_key=$3 and $4::text=''
+		)
 		insert into check_results (
 			id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 			check_sha256, role, surface, run, observed, commit_sha, negative_control,

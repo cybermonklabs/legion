@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -11,11 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specquery"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func takeSpecSnapshot(t *testing.T, r settleRig) specquery.Snap {
@@ -88,30 +86,43 @@ func TestADelayedWriterCannotChangeARecordedSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer reader.Rollback(ctx)
-		if _, err := reader.Exec(ctx, `set local lock_timeout='250ms'`); err != nil {
+		type result struct {
+			snap specquery.Snap
+			err  error
+		}
+		completed := make(chan result, 1)
+		readerPID, writerPID := reader.Conn().PgConn().PID(), writer.Conn().PgConn().PID()
+		go func() {
+			saved, err := specquery.Snapshot(ctx, reader, r.issue.Key)
+			completed <- result{saved, err}
+		}()
+		testwait.UntilBeforeAnswer(t, "snapshot to wait on the writer's head row", "snapshot", completed, func() (bool, bool) {
+			var waits bool
+			err := writer.QueryRow(ctx, `select $1::int=any(pg_blocking_pids($2))`, writerPID, readerPID).Scan(&waits)
+			return waits, err == nil && waits
+		})
+		if commit {
+			err = writer.Commit(ctx)
+		} else {
+			err = writer.Rollback(ctx)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = specquery.Snapshot(ctx, reader, r.issue.Key)
-		var locked *pgconn.PgError
-		if !errors.As(err, &locked) || locked.Code != "55P03" {
-			t.Fatalf("snapshot passed the uncommitted writer: %v", err)
+		got := testwait.Receive(t, "the blocked snapshot transaction to continue", completed)
+		if got.err != nil {
+			t.Fatal(got.err)
 		}
-		if err := reader.Rollback(ctx); err != nil {
+		if err := reader.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
+		after := got.snap
 		if !commit {
-			if err := writer.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if rolled := takeSpecSnapshot(t, r); rolled.Revision != before.Revision || rolled.Digest != before.Digest {
-				t.Fatalf("rollback changed the head: %+v", rolled)
+			if after.Revision != before.Revision || after.Digest != before.Digest {
+				t.Fatalf("rollback changed the head: %+v", after)
 			}
 			continue
 		}
-		if err := writer.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		after := takeSpecSnapshot(t, r)
 		current, err := specquery.Read(ctx, r.database.Pool, r.issue.Key)
 		if err != nil || after.Revision != before.Revision+1 || after.Digest == before.Digest || !bytes.Equal(after.Record, specquery.Record(current)) || !bytes.Contains(after.Record, []byte("Retain seven rows")) {
 			t.Fatalf("post-commit snapshot missed its revision: %+v, %v", after, err)
@@ -185,4 +196,90 @@ func TestAHistoricalResponseKeepsEveryFieldAfterLaterChanges(t *testing.T) {
 		t.Fatalf("missing current inputs or new digest for changes outside the approved record: %s", now)
 	}
 	verify()
+}
+
+func currentSpecification(t *testing.T, r settleRig) specquery.Answer {
+	t.Helper()
+	response := r.asAlice(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/requirements", nil)
+	requireTaken(t, "read the current specification", response, http.StatusOK)
+	return decodeBody[specquery.Answer](t, response)
+}
+
+func TestParentWordsAloneChangeTheRequirementsRevision(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	comment := r.posted(t, "give the requirement a source", "/comments", r.asAlice, map[string]any{"body": "Before the edit"})
+	id := decodeBody[struct{ ID string }](t, comment).ID
+	createConversationNode(t, r, r.asAlice, requirementFrom("dispatch://"+r.issue.Key+"/comment/"+id))
+	before := takeSpecSnapshot(t, r)
+	edit := r.asAlice(http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "After the edit"})
+	requireTaken(t, "edit just the parent", edit, http.StatusOK)
+	now := currentSpecification(t, r)
+	after := takeSpecSnapshot(t, r)
+	if len(now.Requirements) != 1 || now.Requirements[0].Parent.Text != "After the edit" || !bytes.Contains(before.Payload, []byte("Before the edit")) {
+		t.Fatalf("fixture did not change just the parent: %+v", now)
+	}
+	if now.Revision <= before.Revision || now.Revision != after.Revision || now.Digest != before.Digest || !bytes.Contains(after.Payload, []byte("After the edit")) {
+		t.Fatalf("one revision named two answers: old %d live %d saved %d", before.Revision, now.Revision, after.Revision)
+	}
+}
+
+func TestRequirementsPreserveTheCriterionAddress(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	criterion := createConversationNode(t, r, r.asAlice, map[string]any{
+		"op": "create", "kind": "criterion", "under": conversationSource(t, r, true), "text": "Preserve row order",
+	}).Nodes[0]
+	createConversationNode(t, r, r.asFirst, requirementFrom(criterion.Address))
+	saved := takeSpecSnapshot(t, r)
+	for _, suffix := range []string{"", "?revision=" + strconv.FormatInt(saved.Revision, 10)} {
+		response := r.asSecond(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/requirements"+suffix, nil)
+		requireTaken(t, "reopen the criterion", response, http.StatusOK)
+		rows := decodeBody[specquery.Answer](t, response).Requirements
+		if len(rows) != 1 || rows[0].Parent.Ref != criterion.Address || rows[0].Parent.Text != "Preserve row order" {
+			t.Errorf("criterion address %q lost on read %q: %+v", criterion.Address, suffix, rows)
+		}
+	}
+}
+
+func TestRequirementsShowAResultRetractionAtItsOwnRevision(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	check := writeAuthoredCheck(t, r.handler, r.issue.Key, nil)
+	before := takeSpecSnapshot(t, r)
+	posted := recordResult(t, r.handler, r.issue.Key, resultBody(check, "pass", headCommit, nil))
+	requireTaken(t, "record a pass", posted, http.StatusCreated)
+	id := decodeBody[recordedResult](t, posted).Result.ID
+	passing := takeSpecSnapshot(t, r)
+	const reason = "The run used the wrong input."
+	requireTaken(t, "retract the pass", retractAsPerson(t, r.handler, id, reason), http.StatusCreated)
+	now := r.asAlice(http.MethodGet, "/api/v2/issues/"+r.issue.Key+"/requirements", nil)
+	requireTaken(t, "read the retraction", now, http.StatusOK)
+	if !strings.Contains(now.Body.String(), id) || !strings.Contains(now.Body.String(), `"retracted":{`) || !strings.Contains(now.Body.String(), reason) {
+		t.Errorf("a retracted pass still looks current: %s", now.Body)
+	}
+	after := takeSpecSnapshot(t, r)
+	if before.Revision >= passing.Revision || passing.Revision >= after.Revision || before.Digest != after.Digest ||
+		!bytes.Contains(passing.Payload, []byte(id)) || bytes.Contains(passing.Payload, []byte(reason)) || !bytes.Contains(after.Payload, []byte(reason)) {
+		t.Errorf("result history collapsed: %d -> %d -> %d", before.Revision, passing.Revision, after.Revision)
+	}
+}
+
+func TestRequirementsReadAnOlderWritersUnmarkedEdit(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	node := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	before := takeSpecSnapshot(t, r)
+	seedExec(t, r.database, "append a text fact as a build without spec heads", `insert into graph_tuples
+		(from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		values ('requirement',$1,'text','value','Changed during rollback',clock_timestamp(),'{"kind":"user","id":"alice"}',0,true)`,
+		strings.TrimPrefix(node.Address, "dispatch://requirement/"))
+	after := currentSpecification(t, r)
+	if len(after.Requirements) != 1 || after.Requirements[0].Text != "Changed during rollback" || after.Digest == before.Digest || after.Revision <= before.Revision {
+		t.Fatalf("rollback edit missing from current revision: %+v", after)
+	}
+	stored := takeSpecSnapshot(t, r)
+	if stored.Revision != after.Revision || stored.Digest != after.Digest || !bytes.Contains(stored.Payload, []byte("Changed during rollback")) {
+		t.Fatalf("snapshot and current answer disagree after rollback: %+v", stored)
+	}
 }

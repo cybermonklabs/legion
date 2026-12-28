@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,6 +51,7 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 		return nil, err
 	}
 	return func(b *store.WriteBatch) error {
+		graphstore.QueueSpecSources(b, []graphstore.NodeKey{{Kind: string(kind), ID: itemID}}, nil)
 		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
 			insert into post_body_history (`+column+`, body, edited_by) values ($1, $2, $3)
 		`, itemID, body, editedBy)

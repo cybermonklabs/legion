@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,11 +26,19 @@ type Snap struct {
 
 const headSQL = `select revision,digest,definition from spec_query_heads where issue_key=$1`
 
+// Before marking, a rollback build can add facts without advancing the head.
+// A current read accounts for these without writing. The next locked write
+// records the same adjustment before it takes a snapshot or changes a node.
+const visibleHeadSQL = `select h.revision+greatest(c.total-h.fact_count,0),
+	case when c.total>h.fact_count then '' else h.digest end,h.definition
+	from spec_query_heads h cross join lateral (` + graphstore.SpecFactCounts + `) c
+	where h.issue_key=$1`
+
 // Current requires one repeatable read for the head, nodes and accompanying
 // evidence. A read alone never creates an approvable snapshot.
 func Current(ctx context.Context, tx pgx.Tx, issue string) (Answer, error) {
 	var head Snap
-	err := tx.QueryRow(ctx, headSQL, issue).Scan(&head.Revision, &head.Digest, &head.Definition)
+	err := tx.QueryRow(ctx, visibleHeadSQL, issue).Scan(&head.Revision, &head.Digest, &head.Definition)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Answer{}, err
 	}
@@ -44,7 +53,7 @@ func build(ctx context.Context, tx pgx.Tx, issue string, head Snap) (Answer, []b
 	}
 	record := Record(query)
 	digest := Digest(record)
-	if head.Definition != "" && (head.Definition != Definition || head.Digest != digest) {
+	if head.Definition != "" && (head.Definition != Definition || head.Digest != "" && head.Digest != digest) {
 		return Answer{}, nil, fmt.Errorf("the specification of %s disagrees with revision %d", issue, head.Revision)
 	}
 	answer, err := render(ctx, tx, issue, query)
@@ -55,16 +64,17 @@ func build(ctx context.Context, tx pgx.Tx, issue string, head Snap) (Answer, []b
 // Initialize locks the first revision before reading any nodes that predate
 // the head protocol. Marking alone must not create a review snapshot.
 func Initialize(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, `insert into spec_query_heads (issue_key,revision,digest,definition)
-		values ($1,0,$2,$3) on conflict do nothing`, issue, Digest(nil), Definition)
-	if err != nil || tag.RowsAffected() == 0 {
+	_, err := tx.Exec(ctx, `insert into spec_query_heads as h (issue_key,revision,digest,definition)
+		values ($1,0,$2,$3) on conflict (issue_key) do update set revision=h.revision`, issue, Digest(nil), Definition)
+	if err != nil {
 		return err
 	}
 	query, err := Read(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `update spec_query_heads set digest=$2 where issue_key=$1`, issue, Digest(Record(query)))
+	_, err = tx.Exec(ctx, `update spec_query_heads h set digest=$2,revision=revision+greatest(c.total-h.fact_count,0),
+		fact_count=c.total from (`+graphstore.SpecFactCounts+`) c where h.issue_key=$1`, issue, Digest(Record(query)))
 	return err
 }
 
@@ -73,6 +83,16 @@ func Initialize(ctx context.Context, tx pgx.Tx, issue string) error {
 // persisted answer, including the database's canonical JSON and timestamp.
 func Snapshot(ctx context.Context, tx pgx.Tx, issue string) (Snap, error) {
 	var head Snap
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select from spec_query_heads h cross join (`+graphstore.SpecFactCounts+`) c
+		where h.issue_key=$1 and c.total>h.fact_count)`, issue).Scan(&pending); err != nil {
+		return Snap{}, err
+	}
+	if pending {
+		if err := Initialize(ctx, tx, issue); err != nil {
+			return Snap{}, err
+		}
+	}
 	lock := func() error {
 		return tx.QueryRow(ctx, headSQL+` for share`, issue).Scan(&head.Revision, &head.Digest, &head.Definition)
 	}

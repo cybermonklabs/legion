@@ -647,12 +647,7 @@ func nextRank(ctx context.Context, q store.Queryer, parent graphstore.NodeKey) (
 }
 
 func address(node graphstore.NodeKey) string {
-	if node.Kind == "block" {
-		document, id, _ := strings.Cut(node.ID, "#")
-		issue, slug, _ := strings.Cut(document, "/")
-		return "dispatch://" + issue + "/artifact/" + slug + "#b-" + text.EncodeBlockID(id)
-	}
-	return "dispatch://" + node.Kind + "/" + node.ID
+	return graphstore.ConversationAddress(node)
 }
 
 func keyOf(address string) graphstore.NodeKey {

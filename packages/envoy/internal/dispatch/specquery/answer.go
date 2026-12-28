@@ -61,6 +61,7 @@ type Result struct {
 	CreatedAt       time.Time   `json:"created_at"`
 	EventSeq        *int64      `json:"event_seq,omitempty"`
 	CarriedFrom     *string     `json:"carried_from,omitempty"`
+	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
 }
 
 // A snapshot preserves who owned each dependency. The issue's viewer can
@@ -210,7 +211,7 @@ func sources(ctx context.Context, tx pgx.Tx, wanted map[graphstore.NodeKey]Sourc
 		if err := rows.Scan(&s.Kind, &s.ID, &s.Project, &owner, &s.Author, &s.Text, &s.Removed); err != nil {
 			return err
 		}
-		s.Ref = "dispatch://" + s.Kind + "/" + s.ID
+		s.Ref = graphstore.ConversationAddress(graphstore.NodeKey{Kind: s.Kind, ID: s.ID})
 		if owner != "" {
 			s.Ref = "dispatch://" + owner + "/" + s.Kind + "/" + s.ID
 		}
@@ -226,8 +227,10 @@ func newestResults(ctx context.Context, tx pgx.Tx, issue string) (map[string]*Re
 	rows, err := tx.Query(ctx, `select distinct on (r.check_block_id) r.id::text,r.issue_key,i.project_key,
 		r.check_issue_key,r.check_block_id,r.check_version,r.check_sha256,r.role,r.surface,r.run,r.observed,
 		r.commit_sha,r.negative_control,r.failed,r.skipped,r.excluded,r.verdict,r.screenshots,r.session,r.actor,
-		r.created_at,r.event_seq,r.carried_from
+		r.created_at,r.event_seq,r.carried_from,
+		case when x.result_id is not null then jsonb_build_object('reason',x.reason,'actor',x.actor,'created_at',x.created_at) end
 		from check_results r join issues i on i.key=r.issue_key
+		left join check_result_retractions x on x.result_id=r.id
 		where r.check_artifact_id is null and r.check_issue_key=$1
 		order by r.check_block_id,r.created_at desc,r.id desc`, issue)
 	if err != nil {
@@ -240,7 +243,7 @@ func newestResults(ctx context.Context, tx pgx.Tx, issue string) (map[string]*Re
 		if err := rows.Scan(&r.ID, &r.IssueKey, &r.Project, &r.CheckIssueKey, &r.CheckBlockID, &r.CheckVersion,
 			&r.CheckSHA256, &r.Role, &r.Surface, &r.Run, &r.Observed, &r.CommitSHA, &r.NegativeControl,
 			&r.Failed, &r.Skipped, &r.Excluded, &r.Verdict, &r.Screenshots, &r.Session, &r.Actor, &r.CreatedAt,
-			&r.EventSeq, &r.CarriedFrom); err != nil {
+			&r.Failed, &r.Skipped, &r.Excluded, &r.Verdict, &r.Screenshots, &r.Session, &r.Actor, &r.CreatedAt, &r.EventSeq, &r.CarriedFrom, &r.Retracted); err != nil {
 			return nil, err
 		}
 		byID[r.CheckBlockID] = r
