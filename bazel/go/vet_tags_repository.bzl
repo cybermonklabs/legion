@@ -21,7 +21,7 @@ _PLATFORMS = [["linux", "amd64"], ["linux", "arm64"], ["darwin", "arm64"]]
 _BUILD_TAGS = "gazelle:build_tags"
 _SKIP = ["node_modules", "testdata"]
 
-def not_vet_tags(ctx):
+def _not_vet_tags(ctx):
     """The names of go_build_tags.py's NOT_TAGS, read from that script so the two agree: a build
     constraint may use them, and no vet set takes them, because the toolchain sets them or their
     files compile against no tree a vet builds."""
@@ -46,7 +46,7 @@ def _is_not_vet_tag(tag, not_vet_tags):
     return (tag in not_vet_tags or tag.startswith("goexperiment.") or
             (tag.startswith("go1.") and tag[4:].isdigit()))
 
-def directive_tags(ctx, build_file, not_vet_tags):
+def _directive_tags(ctx, build_file, not_vet_tags):
     """The tags a package declares, as Gazelle reads the directive: with or without the space
     after the `#`, and one line may name several, comma separated."""
     out = []
@@ -87,7 +87,7 @@ def _walk(ctx, not_vet_tags):
             if module:
                 build_file = "BUILD.bazel" if "BUILD.bazel" in names else ("BUILD" if "BUILD" in names else None)
                 if build_file:
-                    tags[module] = tags[module] + directive_tags(ctx, path.get_child(build_file), not_vet_tags)
+                    tags[module] = tags[module] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
             for entry in entries:
                 name = entry.basename
                 if entry.is_dir:
@@ -115,7 +115,7 @@ def _go_release(ctx):
 
 def _vet_tags_repository_impl(ctx):
     release = _go_release(ctx)
-    tags, files = _walk(ctx, not_vet_tags(ctx))
+    tags, files = _walk(ctx, _not_vet_tags(ctx))
     request = {
         module: {
             "tags": sorted({tag: True for tag in module_tags}),

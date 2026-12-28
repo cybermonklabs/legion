@@ -39,7 +39,9 @@ In a developer run, the launcher removes directories of mise shims because the s
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
 `//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-A third-party package is built and analyzed once for all of these tag sets, because no file of one needs a tag that our packages declare (`bazel/go/go_tags_repository.bzl`).
+A package is built and analyzed once for all tag sets that choose the same files of it and of the packages that it imports; a third-party package is built once for all of them.
+`bazel/go/package_tags.py` reads the tags that can change a package off its `BUILD.bazel`: its own (`# gazelle:build_tags <tag>`, or `# reads_build_tags <tag>` for one that its files name only after a `!`) and those of its `deps` and `embed`.
+`//bazel/go/internal/packagetags:packagetags_test` fails for a tag that a Go file or an import has and the package's list lacks.
 `//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
 Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).

@@ -66,6 +66,23 @@ harness_test(
 )
 
 # keep
+harness_test(
+    name = "package_tags_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/go",
+        "package_tags_test",
+    ],
+    data = [
+        "go_build_tags.py",
+        "package_tags.py",
+        "package_tags_test.py",
+        "vet_tag_matrix.py",
+    ],
+)
+
+# keep
 [
     tool_harness_test(
         name = "go_name_lists_" + part.replace("-", "_") + "_test",

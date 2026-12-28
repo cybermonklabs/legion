@@ -8,6 +8,7 @@ That reaches past those targets: bazel-diff's node for an external repository su
 reaches the nogo analyzers, which are go_library targets, through //bazel/go:nogo.
 """
 
+load("@legion_go_tags//:go_tags.bzl", "LIBRARY_TAGS")
 load("@rules_go//go:def.bzl", _go_binary = "go_binary", _go_library = "go_library")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:all_files.bzl", "all_files")
@@ -67,7 +68,8 @@ def _cgo_cdeps(name, kwargs):
 
 def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
+    read_tags = LIBRARY_TAGS.get(native.package_name(), ["*"])
+    _go_library(name = name, read_tags = read_tags, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
 
 def go_binary(**kwargs):
     all_files()

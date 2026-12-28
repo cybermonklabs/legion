@@ -1,4 +1,4 @@
-Build a third-party package without the build tags that the main repository declares.
+Build a Go package without those build tags of the main repository that cannot change it.
 
 diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
 --- a/go/private/actions/archive.bzl
@@ -41,35 +41,102 @@ diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
      runfiles = source.runfiles.merge_all(files)
  
      importmap = "main" if source.is_main else source.importmap
+diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
+--- a/go/private/rules/library.bzl
++++ b/go/private/rules/library.bzl
+@@ -37,6 +37,7 @@
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "EVERY_TAG",
+     "go_library_transition",
+     "non_go_transition",
+ )
+@@ -83,6 +84,10 @@
+     _go_library_impl,
+     cfg = go_library_transition,
+     attrs = {
++        "read_tags": attr.string_list(
++            default = [EVERY_TAG],
++            doc = "The main repository's build tags that a file of this package, or of one that it imports, names.",
++        ),
+         "data": attr.label_list(
+             allow_files = True,
+             cfg = non_go_transition,
+diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
+--- a/go/private/rules/test.bzl
++++ b/go/private/rules/test.bzl
+@@ -50,6 +50,8 @@
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "EVERY_TAG",
++    "go_test_nogo_transition",
+     "go_transition",
+     "non_go_transition",
+ )
+@@ -563,10 +565,14 @@
+     ]
+     attrs = {k: v for k, v in _go_test_kwargs["attrs"].items() if k not in runtime_attrs}
+     attrs["_nogo_only"] = attr.bool(default = True)
++    attrs["read_tags"] = attr.string_list(
++        default = [EVERY_TAG],
++        doc = "The main repository's build tags that a file of this test, or of a package that it imports, names.",
++    )
+     return go_rule(
+         implementation = _go_test_impl,
+         attrs = attrs,
+-        cfg = go_transition,
++        cfg = go_test_nogo_transition,
+     )
+ 
+ def _recompile_external_deps(go, external_go_info, internal_archive, library_labels):
 diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
 --- a/go/private/rules/transition.bzl
 +++ b/go/private/rules/transition.bzl
-@@ -190,14 +190,31 @@
+@@ -190,16 +190,65 @@
      "@@//bazel/control:patch": Label("@@//bazel/control:no_patch"),
  }
  
-+# The build tags that the main repository's packages declare. No file of another
-+# package needs one.
++# The build tags that the main repository's packages declare.
 +_OWN_TAGS = "@@//bazel/go:own_tags"
 +_ORIGINAL_TAGS = _SETTING_KEY_TO_ORIGINAL_SETTING_KEY["//go/config:tags"]
++
++# The read_tags of a package of which it is not known which tags can change it.
++EVERY_TAG = "*"
++
++def _without_unread_tags(settings, read_tags):
++    """Takes the main repository's build tags out of the settings, but for those that read_tags names.
++
++    The result depends on the settings at the program and on read_tags alone, and not on the packages between the two,
++    so a program does not link two builds of one package.
++    """
++    tags = settings["//go/config:tags"]
++    original_tags = settings[_ORIGINAL_TAGS]
++    if EVERY_TAG not in read_tags:
++        own_tags = settings[_OWN_TAGS]
++        read = [tag for tag in tags if tag not in own_tags or tag in read_tags]
++        if read != tags and not original_tags:
++            original_tags = json.encode(tags)
++        if original_tags and json.decode(original_tags) == read:
++            original_tags = ""
++        tags = read
++    return {"//go/config:tags": tags, _ORIGINAL_TAGS: original_tags}
 +
 +_GO_LIBRARY_TRANSITION_KEYS = _CONTROL_DEFAULTS.keys() + ["//go/config:tags", _ORIGINAL_TAGS]
 +
  def _go_library_transition_impl(settings, attr):
 -    """Builds a third-party package as without a control."""
 -    return settings if attr.importpath.startswith(_MAIN_IMPORTPATHS) else _CONTROL_DEFAULTS
-+    """Builds a third-party package as without a control and without the main repository's build tags."""
++    """Builds a package without the build tags that cannot change it, and a third-party package without a control too."""
 +    if attr.importpath.startswith(_MAIN_IMPORTPATHS):
-+        return {key: settings[key] for key in _GO_LIBRARY_TRANSITION_KEYS}
++        return {key: settings[key] for key in _CONTROL_DEFAULTS} | _without_unread_tags(settings, attr.read_tags)
  
-+    own_tags = settings[_OWN_TAGS]
-+    tags = [tag for tag in settings["//go/config:tags"] if tag not in own_tags]
-+
-+    # go_transition records the old value of the tags only where it changes them.
-+    original_tags = settings[_ORIGINAL_TAGS]
-+    if original_tags and json.decode(original_tags) == tags:
-+        original_tags = ""
-+    return _CONTROL_DEFAULTS | {"//go/config:tags": tags, _ORIGINAL_TAGS: original_tags}
++    # No file of a third-party package names one of the main repository's tags, and nothing that it has as data does.
++    tags = _without_unread_tags(settings, [])
++    if not tags["//go/config:tags"]:
++        tags[_ORIGINAL_TAGS] = ""
++    return _CONTROL_DEFAULTS | tags
 +
  go_library_transition = transition(
      implementation = _go_library_transition_impl,
@@ -79,4 +146,21 @@ diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
 +    outputs = _GO_LIBRARY_TRANSITION_KEYS,
  )
  
++_GO_TRANSITION_KEYS = [
++    "//command_line_option:platforms",
++] + TRANSITIONED_GO_SETTING_KEYS + _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values()
++
++def _go_test_nogo_transition_impl(settings, attr):
++    """go_transition, and then as go_library_transition for a package of the main repository."""
++    go_settings = _go_transition_impl({key: settings[key] for key in _GO_TRANSITION_KEYS}, attr)
++    return go_settings | _without_unread_tags(go_settings | {_OWN_TAGS: settings[_OWN_TAGS]}, attr.read_tags)
++
++go_test_nogo_transition = transition(
++    implementation = _go_test_nogo_transition_impl,
++    inputs = _GO_TRANSITION_KEYS + [_OWN_TAGS],
++    outputs = _GO_TRANSITION_KEYS,
++)
++
  # Every Go setting at its default value. The tool transitions below start from
+ # this so that their configurations differ from the default one in as few
+ # settings as possible, as each difference forks the configuration of

@@ -26,6 +26,7 @@ Supplemental vets read findings from their library and test archive inputs. File
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
 
+load("@legion_go_tags//:go_tags.bzl", "TEST_TAGS")
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -84,6 +85,7 @@ def vet_twin(name, attrs):
         return
     nogo_test_findings(
         name = name + "_vet",
+        read_tags = TEST_TAGS.get(native.package_name(), ["*"]),
         tags = ["manual"],
         testonly = True,
         **{attr: attrs[attr] for attr in _TWIN_ATTRS if attr in attrs}
@@ -104,9 +106,10 @@ def _variants_impl(settings, attr):
         for tags in tag_sets:
             effective_tags = sorted(tags.split(",")) if tags else []
             original_tags = settings[_ORIGINAL_TAGS]
-            if platform == "host" and effective_tags and not settings[_TAGS] and not original_tags:
-                # Match a tagged Go target from the untagged host configuration.
-                # rules_go restores these tags on edges such as generated sources and runfiles.
+            if effective_tags and not settings[_TAGS] and not original_tags:
+                # Match a tagged Go target from the untagged configuration, so that each package that no tag of the set
+                # can change has one build for all sets. rules_go restores these tags on edges such as generated
+                # sources and runfiles.
                 original_tags = json.encode(settings[_TAGS])
             configurations[platform + ":" + tags] = {
                 _PLATFORMS: settings[_PLATFORMS] if platform == "host" else [_PLATFORM_LABELS[platform]],

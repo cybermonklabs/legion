@@ -1,29 +1,23 @@
-"""The build tags that this repository's Go packages declare (`# gazelle:build_tags`).
+"""The build tags that this repository's Go packages declare, and those that can change each package.
 
-No file of a third-party package names one of them, so such a package is the same with and without them, and
-//bazel/patches:rules_go-own-tags.patch builds it without them, once for all tag sets of our tests and vets.
-
-It reads BUILD files alone, so an edit of a Go file does not run it again. A tag that no package declares stays in the
-configuration of a third-party package: that costs a second build of the package and changes no result.
+bazel/go/package_tags.py reads them off the BUILD files, and off the Go files of the packages that declare a tag. This
+rule watches those files alone, so an edit of another Go file does not run it again.
 """
 
-load("//bazel/go:vet_tags_repository.bzl", "directive_tags", "not_vet_tags")
-
 def _go_tags_repository_impl(ctx):
-    ignored = not_vet_tags(ctx)
-    tags = {}
-    for package, module in json.decode(ctx.read(Label("@legion_workspace_packages//:packages.json"))):
-        if not module:
-            continue
-        directory = ctx.workspace_root.get_child(package)
-        build_file = directory.get_child("BUILD.bazel")
-        if not build_file.exists:
-            build_file = directory.get_child("BUILD")
-        for tag in directive_tags(ctx, build_file, ignored):
-            tags[tag] = True
-    if not tags:
-        fail("no Go package of the main repository declares a build tag")
-    ctx.file("BUILD.bazel", "")
-    ctx.file("go_tags.bzl", "OWN_TAGS = " + repr(sorted(tags)) + "\n")
+    reader = ctx.path(Label("//bazel/go:package_tags.py"))
+    for module in ["go_build_tags.py", "vet_tag_matrix.py"]:
+        ctx.watch(Label("//bazel/go:" + module))
+    packages = ctx.path(Label("@legion_workspace_packages//:packages.json"))
+    ctx.watch(packages)
+    result = ctx.execute(["python3", "-B", str(reader), str(ctx.workspace_root), str(packages)], quiet = True)
+    if result.return_code != 0:
+        fail("bazel/go/package_tags.py exited %d: %s" % (result.return_code, result.stderr))
+    tags = json.decode(result.stdout)
+    for file in tags.pop("read"):
+        ctx.watch(file)
+    ctx.file("BUILD.bazel", """exports_files(["package_tags.json"])\n""")
+    ctx.file("go_tags.bzl", "OWN_TAGS = %r\nLIBRARY_TAGS = %r\nTEST_TAGS = %r\n" % (tags["own"], tags["library"], tags["test"]))
+    ctx.file("package_tags.json", json.encode(tags))
 
 go_tags_repository = repository_rule(implementation = _go_tags_repository_impl)
