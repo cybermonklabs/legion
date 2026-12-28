@@ -28,7 +28,7 @@ const CommitPullSettledFor = time.Hour
 // (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
 // pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
 // change at every push to the repository.
-const CommitPullHeldMost = 72 * time.Hour
+const CommitPullHeldMost = 48 * time.Hour
 
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
 
