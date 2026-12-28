@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -395,31 +394,22 @@ func (b *costBuild) restart(t *testing.T) {
 	s.process.Terminate(t)
 	s.process.WaitExit(t, "SIGTERM")
 
-	if _, err := s.database.Pool.Exec(testwait.Context(t), `delete from duty_passes where lease = $1 or lease like $1 || '/%'`, "architecture-import"); err != nil {
-		t.Fatalf("clear the import's served periods: %v", err)
-	}
 	since := len(s.github.served())
-	env := maps.Clone(s.env)
-	if b.base {
-		// The base build's import passes on a timer and makes its first pass at start only on this hook.
-		env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
-	}
 	s.process = startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: s.natsURL, SkipProvision: true, Env: env, SigningKey: rulesSigningKey,
+		NATSURL: s.natsURL, SkipProvision: true, Env: s.env, SigningKey: rulesSigningKey,
 	})
 	logOutputOnFailure(t, "the second envoy-dispatch", s.process)
 	s.process.waitHealthy(t)
 	testwait.Until(t, "the rate reading to ask for "+strings.Join(costRateReading, " and ")+
-		" and the architecture import's pass at its start to be skipped, or its mark at its start made", func() (string, bool) {
+		" and the architecture import's mark at its start", func() (string, bool) {
 		var calls []string
 		for _, served := range s.github.served()[since:] {
 			calls = append(calls, costRequestOf("", served).call())
 		}
 		read := slices.Contains(calls, costRateReading[0]) && slices.Contains(calls, costRateReading[1])
 		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReading, call) })
-		skipped := s.process.logged(`msg="dispatch duty: leased pass skipped"`, "lease=architecture-import")
 		marked := s.process.logged("dispatch architecture: marked each source no answer of GitHub reached for a day")
-		return strings.Join(calls, ", "), read && (skipped || marked || imported)
+		return strings.Join(calls, ", "), read && (marked || imported)
 	})
 }
 

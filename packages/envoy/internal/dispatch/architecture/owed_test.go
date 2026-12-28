@@ -133,11 +133,12 @@ func TestAGrantDeliveryReceivedTwiceReadsItsSourcesOnce(t *testing.T) {
 // A process whose read stalls past its claim, as a process that hung or lost its network does,
 // gives the source to another process's read, and when it wakes it stores nothing and reads
 // nothing again: one push costs two read sequences at most, the stalled one and the one that
-// stored.
+// stored. The other process reads a newer head than the stalled read holds, so a store by the
+// stalled read would show as the older commit.
 func TestAFailoverReadsASourceAtMostTwiceForOnePush(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
 	a, b, database, heads := countedProcesses(t, branch)
 
 	branch.holdNextHeadLookup()
@@ -146,13 +147,17 @@ func TestAFailoverReadsASourceAtMostTwiceForOnePush(t *testing.T) {
 	}
 	branch.waitHeld(t)
 	lapseClaims(t, database)
+	branch.moveHead(commitTwo)
 	drainOwed(t, b)
-	if got := lastCommitOf(t, database, archRepo); got != commitOne {
-		t.Fatalf("after the other process's read the source holds %q; want %s", got, commitOne)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Fatalf("after the other process's read the source holds %q; want %s", got, commitTwo)
 	}
 	branch.releaseHeld()
 	waitForPushWorkers(t, a)
 
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Fatalf("after the stalled read woke the source holds %q; want %s: the stalled read, whose claim the other process took, stored its older head", got, commitTwo)
+	}
 	if got := heads.heads.Load(); got != 2 {
 		t.Fatalf("one push across a stalled process cost %d head lookups; want 2: the stalled read's and the one that stored", got)
 	}
