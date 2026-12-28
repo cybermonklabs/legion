@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's
@@ -1165,7 +1166,8 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // notices through the durable, all of which the outbox's own grant covers (natsgrant.Dispatch),
 // and is what cmd/dispatch passes.
 type KeptLaneReader interface {
-	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+	NextStoredMessageAbove(ctx context.Context, floor streamfloor.Floor, subject string, start uint64) (bus.StoredMessage, error)
+	CachedReadFloor(ctx context.Context, bounds streamfloor.Bounds) (streamfloor.Floor, error)
 	StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
@@ -1190,10 +1192,16 @@ type boundedKeptLanes struct {
 	clock  *timerClock
 }
 
-func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (b boundedKeptLanes) NextStoredMessageAbove(ctx context.Context, floor streamfloor.Floor, subject string, start uint64) (bus.StoredMessage, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
-	return b.reader.NextStoredMessage(ctx, subject, seq)
+	return b.reader.NextStoredMessageAbove(ctx, floor, subject, start)
+}
+
+func (b boundedKeptLanes) CachedReadFloor(ctx context.Context, bounds streamfloor.Bounds) (streamfloor.Floor, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.CachedReadFloor(ctx, bounds)
 }
 
 func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
@@ -1264,8 +1272,19 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), after+1)
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
+	floor, err := reader.CachedReadFloor(ctx, streamfloor.Default())
+	if err != nil {
+		return false, 0, fmt.Errorf("read the read floor for role %s's kept lane: %w", role, err)
+	}
+	_, _, last, _, err := reader.StreamEnd(ctx)
+	if err != nil && !errors.Is(err, bus.ErrNoStreamID) {
+		return false, 0, fmt.Errorf("read the stream's end for role %s's kept lane: %w", role, err)
+	}
+	if last > after && last-after > floor.Hop {
+		return false, 0, nil
+	}
+	next, err := reader.NextStoredMessageAbove(ctx, floor, bus.KeptRoleSubject(role), after+1)
+	if errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrBelowFloor) {
 		return false, 0, nil
 	}
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -86,6 +87,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleKeptSweepRecordFailures *metrics.Counter
 	roleKeptSweepStretchReads   *metrics.Counter
 	roleKeptSweepFloorGaveUp    *metrics.Counter
+	takeoverFloorGaveUp         *metrics.Counter
 	roleKeptGivenUpCapped       *metrics.Counter
 	roleKeptNoticesUnavailable  *metrics.Counter
 	keptGivenUp                 *keptGivenUpBudget
@@ -142,18 +144,15 @@ func (cfg listenerDeliveryHandlerConfig) keptPassReadBound() int {
 	return roleKeepPassReads
 }
 
-func (cfg listenerDeliveryHandlerConfig) keptReadFloorAge() time.Duration {
+func (cfg listenerDeliveryHandlerConfig) keptFloorBounds() streamfloor.Bounds {
+	bounds := streamfloor.Default()
 	if cfg.keptFloorAge > 0 {
-		return cfg.keptFloorAge
+		bounds.Window = cfg.keptFloorAge
 	}
-	return keptCopySweepWarnAge(maxRoleKeepWindow)
-}
-
-func (cfg listenerDeliveryHandlerConfig) keptReadBytesBound() uint64 {
 	if cfg.keptFloorBytes > 0 {
-		return cfg.keptFloorBytes
+		bounds.Bytes = cfg.keptFloorBytes
 	}
-	return keptReadBytesMax
+	return bounds
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 func takenSubjects(session string) []string {
@@ -64,21 +65,6 @@ func (m *formMail) subjects(session string) []string {
 	return append([]string{contracts.LegacyAgentSubject(session)}, m.forms[session]...)
 }
 
-func takenStart(ctx context.Context, client *bus.Client, session string, mail *formMail, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) (uint64, error) {
-	if mail == nil {
-		var err error
-		if mail, err = listSessionMail(ctx, client, session); err != nil {
-			return 0, err
-		}
-	}
-	owned := bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
-	first, err := bus.FirstStoredOf(mail.subjects(session), math.MaxUint64, func(subject string) (bus.StoredMessage, error) { return read(owned, subject) })
-	if err != nil || first == math.MaxUint64 {
-		return 0, err
-	}
-	return min(first, mail.last+1), nil
-}
-
 func lastTakenSequence(ctx context.Context, client *bus.Client, session string) (uint64, error) {
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
 	var last uint64
@@ -126,21 +112,21 @@ func (s *takenSubjectScan) take(mail *formMail) {
 	s.mail, s.heads = mail, heads
 }
 
-func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessage, error) {
+func (s *takenSubjectScan) next(ctx context.Context, floor streamfloor.Floor, from uint64) (bus.StoredMessage, error) {
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, s.session)
 	if s.mail == nil {
 		if err := s.list(ctx); err != nil {
 			return bus.StoredMessage{}, err
 		}
 	}
-	first, err := s.first(ctx, from)
+	first, err := s.first(ctx, floor, from)
 	if err != nil || first.Sequence <= s.mail.last {
 		return first, err
 	}
 	if err := s.list(ctx); err != nil {
 		return bus.StoredMessage{}, err
 	}
-	return s.first(ctx, from)
+	return s.first(ctx, floor, from)
 }
 
 func (s *takenSubjectScan) list(ctx context.Context) error {
@@ -152,11 +138,11 @@ func (s *takenSubjectScan) list(ctx context.Context) error {
 	return nil
 }
 
-func (s *takenSubjectScan) first(ctx context.Context, from uint64) (bus.StoredMessage, error) {
+func (s *takenSubjectScan) first(ctx context.Context, floor streamfloor.Floor, from uint64) (bus.StoredMessage, error) {
 	var first bus.StoredMessage
 	for i := range s.heads {
 		head := &s.heads[i]
-		if err := s.read(ctx, head, from); err != nil {
+		if err := s.read(ctx, floor, head, from); err != nil {
 			return bus.StoredMessage{}, err
 		}
 		if head.holdsMessage() && (first.Sequence == 0 || head.message.Sequence < first.Sequence) {
@@ -169,11 +155,11 @@ func (s *takenSubjectScan) first(ctx context.Context, from uint64) (bus.StoredMe
 	return first, nil
 }
 
-func (s *takenSubjectScan) read(ctx context.Context, head *takenSubjectHead, from uint64) error {
+func (s *takenSubjectScan) read(ctx context.Context, floor streamfloor.Floor, head *takenSubjectHead, from uint64) error {
 	if head.read && (!head.holdsMessage() || head.message.Sequence >= from) {
 		return nil
 	}
-	message, err := nextStoredThrough(ctx, s.client, head.subject, from, s.last)
+	message, err := nextStoredThrough(ctx, s.client, floor, head.subject, from, s.last)
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return fmt.Errorf("read %s after %d: %w", head.subject, from, err)
 	}

@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -418,7 +419,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 					t.Fatalf("publish %s on %s: %v", message.id, message.subject, err)
 				}
 			}
-			first, err := client.NextStoredMessage(testwait.Context(t), projectSubject, 1)
+			first, err := bustest.NextStored(testwait.Context(t), client, projectSubject, 1)
 			if err != nil {
 				t.Fatalf("read the first stored message's timestamp: %v", err)
 			}
@@ -487,15 +488,23 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				reaped <- r.ReapSessions(ctx, reaper)
 			}()
 
-			awaitHeld("the relay to hold the read of the legacy subject's newest message")
+			awaitHeld("the relay to hold the read of the first message stored after the registration")
 			releaseSecond := holdNext()
 			releaseFirst()
 
-			awaitHeld("the relay to hold the read of the legacy subject from when the session was last seen")
-			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
-			fake.Advance(wantStoredReadBudget / 2)
+			awaitHeld("the relay to hold the read floor's read")
 			releaseThird := holdNext()
 			releaseSecond()
+
+			awaitHeld("the relay to hold the read of the legacy subject's newest message")
+			releaseFourth := holdNext()
+			releaseThird()
+
+			awaitHeld("the relay to hold the legacy subject's read from the first message stored after the registration")
+			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
+			fake.Advance(wantStoredReadBudget / 2)
+			releaseFifth := holdNext()
+			releaseFourth()
 
 			awaitHeld("the relay to hold the project subject's read after part of the budget elapsed")
 			fake.AwaitArmed(t, "the held stored read's budget deadline", 1)
@@ -511,7 +520,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			if tc.callerCancels {
 				cancel()
 			} else if len(fake.Armed()) > 0 {
-				releaseThird()
+				releaseFifth()
 			}
 
 			if got := testwait.Receive(t, "the reaper pass to finish at the "+tc.name+" boundary", reaped); got != 1 {

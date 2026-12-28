@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const (
@@ -138,6 +140,18 @@ type SessionConsumers struct {
 	pastEndWait   time.Duration
 
 	fresh *freshSessions
+
+	readFloorBounds streamfloor.Bounds
+	belowFloor      *metrics.Counter
+	floors          streamfloor.Cache
+}
+
+const sessionStartBelowFloorLine = "session consumer starts at the read floor, and the session's messages below it are not delivered"
+
+// SetBelowFloorCounter counts the messages on a session's own agent subject that its new consumer
+// leaves below the read floor, when none lies at or above it (firstOwnMessage).
+func (s *SessionConsumers) SetBelowFloorCounter(counter *metrics.Counter) {
+	s.belowFloor = counter
 }
 
 func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, logger *slog.Logger, options ...ConnectOption) (*SessionConsumers, error) {
@@ -1172,10 +1186,10 @@ type consumerStart struct {
 // rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
 // of this stream's own identity, at the stream's first sequence if the session's stored interest
-// row was stopped, otherwise at the first sequence the stream holds on any of the session's own
-// subjects (SessionOwnSubjects, firstOwnMessage); and when it holds none of those either, at the
-// sequence after the stream's last, which delivers what the stream stores from then on, as
-// DeliverNew does (Ensure).
+// row was stopped, otherwise at the first sequence at or above the read floor the stream holds on
+// any of the session's own subjects (SessionOwnSubjects, firstOwnMessage); and when it holds none
+// of those either, at the sequence after the stream's last, which delivers what the stream stores
+// from then on, as DeliverNew does (Ensure).
 //
 // A stopped session starts at the stream's first sequence so it gets messages stored on its kept
 // topics while it was away. A resume record and a message expire at the same age, so when the
@@ -1290,7 +1304,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	case start.afterStop:
 		startSeq = state.firstStart()
 	default:
-		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state); err != nil {
 			return nil, err
 		}
 	}
@@ -1378,11 +1392,36 @@ func SessionOwnSubjects(sessionID string) []string {
 	)
 }
 
-func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
+func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, state sessionStreamState) (uint64, error) {
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
-	return FirstStoredOf(SessionOwnSubjects(sessionID), none, func(subject string) (StoredMessage, error) {
-		return s.client.NextStoredMessage(ctx, subject, 1)
+	floor, err := s.floors.Floor(ctx, sessionFloorReads{client: s.client, state: state}, s.readFloorBounds, time.Now())
+	if err != nil {
+		return 0, fmt.Errorf("bus: read the read floor for session %s's first own message: %w", sessionID, err)
+	}
+	subjects := SessionOwnSubjects(sessionID)
+	none := state.lastSeq + 1
+	first, err := FirstStoredOf(subjects, none, func(subject string) (StoredMessage, error) {
+		return s.client.NextStoredMessageAbove(ctx, floor, subject, floor.Seq)
 	})
+	if err != nil {
+		return 0, err
+	}
+	if first < none || floor.Seq <= max(floor.First, 1) {
+		return first, nil
+	}
+	held, err := s.client.subjectMessages(ctx, subjects)
+	if err != nil {
+		s.logger.Warn("session consumer starts at the read floor, and how many of the session's messages lie below it could not be read",
+			slog.String("session_id", sessionID), slog.Uint64("floor", floor.Seq), slog.String("error", err.Error()))
+		return first, nil
+	}
+	if held > 0 {
+		s.belowFloor.Add(int64(held))
+		s.logger.Warn(sessionStartBelowFloorLine,
+			slog.String("session_id", sessionID), slog.Uint64("floor", floor.Seq), slog.Time("floor_at", floor.At),
+			slog.Uint64("messages_below_floor", held))
+	}
+	return first, nil
 }
 
 // FirstStoredOf is the lowest of none and the sequences of the messages read answers for subjects,
@@ -1399,6 +1438,40 @@ func FirstStoredOf(subjects []string, none uint64, read func(subject string) (St
 		}
 	}
 	return first, nil
+}
+
+type sessionFloorReads struct {
+	client *Client
+	state  sessionStreamState
+}
+
+func (r sessionFloorReads) State(context.Context) (streamfloor.State, error) {
+	return streamfloor.State{Stream: r.state.id, First: r.state.firstSeq, Last: r.state.lastSeq, LastTime: r.state.lastTime,
+		Messages: r.state.messages, Bytes: r.state.bytes}, nil
+}
+
+func (r sessionFloorReads) SequenceAt(ctx context.Context, t time.Time) (uint64, time.Time, bool, error) {
+	return floorReads{r.client}.SequenceAt(ctx, t)
+}
+
+func (r sessionFloorReads) TimeAt(ctx context.Context, seq uint64) (time.Time, bool, error) {
+	return floorReads{r.client}.TimeAt(ctx, seq)
+}
+
+func (c *Client) subjectMessages(ctx context.Context, subjects []string) (uint64, error) {
+	var held uint64
+	for _, subject := range subjects {
+		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: subject}, nats.Context(ctx))
+		})
+		if err != nil {
+			return 0, fmt.Errorf("bus: count the messages on %s: %w", subject, err)
+		}
+		for _, messages := range info.State.Subjects {
+			held += messages
+		}
+	}
+	return held, nil
 }
 
 func consumerAPI(op, name string) string {

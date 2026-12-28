@@ -133,6 +133,9 @@ func TestAReaperReadsASessionsMailFromWhenItWasLastSeen(t *testing.T) {
 		if asked.Kind == bustest.LastRead {
 			continue
 		}
+		if asked.Kind == bustest.StartRead && asked.Subject == "" {
+			continue
+		}
 		if strings.ContainsAny(asked.Subject, "*>") {
 			t.Errorf("the round read forward by a filter that names no one subject: %+v", asked)
 		}
@@ -145,7 +148,7 @@ func TestAReaperReadsASessionsMailFromWhenItWasLastSeen(t *testing.T) {
 			}
 			continue
 		}
-		from, err := client.NextStoredMessage(testwait.Context(t), ">", asked.Seq)
+		from, err := bustest.NextStored(testwait.Context(t), client, ">", asked.Seq)
 		if err != nil {
 			t.Fatalf("read the message that %+v started at: %v", asked, err)
 		}
@@ -445,12 +448,12 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 			if err != nil {
 				t.Fatalf("store the project-form message: %v", err)
 			}
-			stored, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
+			stored, err := bustest.NextStored(ctx, client, subject, ack.Sequence)
 			if err != nil {
 				t.Fatalf("read the stored message's timestamp: %v", err)
 			}
 			now.set(stored.Time.Add(3 * time.Minute))
-			reads.Fail(bustest.SinceRead, subject, row.misses)
+			reads.Fail(bustest.NextRead, subject, row.misses)
 			if row.unreadEnd {
 				reads.Fail(bustest.LastRead, query, -1)
 			}
@@ -464,10 +467,15 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 				t.Fatalf("the pass reaped %d records; want the one past its gone horizon", reaped)
 			}
 			queried := reads.Reads()[before:]
-			var newestReads, projectReads, projectMisses, endReads int
+			var startReads, newestReads, projectReads, projectMisses, endReads int
 			for _, read := range queried {
 				switch {
-				case read.Kind == bustest.SinceRead && read.Subject == subject:
+				case read.Kind == bustest.StartRead && read.Subject == "":
+					startReads++
+					if read.Unread || !read.NoHeader {
+						t.Errorf("the read of the first message stored after the last registration was faulted or asked for a full message: %+v", read)
+					}
+				case read.Kind == bustest.NextRead && read.Subject == subject:
 					projectReads++
 					if read.Unread {
 						projectMisses++
@@ -496,8 +504,8 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 			case row.misses == 1:
 				wantReads, wantMisses, wantEnds = 2, 1, 1
 			}
-			if newestReads != wantNewest || projectReads != wantReads || projectMisses != wantMisses || endReads != wantEnds {
-				t.Errorf("the reaper's reads were %+v; want %d of the project's newest message, %d from when the session was last seen (%d unread), and %d project end reads",
+			if startReads == 0 || newestReads != wantNewest || projectReads != wantReads || projectMisses != wantMisses || endReads != wantEnds {
+				t.Errorf("the reaper's reads were %+v; want a start read, %d of the project's newest message, %d from the first message stored after the session was last seen (%d unread), and %d project end reads",
 					queried, wantNewest, wantReads, wantMisses, wantEnds)
 			}
 			wantCount := int64(1)

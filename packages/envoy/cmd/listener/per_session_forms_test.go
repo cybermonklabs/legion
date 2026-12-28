@@ -20,7 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/streamfloor"
 )
+
+// openFloor admits every sequence from the first: a test stream lies far inside the read floor's
+// bounds.
+var openFloor = streamfloor.Floor{First: 1, Seq: 1}
 
 func formSubject(t *testing.T, project, sid string) string {
 	t.Helper()
@@ -217,7 +222,7 @@ func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
 	}
 	first := make(chan answer, 1)
 	go func() {
-		message, err := scan.next(ctx, from)
+		message, err := scan.next(ctx, openFloor, from)
 		first <- answer{message, err}
 	}()
 	select {
@@ -239,7 +244,7 @@ func TestTheOwnSubjectScanReadsAgainASubjectItFoundEmpty(t *testing.T) {
 	if got := testwait.Receive(t, "the scan's first answer", first); got.err != nil || got.message.Sequence != stored[0] {
 		t.Fatalf("the scan's first answer is %d, %v; want the agent subject's copy at %d, stored before the form's at %d", got.message.Sequence, got.err, stored[0], stored[1])
 	}
-	if next, err := scan.next(ctx, stored[0]+1); err != nil || next.Sequence != stored[1] {
+	if next, err := scan.next(ctx, openFloor, stored[0]+1); err != nil || next.Sequence != stored[1] {
 		t.Fatalf("the scan's next answer is %d, %v; want the form's copy at %d", next.Sequence, err, stored[1])
 	}
 }
@@ -360,13 +365,13 @@ func TestTheOwnSubjectScanReadsFreshTailsAfterItsPassBound(t *testing.T) {
 	scan := newTakenSubjectScan(client, session, got.last, nil)
 	from := stored[0].Sequence
 	for _, want := range stored {
-		message, err := scan.next(ctx, from)
+		message, err := scan.next(ctx, openFloor, from)
 		if err != nil || message.Sequence != want.Sequence || message.Subject != want.Subject || string(message.Data) != string(want.Data) {
 			t.Fatalf("the bounded scan after %d returned %+v, %v; want the copy on %s at %d with body %s", from, message, err, want.Subject, want.Sequence, want.Data)
 		}
 		from = message.Sequence + 1
 	}
-	if message, err := scan.next(ctx, from); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if message, err := scan.next(ctx, openFloor, from); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the bounded scan after both copies returned %+v, %v; want no more mail", message, err)
 	}
 }
@@ -390,7 +395,7 @@ func TestTheOwnSubjectScanRetriesACanceledRefresh(t *testing.T) {
 	}
 	returned := make(chan answer, 1)
 	go func() {
-		message, err := scan.next(readCtx, from)
+		message, err := scan.next(readCtx, openFloor, from)
 		returned <- answer{message, err}
 	}()
 	select {
@@ -426,7 +431,7 @@ func TestTheOwnSubjectScanRetriesACanceledRefresh(t *testing.T) {
 	}
 	recheck.Release()
 	for _, want := range stored {
-		message, err := scan.next(ctx, from)
+		message, err := scan.next(ctx, openFloor, from)
 		if err != nil || message.Sequence != want.Sequence || message.Subject != want.Subject || string(message.Data) != string(want.Data) {
 			t.Fatalf("retry after %d returned %+v, %v; want the earlier unread copy on %s at %d with body %s", from, message, err, want.Subject, want.Sequence, want.Data)
 		}
@@ -576,7 +581,7 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			store(form)
 			store(agent)
 			scan := newTakenSubjectScan(client, session, 0, nil)
-			first, err := scan.next(ctx, 1)
+			first, err := scan.next(ctx, openFloor, 1)
 			if want := stored[0]; err != nil || first.Sequence != want.Sequence || first.Subject != want.Subject || string(first.Data) != string(want.Data) {
 				t.Fatalf("the initial scan returned %+v, %v; want the first form copy at %d with body %s", first, err, want.Sequence, want.Data)
 			}
@@ -591,7 +596,7 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			returned := make(chan answer, 1)
 			from := first.Sequence + 1
 			go func() {
-				message, err := scan.next(readCtx, from)
+				message, err := scan.next(readCtx, openFloor, from)
 				returned <- answer{message, err}
 			}()
 			select {
@@ -609,13 +614,13 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			}
 			read.Release()
 			for _, want := range stored[1:] {
-				message, err := scan.next(ctx, from)
+				message, err := scan.next(ctx, openFloor, from)
 				if err != nil || message.Sequence != want.Sequence || message.Subject != want.Subject || string(message.Data) != string(want.Data) {
 					t.Fatalf("retry after %d returned %+v, %v; want unread mail on %s at %d with body %s", from, message, err, want.Subject, want.Sequence, want.Data)
 				}
 				from = message.Sequence + 1
 			}
-			if message, err := scan.next(ctx, from); !errors.Is(err, natsgo.ErrMsgNotFound) {
+			if message, err := scan.next(ctx, openFloor, from); !errors.Is(err, natsgo.ErrMsgNotFound) {
 				t.Fatalf("the retried scan after both unread copies returned %+v, %v; want no more mail", message, err)
 			}
 		})

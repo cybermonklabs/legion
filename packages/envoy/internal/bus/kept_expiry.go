@@ -14,9 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
+// KeptRoleWindowMax is the longest keep window of a kept role copy. A copy kept that long must lie
+// within the read floor's window (streamfloor.Window), or a read of it would be refused as below
+// the floor: the blank constant after it fails to compile when it does not.
 const KeptRoleWindowMax = 3 * time.Hour
+
+const _ = uint64(streamfloor.Window - KeptRoleWindowMax - 1)
 
 const KeptKeepForHeader = "Envoy-Keep-For"
 

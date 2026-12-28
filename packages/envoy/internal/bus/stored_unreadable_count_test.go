@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -58,7 +57,6 @@ type unreadableLine struct {
 	Read              string `json:"read"`
 	FromSequence      uint64 `json:"from_sequence"`
 	NewestSequence    uint64 `json:"newest_sequence"`
-	Since             string `json:"since"`
 	Writer            string `json:"writer"`
 }
 
@@ -92,7 +90,6 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 	s := newUnreadableStream(t,
 		bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
 		bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(metrics.New()), unreadableReadsWriter))
-	since := time.Now().Add(-time.Minute)
 	role, session, successor := "logged-role-"+id.New(), "ses_logged_"+id.New(), "ses_logged_successor_"+id.New()
 	agent := contracts.LegacyAgentSubject(session)
 	first := s.store(t, agent, 1)[0]
@@ -112,24 +109,26 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 		read    func(subject string) error
 		want    unreadableLine
 	}{
-		{"NextStoredMessage of an agent subject", bustest.NextRead, agent, func(subject string) error {
-			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
+		{"NextStoredMessageAbove of an agent subject", bustest.NextRead, agent, func(subject string) error {
+			_, err := flooredRead(s.client, testwait.Context(t), subject, first)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
-		{"FirstStoredMessageSince of an agent subject", bustest.SinceRead, agent, func(subject string) error {
-			_, err := s.client.FirstStoredMessageSince(testwait.Context(t), subject, since)
+		{"StoredMessageAtOn of an agent subject", bustest.SequenceRead, agent, func(subject string) error {
+			s.reads.FailSequence(first, -1)
+			_, err := s.client.StoredMessageAtOn(testwait.Context(t), subject, first)
 			return err
-		}, unreadableLine{Kind: "agent", SessionID: session, Read: "since", NewestSequence: first, Since: since.UTC().Format(time.RFC3339Nano)}},
-		{"NextStoredMessage whose newest read also misses", bustest.NextRead, agent, func(subject string) error {
+		}, unreadableLine{Kind: "agent", SessionID: session, Read: "at", FromSequence: first, NewestSequence: first}},
+		{"NextStoredMessageAbove whose newest read also misses", bustest.NextRead, agent, func(subject string) error {
 			s.reads.Fail(bustest.LastRead, subject, -1)
-			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
+			_, err := flooredRead(s.client, testwait.Context(t), subject, first)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first}},
-		{"FirstStoredMessageSince whose newest read also misses", bustest.SinceRead, agent, func(subject string) error {
+		{"StoredMessageAtOn whose newest read also misses", bustest.SequenceRead, agent, func(subject string) error {
 			s.reads.Fail(bustest.LastRead, subject, -1)
-			_, err := s.client.FirstStoredMessageSince(testwait.Context(t), subject, since)
+			s.reads.FailSequence(first, -1)
+			_, err := s.client.StoredMessageAtOn(testwait.Context(t), subject, first)
 			return err
-		}, unreadableLine{Kind: "agent", SessionID: session, Read: "since", Since: since.UTC().Format(time.RFC3339Nano)}},
+		}, unreadableLine{Kind: "agent", SessionID: session, Read: "at", FromSequence: first}},
 		{"LastStoredSequence of a kept role lane", bustest.LastRead, bus.KeptRoleSubject(role), func(subject string) error {
 			_, err := s.client.LastStoredSequence(testwait.Context(t), subject)
 			return err
@@ -291,7 +290,7 @@ func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t
 	subject := unreadableSubject()
 	first := sessions.store(t, subject, 1)[0]
 	sessions.reads.Fail(bustest.NextRead, subject, -1)
-	_, err := sessions.client.NextStoredMessage(ctx, subject, first)
+	_, err := flooredRead(sessions.client, ctx, subject, first)
 	requireUnreadable(t, "the session reader", 0, err, subject)
 	requireMetrics(1, 0)
 	sessions.reads.Heal()
@@ -307,11 +306,11 @@ func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t
 			recovered := unreadableSubject()
 			stored := sessions.store(t, recovered, 1)[0]
 			sessions.reads.Fail(row.kind, recovered, 1)
-			if _, err := row.read(ctx, sessions.client, recovered, stored, time.Now().Add(-time.Minute)); err != nil {
+			if _, err := row.read(ctx, sessions.client, recovered, stored); err != nil {
 				t.Fatalf("a recovered %s answered %v", row.name, err)
 			}
 			sessions.reads.Heal()
-			if seq, err := row.read(ctx, sessions.client, unreadableSubject(), 1, time.Now()); row.end {
+			if seq, err := row.read(ctx, sessions.client, unreadableSubject(), 1); row.end {
 				if seq != 0 || err != nil {
 					t.Fatalf("a genuine empty end answered %d, %v", seq, err)
 				}
@@ -326,7 +325,7 @@ func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t
 				leaveAt = 1
 			}
 			sessions.leaveAt(t, row.kind, aged, leaveAt)
-			if seq, err := row.read(ctx, sessions.client, aged, stored, time.Now().Add(-time.Minute)); row.end {
+			if seq, err := row.read(ctx, sessions.client, aged, stored); row.end {
 				if seq != 0 || err != nil {
 					t.Fatalf("a subject whose messages left answered %d, %v", seq, err)
 				}
@@ -361,7 +360,7 @@ func TestPersistentUnreadableReadUsesDefaultLoggerAndSilencesRecoveredOrEndedRea
 	subject := unreadableSubject()
 	first := s.store(t, subject, 1)[0]
 	s.reads.Fail(bustest.NextRead, subject, -1)
-	_, err := s.client.NextStoredMessage(ctx, subject, first)
+	_, err := flooredRead(s.client, ctx, subject, first)
 	requireUnreadable(t, "persistent default-sink miss", 0, err, subject)
 	s.reads.Heal()
 	lines := unreadableLines(subject)
@@ -392,7 +391,7 @@ func TestPersistentUnreadableReadUsesDefaultLoggerAndSilencesRecoveredOrEndedRea
 	recovered := unreadableSubject()
 	stored := s.store(t, recovered, 1)[0]
 	s.reads.Fail(bustest.NextRead, recovered, 1)
-	if _, err := s.client.NextStoredMessage(ctx, recovered, stored); err != nil {
+	if _, err := flooredRead(s.client, ctx, recovered, stored); err != nil {
 		t.Fatalf("recovered read answered %v", err)
 	}
 	s.reads.Heal()
@@ -401,7 +400,7 @@ func TestPersistentUnreadableReadUsesDefaultLoggerAndSilencesRecoveredOrEndedRea
 	}
 
 	empty := unreadableSubject()
-	if _, err := s.client.NextStoredMessage(ctx, empty, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := flooredRead(s.client, ctx, empty, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("empty subject answered %v; want nats.ErrMsgNotFound", err)
 	}
 	if got := unreadableLines(empty); len(got) != 0 {
@@ -412,7 +411,7 @@ func TestPersistentUnreadableReadUsesDefaultLoggerAndSilencesRecoveredOrEndedRea
 	stored = s.store(t, aged, 1)[0]
 	s.reads.Fail(bustest.NextRead, aged, -1)
 	s.leaveAt(t, bustest.NextRead, aged, 2)
-	if _, err := s.client.NextStoredMessage(ctx, aged, stored); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := flooredRead(s.client, ctx, aged, stored); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("aged-out subject answered %v; want nats.ErrMsgNotFound", err)
 	}
 	s.reads.Before(nil)
@@ -449,7 +448,7 @@ func TestCallerKnownStoredReadOwnerReachesEveryEndReaderWithoutChangingOtherWrit
 			defer cancel()
 			for i, read := range storedReads {
 				s.reads.Fail(read.kind, subject, -1)
-				_, err := read.read(ctx, s.client, subject, seq, time.Now().Add(-time.Minute))
+				_, err := read.read(ctx, s.client, subject, seq)
 				requireUnreadable(t, read.name, 0, err, subject)
 				s.reads.Heal()
 				lines := logs.unreadable(t)
@@ -471,7 +470,7 @@ func TestCallerKnownStoredReadOwnerReachesEveryEndReaderWithoutChangingOtherWrit
 				t.Errorf("caller identity created a listener series on another writer:\n%s", scrape)
 			}
 			s.reads.Fail(bustest.NextRead, subject, -1)
-			_, err := s.client.NextStoredMessage(parent, subject, seq)
+			_, err := flooredRead(s.client, parent, subject, seq)
 			requireUnreadable(t, "the unannotated parent", 0, err, subject)
 			lines := logs.unreadable(t)
 			if last := lines[len(lines)-1]; last.Kind != "subject" || last.Role != "" || last.SessionID != "" {
@@ -507,7 +506,7 @@ func TestStoredHandoffOwnerRequiresAnExactSubjectAndNeverInfersWildcardIdentity(
 				bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 			seq := s.store(t, row.stored, 1)[0]
 			s.reads.Fail(bustest.NextRead, row.query, -1)
-			_, err := s.client.NextStoredMessage(testwait.Context(t), row.query, seq)
+			_, err := flooredRead(s.client, testwait.Context(t), row.query, seq)
 			requireUnreadable(t, row.name, 0, err, row.query)
 			lines := logs.unreadable(t)
 			if len(lines) != 1 || lines[0].Kind != row.kind || lines[0].SessionID != row.session ||

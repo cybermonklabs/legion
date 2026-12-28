@@ -35,7 +35,7 @@ body: |-
     the stream's per-subject index (a filtered `STREAM.INFO`, which loads no message block) and
     holds each lane as an unseen stretch.
   - No read of a kept lane by subject, the sweep's or a drain's, starts before the read floor
-    (`bus.Client.ReadFloor`): the later of the first sequence the stream stored within 4 h of its
+    (`streamfloor`): the later of the first sequence the stream stored within 4 h of its
     newest message (one hour past `bus.KeptRoleWindowMax`), found by a start-time read that loads
     one block, and the sequence that leaves the stream's newest 300 MB after it by its mean message
     size, from the stream's info. In production on 2026-12-24 the stream stored 0.57 to 1.31 GB in
@@ -103,8 +103,7 @@ body: |-
     floor, and `listener kept role sweep pass` with its lanes, stretch reads, copies, open stretches
     and unseen lanes; `envoy_role_kept_sweep_stretch_reads_total` counts the stretch reads. A read
     by subject of a kept lane over 1 s logs its subject, start, floor and site (`stretch` or
-    `drain`), a hop of the kept-prefix walk over 1 s logs its start, and so does a takeover's read
-    of a session's messages from where the takeover starts.
+    `drain`), and a hop of the kept-prefix walk over 1 s logs its start.
   - The guarantee is soft. One read by subject still loads every block stored between its start
     and the lane's next copy, at most the stream's newest 300 MB by its mean message size (2,691
     bytes in production on 2026-12-24), and a pass makes at most one read over 1 s. Seeding makes at

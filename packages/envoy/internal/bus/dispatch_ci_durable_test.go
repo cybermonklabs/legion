@@ -122,12 +122,12 @@ func TestFirstStoredAfterAnswersTheEarliestMessageUnderItsFilters(t *testing.T) 
 		above uint64
 		want  uint64
 	}{{0, job}, {job, run}, {run, laterJob}} {
-		got, found, err := client.FirstStoredAfter(rowWait(t), row.above, filters)
-		if err != nil || !found || !got.Equal(timeOf(row.want)) {
-			t.Errorf("the first message above %d = %s (found %t, %v), want %d's publish time %s", row.above, got, found, err, row.want, timeOf(row.want))
+		got, found, bounded, err := client.FirstStoredAfter(rowWait(t), row.above, filters)
+		if err != nil || !found || bounded || !got.Equal(timeOf(row.want)) {
+			t.Errorf("the first message above %d = %s (found %t, bounded %t, %v), want %d's publish time %s, measured", row.above, got, found, bounded, err, row.want, timeOf(row.want))
 		}
 	}
-	if got, found, err := client.FirstStoredAfter(rowWait(t), laterJob, filters); err != nil || found {
-		t.Errorf("the first message above the last copy = %s (found %t, %v), want none", got, found, err)
+	if got, found, bounded, err := client.FirstStoredAfter(rowWait(t), laterJob, filters); err != nil || found || bounded {
+		t.Errorf("the first message above the last copy = %s (found %t, bounded %t, %v), want none", got, found, bounded, err)
 	}
 }

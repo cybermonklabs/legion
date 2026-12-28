@@ -137,7 +137,7 @@ func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *t
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-since")
 	stored := r.write(t, bus.TakeoverRecord{FloorMissed: true})
-	r.reads.Fail(bustest.SinceRead, r.agent(), -1)
+	r.reads.Fail(bustest.NextRead, r.agent(), -1)
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
@@ -601,12 +601,12 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 		}
 	}
 	requireMetrics(0)
-	reads.Fail(bustest.NextRead, agent, -1)
+	reads.FailSequence(stored.Sequence, -1)
 	before := len(reads.Reads())
 	requireHeld(publishFrame(stored.Sequence))
 	var faulted int
 	for _, read := range reads.Reads()[before:] {
-		if read.Kind == bustest.NextRead && read.Subject == agent && read.Seq == stored.Sequence && read.Unread {
+		if read.Kind == bustest.SequenceRead && read.Seq == stored.Sequence && read.Unread {
 			faulted++
 		}
 	}
@@ -619,14 +619,15 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 		t.Errorf("the production default sink logged %d socket ERROR lines; want one:\n%s", len(lines), edge.Output.String())
 	} else {
 		for _, field := range []string{"stream=" + bus.Stream, "kind=agent", "session_id=" + sessionID,
-			"read=next", "from_sequence=" + strconv.FormatUint(stored.Sequence, 10), "writer=listener_session"} {
+			"read=at", "from_sequence=" + strconv.FormatUint(stored.Sequence, 10), "newest_sequence=" + strconv.FormatUint(stored.Sequence, 10),
+			"writer=listener_session"} {
 			if !strings.Contains(lines[0], field) {
 				t.Errorf("the production socket ERROR lacks %s: %s", field, lines[0])
 			}
 		}
 	}
 	reads.Heal()
-	reads.Fail(bustest.NextRead, agent, 1)
+	reads.FailSequence(stored.Sequence, 1)
 	publishFrame(stored.Sequence)
 	frame := client.next(listenerWaitBound(t))
 	if envelopeOf(t, frame).EventID != item.EventID {
@@ -761,11 +762,6 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 			}
 		}
 	}
-}
-
-func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, from, newest uint64) {
-	t.Helper()
-	requireUnreadableReadLine(t, output, subject, kind, ownerKey, owner, writer, "next", from, newest)
 }
 
 func requireUnreadableReadLine(t *testing.T, output, subject, kind, ownerKey, owner, writer, read string, from, newest uint64) {
@@ -928,19 +924,19 @@ func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
 				t.Fatalf("read the first handoff's stored sequence: %v", err)
 			}
 			before = logs.Len()
-			reads.Fail(bustest.NextRead, subject, -1)
+			reads.FailSequence(stored.Sequence, -1)
 			refused := row.request(key)
 			var refusal listenerwire.APIError
 			if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "1" ||
 				json.Unmarshal(refused.Body.Bytes(), &refusal) != nil || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) {
 				t.Fatalf("the unreadable duplicate handoff answered %d, Retry-After %q, %s; want the unchanged retryable stored-copy refusal", refused.Code, refused.Header().Get("Retry-After"), refused.Body.String())
 			}
-			requireUnreadableOwnerLine(t, logs.String()[before:], subject, "legion handoff", "session_id", row.session, "listener_session", stored.Sequence, stored.Sequence)
+			requireUnreadableReadLine(t, logs.String()[before:], subject, "legion handoff", "session_id", row.session, "listener_session", "at", stored.Sequence, stored.Sequence)
 			requireUnreadableOwnerMetrics(t, met, i+1, 0)
 
 			reads.Heal()
 			before = logs.Len()
-			reads.Fail(bustest.NextRead, subject, 1)
+			reads.FailSequence(stored.Sequence, 1)
 			answered(row.request(key), true)
 			reads.Heal()
 			answered(row.request(key), true)
@@ -969,9 +965,9 @@ func TestADuplicateSweptWakeReadKeepsItsRoleAndWarningPolicy(t *testing.T) {
 	shared := copies()
 	requireUnreadableOwnerMetrics(t, met, 0, 0)
 	before, policyBefore := logs.Len(), harness.logs.Len()
-	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, -1)
+	reads.FailSequence(shared.seq, -1)
 	raise()
-	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "role", role, "listener_role", shared.seq, shared.seq)
+	requireUnreadableReadLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "role", role, "listener_role", "at", shared.seq, shared.seq)
 	requireUnreadableOwnerMetrics(t, met, 0, 1)
 	policy := harness.logs.String()[policyBefore:]
 	warnings := linesIn(policy, "legion wake report not published", map[string]any{"level": "WARN", "role": role})
@@ -984,7 +980,7 @@ func TestADuplicateSweptWakeReadKeepsItsRoleAndWarningPolicy(t *testing.T) {
 	}
 	reads.Heal()
 	before = logs.Len()
-	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, 1)
+	reads.FailSequence(shared.seq, 1)
 	raise()
 	reads.Heal()
 	raise()
@@ -1012,7 +1008,7 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 		wakeRaised{kind: wakeKindAgent, name: sessionID, key: key}, wakeRowProjectSubject)
 	requireUnreadableOwnerMetrics(t, met, 0, 0)
 	before, policyBefore := logs.Len(), reportLogs.Len()
-	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, -1)
+	reads.FailSequence(shared.seq, -1)
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
@@ -1020,7 +1016,7 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	}()
 	retry := reportClock.Now().Add(wakeReportRetry)
 	reportClock.AwaitArmedAt(t, "the unreadable duplicate report's retry", retry)
-	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", shared.seq, shared.seq)
+	requireUnreadableReadLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", "at", shared.seq, shared.seq)
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	policy := reportLogs.String()[policyBefore:]
 	warnings := linesIn(policy, "legion wake report not published; retrying until the bus takes it", map[string]any{"level": "WARN"})
@@ -1034,10 +1030,10 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	if len(published) != 1 || published[0]["attempts"] != float64(2) {
 		t.Errorf("the healed report did not finish on its second attempt:\n%s", reportLogs.String()[policyBefore:])
 	}
-	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", shared.seq, shared.seq)
+	requireUnreadableReadLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", "at", shared.seq, shared.seq)
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	before = logs.Len()
-	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, 1)
+	reads.FailSequence(shared.seq, 1)
 	wakeStore{}.publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
 	reads.Heal()
 	wakeStore{}.publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)

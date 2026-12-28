@@ -163,7 +163,7 @@ func TestAWindowStoresADaemonOutboxEnvelopeOncePerContent(t *testing.T) {
 	}
 	var stored []string
 	for seq := uint64(1); ; {
-		message, err := client.NextStoredMessage(testwait.Context(t), topic, seq)
+		message, err := bustest.NextStored(testwait.Context(t), client, topic, seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			break
 		}

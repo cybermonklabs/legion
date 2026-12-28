@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/topology"
@@ -250,7 +251,7 @@ func newNoticeRun(t *testing.T) *noticeRun {
 	}
 	run.outbox = holding(t, run.deps)
 	run.tap = tapStoredReads(t, rig.conn)
-	if _, err := rig.client.NextStoredMessage(context.Background(), bus.KeptTopicPrefix+"given-up.>", 1); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := bustest.NextStored(context.Background(), rig.client, bus.KeptTopicPrefix+"given-up.>", 1); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("control: read by subject through the outbox's client: %v", err)
 	}
 	if reads := run.tap.all(t); !slices.ContainsFunc(reads, func(read storedRead) bool { return read.Next == bus.KeptTopicPrefix+"given-up.>" }) {

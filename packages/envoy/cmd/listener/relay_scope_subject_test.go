@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -69,7 +70,7 @@ func (rig *relayScopeRig) store(t *testing.T, subject string, item contracts.Env
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
-	stored, err := rig.owner.harness.client.NextStoredMessage(testwait.Context(t), subject, ack.Sequence)
+	stored, err := bustest.NextStored(testwait.Context(t), rig.owner.harness.client, subject, ack.Sequence)
 	if err != nil {
 		t.Fatalf("read back the message at %d: %v", ack.Sequence, err)
 	}

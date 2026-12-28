@@ -115,13 +115,9 @@ func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyTheIndexNamesBelowTheF
 	sweepAgain(t, cfg, sweep)
 	cfg.keptFloorAge = time.Second
 	sweepAgain(t, cfg, sweep)
-	stream, _, _, err := cfg.client.StreamPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the stream's position: %v", err)
-	}
-	floor, cached := cfg.keptIndex.cachedFloor(stream, time.Now())
-	if !cached || floor.seq <= kept.sequence {
-		t.Fatalf("the floor the last pass read is %+v (kept %v), want it past role %s's copy at %d", floor, cached, role, kept.sequence)
+	floor, err := cfg.client.CachedReadFloor(ctx, cfg.keptFloorBounds())
+	if err != nil || floor.Seq <= kept.sequence {
+		t.Fatalf("the read floor the last pass read is %+v (%v), want it past role %s's copy at %d", floor, err, role, kept.sequence)
 	}
 	index := cfg.keptIndex.view(lane)
 	if !index.ready || !slices.Contains(index.copies, kept.sequence) {

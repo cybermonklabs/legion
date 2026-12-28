@@ -210,8 +210,8 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 
 type handoffCopies struct{ storedReader }
 
-func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := r.storedReader.NextStoredMessage(ctx, subject, seq)
+func (r handoffCopies) StoredMessageAtOn(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	stored, err := r.storedReader.StoredMessageAtOn(ctx, subject, seq)
 	if err != nil {
 		return stored, err
 	}

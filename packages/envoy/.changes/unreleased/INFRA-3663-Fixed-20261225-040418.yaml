@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  Every forward stored-message read of the notification stream that names a subject now uses the
+  read floor: the later of the first message stored within four hours of the newest and the
+  message that leaves the newest 300 MB after it.
+  nats-server walks every block from such a read's start to the subject's next message under the
+  stream's read lock, and every publish waits behind that walk. A start below the floor is refused
+  unsent, and each reader decides what the stretch below it becomes:
+  - a keep's handover reads its lane as one the copy does not lead when the read would start below the floor or more than one hop (about 1 MB of the stream) before its end, and the listener's drain of the lane hands the copy over;
+  - the settle of a lost cursor write reads the lane's last cursor message (`last_by_subj`);
+  - a takeover or handover pass stores the stretch it gives up in its takeover record (`given_up_from`, `given_up_through`), in the write that moves its start to the floor, then counts it on `envoy_listener_takeover_floor_gave_up_total` and logs it;
+  - a pending handover's mail check reports that it did not finish when it cannot read above the floor;
+  - a new session consumer with no resume record starts at the floor; when the session's own subject holds messages only below the floor, the start logs how many and counts them on `envoy_session_consumer_messages_below_floor_total`;
+  - the session reaper counts a gone session's messages from the first message stored after its last registration, found by a `start_time` read that names no subject, and marks the count partial when that lies below the floor;
+  - a stored copy behind a duplicate publish, a Legion handoff or a relay notice is read at its sequence alone;
+  - the oldest pending CI message after an ack floor below the read floor is the floor's store time, said to be the floor's bound rather than a message's own time: the CI intake keeps the last measured time as its `behind_since`, so the retention check still finds a message the durable owes that the stream drops at its age limit.
+  The floor is read from the stream's state and a `start_time` read that names no subject, and is
+  reused for five minutes. A read from at or below the stream's first sequence passes only when the
+  whole stream lies within the bounds: the server finds a subject's first message through a
+  per-subject index whose first block it moves up only lazily.
+time: 2026-12-25T04:04:18Z
+custom:
+  Issue: INFRA-3663

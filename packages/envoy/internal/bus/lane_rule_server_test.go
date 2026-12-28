@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply string) {
@@ -48,7 +49,12 @@ func storedAnswerOn(t *testing.T, client *Client, subject string) StoredMessage 
 func storedOnFrom(t *testing.T, client *Client, subject string, seq uint64) StoredMessage {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the stream to hold a message on %s from sequence %d", subject, seq), func() (StoredMessage, bool) {
-		stored, err := client.NextStoredMessage(testwait.Context(t), subject, seq)
+		ctx := testwait.Context(t)
+		floor, err := client.ReadFloorNow(ctx, streamfloor.Default())
+		if err != nil {
+			return StoredMessage{}, false
+		}
+		stored, err := client.NextStoredMessageAbove(ctx, floor, subject, seq)
 		return stored, err == nil
 	})
 }

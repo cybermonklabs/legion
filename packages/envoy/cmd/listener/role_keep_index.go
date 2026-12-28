@@ -13,20 +13,19 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 type keptLaneIndex struct {
-	mu          sync.Mutex
-	stream      string
-	base        uint64
-	through     uint64
-	throughAt   time.Time
-	walk        keptCopyWalk
-	published   bool
-	found       map[keptLane]keptFound
-	floorStream string
-	floor       keptFloor
-	floorRead   time.Time
+	mu        sync.Mutex
+	stream    string
+	base      uint64
+	through   uint64
+	throughAt time.Time
+	walk      keptCopyWalk
+	published bool
+	found     map[keptLane]keptFound
+	floors    streamfloor.Cache
 }
 
 type keptFound struct {
@@ -189,30 +188,25 @@ func (x *keptLaneIndex) clear() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found = false, "", 0, 0, time.Time{}, keptCopyWalk{}, nil
-	x.floorStream, x.floor, x.floorRead = "", keptFloor{}, time.Time{}
+	x.floors.Clear()
 }
 
-func (x *keptLaneIndex) keepFloor(stream string, floor keptFloor, at time.Time) {
+func (x *keptLaneIndex) readFloor(ctx context.Context, client *bus.Client, bounds streamfloor.Bounds, stream string) (streamfloor.Floor, error) {
 	if x == nil {
-		return
+		return client.ReadFloorNow(ctx, bounds)
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	x.floorStream, x.floor, x.floorRead = stream, floor, at
+	floor, err := x.floors.Floor(ctx, client.FloorReader(), bounds, time.Now())
+	if err != nil || floor.Stream == stream {
+		return floor, err
+	}
+	return x.freshFloor(ctx, client, bounds)
 }
 
-const keptFloorReuse = roleWakeInterval
-
-func (x *keptLaneIndex) cachedFloor(stream string, now time.Time) (keptFloor, bool) {
+func (x *keptLaneIndex) freshFloor(ctx context.Context, client *bus.Client, bounds streamfloor.Bounds) (streamfloor.Floor, error) {
 	if x == nil {
-		return keptFloor{}, false
+		return client.ReadFloorNow(ctx, bounds)
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.floorRead.IsZero() || x.floorStream != stream || now.Sub(x.floorRead) >= keptFloorReuse {
-		return keptFloor{}, false
-	}
-	return x.floor, true
+	return x.floors.Fresh(ctx, client.FloorReader(), bounds, time.Now())
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
@@ -286,7 +280,7 @@ const (
 type keptGap struct {
 	stream string
 	start  uint64
-	floor  keptFloor
+	floor  streamfloor.Floor
 	before uint64
 	to     uint64
 	reason string
@@ -300,7 +294,7 @@ func (e *keptGap) Error() string {
 	case bus.KeptGivenUpBelowBase:
 		return fmt.Sprintf("a read by subject from %d would start below the stream's first sequence", e.start)
 	}
-	return fmt.Sprintf("a read by subject from %d would start below the read floor %d", e.start, e.floor.seq)
+	return fmt.Sprintf("a read by subject from %d would start below the read floor %d", e.start, e.floor.Seq)
 }
 
 func (e *keptGap) end(floor uint64) uint64 {
@@ -314,12 +308,12 @@ func (e *keptGap) end(floor uint64) uint64 {
 	return max(end, 1) - 1
 }
 
-func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, floor keptFloor, site string) (bus.StoredMessage, time.Duration, error) {
-	if start < floor.seq {
+func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, floor streamfloor.Floor, site string) (bus.StoredMessage, time.Duration, error) {
+	began := time.Now()
+	stored, err := cfg.client.NextStoredMessageAbove(ctx, floor, lane.subject(), start)
+	if errors.Is(err, bus.ErrBelowFloor) {
 		return bus.StoredMessage{}, 0, &keptGap{start: start, floor: floor, reason: bus.KeptGivenUpBelowFloor}
 	}
-	began := time.Now()
-	stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), start)
 	took := time.Since(began)
 	if took > roleKeepSlowRead {
 		cfg.keptReads.holdFor(roleKeepReadSpacingMax)
@@ -328,52 +322,38 @@ func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			slog.Duration("keep_for", lane.keepFor),
 			slog.String("subject", lane.subject()),
 			slog.Uint64("start", start),
-			slog.Uint64("floor", floor.seq),
+			slog.Uint64("floor", floor.Seq),
 			slog.String("site", site),
 			slog.Duration("took", took))
 	}
 	return stored, took, err
 }
 
-const keptReadBytesMax = 300_000_000
-
-type keptFloor struct {
-	seq uint64
-	at  time.Time
-}
-
-func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (keptFloor, error) {
-	seq, at, _, err := cfg.client.ReadFloor(ctx, cfg.keptReadFloorAge(), cfg.keptReadBytesBound())
+func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (streamfloor.Floor, error) {
+	floor, err := cfg.keptIndex.freshFloor(ctx, cfg.client, cfg.keptFloorBounds())
 	if err != nil {
-		return keptFloor{}, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+		return streamfloor.Floor{}, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
 	}
-	return keptFloor{seq: seq, at: at}, nil
-}
-
-func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (keptFloor, error) {
-	if floor, ok := cfg.keptIndex.cachedFloor(stream, time.Now()); ok {
-		return floor, nil
-	}
-	read := time.Now()
-	floor, err := readKeptFloor(ctx, cfg)
-	if err != nil {
-		return keptFloor{}, err
-	}
-	cfg.keptIndex.keepFloor(stream, floor, read)
 	return floor, nil
 }
 
-func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (keptFloor, bool) {
-	read := time.Now()
+func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (streamfloor.Floor, error) {
+	floor, err := cfg.keptIndex.readFloor(ctx, cfg.client, cfg.keptFloorBounds(), stream)
+	if err != nil {
+		return streamfloor.Floor{}, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+	}
+	return floor, nil
+}
+
+func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (streamfloor.Floor, bool) {
 	floor, err := readKeptFloor(ctx, cfg)
 	if err != nil {
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the floor of its stretch reads, so this pass reads no open stretch",
 				slog.String("error", err.Error()))
 		}
-		return keptFloor{}, false
+		return streamfloor.Floor{}, false
 	}
-	cfg.keptIndex.keepFloor(stream, floor, read)
 	return floor, true
 }
 
@@ -447,7 +427,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		next, err := drainLaneRead(ctx, cfg, stream, lane, swept, after+1, nil)
 		var gap *keptGap
 		if index.unread != nil && errors.As(err, &gap) && gap.reason == bus.KeptGivenUpBelowFloor {
-			return keptNext{}, fmt.Errorf("read role %s's kept lane from %d, below the read floor %d, while the index that may name a copy there cannot be read: %w", lane.role, after+1, gap.floor.seq, index.unread)
+			return keptNext{}, fmt.Errorf("read role %s's kept lane from %d, below the read floor %d, while the index that may name a copy there cannot be read: %w", lane.role, after+1, gap.floor.Seq, index.unread)
 		}
 		return next, err
 	}
@@ -467,7 +447,7 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		return drainLaneRead(ctx, cfg, stream, lane, swept, max(after, index.through)+1, nil)
 	}
 	seq := named[0]
-	stored, err := cfg.client.StoredMessageAt(ctx, seq)
+	stored, err := cfg.client.StoredMessageAtOn(ctx, subject, seq)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return keptNext{}, &keptGap{stream: stream, start: seq, to: seq, reason: bus.KeptGivenUpMissing, cover: swept}

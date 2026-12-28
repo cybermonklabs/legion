@@ -182,6 +182,9 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
+	if _, err := listener.cfg.client.CachedReadFloor(ctx, listener.cfg.keptFloorBounds()); err != nil {
+		t.Fatalf("read the read floor: %v", err)
+	}
 	dropped := dropTheLaneDiscovery(t, listener.cfg, relay, role, previous)
 	done := make(chan struct{})
 	go func() {

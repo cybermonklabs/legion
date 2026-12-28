@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -798,7 +799,7 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	lead, err := rig.harness.client.NextStoredMessage(rig.ctx, bus.KeptRoleSubject(role), cursor.Cursor.Kept+1)
+	lead, err := bustest.NextStored(rig.ctx, rig.harness.client, bus.KeptRoleSubject(role), cursor.Cursor.Kept+1)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane past its cursor %d: %v", role, cursor.Cursor.Kept, err)
 	}

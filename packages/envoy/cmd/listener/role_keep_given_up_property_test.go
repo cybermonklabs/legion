@@ -194,7 +194,7 @@ func (r *givenUpRun) apply(op givenUpOp) {
 		r.failWalk(ctx, op)
 	case opFloorAtFirst:
 		cfg := r.rig.listeners[op.listener].cfg
-		floor, _, _, err := client.ReadFloor(ctx, cfg.keptReadFloorAge(), cfg.keptReadBytesBound())
+		read, err := client.ReadFloorNow(ctx, cfg.keptFloorBounds())
 		if err != nil {
 			r.t.Fatalf("%v: read listener %d's read floor: %v", op, op.listener, err)
 		}
@@ -202,8 +202,8 @@ func (r *givenUpRun) apply(op givenUpOp) {
 		if err != nil {
 			r.t.Fatalf("%v: read the stream's first sequence: %v", op, err)
 		}
-		if floor != first {
-			r.t.Fatalf("UNKNOWN: listener %d's read floor is %d and the stream's first sequence %d; the row needs them equal, so a drain's give-up below the floor ends at the stream's first sequence", op.listener, floor, first)
+		if read.Seq != first {
+			r.t.Fatalf("UNKNOWN: listener %d's read floor is %d and the stream's first sequence %d; the row needs them equal, so a drain's give-up below the floor ends at the stream's first sequence", op.listener, read.Seq, first)
 		}
 	default:
 		r.t.Fatalf("unknown step %v", op)

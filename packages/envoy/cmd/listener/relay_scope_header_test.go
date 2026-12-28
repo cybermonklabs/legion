@@ -7,6 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -53,7 +54,7 @@ func TestTheRelayWritesTheScopeSubjectOnlyForAFormOrATrustedOrigin(t *testing.T)
 		if err != nil {
 			t.Fatalf("store a message on %s: %v", subject, err)
 		}
-		stored, err := rig.harness.client.NextStoredMessage(ctx, subject, ack.Sequence)
+		stored, err := bustest.NextStored(ctx, rig.harness.client, subject, ack.Sequence)
 		if err != nil {
 			t.Fatalf("read back the message at %d: %v", ack.Sequence, err)
 		}

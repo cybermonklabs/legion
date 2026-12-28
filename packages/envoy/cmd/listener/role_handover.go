@@ -284,7 +284,8 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
-	unfinished := err != nil && ctx.Err() == nil && (check.Err() != nil || errors.Is(err, bus.ErrUnreadableSubject))
+	unfinished := err != nil && ctx.Err() == nil &&
+		(check.Err() != nil || errors.Is(err, bus.ErrBelowFloor) || errors.Is(err, bus.ErrUnreadableSubject))
 	cancel()
 	mailCheck := handoverMailFound
 	switch {
@@ -310,6 +311,10 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	if err != nil {
 		return false, err
 	}
+	floor, err := cfg.client.CachedReadFloor(ctx, cfg.keptFloorBounds())
+	if err != nil {
+		return false, fmt.Errorf("read the read floor for %s's own subjects: %w", record.Previous, err)
+	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
 	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
@@ -319,7 +324,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 				return false, err
 			}
 		}
-		message, err := scan.next(ctx, next)
+		message, err := scan.next(ctx, floor, next)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return false, nil

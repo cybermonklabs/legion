@@ -38,6 +38,7 @@ type ciStreamReading struct {
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
+	oldestBounded       bool
 }
 
 type ciPosition struct {
@@ -123,7 +124,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	finding.position.consumerCreated = reading.consumerCreated
 	if reading.quiet {
 		finding.position.behindSince = now
-	} else if reading.oldestFound {
+	} else if reading.oldestFound && !reading.oldestBounded {
 		finding.position.behindSince = reading.oldest
 	}
 	return finding

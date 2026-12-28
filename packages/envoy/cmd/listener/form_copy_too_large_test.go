@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,7 +85,7 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 				if len(stored) != 1 || stored[0].item.EventID != eventID {
 					t.Fatalf("%s holds %+v, want %s alone", on, stored, eventID)
 				}
-				copied, err := harness.client.NextStoredMessage(ctx, on, stored[0].seq)
+				copied, err := bustest.NextStored(ctx, harness.client, on, stored[0].seq)
 				if err != nil || copied.Keep.Origin != subject {
 					t.Errorf("the copy on %s names origin %q (%v), want %s", on, copied.Keep.Origin, err, subject)
 				}

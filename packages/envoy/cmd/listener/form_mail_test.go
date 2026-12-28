@@ -214,40 +214,6 @@ func TestASweepWhoseFormListFailsListsEachFormerHoldersForms(t *testing.T) {
 	}
 }
 
-// TestATakeoverStartsNoLaterThanTheEndBeforeItsReads holds a start whose lowest message was stored
-// after its list: the agent subject, read before that message was stored, can hold an earlier one by
-// then.
-func TestATakeoverStartsNoLaterThanTheEndBeforeItsReads(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	ctx, session := testwait.Context(t), "ses_start_between_"+id.New()[:8]
-	store := func(subject string) uint64 {
-		ack, err := client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject(session), id.New())))
-		if err != nil {
-			t.Fatalf("store a message on %s: %v", subject, err)
-		}
-		return ack.Sequence
-	}
-	merge, err := native.MergeStateSubject("acme", "widgets", "7", session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := store(merge)
-	agent := contracts.LegacyAgentSubject(session)
-	var earlier uint64
-	start, err := takenStart(ctx, client, session, nil, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
-		stored, err := client.NextStoredMessage(ctx, subject, last+1)
-		if subject == agent {
-			earlier = store(agent)
-			store(merge)
-		}
-		return stored, err
-	})
-	if err != nil || earlier == 0 || start > earlier || start <= last {
-		t.Fatalf("the scan starts at %d, %v; want no later than the message at %d, stored on the agent subject after that subject was read, and past the end %d", start, err, earlier, last)
-	}
-}
-
 // TestATakeoverReadsAFormerHoldersFormsByFullName holds each read of a takeover to one subject's
 // name: on a stream of 65,536 subjects or more, nats-server answers a wildcard read from the middle
 // of the log by reading each block up to the next match, and stores nothing meanwhile.

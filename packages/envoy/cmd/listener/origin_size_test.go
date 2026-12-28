@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -57,7 +58,7 @@ func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, 
 	if err != nil {
 		t.Fatalf("store %s on %s: %v", item.EventID, subject, err)
 	}
-	stored, err := r.writer.NextStoredMessage(testwait.Context(t), subject, ack.Sequence)
+	stored, err := bustest.NextStored(testwait.Context(t), r.writer, subject, ack.Sequence)
 	if err != nil {
 		t.Fatalf("read %s back from %s: %v", item.EventID, subject, err)
 	}
@@ -837,7 +838,7 @@ func TestAHandOverLogsEachPublishersAndNoticesCopyFirstPublishedOnAnAgentSubject
 		t.Fatalf("the copy on Dispatch's form was handed over %d times, want once", got)
 	}
 	frame := storedEnvelopes(t, rig.harness.client, own)[0]
-	message, err := rig.harness.client.NextStoredMessage(testwait.Context(t), own, frame.seq)
+	message, err := bustest.NextStored(testwait.Context(t), rig.harness.client, own, frame.seq)
 	if err != nil {
 		t.Fatal(err)
 	}

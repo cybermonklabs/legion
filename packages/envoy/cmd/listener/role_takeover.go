@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const takeoverRecordLife = roleKeepWindow
@@ -519,8 +520,23 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
+	floor, err := cfg.client.CachedReadFloor(ctx, cfg.keptFloorBounds())
+	if err != nil {
+		return stop(fmt.Errorf("read the read floor for %s's own subjects: %w", record.Previous, err))
+	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := scan.next(ctx, next)
+		message, err := scan.next(ctx, floor, next)
+		if errors.Is(err, bus.ErrBelowFloor) {
+			if floor, err = cfg.client.ReadFloorNow(ctx, cfg.keptFloorBounds()); err != nil {
+				return stop(fmt.Errorf("read the read floor for %s's own subjects: %w", record.Previous, err))
+			}
+			if floor.Admits(next) {
+				continue
+			}
+			return giveUpTakeoverStretch(cfg, record, next, floor, func(record bus.TakeoverRecord) (takeoverPassResult, error) {
+				return written(record, false, nil)
+			})
+		}
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -649,27 +665,45 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	case !record.FloorMissed:
 		return 0, true, nil
 	}
-	from := since.UTC().Format(time.RFC3339)
-	began := time.Now()
 	if handover {
-		from = "its first message"
+		return next, false, nil
 	}
-	start, err := takenStart(ctx, cfg.client, record.Previous, cfg.formMail, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
-		if handover {
-			return cfg.client.NextStoredMessage(ctx, subject, next)
-		}
-		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
-	})
-	if took := time.Since(began); took > roleKeepSlowRead {
-		cfg.logger.LogEvent(slog.LevelWarn, "listener takeover read a session's messages from where the takeover starts slowly",
-			slog.Any("subjects", takenSubjects(record.Previous)),
-			slog.String("from", from),
-			slog.Duration("took", took))
+	first, _, err := cfg.client.SequenceAt(ctx, since)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
+		return 0, false, fmt.Errorf("read the first sequence stored since %s: %w", since.UTC().Format(time.RFC3339), err)
 	}
-	return start, false, nil
+	return first, false, nil
+}
+
+func nextStoredThrough(ctx context.Context, client *bus.Client, floor streamfloor.Floor, subject string, next, last uint64) (bus.StoredMessage, error) {
+	stored, err := client.NextStoredMessageAbove(ctx, floor, subject, next)
+	if err == nil && last != 0 && stored.Sequence > last {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return stored, err
+}
+
+func giveUpTakeoverStretch(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, next uint64, floor streamfloor.Floor, write func(bus.TakeoverRecord) (takeoverPassResult, error)) (takeoverPassResult, error) {
+	if record.GivenUpThrough == 0 || record.GivenUpThrough+1 != next {
+		record.GivenUpFrom = next
+	}
+	record.GivenUpThrough, record.Next = floor.Seq-1, floor.Seq
+	result, err := write(record)
+	if err != nil {
+		return result, fmt.Errorf("store the given-up stretch %d-%d of %s's messages below the read floor %d: %w", next, floor.Seq-1, record.Previous, floor.Seq, err)
+	}
+	cfg.takeoverFloorGaveUp.Inc()
+	cfg.logger.LogEvent(slog.LevelWarn, "listener takeover gave up a stretch of the replaced session's messages below the read floor unread",
+		slog.String("role", record.Role),
+		slog.String("previous_session_id", record.Previous),
+		slog.Uint64("from", next),
+		slog.Uint64("through", floor.Seq-1),
+		slog.Uint64("floor", floor.Seq),
+		slog.Time("floor_at", floor.At))
+	return result, nil
 }
 
 func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord, record bus.TakeoverRecord) (uint64, error) {

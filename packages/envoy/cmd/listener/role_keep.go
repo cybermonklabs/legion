@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
+	"github.com/sjawhar/envoy/streamfloor"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -294,16 +295,14 @@ func (e *unsettledConfirm) Error() string {
 func (e *unsettledConfirm) Unwrap() []error { return []error{e.err, e.readErr} }
 
 func (e *unsettledConfirm) stored(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bool, error) {
-	if e.endID != "" {
-		stored, err := cfg.client.NextStoredMessage(ctx, e.subject, e.after+1)
-		if err != nil {
-			return false, err
-		}
-		var landed bus.KeptRoleCursor
-		return json.Unmarshal(stored.Data, &landed) == nil && landed.EndID == e.endID, nil
-	}
 	stored, err := cfg.client.ReadKeptRoleCursorAt(ctx, e.role, e.subject)
-	return err == nil && stored.Cursor.Kept >= e.kept, err
+	if err != nil {
+		return false, err
+	}
+	if e.endID != "" {
+		return stored.Sequence > e.after && stored.Cursor.EndID == e.endID, nil
+	}
+	return stored.Cursor.Kept >= e.kept, nil
 }
 
 func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err error) {
@@ -437,7 +436,7 @@ type keptMove struct {
 	cover  keptCover
 	ended  uint64
 	reason string
-	floor  keptFloor
+	floor  streamfloor.Floor
 }
 
 func (c *roleKeepLaneCursor) givenUp(move keptMove) (bus.KeptLaneGivenUp, bool) {
@@ -449,12 +448,12 @@ func (c *roleKeepLaneCursor) givenUp(move keptMove) (bus.KeptLaneGivenUp, bool) 
 	if through <= kept {
 		return bus.KeptLaneGivenUp{}, false
 	}
-	notice := bus.KeptLaneGivenUp{Stream: move.stream, Role: c.role, Cursor: c.seq, From: kept + 1, Through: through, Reason: move.reason, Floor: move.floor.seq, GivenUpAt: c.cfg.now().UnixMilli()}
+	notice := bus.KeptLaneGivenUp{Stream: move.stream, Role: c.role, Cursor: c.seq, From: kept + 1, Through: through, Reason: move.reason, Floor: move.floor.Seq, GivenUpAt: c.cfg.now().UnixMilli()}
 	if c.keepFor > 0 {
 		notice.KeepFor = c.keepFor.String()
 	}
-	if !move.floor.at.IsZero() {
-		notice.FloorAt = move.floor.at.UnixMilli()
+	if !move.floor.At.IsZero() {
+		notice.FloorAt = move.floor.At.UnixMilli()
 	}
 	inside := func(seq uint64) bool { return seq >= notice.From && seq <= notice.Through }
 	if inside(claim.Claiming) {
@@ -532,8 +531,8 @@ func (c *roleKeepLaneCursor) advance(ctx context.Context, move keptMove, confirm
 			slog.Uint64("from", notice.From),
 			slog.Uint64("through", notice.Through),
 			slog.String("reason", notice.Reason),
-			slog.Uint64("floor", move.floor.seq),
-			slog.Time("floor_at", move.floor.at))
+			slog.Uint64("floor", move.floor.Seq),
+			slog.Time("floor_at", move.floor.At))
 	} else if move.reason != "" && move.ended == 0 {
 		c.cfg.logger.LogEvent(slog.LevelInfo, keptProvenEmptyLine,
 			slog.String("role", c.role),
@@ -556,7 +555,6 @@ const (
 )
 
 func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCursor) error {
-	kept := cursor.Kept
 	expected := c.seq
 	err := c.put(ctx, cursor)
 	if err == nil {
@@ -565,19 +563,21 @@ func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCur
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return err
 	}
-	stored, readErr := c.cfg.client.NextStoredMessage(ctx, c.subject, expected+1)
+	return c.settleEnd(ctx, cursor, expected, err)
+}
+
+func (c *roleKeepLaneCursor) settleEnd(ctx context.Context, cursor bus.KeptRoleCursor, expected uint64, err error) error {
+	kept := cursor.Kept
+	last, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
 	if lostConnection(readErr) != nil {
 		return &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: kept, endID: cursor.EndID, after: expected, err: err, readErr: readErr}
 	}
-	if readErr != nil {
+	if readErr != nil || last.Sequence <= expected {
 		return err
 	}
-	var landed bus.KeptRoleCursor
-	if json.Unmarshal(stored.Data, &landed) != nil {
-		return err
-	}
+	landed := last.Cursor
 	if landed.EndID == cursor.EndID {
-		c.seq, c.stored = stored.Sequence, cursor
+		c.seq, c.stored = last.Sequence, cursor
 		c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its end write stored though the stream's answer was lost",
 			slog.String("role", c.role),
 			slog.String("session_id", c.holder),
@@ -1179,8 +1179,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 					result.end, err = roleKeepWriteFailed(err)
 					return result, err
 				}
-				cfg.keptIndex.keepFloor(gap.stream, floor, time.Now())
-				move.to, move.floor = gap.end(floor.seq), floor
+				move.to, move.floor = gap.end(floor.Seq), floor
 			}
 			if move.to <= lane.stored.Kept {
 				continue

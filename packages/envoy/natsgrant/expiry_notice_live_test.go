@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -21,7 +22,7 @@ func checkExpiryNoticeReadBack(t *testing.T, hub expiryGrantHub) {
 	outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
 	require.NoError(t, err, "Dispatch's user connects")
 	t.Cleanup(outbox.Close)
-	stored, err := outbox.LastStoredMessage(ctx, bus.KeptExpiredSubject(role))
+	stored, err := bustest.NextStored(ctx, outbox, bus.KeptExpiredSubject(role), 1)
 	require.NoError(t, err, "Dispatch's user reads the notice on the subject the previous release reads")
 	var read bus.KeptCopyExpiry
 	require.NoError(t, json.Unmarshal(stored.Data, &read))

@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -86,7 +87,7 @@ type laneReReadStandIn struct {
 	reads  atomic.Int32
 }
 
-func (r *laneReReadStandIn) NextStoredMessage(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+func (r *laneReReadStandIn) StoredMessageAtOn(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
 	r.reads.Add(1)
 	return r.answer(subject, seq)
 }
@@ -269,7 +270,7 @@ func (s *laneStorer) store(t *testing.T, what, lane, reason, eventID string, act
 	}
 	act()
 	stored := testwait.Until(t, "the stream to store "+what+" on "+lane, func() (bus.StoredMessage, bool) {
-		stored, err := s.client.NextStoredMessage(testwait.Context(t), lane, info.State.LastSeq+1)
+		stored, err := bustest.NextStored(testwait.Context(t), s.client, lane, info.State.LastSeq+1)
 		return stored, err == nil
 	})
 	return laneStored{what: what, lane: lane, reason: reason, eventID: eventID, stored: stored}
@@ -695,7 +696,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		})
 		if !retained {
 			testwait.Until(t, "the replay of the forgotten id to reach the stream", func() (bus.StoredMessage, bool) {
-				replayed, err := rig.harness.client.NextStoredMessage(testwait.Context(t), wake, own.stored.Sequence+1)
+				replayed, err := bustest.NextStored(testwait.Context(t), rig.harness.client, wake, own.stored.Sequence+1)
 				return replayed, err == nil
 			})
 		}

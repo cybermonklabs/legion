@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 type unreadableStream struct {
@@ -90,32 +91,32 @@ func readsOf(reads []bustest.StoredRead, kind bustest.ReadKind, subject string) 
 	return n
 }
 
+func flooredRead(client *bus.Client, ctx context.Context, subject string, from uint64) (bus.StoredMessage, error) {
+	return client.NextStoredMessageAbove(ctx, streamfloor.Floor{First: 1, Seq: 1}, subject, from)
+}
+
 type storedRead struct {
 	name string
 	kind bustest.ReadKind
 	end  bool
-	read func(ctx context.Context, client *bus.Client, subject string, from uint64, since time.Time) (uint64, error)
+	read func(ctx context.Context, client *bus.Client, subject string, from uint64) (uint64, error)
 }
 
 var storedReads = []storedRead{
-	{"NextStoredMessage", bustest.NextRead, false, func(ctx context.Context, client *bus.Client, subject string, from uint64, _ time.Time) (uint64, error) {
-		stored, err := client.NextStoredMessage(ctx, subject, from)
+	{"NextStoredMessageAbove", bustest.NextRead, false, func(ctx context.Context, client *bus.Client, subject string, from uint64) (uint64, error) {
+		stored, err := flooredRead(client, ctx, subject, from)
 		return stored.Sequence, err
 	}},
-	{"FirstStoredMessageSince", bustest.SinceRead, false, func(ctx context.Context, client *bus.Client, subject string, _ uint64, since time.Time) (uint64, error) {
-		stored, err := client.FirstStoredMessageSince(ctx, subject, since)
-		return stored.Sequence, err
-	}},
-	{"LastStoredMessage", bustest.LastRead, false, func(ctx context.Context, client *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
+	{"LastStoredMessage", bustest.LastRead, false, func(ctx context.Context, client *bus.Client, subject string, _ uint64) (uint64, error) {
 		stored, err := client.LastStoredMessage(ctx, subject)
 		return stored.Sequence, err
 	}},
-	{"LastStoredSequence", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
+	{"LastStoredSequence", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64) (uint64, error) {
 		return client.LastStoredSequence(ctx, subject)
 	}},
 }
 
-var storedSubjectsRead = storedRead{"StoredSubjects", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
+var storedSubjectsRead = storedRead{"StoredSubjects", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64) (uint64, error) {
 	subjects, last, err := client.StoredSubjects(ctx, subject)
 	if len(subjects) == 0 {
 		return 0, err
@@ -140,7 +141,7 @@ func TestAStoredReadTheLeaderCannotServeIsNotTheEndOfItsSubject(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := newUnreadableStream(t)
-			since := time.Now().Add(-time.Minute)
+
 			want := func(stored []uint64) uint64 {
 				if row.kind == bustest.LastRead {
 					return stored[len(stored)-1]
@@ -151,17 +152,17 @@ func TestAStoredReadTheLeaderCannotServeIsNotTheEndOfItsSubject(t *testing.T) {
 			every := unreadableSubject()
 			stored := s.store(t, every, 2)
 			s.reads.Fail(row.kind, every, -1)
-			seq, err := row.read(testwait.Context(t), s.client, every, stored[0], since)
+			seq, err := row.read(testwait.Context(t), s.client, every, stored[0])
 			requireUnreadable(t, row.name+" of a subject whose every read misses", seq, err, every)
 			s.reads.Heal()
-			if seq, err := row.read(testwait.Context(t), s.client, every, stored[0], since); err != nil || seq != want(stored) {
+			if seq, err := row.read(testwait.Context(t), s.client, every, stored[0]); err != nil || seq != want(stored) {
 				t.Fatalf("%s once the leader reads the subject again = %d, %v; want %d", row.name, seq, err, want(stored))
 			}
 
 			once := unreadableSubject()
 			stored = s.store(t, once, 2)
 			s.reads.Fail(row.kind, once, 1)
-			if seq, err := row.read(testwait.Context(t), s.client, once, stored[0], since); err != nil || seq != want(stored) {
+			if seq, err := row.read(testwait.Context(t), s.client, once, stored[0]); err != nil || seq != want(stored) {
 				t.Fatalf("%s of a subject whose first read misses = %d, %v; want %d, the message the second read finds", row.name, seq, err, want(stored))
 			}
 		})
@@ -174,14 +175,11 @@ func TestAStoredReadAtTheEndOfItsSubjectAnswersTheEnd(t *testing.T) {
 	ctx := testwait.Context(t)
 	subject, empty := unreadableSubject(), unreadableSubject()
 	last := s.store(t, subject, 1)[0]
-	if _, err := s.client.NextStoredMessage(ctx, subject, last+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Errorf("NextStoredMessage past the subject's last message = %v, want nats.ErrMsgNotFound", err)
+	if _, err := flooredRead(s.client, ctx, subject, last+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Errorf("NextStoredMessageAbove past the subject's last message = %v, want nats.ErrMsgNotFound", err)
 	}
-	if _, err := s.client.FirstStoredMessageSince(ctx, subject, time.Now().Add(time.Hour)); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Errorf("FirstStoredMessageSince after the subject's newest message = %v, want nats.ErrMsgNotFound", err)
-	}
-	if _, err := s.client.NextStoredMessage(ctx, empty, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Errorf("NextStoredMessage of a subject that holds nothing = %v, want nats.ErrMsgNotFound", err)
+	if _, err := flooredRead(s.client, ctx, empty, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Errorf("NextStoredMessageAbove of a subject that holds nothing = %v, want nats.ErrMsgNotFound", err)
 	}
 	if _, err := s.client.LastStoredMessage(ctx, empty); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Errorf("LastStoredMessage of a subject that holds nothing = %v, want nats.ErrMsgNotFound", err)
@@ -205,7 +203,7 @@ func TestAStoredReadWhoseMessagesLeaveBetweenItsReadsAnswersTheEnd(t *testing.T)
 				leaveAt = 1
 			}
 			s.leaveAt(t, row.kind, subject, leaveAt)
-			seq, err := row.read(testwait.Context(t), s.client, subject, stored[0], time.Now().Add(-time.Minute))
+			seq, err := row.read(testwait.Context(t), s.client, subject, stored[0])
 			if row.end {
 				if err != nil || seq != 0 {
 					t.Fatalf("LastStoredSequence of a subject emptied between its reads = %d, %v; want 0", seq, err)
@@ -232,7 +230,7 @@ func TestAStoredReadThatCannotReadTheEndAnswersThatError(t *testing.T) {
 			stored := s.store(t, subject, 1)
 			s.reads.Fail(row.kind, subject, -1)
 			s.reads.Fail(bustest.LastRead, subject, -1)
-			seq, err := row.read(testwait.Context(t), s.client, subject, stored[0], time.Now().Add(-time.Minute))
+			seq, err := row.read(testwait.Context(t), s.client, subject, stored[0])
 			requireUnreadable(t, row.name+" of a subject whose end cannot be read", seq, err, subject)
 			if n := readsOf(s.reads.Reads(), row.kind, subject); n != 1 {
 				t.Fatalf("%s read the subject %d times; want once, since the end it would read again for could not be read", row.name, n)
@@ -418,7 +416,7 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 		read      func(ctx context.Context, client *bus.Client, subject string) error
 	}{
 		{"a stored-message get", "$JS.API.STREAM.MSG.GET." + bus.Stream, func(ctx context.Context, client *bus.Client, subject string) error {
-			_, err := client.NextStoredMessage(ctx, subject, 1)
+			_, err := flooredRead(client, ctx, subject, 1)
 			return err
 		}},
 		{"a filtered stream info", "$JS.API.STREAM.INFO." + bus.Stream, func(ctx context.Context, client *bus.Client, subject string) error {
@@ -524,8 +522,8 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 						if !row.end {
 							reads.Fail(row.kind, subject, -1)
 						}
-						from, since := stored+1, time.Now().Add(time.Hour)
-						seq, err := row.read(testwait.Context(t), client, subject, from, since)
+						from := stored + 1
+						seq, err := row.read(testwait.Context(t), client, subject, from)
 						switch {
 						case !authority.leader:
 							if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || seq != 0 {
@@ -556,14 +554,14 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 	}
 }
 
-func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
+func TestAStoredReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	gets := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
 	reads := bustest.StartUnreadableReads(t, gets.URL())
 	reader, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour))
 	if err != nil {
-		t.Fatalf("connect the time reader through its miss relay: %v", err)
+		t.Fatalf("connect the reader through its miss relay: %v", err)
 	}
 	t.Cleanup(reader.Close)
 	direct := testnats.Connect(t, url)
@@ -593,14 +591,14 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the timestamp fixture: %v", err)
 	}
-	reads.Fail(bustest.SinceRead, subject, -1)
+	reads.Fail(bustest.NextRead, subject, -1)
 	gets.Misdirect(1, 1, replySubject)
-	_, err = reader.FirstStoredMessageSince(testwait.Context(t), subject, time.Now().Add(-time.Minute))
+	_, err = flooredRead(reader, testwait.Context(t), subject, stored)
 	if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Errorf("a newest message with no timestamp proved a time-read end: %v; want a malformed-proof error", err)
+		t.Errorf("a newest message with no timestamp proved a stored-read end: %v; want a malformed-proof error", err)
 	}
 	gets.Misdirect(0, 0, "")
-	_, err = reader.FirstStoredMessageSince(testwait.Context(t), subject, time.Now().Add(-time.Minute))
+	_, err = flooredRead(reader, testwait.Context(t), subject, stored)
 	requireUnreadable(t, "the same read with the real newest timestamp", 0, err, subject)
 }
 
@@ -617,13 +615,13 @@ func TestEachStoredReadTheLeaderCannotServeCountsOnceOnItsWritersSeries(t *testi
 			t.Fatalf("after %s envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want %d", what, bus.Stream, unreadableReadsWriter, count, want)
 		}
 	}
-	since := time.Now().Add(-time.Minute)
+
 	var counted int64
 	for _, row := range storedReads {
 		subject := unreadableSubject()
 		stored := s.store(t, subject, 1)
 		s.reads.Fail(row.kind, subject, -1)
-		_, err := row.read(testwait.Context(t), s.client, subject, stored[0], since)
+		_, err := row.read(testwait.Context(t), s.client, subject, stored[0])
 		requireUnreadable(t, row.name, 0, err, subject)
 		counted++
 		requireCounted(row.name+" of a subject it cannot read", counted)
@@ -631,7 +629,7 @@ func TestEachStoredReadTheLeaderCannotServeCountsOnceOnItsWritersSeries(t *testi
 		once := unreadableSubject()
 		stored = s.store(t, once, 1)
 		s.reads.Fail(row.kind, once, 1)
-		if _, err := row.read(testwait.Context(t), s.client, once, stored[0], since); err != nil {
+		if _, err := row.read(testwait.Context(t), s.client, once, stored[0]); err != nil {
 			t.Fatalf("%s of a subject whose first read misses: %v", row.name, err)
 		}
 		requireCounted(row.name+" past a miss its second read cleared", counted)
@@ -641,12 +639,12 @@ func TestEachStoredReadTheLeaderCannotServeCountsOnceOnItsWritersSeries(t *testi
 	stored := s.store(t, subject, 1)
 	s.reads.Fail(bustest.NextRead, subject, -1)
 	s.reads.Fail(bustest.LastRead, subject, -1)
-	_, err := s.client.NextStoredMessage(testwait.Context(t), subject, stored[0])
-	requireUnreadable(t, "NextStoredMessage of a subject whose end cannot be read", 0, err, subject)
-	requireCounted("NextStoredMessage of a subject whose end cannot be read", counted+1)
+	_, err := flooredRead(s.client, testwait.Context(t), subject, stored[0])
+	requireUnreadable(t, "NextStoredMessageAbove of a subject whose end cannot be read", 0, err, subject)
+	requireCounted("NextStoredMessageAbove of a subject whose end cannot be read", counted+1)
 
-	if _, err := s.client.NextStoredMessage(testwait.Context(t), unreadableSubject(), 1); err == nil {
-		t.Fatal("NextStoredMessage of a subject that holds nothing found a message")
+	if _, err := flooredRead(s.client, testwait.Context(t), unreadableSubject(), 1); err == nil {
+		t.Fatal("NextStoredMessageAbove of a subject that holds nothing found a message")
 	}
-	requireCounted("NextStoredMessage at a subject's real end", counted+1)
+	requireCounted("NextStoredMessageAbove at a subject's real end", counted+1)
 }

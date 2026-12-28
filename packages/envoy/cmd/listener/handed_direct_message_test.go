@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -99,7 +100,7 @@ func (r handedRoute) store(t *testing.T, subject string, item contracts.Envelope
 
 func (r handedRoute) storedAt(t *testing.T, subject string, from uint64) bus.StoredMessage {
 	t.Helper()
-	stored, err := r.client.NextStoredMessage(testwait.Context(t), subject, from)
+	stored, err := bustest.NextStored(testwait.Context(t), r.client, subject, from)
 	if err != nil {
 		t.Fatalf("read the message stored on %s from %d: %v", subject, from, err)
 	}

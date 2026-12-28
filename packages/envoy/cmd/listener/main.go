@@ -1100,6 +1100,7 @@ func main() {
 	roleKeptGivenUpCapped := newRoleKeptGivenUpCapped(met)
 	laneRefused := newLaneRefusedCounter(met)
 	originCopiesTooLarge, originsDropped := newOriginCopiesTooLargeCounter(met), newOriginsDroppedCounter(met)
+	takeoverFloorGaveUp := met.NewCounter("envoy_listener_takeover_floor_gave_up_total", "Stretches of a replaced session's messages a takeover or handover pass gave up unread because a read by subject there would start below the read floor (the stream's newest four hours, and its newest 300 MB by its mean message size), each named in the takeover record by the same write that moved its next start past it. A stretch may hold role messages or none")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the oldest kept role copy the kept-role sweep holds because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when the sweep holds no copy. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	var ciLegacyHeld *metrics.Gauge
@@ -1431,6 +1432,7 @@ func main() {
 		roleKeptSweepRecordFailures: roleKeptSweepRecordFailures,
 		roleKeptSweepStretchReads:   roleKeptSweepStretchReads,
 		roleKeptSweepFloorGaveUp:    roleKeptSweepFloorGaveUp,
+		takeoverFloorGaveUp:         takeoverFloorGaveUp,
 		roleKeptGivenUpCapped:       roleKeptGivenUpCapped,
 		roleKeptNoticesUnavailable:  newRoleKeptNoticesUnavailable(met),
 		keptGivenUp:                 newKeptGivenUpBudget(time.Now()),
@@ -1476,6 +1478,8 @@ func main() {
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
 	observeSessionConsumers(delivery.consumers)
+	delivery.consumers.SetBelowFloorCounter(met.NewCounter("envoy_session_consumer_messages_below_floor_total",
+		"Messages on a session's own agent subject that its new consumer, created with no resume record, leaves below the read floor (the stream's newest four hours, and its newest 300 MB by its mean message size) and so does not deliver, counted when none of the subject's messages lies at or above the floor; when some do, the ones below are not counted"))
 	delivery.checkCounters = checkCounters
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
 	delivery.rewrites = rewrites

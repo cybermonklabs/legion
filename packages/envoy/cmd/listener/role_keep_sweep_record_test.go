@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -393,10 +394,11 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			newest := keepUnended(t, client, role)
 			drain := cfg
 			drain.keptFloorBytes = 16_000
-			floor, _, _, err := client.ReadFloor(ctx, drain.keptReadFloorAge(), drain.keptReadBytesBound())
+			read, err := client.ReadFloorNow(ctx, drain.keptFloorBounds())
 			if err != nil {
 				t.Fatalf("read the drain's read floor: %v", err)
 			}
+			floor := read.Seq
 			t.Logf("role %s's ended copy at %d left the stream below its cursor at %d; the listing read through %d, the passes through %d; the copy no pass read is at %d, the newest at %d; the drain's floor is %d",
 				role, ended, cursorAt, listed, sweep.through, copied, newest, floor)
 			switch {
@@ -498,11 +500,12 @@ func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) 
 			drain.keptFloorBytes = 40_000
 			walk := func() uint64 {
 				t.Helper()
-				drain.keptIndex.keepFloor("", keptFloor{}, time.Time{})
-				floor, _, _, err := client.ReadFloor(ctx, drain.keptReadFloorAge(), drain.keptReadBytesBound())
+				drain.keptIndex.floors.Clear()
+				read, err := client.ReadFloorNow(ctx, drain.keptFloorBounds())
 				if err != nil {
 					t.Fatalf("read the drain's read floor: %v", err)
 				}
+				floor := read.Seq
 				if err := drainKeptRole(ctx, drain, role, drain.now); err != nil {
 					t.Fatalf("drain role %s: %v", role, err)
 				}
@@ -773,7 +776,7 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 				t.Fatalf("read the stuck copy at %d: %+v, %v; want it, from the last block, which is not closed", held.sequence, stored, err)
 			}
 		}
-		if stored, err := client.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", before+1); err == nil {
+		if stored, err := bustest.NextStored(ctx, client, bus.KeptTopicPrefix+">", before+1); err == nil {
 			t.Fatalf("the read of %s> from %d answered %d, want it to fail on a closed block or answer no message there", bus.KeptTopicPrefix, before+1, stored.Sequence)
 		}
 	})
@@ -854,7 +857,7 @@ func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsSt
 			time.Sleep(floorAge + time.Second)
 			stuck := rig.keep(role, listenerCopy(role, sender, "a copy no drain ended, kept long after the lane's acknowledged copy"))
 
-			if stored, err := client.NextStoredMessage(ctx, lane.subject(), acked+1); err == nil {
+			if stored, err := bustest.NextStored(ctx, client, lane.subject(), acked+1); err == nil {
 				t.Fatalf("control: the read of role %s's lane from %d answered %d, want it to fail on a closed block", role, acked+1, stored.Sequence)
 			}
 

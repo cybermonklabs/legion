@@ -308,7 +308,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 	}
 
 	ctx := testwait.Context(t)
-	read, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
+	read, err := client.StoredMessageAt(ctx, stored.Sequence)
 	if err != nil {
 		t.Fatalf("the read of the kept copy again after the reconnect = %v, want an answer", err)
 	}

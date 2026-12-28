@@ -148,7 +148,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		t.Fatalf("send the direct get aimed at %s: %v", lane, err)
 	}
 	answer := testwait.Until(t, "the stream to store the direct get's answer on "+lane, func() (bus.StoredMessage, bool) {
-		stored, err := client.NextStoredMessage(testwait.Context(t), lane, 1)
+		stored, err := bustest.NextStored(testwait.Context(t), client, lane, 1)
 		return stored, err == nil
 	})
 	keptMsg := natsgo.NewMsg(lane)

@@ -14,6 +14,7 @@ import (
 	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const (
@@ -34,6 +35,7 @@ type SessionReaper struct {
 	Known               *KnownSessions
 	KnownWrites         bus.Sent
 	DeleteConsumer      func(ctx context.Context, sessionID string)
+	FloorBounds         streamfloor.Bounds
 	clock               envoyclock.Clock
 }
 
@@ -225,9 +227,31 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if last == 0 || lastSeen <= 0 {
 		return 0, false
 	}
+	reaper.clock = cmp.Or[envoyclock.Clock](reaper.clock, envoyclock.Real())
+	if !reaper.clock.Now().Before(readsEnd) || ctx.Err() != nil {
+		return 0, true
+	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
+	readCtx, cancel := reaper.clock.WithDeadline(ctx, readsEnd)
+	defer cancel()
+	shown, release := envoyclock.WithShownDeadline(readCtx)
+	defer release()
+	from, _, err := reaper.Client.SequenceAt(shown, time.UnixMilli(lastSeen).Add(time.Nanosecond))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, false
+	}
+	if err != nil {
+		return 0, true
+	}
+	floor, err := reaper.Client.CachedReadFloor(shown, reaper.FloorBounds)
+	if err != nil {
+		return 0, true
+	}
+	if !floor.Admits(from) {
+		from, bounded = floor.Seq, true
+	}
 	for _, own := range bus.SessionOwnSubjects(sessionID) {
-		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: last, readsEnd: readsEnd}
+		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), from: from, floor: floor, last: last, readsEnd: readsEnd}
 		complete := walk.countOwn(ctx, own)
 		count += walk.counted
 		bounded = bounded || walk.leftOut
@@ -241,6 +265,8 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 type storedWalk struct {
 	reaper   SessionReaper
 	after    time.Time
+	from     uint64
+	floor    streamfloor.Floor
 	last     uint64
 	readsEnd time.Time
 	reads    int
@@ -295,20 +321,17 @@ func (w *storedWalk) count(ctx context.Context, subject string) (complete bool) 
 		return outcome != storedStopped
 	}
 	end := min(newest, w.last)
-	stored, outcome := storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
-		return w.reaper.Client.FirstStoredMessageSince(ctx, subject, w.after.Add(time.Nanosecond))
-	})
-	for outcome == storedFound && stored.Sequence <= end {
-		w.counted++
-		if stored.Sequence == end {
-			break
-		}
-		next := stored.Sequence + 1
-		stored, outcome = storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
-			return w.reaper.Client.NextStoredMessage(ctx, subject, next)
+	for seq := w.from; seq <= end; {
+		stored, outcome := storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+			return w.reaper.Client.NextStoredMessageAbove(ctx, w.floor, subject, seq)
 		})
+		if outcome != storedFound || stored.Sequence > end {
+			return outcome != storedStopped
+		}
+		w.counted++
+		seq = stored.Sequence + 1
 	}
-	return outcome != storedStopped
+	return true
 }
 
 func storedRead[T any](ctx context.Context, w *storedWalk, read func(ctx context.Context) (T, error)) (T, storedOutcome) {

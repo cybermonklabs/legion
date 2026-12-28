@@ -92,7 +92,7 @@ func TestExpiryNoticeGrants(t *testing.T) {
 		outbox, err := bus.Connect([]string{hub.uri}, bus.WithName("dispatch"), seedEnvironment(hub.dispatch))
 		require.NoError(t, err, "Dispatch's user connects")
 		t.Cleanup(outbox.Close)
-		stored, err := outbox.NextStoredMessage(ctx, expiryNoticeSubjects, 1)
+		stored, err := bustest.NextStored(ctx, outbox, expiryNoticeSubjects, 1)
 		require.NoError(t, err, "Dispatch's user reads the message")
 		require.Equal(t, subject, stored.Subject)
 		require.Equal(t, body, stored.Data)

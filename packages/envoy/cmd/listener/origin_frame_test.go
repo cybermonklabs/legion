@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -24,7 +25,7 @@ func handOverOne(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Cl
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", from, err)
 	}
-	message, err := client.NextStoredMessage(testwait.Context(t), from, ack.Sequence)
+	message, err := bustest.NextStored(testwait.Context(t), client, from, ack.Sequence)
 	if err != nil {
 		t.Fatalf("read the message at %d: %v", ack.Sequence, err)
 	}
