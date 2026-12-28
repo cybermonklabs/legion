@@ -101,6 +101,28 @@ harness_test(
 
 # keep
 tool_harness_test(
+    name = "broken_base_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "broken_base_test.py",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "check_inventory_test",
     size = "small",
     src = "check-inventory.test.sh",

@@ -10,7 +10,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from bazel_patterns import QueryFailed, RuleGraph, values
+from bazel_patterns import QueryFailed, RuleGraph, empty_unloaded, values
 from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
@@ -194,6 +194,10 @@ def shard_count(rule):
     if type(value) is not int:
         raise ValueError("expected one Bazel shard_count")
     return value
+
+
+def in_packages(label, packages):
+    return label.partition(":")[0] in packages
 
 
 def main_label(label):
@@ -414,7 +418,9 @@ def base_exceptions(base, files):
 
 
 def base_graph(base, scratch):
+    tested = Path.cwd()
     tree = scratch.resolve() / "size-base"
+    startup_flags = ("--batch", f"--output_base={tree.parent / 'size-base-output'}")
 
     def worktree(action, *args):
         result = subprocess.run(
@@ -431,12 +437,15 @@ def base_graph(base, scratch):
     worktree("add", "--quiet", "--detach", str(tree), base)
     try:
         with contextlib.chdir(tree):
-            return RuleGraph.load(
-                startup_flags=(
-                    "--batch",
-                    f"--output_base={tree.parent / 'size-base-output'}",
-                ),
-            )
+            try:
+                return RuleGraph.load(startup_flags=startup_flags)
+            except QueryFailed:
+                unloaded = empty_unloaded(tested, startup_flags)
+                if not unloaded:
+                    raise
+            graph = RuleGraph.load(startup_flags=startup_flags)
+            graph.unloaded.update(unloaded)
+            return graph
     except (QueryFailed, KeyError, TypeError, ValueError) as error:
         raise ValueError(
             f"cannot read the rule graph at change base {base}: {error}"
@@ -753,6 +762,9 @@ def earlier_state(earlier_graph, before, caps):
             unknown.append(f"{label}: {error}")
     if unknown:
         raise ValueError("\n".join(unknown))
+    budgets.update(
+        {label: row.budget for label, row in before.items() if in_packages(label, earlier_graph.unloaded)}
+    )
     return Earlier(before, budgets, shards, caps)
 
 
@@ -782,6 +794,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     except (OSError, ValueError) as error:
         problems.append(str(error))
     base = files = earlier = previous_graph = None
+    unloaded = ()
     relative = []
     try:
         base = change_base()
@@ -807,6 +820,9 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                         previous_graph = RuleGraph(line for line in answer if line.strip())
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
                     raise ValueError(f"{base_rules}: {error}") from error
+            if previous_graph.unloaded:
+                unloaded = sorted(previous_graph.unloaded)
+                previous_graph = previous_graph.filled(graph)
             try:
                 earlier = earlier_state(previous_graph, before, caps)
             except ValueError as error:
@@ -817,6 +833,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"
+                + (f" outside {' '.join(unloaded)}" if unloaded else "")
             )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         relative.extend(
@@ -854,7 +871,14 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         caps,
         [f"test size ratchet: {problem}" for problem in problems]
         + [f"test case ratchet: {problem}" for problem in case_problems],
-        [f"test size ratchet: the change base has this already: {finding}" for finding in inherited]
+        [
+            f"test size ratchet: the change base {base} does not load {' '.join(unloaded)}, so the tests there were "
+            "compared with its exception lists alone. Their shard counts, unlisted budgets and Bun timeouts were not compared."
+        ] * bool(unloaded)
+        + [
+            f"test size ratchet: {'this may be new' if in_packages(finding, unloaded) else 'the change base has this already'}: {finding}"
+            for finding in inherited
+        ]
         + [f"test size ratchet: {warning}" for warning in warnings]
         + [f"test case ratchet: {warning}" for warning in case_warnings],
     )

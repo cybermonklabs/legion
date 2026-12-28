@@ -6,6 +6,10 @@ tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a sc
 test's args, named_test_args reads the one test a wrapper's `--test` names, Graph reads target
 patterns against labels already queried, values reads a rule's attribute as RuleGraph's query prints
 it, and RuleGraph reads what reaches what in the main repository from one query of every rule.
+empty_unloaded makes a change base whose packages do not load readable, for the change that repairs
+it; .github/workflows/ci.yaml's selection runs it as
+
+  bazel_patterns.py empty-unloaded TESTED_TREE [STARTUP_FLAG...]
 """
 
 import json
@@ -13,19 +17,29 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 from collections import defaultdict, namedtuple
+from pathlib import Path
+
+BUILD_FILES = ("BUILD.bazel", "BUILD")
+LOAD = re.compile(r"""\bload\(\s*(["'])(?:@{0,2}//(?P<package>[^:"'\n]*))?:(?P<name>[^"'\n]+)\1""")
+# Bazel's exit status for a query whose packages do not load, and for one whose repository it could
+# not fetch. A full disk, a crash, a signal and a wrong flag each have another.
+LOADING_FAILED = 7
 
 
 class QueryFailed(Exception):
     """A `bazel query` that gave no answer. `reason` is the last ERROR: line of its stderr, else its
     last line, else its exit status, or why Bazel did not start; `stderr` is the whole of its
-    stderr; the message names the query too."""
+    stderr; `status` is its exit status, None where it did not start; the message names the query
+    too."""
 
-    def __init__(self, text, reason, stderr=""):
+    def __init__(self, text, reason, stderr="", status=None):
         super().__init__(f"bazel query {text[:200]} failed: {reason}")
         self.reason = reason
         self.stderr = stderr
+        self.status = status
 
 
 def query_lines(text, output="label", flags=(), *, startup_flags=()):
@@ -59,7 +73,7 @@ def query_lines(text, output="label", flags=(), *, startup_flags=()):
                 stderr = errors.read()
                 lines = [line for line in stderr.splitlines() if line.strip()]
                 error_lines = [line for line in lines if line.startswith("ERROR:")]
-                raise QueryFailed(text, (error_lines or lines or [f"exit {rc}"])[-1], stderr)
+                raise QueryFailed(text, (error_lines or lines or [f"exit {rc}"])[-1], stderr, rc)
     finally:
         os.unlink(handle.name)
 
@@ -300,7 +314,8 @@ class RuleGraph:
     Reading an attribute that is not in ATTRIBUTES raises ValueError, since the answer leaves it
     out of every rule and it would read as empty. `rules` is each rule by label; `dependencies` is
     each rule's direct inputs and each output file's rule; `dependents` is the reverse: the rules
-    that hold a label, and a rule's output files."""
+    that hold a label, and a rule's output files. `unloaded` names the packages (//package) that
+    empty_unloaded emptied before the query, which a saved answer holds as UNLOADED records."""
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
@@ -313,8 +328,11 @@ class RuleGraph:
         self.rules = {}
         self.dependencies = {}
         self.dependents = defaultdict(list)
+        self.unloaded = set()
         for line in lines:
             record = json.loads(line)
+            if record.get("type") == "UNLOADED":
+                self.unloaded.add(record["package"])
             if record.get("type") != "RULE":
                 continue
             rule = record["rule"]
@@ -343,6 +361,15 @@ class RuleGraph:
                 answer.writelines(f"{line}\n" for line in lines)
             os.replace(partial, saved)
         return cls(lines)
+
+    def filled(self, tested):
+        """This graph with the rules that the graph `tested` has in the packages unloaded here, so
+        that a comparison of the two finds no difference there."""
+        lines = [rule.line for rule in self.rules.values()]
+        lines += [rule.line for name, rule in tested.rules.items() if name.partition(":")[0] in self.unloaded]
+        graph = RuleGraph(lines)
+        graph.unloaded = self.unloaded
+        return graph
 
     def _attribute(self, name, attribute):
         """The attribute of the rule as the answer prints it, None where its class has none."""
@@ -389,3 +416,86 @@ class RuleGraph:
         """Those of the labels that name a source file of the main repository: a label no rule is
         and no rule generates."""
         return {label for label in labels if label.startswith("//") and label not in self.dependencies}
+
+
+def package_of(directory):
+    """The package of the checkout in the working directory that holds the directory, or None."""
+    for place in (directory, *directory.parents):
+        if any((place / name).is_file() for name in BUILD_FILES):
+            return place
+    return None
+
+
+def touched_packages(changes):
+    """The packages of the checkout in the working directory whose loading reads a path of
+    `changes`, which maps each changed path to git's status letter.
+
+    Loading a package reads its BUILD file, the .bzl files that file loads, directly or through
+    others, and, for its globs and its borders, which files and packages lie below it."""
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *(f":(glob)**/{name}" for name in (*BUILD_FILES, "*.bzl"))], text=True)
+    loaders = defaultdict(list)
+    for path in tracked.split("\0")[:-1]:
+        for load in LOAD.finditer(Path(path).read_text()):
+            package = load["package"]
+            loaded = (package_of(Path(path).parent) if package is None else Path(package)) / load["name"]
+            loaders[str(loaded)].append(path)
+    packages = {package_of(Path(path).parent) for path in RuleGraph.closure(changes, loaders)
+                if Path(path).name in BUILD_FILES}
+    for path, status in changes.items():
+        if status != "M":
+            directory = Path(path).parent
+            packages.add(package_of(directory))
+            if Path(path).name in BUILD_FILES:
+                packages.add(package_of(directory.parent))
+    return sorted(package for package in packages if package is not None)
+
+
+def fail_to_load(packages, startup_flags):
+    """Whether Bazel, asked for these packages (//package) alone, answers that they do not load by
+    what the checkout holds. A repository that Bazel could not fetch ends a query with the same exit
+    status, so the build events decide: they name each such repository as //external:<name>."""
+    with tempfile.TemporaryDirectory() as scratch:
+        events = Path(scratch, "events.json")
+        try:
+            for _ in query_lines(f"set({' '.join(f'{package}:all' for package in packages)})",
+                                 flags=(f"--build_event_json_file={events}",), startup_flags=startup_flags):
+                pass
+        except QueryFailed as error:
+            return error.status == LOADING_FAILED and not any(
+                "aborted" in event and event["id"].get("unconfiguredLabel", {}).get("label", "").startswith("//external:")
+                for event in map(json.loads, events.read_text().splitlines()))
+    return False
+
+
+def empty_unloaded(tested, startup_flags=()):
+    """Empty the BUILD files of the packages that keep the checkout in the working directory from
+    loading, and return those packages (//package); empty nothing and return none where the checkout
+    fails for another reason.
+
+    The checkout is a scratch copy of a change base, and `tested` is the tree of the change, which
+    loads. So whatever keeps the base from loading is something the change repairs: the packages in
+    question are those whose loading reads a path that differs in `tested`. Bazel must find that they
+    do not load. An emptied package still ends its parent's globs. The caller reads the base again,
+    and that query succeeds only if nothing else was wrong with it."""
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    words = subprocess.check_output(
+        ["git", "-C", str(tested), "diff", "--name-status", "--no-renames", "-z", base, "--"], text=True).split("\0")
+    touched = touched_packages(dict(zip(words[1::2], words[::2])))
+    packages = [f"//{'' if package == Path() else package}" for package in touched]
+    if not packages or not fail_to_load(packages, startup_flags):
+        return []
+    for package in touched:
+        for name in BUILD_FILES:
+            if (package / name).is_file():
+                (package / name).write_text("")
+    return packages
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3 or sys.argv[1] != "empty-unloaded":
+        sys.exit("usage: bazel_patterns.py empty-unloaded TESTED_TREE [STARTUP_FLAG...]")
+    emptied = empty_unloaded(sys.argv[2], sys.argv[3:])
+    if not emptied:
+        sys.exit("The change repairs no package that keeps its base from loading, so the base stays unread.")
+    print("\n".join(emptied))

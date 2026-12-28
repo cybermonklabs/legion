@@ -22,6 +22,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
+  If the packages of the comparison base do not load, the change that repairs them still passes: `ci` reads the base as if each package whose loading the change touches were empty there, and selects their targets and all that need them.
+  A warning names those packages. Their test budgets are compared with the exception lists alone.
+  A base that Bazel cannot read for another reason, such as a failed download, still fails the job.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
