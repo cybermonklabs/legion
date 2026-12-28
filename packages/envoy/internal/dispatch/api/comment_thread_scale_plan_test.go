@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -288,9 +289,6 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	if err != nil || bumped.RowsAffected() != 1 {
 		t.Fatalf("add the issue's %d new comments to its watermark: %d rows, %v", comments, bumped.RowsAffected(), err)
 	}
-	// Each post moves the document's and the project's last_seq. Beside an open transaction the
-	// versions it leaves could not be pruned, and the artifacts table the issue's reads scan would
-	// grow pages the base did not have.
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
 	for g := shape.documentThreads + 1; g <= size.documentThreads; g++ {
@@ -298,10 +296,52 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
 	}
+	shape.packArtifacts(t, size)
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze at %s: %v", size.name, err)
 	}
+}
+
+// packArtifacts leaves artifacts only the pages its live rows fill. Each post moves the document's
+// last_seq, and while a transaction of this database holds a snapshot older than the post, a
+// background worker's or an autovacuum's analyze, the row's old versions cannot be pruned and push
+// it onto new pages, which vacuum does not give back. The issue's reads scan artifacts whole, so
+// they would count pages that hold no row of the owner's history.
+func (shape *threadScaleShape) packArtifacts(t *testing.T, size threadScaleSize) {
+	t.Helper()
+	ctx := context.Background()
+	var posted int64
+	if err := shape.database.Pool.QueryRow(ctx,
+		`select (pg_current_xact_id()::text::numeric % 4294967296)::bigint`).Scan(&posted); err != nil {
+		t.Fatalf("read a transaction id after the document's posts at %s: %v", size.name, err)
+	}
+	testwait.Eventually(t, "artifacts packed to the pages its live rows fill at "+size.name, func() bool {
+		var older bool
+		if err := shape.database.Pool.QueryRow(ctx, `
+			select exists (
+				select from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid()
+				  and backend_xmin is not null and backend_xmin::text::bigint < $1)`, posted).Scan(&older); err != nil {
+			t.Errorf("read the snapshots open in the database at %s: %v", size.name, err)
+			return true
+		}
+		if older {
+			return false
+		}
+		if _, err := shape.database.Pool.Exec(ctx, "vacuum full artifacts"); err != nil {
+			t.Errorf("pack artifacts at %s: %v", size.name, err)
+			return true
+		}
+		var packed bool
+		if err := shape.database.Pool.QueryRow(ctx, `
+			select pg_relation_size('artifacts') / 8192 = (select count(distinct (ctid::text::point)[0]) from artifacts)`,
+		).Scan(&packed); err != nil {
+			t.Errorf("read the pages of artifacts at %s: %v", size.name, err)
+			return true
+		}
+		return packed
+	})
 }
 
 const threadScaleIssueComments = `
