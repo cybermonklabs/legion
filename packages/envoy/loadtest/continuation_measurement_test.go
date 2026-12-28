@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
 
 type peakMeasurementDB struct {
@@ -132,6 +135,118 @@ func TestContinuationPeakSamplingIncludesTheLimitedCaller(t *testing.T) {
 		if sent != (i+1)*continuationSizeEvery {
 			t.Fatalf("sample %d follows request %d, want %d", i, sent, (i+1)*continuationSizeEvery)
 		}
+	}
+}
+
+func judgedContinuationRun(t *testing.T, answers map[string]fakeAnswer) continuationVerdict {
+	t.Helper()
+	var calls []string
+	at := time.Now()
+	db := &fakeWindowDB{
+		calls: &calls, counts: []continuationProjectCount{{Key: "P02", Issues: 900}, {Key: "P01", Issues: 550}},
+		size: continuationSize{Total: 1450, ChunkRowBytes: 2600}, windows: []counterWindow{counterFixture(t)["second"]},
+		pages: []relationVisibility{{Pages: 10000, AllVisible: 8950}}, dirtied: 1000,
+		autovacuums: []autovacuumReading{{Count: 7}, {Count: 8, Last: &at}},
+	}
+	everyone := newFakeContinuationLists(map[string]int{"/api/v2/issues": 1450, "/api/v2/projects/P01/issues": 550})
+	limited := newFakeContinuationLists(map[string]int{"/api/v2/issues": 550})
+	everyone.answers, limited.answers = answers, answers
+	cost := issuesCost(t, db, everyone)
+	var quietTooLate atomic.Bool
+	now := cost.gate.now
+	cost.gate.now = func() time.Time {
+		if quietTooLate.Load() {
+			return now().Add(continuation.Life)
+		}
+		return now()
+	}
+	cost.log = filepath.Join(t.TempDir(), "dispatch.log")
+	log, err := os.Create(cost.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agent := r.Header.Get("User-Agent")
+		if _, err := log.WriteString(withFields(template, map[string]string{"user_agent": agent}) + "\n"); err != nil {
+			t.Error(err)
+		}
+		switch strings.TrimPrefix(agent, continuationAgent) {
+		case "first-issues":
+			quietTooLate.Store(true)
+		case "fresh-first-issues":
+			quietTooLate.Store(false)
+		}
+		if r.Header.Get("Authorization") == "Bearer limited-fixture" {
+			limited.ServeHTTP(w, r)
+			return
+		}
+		everyone.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	cost.client = newContinuationClient(server.URL, "full-fixture")
+	cost.limited = newContinuationClient(server.URL, "limited-fixture")
+	cost.summary.Limited = &continuationLimitedCaller{Caller: "limited"}
+	cost.project = "P01"
+	if err := cost.run(context.Background(), 1450); err != nil {
+		t.Fatal(err)
+	}
+	return *cost.summary.Judge
+}
+
+type wrongAnswer struct {
+	answer fakeAnswer
+	want   string
+}
+
+// TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists holds every timed page to the total
+// its list had before the timing and to the issues its place gives, over whole runs whose access log
+// holds a fast line for each request, so only a page's content can fail one. The one run that reads
+// wrong pages names each group that did. The database goes quiet too late for the first
+// continuations of issues, so both runs read fresh-first-issues, which no group judges: the verdict
+// itself names those pages.
+func TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		wrong map[string]wrongAnswer
+	}{
+		{"each page is its list's", nil},
+		{"a group of each kind reads wrong pages", map[string]wrongAnswer{
+			"first-issues":                          {fakeAnswer{total: 1450, issues: 0}, "200 of its pages at place 0 are wrong: the first answered 0 issues of a total of 1450, not 250 of 1450"},
+			"fresh-first-issues":                    {fakeAnswer{total: 1450, issues: 249}, "200 of its pages at place 0 are wrong: the first answered 249 issues of a total of 1450, not 250 of 1450"},
+			"second-issues":                         {fakeAnswer{total: 1450, issues: 0}, "200 of its pages at place 250 are wrong: the first answered 0 issues of a total of 1450, not 250 of 1450"},
+			"last-issues":                           {fakeAnswer{total: 1450, issues: 199}, "200 of its pages at place 1250 are wrong: the first answered 199 issues of a total of 1450, not 200 of 1450"},
+			"last-project":                          {fakeAnswer{total: 549, issues: 50}, "200 of its pages at place 500 are wrong: the first answered 50 issues of a total of 549, not 50 of 550"},
+			"first-issues-rank":                     {fakeAnswer{total: 1449, issues: 250}, "200 of its pages at place 0 are wrong: the first answered 250 issues of a total of 1449, not 250 of 1450"},
+			"first-project-dirty10":                 {fakeAnswer{total: 551, issues: 250}, "200 of its pages at place 0 are wrong: the first answered 250 issues of a total of 551, not 250 of 550"},
+			"filtered-issues-status-label":          {fakeAnswer{total: 1449, issues: 250}, "50 of its pages at place 0 are wrong: the first answered 250 issues of a total of 1449, not 250 of 1450"},
+			"filtered-project-rank-unread":          {fakeAnswer{total: 450, issues: 0}, "50 of its pages at place 0 are wrong: the first answered 0 issues of a total of 450, not 250 of 450"},
+			"filtered-issues-status-closed-dirty10": {fakeAnswer{total: 1449, issues: 250}, "50 of its pages at place 0 are wrong: the first answered 250 issues of a total of 1449, not 250 of 1450"},
+			"filtered-limited-priority":             {fakeAnswer{total: 1450, issues: 250}, "50 of its pages at place 0 are wrong: the first answered 250 issues of a total of 1450, not 250 of 550"},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			answers := map[string]fakeAnswer{}
+			for group, wrong := range c.wrong {
+				answers[group] = wrong.answer
+			}
+			verdict := judgedContinuationRun(t, answers)
+			failed := map[string]string{}
+			for _, failure := range verdict.failures() {
+				group, why, _ := strings.Cut(failure, ": ")
+				failed[group] = why
+			}
+			for _, group := range slices.Sorted(maps.Keys(c.wrong)) {
+				if want := c.wrong[group].want; !strings.Contains(failed[group], want) {
+					t.Errorf("the group %s fails with %q, want a failure naming %q", group, failed[group], want)
+				}
+			}
+			if verdict.Passed != (len(c.wrong) == 0) || len(failed) != len(c.wrong) {
+				t.Errorf("the run judges as passed=%t and fails %q, want passed=%t and %d groups failed", verdict.Passed, failed, len(c.wrong) == 0, len(c.wrong))
+			}
+		})
 	}
 }
 

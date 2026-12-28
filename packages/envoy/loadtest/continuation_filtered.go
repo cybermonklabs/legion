@@ -72,6 +72,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 		return fmt.Errorf("before %s: %w", p.form, err)
 	}
 	g := continuationFilteredGroup{Form: p.form, Target: p.target, Caller: p.caller, Pages: pages, Limit: p.limit, Counted: r.summary.countedKeys(p.form)}
+	check := newContinuationPageCheck(p.form, 0, p.limit, g.Counted)
 	for range continuationFilteredRequests {
 		page, err := p.client.get(ctx, p.target, p.form)
 		var timeout net.Error
@@ -87,6 +88,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 			return err
 		}
 		g.Sent++
+		check.read(page)
 		if page.Status == http.StatusOK {
 			g.Keys = max(g.Keys, page.Total)
 			if !slices.Contains(g.Totals, page.Total) {
@@ -109,6 +111,7 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 		}
 	}
 	r.summary.FilteredGroups = append(r.summary.FilteredGroups, g)
+	r.summary.addWrongPages(check)
 	return r.writeSummary("filtered-" + p.form)
 }
 

@@ -1,29 +1,15 @@
 kind: Added
 body: |-
-  The continuation cost harness times each filter of the two lists, counts the keys of its groups
-  before any timing and refuses, on the seed, a group that would make no continuation, holds each
-  group to its own limit, rejects incomplete measurement walks and missing page-counter
-  pairs, samples table growth across both callers, and measures qualifying labeled time windows
-  in the dirty state too. A measurement window whose counters show no row read of one of the two
-  continuation tables is measured again, and the judge refuses it; a walk that reads a key twice is
-  refused. Copy runs refuse, before any change, a login that is not a superuser, and name each other
-  unmet need: PostgreSQL 18 and a primary whose sessions can write. They read the database their URL
-  names whatever `PG*` variable is exported, print no
-  `psql` or libpq diagnostic of a call that holds the copy's credentials, refuse with status 65,
-  before `psql` runs, a database URL in the forms the README lists that put
-  part of a credential into another field, or one that does not parse or whose values a libpq
-  service file cannot hold, and measure a second rank index without removing the serving index.
-  Checkpoint sampling reports possible overlap and its uncertainty, with bounded reads, a count read
-  between two equal pg_control reads, and joined cancellation, and keeps a missed span's earliest
-  start until a read that finds the checkpointer asleep shows the count settled. A measurement
-  window must settle in both phases, and puts autovacuum back on also where turning it off failed.
-  The run ignores SIGPIPE, so the end of its output's reader does not end it before it puts autovacuum
-  back. The Job runs `loadgen` through
-  `stack.sh loadgen`, which now replaces itself with `loadgen`; a stop, even one that comes as the
-  phase starts, sends that process its TERM once its fork has exec'd `stack.sh` (or after 1000
-  polls 10 ms apart) and waits for it and for its log's last line. `stack.sh seed --corpus
-  dispatch-seed` refuses a Dispatch tree without migration `20261222010748` before it drops the old
-  seed.
+  `loadgen continuation-cost` times the continued issue lists of `/api/v2` against a Dispatch on the
+  same machine: first and later pages, each filter and sort, as an ordinary and as a restricted
+  reader. It fails a group over p95 300 ms or p99 1 s, and a later page that reads more as its place
+  grows. `loadtest/job/continuation-run.sh` runs it in a Kubernetes Job, on a seed or on a copy of
+  production's data, with a negative control. `stack.sh seed --corpus issue-list-scale` seeds
+  production's shape at any number of issues (`loadgen seed-issue-lists --issues`), and
+  `LOADTEST_DISPATCH_HEALTHZ_SECONDS` sets how long the stack waits for Dispatch to serve.
+  `stack.sh loadgen` replaces itself with `loadgen`, so a stop reaches it, and `stack.sh seed
+  --corpus dispatch-seed` refuses a Dispatch tree without migration `20261224144057` before it drops
+  the old seed.
 time: 2026-12-28T19:36:00Z
 custom:
     Issue: INFRA-7641

@@ -28,26 +28,6 @@ var counterColumns = []string{"window", "try", "phase", "read", "opened_us", "bo
 	"seq_tup_read", "idx_tup_fetch", "n_tup_del", "heap_blks_hit", "heap_blks_read", "idx_blks_hit", "idx_blks_read",
 	"toast_blks_hit", "toast_blks_read", "tidx_blks_hit", "tidx_blks_read", "vacuums", "analyzes"}
 
-func counterColumnAt(name string) int {
-	at := slices.Index(counterColumns, name)
-	if at < 0 {
-		panic("table-counters.tsv has no column " + name)
-	}
-	return at
-}
-
-var (
-	counterWindowAt   = counterColumnAt("window")
-	counterTryAt      = counterColumnAt("try")
-	counterPhaseAt    = counterColumnAt("phase")
-	counterReadAt     = counterColumnAt("read")
-	counterOpenedAt   = counterColumnAt("opened_us")
-	counterBoundaryAt = counterColumnAt("boundary_us")
-	counterLeaseAt    = counterColumnAt("lease_held")
-	counterTableAt    = counterColumnAt("relname")
-	counterFieldsAt   = counterColumnAt("seq_tup_read")
-)
-
 type counterReading struct {
 	Window     string
 	Try        int
@@ -71,11 +51,9 @@ func (r counterReading) sameCounters(o counterReading) bool {
 	return true
 }
 
-func writeCounterReadings(w io.Writer, readings []counterReading, header bool) error {
+func writeCounterReadings(w io.Writer, readings []counterReading) error {
 	b := bufio.NewWriter(w)
-	if header {
-		_, _ = b.WriteString(strings.Join(counterColumns, "\t") + "\n")
-	}
+	_, _ = b.WriteString(strings.Join(counterColumns, "\t") + "\n")
 	for _, r := range readings {
 		for _, name := range slices.Sorted(maps.Keys(r.Tables)) {
 			counters := r.Tables[name]
@@ -92,47 +70,6 @@ func writeCounterReadings(w io.Writer, readings []counterReading, header bool) e
 		}
 	}
 	return b.Flush()
-}
-
-func readCounterReadings(r io.Reader) ([]counterReading, error) {
-	scanner := bufio.NewScanner(r)
-	if !scanner.Scan() || scanner.Text() != strings.Join(counterColumns, "\t") {
-		return nil, fmt.Errorf("table-counters.tsv does not start with its columns %s", strings.Join(counterColumns, ","))
-	}
-	var readings []counterReading
-	for line := 2; scanner.Scan(); line++ {
-		cells := strings.Split(scanner.Text(), "\t")
-		if len(cells) != len(counterColumns) {
-			return nil, fmt.Errorf("table-counters.tsv line %d holds %d cells, not %d", line, len(cells), len(counterColumns))
-		}
-		numbers := make([]int64, len(cells))
-		for i, cell := range cells {
-			if i == counterWindowAt || i == counterPhaseAt || i == counterLeaseAt || i == counterTableAt {
-				continue
-			}
-			n, err := strconv.ParseInt(cell, 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("table-counters.tsv line %d: %s %q is no number", line, counterColumns[i], cell)
-			}
-			numbers[i] = n
-		}
-		reading := counterReading{Window: cells[counterWindowAt], Try: int(numbers[counterTryAt]), Phase: cells[counterPhaseAt], Read: int(numbers[counterReadAt]),
-			OpenedUs: numbers[counterOpenedAt], BoundaryUs: numbers[counterBoundaryAt], LeaseHeld: cells[counterLeaseAt] == "t"}
-		var counters tableCounters
-		for i, field := range counters.fields() {
-			*field = numbers[counterFieldsAt+i]
-		}
-		if n := len(readings); n > 0 {
-			last := &readings[n-1]
-			if last.Window == reading.Window && last.Try == reading.Try && last.Phase == reading.Phase && last.Read == reading.Read {
-				last.Tables[cells[counterTableAt]] = counters
-				continue
-			}
-		}
-		reading.Tables = map[string]tableCounters{cells[counterTableAt]: counters}
-		readings = append(readings, reading)
-	}
-	return readings, scanner.Err()
 }
 
 type counterWindow struct {

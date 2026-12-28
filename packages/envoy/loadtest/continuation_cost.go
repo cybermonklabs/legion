@@ -25,11 +25,12 @@ import (
 )
 
 type continuationTimed struct {
-	Total   int           `json:"total"`
-	Pages   int           `json:"pages"`
-	WAL     [2]walReading `json:"wal"`
-	Made    int           `json:"continuations_made"`
-	Renewed []string      `json:"renewed,omitempty"`
+	Total   int                     `json:"total"`
+	Pages   int                     `json:"pages"`
+	WAL     [2]walReading           `json:"wal"`
+	Made    int                     `json:"continuations_made"`
+	Renewed []string                `json:"renewed,omitempty"`
+	Checks  []continuationPageCheck `json:"checks"`
 }
 
 func continuationLatestStart(made time.Time) time.Time {
@@ -46,6 +47,9 @@ func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) 
 func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error),
 	quiet func(ctx context.Context, phase string) (time.Time, error), pages func(ctx context.Context, phase string) error) (continuationTimed, error) {
 	var timed continuationTimed
+	lastPlace, _ := continuationLastPlace(list.FirstTotal)
+	first, fresh := list.checkPages("first-"+list.Name, 0), list.checkPages("fresh-first-"+list.Name, 0)
+	second, last := list.checkPages("second-"+list.Name, continuationLimit), list.checkPages("last-"+list.Name, lastPlace)
 	if _, err := quietAt(ctx, quiet, "first-"+list.Name); err != nil {
 		return timed, err
 	}
@@ -60,7 +64,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 			return timed, err
 		}
 	}
-	continuations, err := c.firstPages(ctx, list, list.firstTarget(), "first-"+list.Name)
+	continuations, err := c.firstPages(ctx, list, list.firstTarget(), &first)
 	if err != nil {
 		return timed, err
 	}
@@ -81,7 +85,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		timed.Renewed = append(timed.Renewed, "second-"+list.Name)
 		fmt.Printf("continuation-cost: the database went quiet %s after the first continuation second-%s reads was made, past its latest start of %s: %d continuations are made again (fresh-first-%s)\n",
 			at.Sub(continuations[0].at).Round(time.Second), list.Name, continuation.Life-continuationPhaseReserve, continuationRequests, list.Name)
-		if continuations, err = c.firstPages(ctx, list, list.firstTarget(), "fresh-first-"+list.Name); err != nil {
+		if continuations, err = c.firstPages(ctx, list, list.firstTarget(), &fresh); err != nil {
 			return timed, err
 		}
 	}
@@ -89,9 +93,11 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		if time.Since(m.at) >= continuation.Life {
 			return timed, fmt.Errorf("the second pages of %s ran past the %s of the continuations they read", list.Path, continuation.Life)
 		}
-		if _, err := c.get(ctx, m.second, "second-"+list.Name); err != nil {
+		page, err := c.get(ctx, m.second, second.Form)
+		if err != nil {
 			return timed, err
 		}
+		second.read(page)
 	}
 	var walk continuationWalk
 	var walkedAt time.Time
@@ -122,10 +128,13 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 		if time.Since(walkedAt) >= continuation.Life {
 			return timed, fmt.Errorf("the last pages of %s ran past the %s of the continuation they read", list.Path, continuation.Life)
 		}
-		if _, err := c.get(ctx, walk.Last, "last-"+list.Name); err != nil {
+		page, err := c.get(ctx, walk.Last, last.Form)
+		if err != nil {
 			return timed, err
 		}
+		last.read(page)
 	}
+	timed.Checks = []continuationPageCheck{first, fresh, second, last}
 	return timed, nil
 }
 
@@ -135,6 +144,7 @@ func (r *continuationCost) recordTimed(list *continuationListSummary, timed cont
 	list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
 	list.Made = timed.Made
 	list.Renewed = timed.Renewed
+	r.summary.addWrongPages(timed.Checks...)
 	if timed.Total != list.FirstTotal {
 		return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
 	}
@@ -358,7 +368,7 @@ func (r *continuationCost) measureTries(ctx context.Context, name, target string
 				return pageRead{}, again, err
 			}
 		}
-		if err := r.writeOut("table-counters.tsv", func(f io.Writer) error { return writeCounterReadings(f, r.reads, true) }); err != nil {
+		if err := r.writeOut("table-counters.tsv", func(f io.Writer) error { return writeCounterReadings(f, r.reads) }); err != nil {
 			return pageRead{}, again, err
 		}
 		if !settled {
@@ -485,7 +495,8 @@ func (r *continuationCost) groupFirstPages(ctx context.Context, list continuatio
 	if err != nil {
 		return err
 	}
-	made, err := r.client.firstPages(ctx, list, target, phase)
+	check := list.checkPages(phase, 0)
+	made, err := r.client.firstPages(ctx, list, target, &check)
 	if err != nil {
 		return err
 	}
@@ -494,6 +505,7 @@ func (r *continuationCost) groupFirstPages(ctx context.Context, list continuatio
 		return err
 	}
 	r.summary.GroupWAL = append(r.summary.GroupWAL, groupWAL{Phase: phase, Before: before, After: after, Bytes: walBytesBetween(before, after), Made: len(made)})
+	r.summary.addWrongPages(check)
 	return r.writeSummary("wal-" + phase)
 }
 
@@ -661,10 +673,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	if err != nil {
 		return err
 	}
-	verdict, err := judgeContinuationLines(lines, continuationByForm)
-	if err != nil {
-		return err
-	}
+	verdict := judgeContinuationLines(lines)
 	growth, err := judgeContinuationGrowth(counterWindows(r.reads), r.summary.Largest.ChunkRowBytes)
 	if err != nil {
 		return err
@@ -672,6 +681,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	verdict.addGrowth(growth)
 	verdict.requireContinuations(r.summary.continuationsMade())
 	verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
+	verdict.requirePages(r.summary.WrongPages)
 	verdict.requireIssueListTimes(r.summary.IssueListTimes)
 	switch {
 	case r.pgLogDir != "":

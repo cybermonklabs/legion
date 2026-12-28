@@ -36,10 +36,13 @@ func readContinuationFixture(t *testing.T, name string) []byte {
 	return b
 }
 
+type fakeAnswer struct{ total, issues int }
+
 type fakeContinuationLists struct {
 	totals   map[string]int
 	unlinked map[string]int
 	shrinks  map[string]int
+	answers  map[string]fakeAnswer
 	keeps    func(query url.Values, total int) int
 
 	mu          sync.Mutex
@@ -111,9 +114,13 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	f.ids[form] = append(f.ids[form], id)
 	end := min(place+limit, total)
-	items := make([]map[string]string, 0, end-place)
-	for n := place; n < end; n++ {
-		items = append(items, map[string]string{"key": fmt.Sprintf("K-%d", n+1)})
+	answer, wrong := f.answers[form]
+	if !wrong {
+		answer = fakeAnswer{total: total, issues: end - place}
+	}
+	items := make([]map[string]string, answer.issues)
+	for n := range items {
+		items[n] = map[string]string{"key": fmt.Sprintf("K-%d", place+n+1)}
 	}
 	w.Header().Add("Link", `</api/v2>; rel="describedby"`)
 	if linked && end < total {
@@ -122,7 +129,12 @@ func (f *fakeContinuationLists) ServeHTTP(w http.ResponseWriter, r *http.Request
 		w.Header().Add("Link", "<"+target+`>; rel="next"`)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": total, "limit": limit, "offset": place})
+	_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": answer.total, "limit": limit, "offset": place})
+}
+
+func withTotal(list continuationList, total int) continuationList {
+	list.FirstTotal = total
+	return list
 }
 
 // TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller holds the cost run's timed phases
@@ -137,7 +149,7 @@ func TestTheContinuationClientSendsOneRequestAtATimeAsOneCaller(t *testing.T) {
 	defer server.Close()
 	client := newContinuationClient(server.URL, "test-bearer-not-a-secret")
 	ctx := context.Background()
-	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
+	for _, list := range []continuationList{withTotal(continuationIssues, 600), withTotal(newContinuationProjectList("P01"), 300)} {
 		timed, err := timeContinuationList(ctx, client, list, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("the timed phases of %s: %v", list.Name, err)
@@ -189,7 +201,8 @@ func readCapturedPage(t *testing.T, name string) capturedPage {
 // answered (testdata/continuation: first-page, later-page and last-page, each with its headers):
 // the load client sends each later page to the target of the Link rel="next" the page before it
 // answered, as it is, reads each page's keys and the first page's total, and stops at the page that
-// carries no rel="next"; the keys it read are the captured pages' 120, each once.
+// carries no rel="next"; the keys it read are the captured pages' 120, each once; and each captured
+// page, a later one too, carries the list's total and the issues of its place (continuationPageCheck).
 func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	first, later, last := readCapturedPage(t, "first-page"), readCapturedPage(t, "later-page"), readCapturedPage(t, "last-page")
 	laterTarget, lastTarget := nextLink(first.headers), nextLink(later.headers)
@@ -221,7 +234,8 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	walk, err := newContinuationClient(server.URL, "").walk(context.Background(), firstTarget, "walk-issues")
+	client := newContinuationClient(server.URL, "")
+	walk, err := client.walk(context.Background(), firstTarget, "walk-issues")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +262,16 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	if walk.Second != laterTarget || walk.Last != lastTarget {
 		t.Errorf("the walk names its second page %q and its last %q, want %q and %q", walk.Second, walk.Last, laterTarget, lastTarget)
 	}
+	for i, target := range []string{firstTarget, laterTarget, lastTarget} {
+		page, err := client.get(context.Background(), target, "captured")
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := newContinuationPageCheck("captured", 50*i, 50, 120)
+		if check.read(page); page.Status != http.StatusOK || check.Wrong != 0 {
+			t.Errorf("the captured page %d answered %s: %s", i+1, page.answer(), check.failure())
+		}
+	}
 }
 
 func continuationGroupOf(t *testing.T, verdict continuationVerdict, name string) continuationGroup {
@@ -261,63 +285,65 @@ func continuationGroupOf(t *testing.T, verdict continuationVerdict, name string)
 	return continuationGroup{}
 }
 
-// TestTheContinuationJudgeGroupsLinesByTheirContinuationField holds `loadgen continuation-judge
-// --by continuation`, production's judge: over the built server's captured access lines and a
-// production-shaped line with continuation=first, first pages (continuation=first) and later
-// pages (continuation=later) are counted apart, and the line of ?continuation=false&offset=250,
-// whose query_keys names continuation and offset and which carries no continuation field, is in
-// neither group; a group whose p95 is above 300 ms fails; and of 1,000 lines within the latency
-// limits, two 5xx answers fail the group and one passes it, as the two groups together are held.
-func TestTheContinuationJudgeGroupsLinesByTheirContinuationField(t *testing.T) {
-	captured := strings.TrimSpace(string(readContinuationFixture(t, "access-log.txt")))
-	production := `time=2026-12-03T18:17:23.497Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=broker-token caller=service:person-0 host=<name>.internal.example address=192.0.2.1 peer=192.0.2.2 user_agent=Python-urllib/3.13 status=200 elapsed_ms=141 bytes=74697 db_ms=140 db_calls=2 db_wait_ms=0 roster_wait_ms=0`
-	text := captured + "\n" +
-		withFields(production, map[string]string{"query_keys": "continuation,limit", "continuation": "first"}) + "\n" +
-		withFields(production, map[string]string{"query_keys": "continuation,limit,offset"}) + "\n"
-	verdict, err := judgeContinuationLines(judgedLines(t, text), continuationByContinuation)
-	if err != nil {
-		t.Fatal(err)
+func counterColumnAt(name string) int {
+	at := slices.Index(counterColumns, name)
+	if at < 0 {
+		panic("table-counters.tsv has no column " + name)
 	}
-	first, later := continuationGroupOf(t, verdict, "first"), continuationGroupOf(t, verdict, "later")
-	if first.Lines != 2 || later.Lines != 4 || verdict.Outside[continuationNoField] != 1 {
-		t.Errorf("the lines group as %d first pages, %d later pages and %d of neither, want 2, 4 and the offset page's 1", first.Lines, later.Lines, verdict.Outside[continuationNoField])
-	}
-	if !verdict.Passed || verdict.Together == nil || verdict.Together.Lines != 6 {
-		t.Errorf("the captured lines' verdict is %+v, want a pass over 6 lines together", verdict)
-	}
+	return at
+}
 
-	template := strings.SplitN(captured, "\n", 2)[0]
-	lines := func(n int, page string, elapsed func(int) int, status func(int) int) string {
-		var b strings.Builder
-		for i := range n {
-			b.WriteString(withFields(template, map[string]string{"continuation": page, "elapsed_ms": strconv.Itoa(elapsed(i)), "status": strconv.Itoa(status(i))}) + "\n")
-		}
-		return b.String()
+var (
+	counterWindowAt   = counterColumnAt("window")
+	counterTryAt      = counterColumnAt("try")
+	counterPhaseAt    = counterColumnAt("phase")
+	counterReadAt     = counterColumnAt("read")
+	counterOpenedAt   = counterColumnAt("opened_us")
+	counterBoundaryAt = counterColumnAt("boundary_us")
+	counterLeaseAt    = counterColumnAt("lease_held")
+	counterTableAt    = counterColumnAt("relname")
+	counterFieldsAt   = counterColumnAt("seq_tup_read")
+)
+
+func readCounterReadings(r io.Reader) ([]counterReading, error) {
+	scanner := bufio.NewScanner(r)
+	if !scanner.Scan() || scanner.Text() != strings.Join(counterColumns, "\t") {
+		return nil, fmt.Errorf("table-counters.tsv does not start with its columns %s", strings.Join(counterColumns, ","))
 	}
-	ten := func(int) int { return 10 }
-	ok := func(int) int { return 200 }
-	slow := func(i int) int { return map[bool]int{true: 400, false: 20}[i < 6] }
-	verdict, err = judgeContinuationLines(judgedLines(t, lines(100, "first", slow, ok)+lines(100, "later", ten, ok)), continuationByContinuation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if group := continuationGroupOf(t, verdict, "first"); group.P95Ms != 400 || len(group.Failures) == 0 || verdict.Passed {
-		t.Errorf("a first-page group of p95 %d ms has the failures %v (passed=%t), want a failure above 300 ms", group.P95Ms, group.Failures, verdict.Passed)
-	}
-	for _, faults := range []int{1, 2} {
-		status := func(i int) int { return map[bool]int{true: 500, false: 200}[i < faults] }
-		verdict, err = judgeContinuationLines(judgedLines(t, lines(1000, "first", ten, ok)+lines(1000, "later", ten, status)), continuationByContinuation)
-		if err != nil {
-			t.Fatal(err)
+	var readings []counterReading
+	for line := 2; scanner.Scan(); line++ {
+		cells := strings.Split(scanner.Text(), "\t")
+		if len(cells) != len(counterColumns) {
+			return nil, fmt.Errorf("table-counters.tsv line %d holds %d cells, not %d", line, len(cells), len(counterColumns))
 		}
-		group := continuationGroupOf(t, verdict, "later")
-		if failed := len(group.Failures) > 0; group.Faults != faults || failed != (faults == 2) || verdict.Passed != (faults == 1) {
-			t.Errorf("1,000 later pages with %d 5xx answers count %d and fail %v (passed=%t), want them to pass with one and fail with two", faults, group.Faults, group.Failures, verdict.Passed)
+		numbers := make([]int64, len(cells))
+		for i, cell := range cells {
+			if i == counterWindowAt || i == counterPhaseAt || i == counterLeaseAt || i == counterTableAt {
+				continue
+			}
+			n, err := strconv.ParseInt(cell, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("table-counters.tsv line %d: %s %q is no number", line, counterColumns[i], cell)
+			}
+			numbers[i] = n
 		}
-		if together := verdict.Together; together == nil || together.Lines != 2000 || together.Faults != faults || len(together.Failures) > 0 {
-			t.Errorf("the two groups together with %d 5xx answers in 2,000 lines judge as %+v, want 2,000 lines, %d 5xx and a pass", faults, together, faults)
+		reading := counterReading{Window: cells[counterWindowAt], Try: int(numbers[counterTryAt]), Phase: cells[counterPhaseAt], Read: int(numbers[counterReadAt]),
+			OpenedUs: numbers[counterOpenedAt], BoundaryUs: numbers[counterBoundaryAt], LeaseHeld: cells[counterLeaseAt] == "t"}
+		var counters tableCounters
+		for i, field := range counters.fields() {
+			*field = numbers[counterFieldsAt+i]
 		}
+		if n := len(readings); n > 0 {
+			last := &readings[n-1]
+			if last.Window == reading.Window && last.Try == reading.Try && last.Phase == reading.Phase && last.Read == reading.Read {
+				last.Tables[cells[counterTableAt]] = counters
+				continue
+			}
+		}
+		reading.Tables = map[string]tableCounters{cells[counterTableAt]: counters}
+		readings = append(readings, reading)
 	}
+	return readings, scanner.Err()
 }
 
 func counterFixture(t *testing.T) map[string]counterWindow {
@@ -426,7 +452,7 @@ func TestTheContinuationCostReadsTheServersOwnExecutions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var written bytes.Buffer
-	if err := writeCounterReadings(&written, readings, true); err != nil {
+	if err := writeCounterReadings(&written, readings); err != nil {
 		t.Fatal(err)
 	}
 	again, err := readCounterReadings(&written)
@@ -467,15 +493,17 @@ func readWALReadings(r io.Reader) ([]walReading, error) {
 	return readings, scanner.Err()
 }
 
-// TestTheContinuationJudgeNamesEachGroupAndTheGrowth holds `loadgen continuation-judge --by form`,
-// the cost run's judge: over access lines of the nine forms (the first pages of each list on a
-// heap a tenth of whose pages are dirtied among them, first-<list>-dirty10), each of 200 answers of
+// TestTheContinuationJudgeNamesEachGroupAndTheGrowth holds the cost run's judge
+// (judgeContinuationLines and judgeContinuationGrowth): over access lines of the nine forms (the
+// first pages of each list on a heap a tenth of whose pages are dirtied among them,
+// first-<list>-dirty10), each of 200 answers of
 // status 200 with elapsed_ms within the limits, every group passes; a group of 199 fails, as do a
 // group of one line and a group whose lines are all missing, each naming its count, a group whose
 // p95 is 301 ms, among them a dirty group, and one whose p99 is 1,001 ms, each naming its figure.
 // Over the PostgreSQL fixtures of capture-counters.sql, the head's second and last
 // pages pass the growth verdict, and the prefix read in the last page's place, which reads more
-// key rows than the second page, fails it, the verdict naming the rows and bytes of each page.
+// key rows than the second page, fails it, the verdict naming the rows and bytes of each page. The
+// verdict's last line is the one job/continuation-run.sh reads.
 func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
 	forms := []string{"first-issues", "first-issues-dirty10", "first-issues-rank", "second-issues", "last-issues", "first-project", "first-project-dirty10", "second-project", "last-project"}
@@ -496,21 +524,15 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 		b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + "walk-issues"}) + "\n")
 		return b.String()
 	}
-	verdict, err := judgeContinuationLines(judgedLines(t, log(nil, nil)), continuationByForm)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verdict := judgeContinuationLines(judgedLines(t, log(nil, nil)))
 	if !verdict.Passed || len(verdict.Groups) != 9 || verdict.Outside["walk-issues"] != 1 {
 		t.Errorf("nine forms of 200 answers within the limits judge as %+v, want nine groups passed and the walk outside them", verdict)
 	}
 	top := func(n, at, rest int) func(int) int {
 		return func(i int) int { return map[bool]int{true: at, false: rest}[i >= 200-n] }
 	}
-	verdict, err = judgeContinuationLines(judgedLines(t, log(map[string]int{"first-issues": 199, "first-project": 1, "second-project": 0},
-		map[string]func(int) int{"second-issues": top(11, 301, 20), "last-project": top(3, 1001, 20), "first-project-dirty10": top(11, 301, 20)})), continuationByForm)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verdict = judgeContinuationLines(judgedLines(t, log(map[string]int{"first-issues": 199, "first-project": 1, "second-project": 0},
+		map[string]func(int) int{"second-issues": top(11, 301, 20), "last-project": top(3, 1001, 20), "first-project-dirty10": top(11, 301, 20)})))
 	for form, want := range map[string]string{"first-issues": "199 answers, 199 of status 200, not exactly 200", "second-issues": "p95 301 ms", "last-project": "p99 1001 ms",
 		"first-project-dirty10": "p95 301 ms", "first-project": "1 answers, 1 of status 200, not exactly 200", "second-project": "0 answers, 0 of status 200, not exactly 200"} {
 		if group := continuationGroupOf(t, verdict, form); !strings.Contains(strings.Join(group.Failures, "; "), want) {
@@ -546,22 +568,25 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	renamed := []counterWindow{windows["second"], windows["prefix"], windows["second"], windows["last"]}
 	renamed[0].Name, renamed[1].Name = "measure-second-issues", "measure-last-issues"
 	renamed[2].Name, renamed[3].Name = "measure-second-project", "measure-last-project"
-	verdict, err = judgeContinuationLines(judgedLines(t, log(nil, nil)), continuationByForm)
-	if err != nil {
-		t.Fatal(err)
+	printed := func(v continuationVerdict) (report, lastLine string) {
+		var b strings.Builder
+		if err := writeContinuationVerdict(&b, v); err != nil {
+			t.Fatal(err)
+		}
+		report = strings.TrimSpace(b.String())
+		return report, report[strings.LastIndex(report, "\n")+1:]
+	}
+	verdict = judgeContinuationLines(judgedLines(t, log(nil, nil)))
+	if _, lastLine := printed(verdict); lastLine != "continuation-judge: PASS" {
+		t.Errorf("a passed verdict ends with %q, want continuation-judge: PASS", lastLine)
 	}
 	growths, err := judgeContinuationGrowth(renamed, chunkRowBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	verdict.addGrowth(growths)
-	var report bytes.Buffer
-	if err := writeContinuationVerdict(&report, verdict); err != nil {
-		t.Fatal(err)
-	}
-	lastLine := report.String()[strings.LastIndex(strings.TrimSpace(report.String()), "\n")+1:]
-	if verdict.Passed || !strings.HasPrefix(lastLine, "continuation-judge: FAIL") || !strings.Contains(report.String(), "11 key rows") {
-		t.Errorf("a run whose groups pass and whose last page reads the prefix judges as:\n%s\nwant a failed verdict that names the growth", report.String())
+	if report, lastLine := printed(verdict); verdict.Passed || !strings.HasPrefix(lastLine, "continuation-judge: FAIL: ") || !strings.Contains(report, "11 key rows") {
+		t.Errorf("a run whose groups pass and whose last page reads the prefix judges as:\n%s\nwant a failed verdict that names the growth", report)
 	}
 }
 
@@ -631,10 +656,7 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 		{Form: "filtered-issues-status-key", Keys: 250, Limit: 50, Sent: 50, Continuations: 50},
 		{Form: "filtered-issues-status-route-no-holder-advances", Keys: 50, Limit: 50, Sent: 50},
 	}
-	verdict, err := judgeContinuationLines(judgedLines(t, log), continuationByForm)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verdict := judgeContinuationLines(judgedLines(t, log))
 	if verdict.Outside["filtered-issues-status-open"] != 50 {
 		t.Fatalf("before the filtered groups are added, %d of the open group's lines are outside the groups, want 50", verdict.Outside["filtered-issues-status-open"])
 	}
@@ -706,10 +728,7 @@ func TestTheContinuationFilteredGroupKeepsEachTotalItsFirstPagesAnswered(t *test
 	for i := range continuationFilteredRequests {
 		log.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(map[bool]int{true: 320, false: 60}[i >= 45]), "status": "200"}) + "\n")
 	}
-	verdict, err := judgeContinuationLines(nil, continuationByForm)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verdict := judgeContinuationLines(nil)
 	verdict.addFilteredGroups(judgedLines(t, log.String()), []continuationFilteredGroup{g})
 	failures := strings.Join(continuationGroupOf(t, verdict, form).Failures, "; ")
 	for _, want := range []string{"its first pages answer 2 totals: 250, 600", "2 of its first pages made no continuation of a list that holds more keys than a page", "p95 320 ms"} {
@@ -751,10 +770,7 @@ func TestAGroupCountedAboveItsLimitIsJudgedWhateverItsFirstPagesAnswer(t *testin
 			for range continuationFilteredRequests {
 				log.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + c.form, "elapsed_ms": "320", "status": "200"}) + "\n")
 			}
-			verdict, err := judgeContinuationLines(nil, continuationByForm)
-			if err != nil {
-				t.Fatal(err)
-			}
+			verdict := judgeContinuationLines(nil)
 			verdict.addFilteredGroups(judgedLines(t, log.String()), cost.summary.FilteredGroups)
 			failures := continuationGroupOf(t, verdict, c.form).Failures
 			if len(c.want) == 0 && len(failures) > 0 {
@@ -941,7 +957,7 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 	}
 	ctx := context.Background()
 	renewed := map[string][]string{}
-	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
+	for _, list := range []continuationList{withTotal(continuationIssues, 600), withTotal(newContinuationProjectList("P01"), 500)} {
 		timed, err := timeContinuationList(ctx, client, list, nil, quiet, nil)
 		if err != nil {
 			t.Fatalf("the timed phases of %s: %v", list.Name, err)
@@ -1285,7 +1301,7 @@ func TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait(t *test
 	db := &fakeWindowDB{calls: &calls, pages: []relationVisibility{{Pages: 15_000, AllVisible: 412}, {Pages: 15_012, AllVisible: 15_008}}}
 	cost := issuesCost(t, db, newFakeContinuationLists(map[string]int{"/api/v2/issues": 600, "/api/v2/projects/P01/issues": 500}))
 	ctx := context.Background()
-	for _, list := range []continuationList{continuationIssues, newContinuationProjectList("P01")} {
+	for _, list := range []continuationList{withTotal(continuationIssues, 600), withTotal(newContinuationProjectList("P01"), 500)} {
 		if _, err := timeContinuationList(ctx, cost.client, list, nil, cost.quiet, cost.readIssuesPages); err != nil {
 			t.Fatalf("the timed phases of %s: %v", list.Name, err)
 		}
@@ -1359,7 +1375,7 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 	ctx := context.Background()
 	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}}
 	cost, calls := dirtyScenario(t, &fakeWindowDB{pages: pages, dirtied: 1_000}, map[string]int{"/api/v2/issues": 600})
-	if err := cost.dirtyGroup(ctx, continuationIssues, false); err != nil {
+	if err := cost.dirtyGroup(ctx, withTotal(continuationIssues, 600), false); err != nil {
 		t.Fatalf("a dirty group failed: %v", err)
 	}
 	walBefore, walAfter := "wal:before-first-issues-dirty10", "wal:after-first-issues-dirty10"
@@ -1399,7 +1415,7 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 	}
 
 	failed, failedCalls := dirtyScenario(t, &fakeWindowDB{pages: pages, dirtied: 1_000}, map[string]int{"/api/v2/issues": 100})
-	err := failed.dirtyGroup(ctx, continuationIssues, true)
+	err := failed.dirtyGroup(ctx, withTotal(continuationIssues, 100), true)
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "first-issues-dirty10") {
 		t.Errorf("a dirty group whose first pages made no continuation ended with %v, want a harness failure naming its form", err)
 	}
@@ -1409,7 +1425,7 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 
 	statementDB := &fakeWindowDB{pages: pages, execErrs: map[string]error{continuationDirtyStatement: errors.New("deadlock detected")}}
 	statementCost, statementCalls := dirtyScenario(t, statementDB, map[string]int{"/api/v2/issues": 600})
-	err = statementCost.dirtyGroup(ctx, continuationIssues, false)
+	err = statementCost.dirtyGroup(ctx, withTotal(continuationIssues, 600), false)
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "deadlock detected") || !strings.Contains(err.Error(), "update public.issues set last_seq = last_seq") {
 		t.Errorf("a failing update ended the dirty group with %v, want a harness failure naming the statement and its cause", err)
 	}
@@ -1419,7 +1435,7 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 
 	resetDB := &fakeWindowDB{pages: pages, dirtied: 1_000, execErrs: map[string]error{continuationAutovacuumResetStatement: errors.New("permission denied for table issues")}}
 	resetCost, _ := dirtyScenario(t, resetDB, map[string]int{"/api/v2/issues": 100})
-	err = resetCost.dirtyGroup(ctx, continuationIssues, false)
+	err = resetCost.dirtyGroup(ctx, withTotal(continuationIssues, 100), false)
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "first-issues-dirty10") || !strings.Contains(err.Error(), "permission denied for table issues") ||
 		!strings.Contains(err.Error(), "reset (autovacuum_enabled)") {
 		t.Errorf("a failed group and a failing reset ended the dirty group with %v, want both named", err)
@@ -1462,7 +1478,7 @@ func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 
 	db := &fakeWindowDB{pages: []relationVisibility{{Pages: 10_000, AllVisible: 7_500}}, dirtied: 500}
 	cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": 600})
-	err := cost.dirtyGroup(context.Background(), continuationIssues, true)
+	err := cost.dirtyGroup(context.Background(), withTotal(continuationIssues, 600), true)
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "dirtied 500 of the 10000 pages") || !strings.Contains(err.Error(), "9% to 12%") {
 		t.Errorf("a dirty group that dirtied 500 of 10,000 pages ended with %v, want a harness failure naming what it dirtied and the bounds", err)
 	}
@@ -1494,7 +1510,7 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 		"status-closed": 300, "status-closed-label": 300, "status-updated10-label": 299, "status-updated-to": 540, "rank-updated10": 540}
 	scenario := func(db *fakeWindowDB, total int) (*continuationCost, *[]string) {
 		cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": total})
-		cost.summary.Lists = []continuationListSummary{{continuationList: continuationIssues, FirstTotal: total}}
+		cost.summary.Lists = []continuationListSummary{{continuationList: withTotal(continuationIssues, total)}}
 		cost.summary.Filters = filters
 		for _, sort := range []string{"status", "rank"} {
 			for _, f := range filters {
@@ -2030,7 +2046,7 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}, {Pages: 10_002, AllVisible: 10_002}}
 	db := &fakeWindowDB{pages: pages, dirtied: 1_000, autovacuums: []autovacuumReading{{Count: 7}, {Count: 7}, {Count: 7}, {Count: 8, Last: &started}}}
 	cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": 600})
-	if err := cost.dirtyGroup(ctx, continuationIssues, true); err != nil {
+	if err := cost.dirtyGroup(ctx, withTotal(continuationIssues, 600), true); err != nil {
 		t.Fatalf("the last dirty group failed: %v", err)
 	}
 	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "wal:before-first-issues-dirty10", "request:first-issues-dirty10×200", "wal:after-first-issues-dirty10",
@@ -2055,7 +2071,7 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 
 	stuck := &fakeWindowDB{pages: pages, dirtied: 1_000, autovacuums: []autovacuumReading{{Count: 7}}}
 	stuckCost, stuckCalls := dirtyScenario(t, stuck, map[string]int{"/api/v2/issues": 600})
-	if err := stuckCost.dirtyGroup(ctx, continuationIssues, true); err != nil {
+	if err := stuckCost.dirtyGroup(ctx, withTotal(continuationIssues, 600), true); err != nil {
 		t.Fatalf("a last dirty group whose autovacuum never came failed: %v", err)
 	}
 	want = []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "wal:before-first-issues-dirty10", "request:first-issues-dirty10×200", "wal:after-first-issues-dirty10",
@@ -2084,7 +2100,7 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 func TestTheContinuationRankGroupReadsTheIssuesPagesAndItsWAL(t *testing.T) {
 	pages := []relationVisibility{{Pages: 10_000, AllVisible: 9_990}}
 	cost, calls := dirtyScenario(t, &fakeWindowDB{pages: pages}, map[string]int{"/api/v2/issues": 600})
-	if err := cost.rankFirstPages(context.Background(), continuationIssues); err != nil {
+	if err := cost.rankFirstPages(context.Background(), withTotal(continuationIssues, 600)); err != nil {
 		t.Fatalf("the rank group failed: %v", err)
 	}
 	want := []string{"quiet-read×5", "issues-pages", "wal:before-first-issues-rank", "request:first-issues-rank×200", "wal:after-first-issues-rank"}
@@ -2132,7 +2148,8 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 	fake := newFakeContinuationLists(map[string]int{"/api/v2/issues": 600})
 	fake.unlinked = map[string]int{"first-issues": 3, "first-issues-dirty10": 3}
 	cost := issuesCost(t, db, fake)
-	cost.summary.Lists = []continuationListSummary{{continuationList: continuationIssues, FirstTotal: 600, SQLTotal: 600}}
+	issues := withTotal(continuationIssues, 600)
+	cost.summary.Lists = []continuationListSummary{{continuationList: issues, SQLTotal: 600}}
 	cost.summary.IssuesVisibility = []issuesVisibility{{Phase: "first-issues", relationVisibility: relationVisibility{Pages: 10_000, AllVisible: 9_950}}}
 	ctx := context.Background()
 	late := true
@@ -2143,7 +2160,7 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 		}
 		return time.Now(), nil
 	}
-	timed, err := timeContinuationList(ctx, cost.client, continuationIssues, nil, quiet, nil)
+	timed, err := timeContinuationList(ctx, cost.client, issues, nil, quiet, nil)
 	if err != nil {
 		t.Fatalf("the timed phases failed: %v", err)
 	}
@@ -2153,10 +2170,10 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 	if err := cost.recordTimed(&cost.summary.Lists[0], timed); err != nil {
 		t.Fatalf("record the timed phases: %v", err)
 	}
-	if err := cost.rankFirstPages(ctx, continuationIssues); err != nil {
+	if err := cost.rankFirstPages(ctx, issues); err != nil {
 		t.Fatalf("the rank group failed: %v", err)
 	}
-	if err := cost.dirtyGroup(ctx, continuationIssues, false); err != nil {
+	if err := cost.dirtyGroup(ctx, issues, false); err != nil {
 		t.Fatalf("the dirty group failed: %v", err)
 	}
 	var summary continuationCostSummary
@@ -2177,10 +2194,7 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 		t.Errorf("summary.json holds the continuations made %v, want %v", made, want)
 	}
 
-	verdict, err := judgeContinuationLines(nineFormsWithinTheLimits(t), continuationByForm)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verdict := judgeContinuationLines(nineFormsWithinTheLimits(t))
 	verdict.requireContinuations(summary.continuationsMade())
 	for _, group := range verdict.Groups {
 		failures := strings.Join(group.Failures, "; ")
@@ -2196,10 +2210,7 @@ func TestTheContinuationFirstPageGroupsRequireEachFirstPageToMakeAContinuation(t
 		t.Error("a verdict whose timed first pages and dirty group made 197 continuations each passed")
 	}
 
-	whole, err := judgeContinuationLines(nineFormsWithinTheLimits(t), continuationByForm)
-	if err != nil {
-		t.Fatal(err)
-	}
+	whole := judgeContinuationLines(nineFormsWithinTheLimits(t))
 	whole.requireContinuations(map[string]int{"first-issues": 200, "first-project": 200, "first-issues-rank": 200, "first-issues-dirty10": 200})
 	if !whole.Passed {
 		t.Errorf("a verdict whose first-page groups made 200 continuations each failed: %v", whole.failures())

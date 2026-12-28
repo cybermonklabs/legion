@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -12,14 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-)
-
-const (
-	continuationByForm         = "form"
-	continuationByContinuation = "continuation"
-	continuationNoField        = "no continuation field"
 )
 
 var continuationForms = []string{
@@ -66,12 +57,6 @@ func (g *continuationGroup) judgeLatency() {
 	}
 	if g.P99Ms > limitP99Ms {
 		g.Failures = append(g.Failures, fmt.Sprintf("p99 %d ms is over %d ms", g.P99Ms, limitP99Ms))
-	}
-}
-
-func (g *continuationGroup) judgeFaults() {
-	if g.Faults*limitFaultsPer > g.Lines {
-		g.Failures = append(g.Failures, fmt.Sprintf("%d 5xx in %d is over 1 in %d", g.Faults, g.Lines, limitFaultsPer))
 	}
 }
 
@@ -142,10 +127,8 @@ func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]co
 }
 
 type continuationVerdict struct {
-	By                   string               `json:"by"`
 	Groups               []continuationGroup  `json:"groups"`
 	Failures             []string             `json:"failures,omitempty"`
-	Together             *continuationGroup   `json:"together,omitempty"`
 	Outside              map[string]int       `json:"outside_the_groups,omitempty"`
 	Growth               []continuationGrowth `json:"growth,omitempty"`
 	CheckpointsFrom      string               `json:"checkpoints_from,omitempty"`
@@ -153,53 +136,29 @@ type continuationVerdict struct {
 	Passed               bool                 `json:"passed"`
 }
 
-func judgeContinuationLines(lines []accessLine, by string) (continuationVerdict, error) {
-	v := continuationVerdict{By: by, Outside: map[string]int{}}
+func judgeContinuationLines(lines []accessLine) continuationVerdict {
+	v := continuationVerdict{Outside: map[string]int{}}
 	grouped := map[string][]accessLine{}
-	var names []string
-	switch by {
-	case continuationByForm:
-		names = continuationForms
-		for _, l := range lines {
-			form, ok := strings.CutPrefix(l.UserAgent, continuationAgent)
-			switch {
-			case !ok:
-			case slices.Contains(names, form):
-				grouped[form] = append(grouped[form], l)
-			default:
-				v.Outside[form]++
-			}
+	for _, l := range lines {
+		form, ok := strings.CutPrefix(l.UserAgent, continuationAgent)
+		switch {
+		case !ok:
+		case slices.Contains(continuationForms, form):
+			grouped[form] = append(grouped[form], l)
+		default:
+			v.Outside[form]++
 		}
-	case continuationByContinuation:
-		names = []string{accesslog.ContinuationFirst, accesslog.ContinuationLater}
-		for _, l := range lines {
-			if slices.Contains(names, l.Continuation) {
-				grouped[l.Continuation] = append(grouped[l.Continuation], l)
-			} else {
-				v.Outside[continuationNoField]++
-			}
-		}
-	default:
-		return v, fmt.Errorf("--by %q is neither %s nor %s", by, continuationByForm, continuationByContinuation)
 	}
-	for _, name := range names {
+	for _, name := range continuationForms {
 		g := newContinuationGroup(name, grouped[name])
 		g.judgeLatency()
-		if by == continuationByForm && (g.Lines != continuationRequests || g.Status200 != continuationRequests) {
+		if g.Lines != continuationRequests || g.Status200 != continuationRequests {
 			g.Failures = append(g.Failures, fmt.Sprintf("%d answers, %d of status 200, not exactly %d answers of status 200", g.Lines, g.Status200, continuationRequests))
-		}
-		if by == continuationByContinuation {
-			g.judgeFaults()
 		}
 		v.Groups = append(v.Groups, g)
 	}
-	if by == continuationByContinuation {
-		together := newContinuationGroup("first and later", slices.Concat(grouped[names[0]], grouped[names[1]]))
-		together.judgeFaults()
-		v.Together = &together
-	}
 	v.settle()
-	return v, nil
+	return v
 }
 
 func (v *continuationVerdict) addGrowth(growth []continuationGrowth) {
@@ -227,6 +186,18 @@ func (v *continuationVerdict) requireContinuations(made map[string]int) {
 	v.settle()
 }
 
+func (v *continuationVerdict) requirePages(wrong []continuationPageCheck) {
+	for _, check := range wrong {
+		i := slices.IndexFunc(v.Groups, func(g continuationGroup) bool { return g.Name == check.Form })
+		if i < 0 {
+			v.Failures = append(v.Failures, check.Form+": "+check.failure())
+			continue
+		}
+		v.Groups[i].Failures = append(v.Groups[i].Failures, check.failure())
+	}
+	v.settle()
+}
+
 func (v *continuationVerdict) requireIssueListTimes(readings []issueListTimesReading) {
 	for _, t := range readings {
 		if t.Rows != t.Issues {
@@ -236,18 +207,7 @@ func (v *continuationVerdict) requireIssueListTimes(readings []issueListTimesRea
 	v.settle()
 }
 
-func (v *continuationVerdict) settle() {
-	v.Passed = len(v.Failures) == 0
-	for _, g := range v.Groups {
-		v.Passed = v.Passed && len(g.Failures) == 0
-	}
-	if v.Together != nil && len(v.Together.Failures) > 0 {
-		v.Passed = false
-	}
-	for _, g := range v.Growth {
-		v.Passed = v.Passed && len(g.Failures) == 0
-	}
-}
+func (v *continuationVerdict) settle() { v.Passed = len(v.failures()) == 0 }
 
 func (v continuationVerdict) failures() []string {
 	failed := slices.Clone(v.Failures)
@@ -255,9 +215,6 @@ func (v continuationVerdict) failures() []string {
 		if len(g.Failures) > 0 {
 			failed = append(failed, g.Name+": "+strings.Join(g.Failures, ", "))
 		}
-	}
-	if v.Together != nil && len(v.Together.Failures) > 0 {
-		failed = append(failed, v.Together.Name+": "+strings.Join(v.Together.Failures, ", "))
 	}
 	for _, g := range v.Growth {
 		if len(g.Failures) > 0 {
@@ -269,13 +226,9 @@ func (v continuationVerdict) failures() []string {
 
 func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Grouped by %s; p50, p95 and p99 of elapsed_ms by nearest rank.\n\n", v.By)
+	b.WriteString("Grouped by form; p50, p95 and p99 of elapsed_ms by nearest rank.\n\n")
 	b.WriteString("| group | lines | status 200 | 5xx | p50 ms | p95 ms | p99 ms | verdict |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n")
-	groups := v.Groups
-	if v.Together != nil {
-		groups = append(slices.Clone(groups), *v.Together)
-	}
-	for _, g := range groups {
+	for _, g := range v.Groups {
 		verdict := "pass"
 		if len(g.Failures) > 0 {
 			verdict = "FAIL: " + strings.Join(g.Failures, "; ")
@@ -283,7 +236,7 @@ func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 		fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n", g.Name, g.Lines, g.Status200, g.Faults, g.P50Ms, g.P95Ms, g.P99Ms, verdict)
 	}
 	var marked []string
-	for _, g := range groups {
+	for _, g := range v.Groups {
 		if len(g.Checkpoints) > 0 {
 			marked = append(marked, fmt.Sprintf("- %s: %s\n", g.Name, strings.Join(g.Checkpoints, "; ")))
 		}
@@ -330,52 +283,3 @@ func readContinuationLog(path string) ([]accessLine, error) {
 }
 
 var errContinuationVerdict = errors.New("the verdict failed")
-
-func runContinuationJudge(args []string) error {
-	fs := flag.NewFlagSet("continuation-judge", flag.ExitOnError)
-	linesPath := fs.String("lines", "", "a file of Dispatch's access lines: a step's dispatch.log, or production's textPayload, one line each")
-	by := fs.String("by", "", "form: the cost run's nine forms by User-Agent; continuation: production's first and later pages by the continuation field")
-	countersPath := fs.String("counters", "", "with --by form: the cost run's table-counters.tsv, whose windows measure-second-<list> and measure-last-<list> the growth verdict reads")
-	chunkRowBytes := fs.Int64("chunk-row-bytes", 0, "with -counters: the bytes of a chunk row the growth verdict allows (summary.json's largest_continuation.chunk_row_bytes)")
-	if err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if *linesPath == "" || fs.NArg() > 0 {
-		return errors.New("continuation-judge takes -lines <file> and -by form|continuation, and no argument")
-	}
-	if *countersPath != "" && (*by != continuationByForm || *chunkRowBytes <= 0) {
-		return errors.New("-counters is the cost run's, which takes --by form and a positive -chunk-row-bytes")
-	}
-	lines, err := readContinuationLog(*linesPath)
-	if err != nil {
-		return err
-	}
-	verdict, err := judgeContinuationLines(lines, *by)
-	if err != nil {
-		return err
-	}
-	if *countersPath != "" {
-		f, err := os.Open(*countersPath)
-		if err != nil {
-			return err
-		}
-		readings, err := readCounterReadings(f)
-		_ = f.Close()
-		if err != nil {
-			return err
-		}
-		growth, err := judgeContinuationGrowth(counterWindows(readings), *chunkRowBytes)
-		if err != nil {
-			return err
-		}
-		verdict.addGrowth(growth)
-	}
-	fmt.Printf("%s: %d access lines\n\n", *linesPath, len(lines))
-	if err := writeContinuationVerdict(os.Stdout, verdict); err != nil {
-		return err
-	}
-	if !verdict.Passed {
-		return errContinuationVerdict
-	}
-	return nil
-}

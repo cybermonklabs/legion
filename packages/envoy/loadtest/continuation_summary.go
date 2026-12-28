@@ -30,6 +30,7 @@ type continuationCostSummary struct {
 	Short                 []string                    `json:"groups_too_small,omitempty"`
 	Limited               *continuationLimitedCaller  `json:"limited_caller,omitempty"`
 	FilteredGroups        []continuationFilteredGroup `json:"filtered_groups,omitempty"`
+	WrongPages            []continuationPageCheck     `json:"wrong_pages,omitempty"`
 	SizePeak              *continuationSizes          `json:"tables_size_at_peak,omitempty"`
 	IssueListTimes        []issueListTimesReading     `json:"issue_list_times,omitempty"`
 	CheckpointPoll        *checkpointsPolled          `json:"checkpoint_poll,omitempty"`
@@ -39,7 +40,6 @@ type continuationCostSummary struct {
 type continuationListSummary struct {
 	continuationList
 	SQLTotal        int           `json:"sql_total"`
-	FirstTotal      int           `json:"first_page_total"`
 	Pages           int           `json:"pages,omitempty"`
 	LastPlace       int           `json:"last_page_place"`
 	LastChunk       int           `json:"last_page_chunk"`
@@ -49,6 +49,14 @@ type continuationListSummary struct {
 	Renewed         []string      `json:"renewed,omitempty"`
 	Reads           *pageReadPair `json:"reads,omitempty"`
 	MeasuredWindows []string      `json:"measured_again,omitempty"`
+}
+
+func (s *continuationCostSummary) addWrongPages(checks ...continuationPageCheck) {
+	for _, check := range checks {
+		if check.Wrong > 0 {
+			s.WrongPages = append(s.WrongPages, check)
+		}
+	}
 }
 
 type groupWAL struct {

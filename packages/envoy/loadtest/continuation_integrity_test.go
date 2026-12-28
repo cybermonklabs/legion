@@ -2,25 +2,12 @@ package main
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestTheContinuationJudgeRequiresEveryCounterPair(t *testing.T) {
-	dir := t.TempDir()
-	linesPath := filepath.Join(dir, "dispatch.log")
-	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
-	var lines strings.Builder
-	for _, form := range continuationForms {
-		line := withFields(template, map[string]string{"user_agent": continuationAgent + form}) + "\n"
-		lines.WriteString(strings.Repeat(line, continuationRequests))
-	}
-	if err := os.WriteFile(linesPath, []byte(lines.String()), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	captured, err := readCounterReadings(bytes.NewReader(readContinuationFixture(t, "table-counters.tsv")))
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +26,7 @@ func TestTheContinuationJudgeRequiresEveryCounterPair(t *testing.T) {
 		drop []string
 		want string
 	}{
-		{"header only", []string{"measure-second-issues", "measure-last-issues", "measure-second-project", "measure-last-project"}, "issues"},
+		{"no window", []string{"measure-second-issues", "measure-last-issues", "measure-second-project", "measure-last-project"}, "issues"},
 		{"issues second absent", []string{"measure-second-issues"}, "issues"},
 		{"issues last absent", []string{"measure-last-issues"}, "issues"},
 		{"project second absent", []string{"measure-second-project"}, "project"},
@@ -50,47 +37,18 @@ func TestTheContinuationJudgeRequiresEveryCounterPair(t *testing.T) {
 			readings := slices.DeleteFunc(slices.Clone(complete), func(r counterReading) bool {
 				return slices.Contains(tc.drop, r.Window)
 			})
-			var counters bytes.Buffer
-			if err := writeCounterReadings(&counters, readings, true); err != nil {
-				t.Fatal(err)
-			}
-			countersPath := filepath.Join(t.TempDir(), "table-counters.tsv")
-			if err := os.WriteFile(countersPath, counters.Bytes(), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			runErr := func() error {
-				original := os.Stdout
-				os.Stdout = stdout
-				defer func() { os.Stdout = original }()
-				return runContinuationJudge([]string{"-lines", linesPath, "-by", "form", "-counters", countersPath, "-chunk-row-bytes", "2600"})
-			}()
-			if err := stdout.Close(); err != nil {
-				t.Fatal(err)
-			}
-			output, err := os.ReadFile(stdout.Name())
-			if err != nil {
-				t.Fatal(err)
-			}
+			growth, err := judgeContinuationGrowth(counterWindows(readings), 2600)
 			if tc.want != "" {
-				if runErr == nil || !strings.Contains(runErr.Error(), "measure-second-"+tc.want) || !strings.Contains(runErr.Error(), "measure-last-"+tc.want) {
-					t.Errorf("incomplete counters returned %v, want an error naming both required %s windows", runErr, tc.want)
-				}
-				if strings.Contains(string(output), "continuation-judge: PASS") {
-					t.Errorf("incomplete counters printed PASS:\n%s", output)
+				if err == nil || !strings.Contains(err.Error(), "measure-second-"+tc.want) || !strings.Contains(err.Error(), "measure-last-"+tc.want) {
+					t.Errorf("incomplete counters returned %v, want an error naming both required %s windows", err, tc.want)
 				}
 				return
 			}
-			if runErr != nil {
-				t.Fatalf("complete counter pairs failed: %v\n%s", runErr, output)
+			if err != nil {
+				t.Fatalf("complete counter pairs failed: %v", err)
 			}
-			for _, want := range []string{"- issues:", "- project:", "continuation-judge: PASS"} {
-				if !strings.Contains(string(output), want) {
-					t.Errorf("the complete counter verdict omits %q:\n%s", want, output)
-				}
+			if len(growth) != 2 || growth[0].List != "issues" || growth[1].List != "project" || len(growth[0].Failures)+len(growth[1].Failures) > 0 {
+				t.Errorf("the complete counters judge as %+v, want issues and project passed", growth)
 			}
 		})
 	}

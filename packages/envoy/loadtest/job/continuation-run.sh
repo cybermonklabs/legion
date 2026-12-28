@@ -80,12 +80,6 @@
 #                     latency groups are judged as any run's. Any other verdict, a pass or a
 #                     failure of other groups alone, ends the mode with 4: the control then did not
 #                     show the growth it is there to show.
-#   tests             the internal/dispatch/api test binary and the cmd/dispatch test binary built at
-#                     the head, each run against the Job's own PostgreSQL 18 with the tests that
-#                     CONTINUATION_API_TESTS and CONTINUATION_CMD_TESTS name (space-separated names,
-#                     one -test.run expression a package), as issue-list-run.sh's check-stream runs
-#                     a test binary: so tests too heavy for the issue pod run here.
-#                     Each named test must report PASS.
 #   copy              c-continuation-cost on INFRA-7159's copy of production's data, in namespace
 #                     dispatch-scratch of cluster dispatch: stack.sh setup with
 #                     LOADTEST_DISPATCH_COMMIT at the head (the same builds as cost) and start, for
@@ -99,7 +93,7 @@
 #                     (CONTINUATION_COPY_CALLER, one that reads every project) gets a personal agent
 #                     token through POST /api/v1/me/agent-tokens, sent as that person in the identity
 #                     header, as seed-tokens mints the seed's; so does continuation-limited, a login
-#                     the run then makes a restricted member on the access list of the copy's largest
+#                     the run first makes a restricted member on the access list of the copy's largest
 #                     project alone (copy_limited_caller), the limited caller. Then the same loadgen
 #                     continuation-cost on the same database, the project's list the copy's largest
 #                     project, with the limited caller's filtered groups: its preflight holds each
@@ -122,7 +116,7 @@
 # timing (check_stack_collation): each must be libc en_US.UTF-8, production's collation, or the run
 # ends with 4.
 #
-# The SQL hooks, of cost and negative-control alone (render refuses either for tests and copy):
+# The SQL hooks, of cost and negative-control alone (render refuses either for copy):
 # CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER each name one SQL file in the bucket by its
 # gs://<bucket>/<object> URI. The run copies each with the pod's own Google identity (gcloud
 # storage cp, as its uploads) before anything is built, so a URI that names no object it can read
@@ -157,7 +151,7 @@
 # storage cp, and gcloud storage rsync of cost/ each minute while continuation-cost runs), and every
 # log it wrote as logs.tgz at its end, a signal's end among them: the script is the container's PID
 # 1 (exec bash), which ignores a signal it has no handler for, so it traps TERM and INT and exits
-# 143, which runs that end on a Spot reclaim.
+# 143, which runs that end on a reclaim.
 #
 # The Job's environment (the manifest sets each):
 #   CONTINUATION_COMMIT      the 40-hex pushed head whose tree runs: this script, the harness, the server
@@ -168,7 +162,6 @@
 #                            hooks' files (above), each a gs://<bucket>/<object> URI; else empty
 #   CONTINUATION_TITLE_WORD  cost, negative-control and copy, optional: the word of the q= groups, which
 #                            must keep at least one in ten of each list's issues; else empty, for Cursor
-#   CONTINUATION_API_TESTS, CONTINUATION_CMD_TESTS  tests: the tests of each package, by name
 #   CONTINUATION_COPY_CALLER copy: the caller's login; CONTINUATION_DATABASE_URL, from the copy's
 #                            Secret, its database's URL, which this script never prints
 #   CONTINUATION_CPUS        the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
@@ -198,8 +191,6 @@
 #   CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
 #     CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
 #     bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
-#   CONTINUATION_RUN=tests-1 CONTINUATION_API_TESTS='<TestA TestB>' CONTINUATION_CMD_TESTS='<TestC>' \
-#     bash continuation-run.sh render tests >"$TMPDIR/infra-7641-tests-1.yaml"
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
 #   # once job-where names the worker that runs the Job and its pod has a node:
@@ -415,10 +406,7 @@ pg_bin=/usr/lib/postgresql/18/bin
 continuation_healthz=1800
 built_test=TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer
 built_tests=("$built_test" "${built_test}Part2" "${built_test}Part3")
-test_name='^Test[A-Za-z0-9_]+$'
 title_word_form='^[A-Za-z0-9_-]+$'
-api_rel=packages/envoy/internal/dispatch/api
-cmd_rel=packages/envoy/cmd/dispatch
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 
@@ -431,17 +419,14 @@ render_mode() {
     copy)
       class=default disk=claim deadline=21600 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
-    tests)
-      class=spot disk=claim deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
-      ;;
     *) return 1 ;;
   esac
 }
 
 render() {
-  local mode=${1:-} class disk deadline cpu_request cpu_limit memory session title rendered issues="" api="" cmd="" caller="" sql_before="" sql_after="" hook
+  local mode=${1:-} class disk deadline cpu_request cpu_limit memory session title rendered issues="" caller="" sql_before="" sql_after="" hook
   render_mode "$mode" || {
-    printf 'continuation-run: render: the mode %q is none of cost, negative-control, tests and copy\n' "$mode" >&2
+    printf 'continuation-run: render: the mode %q is none of cost, negative-control and copy\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -458,14 +443,6 @@ render() {
       [[ $issues =~ ^[1-9][0-9]*$ ]] || refused+=("CONTINUATION_ISSUES='$issues' is not a positive count of issues")
       sql_before=${CONTINUATION_SQL_BEFORE:-} sql_after=${CONTINUATION_SQL_AFTER:-}
       ;;
-    tests)
-      api=${CONTINUATION_API_TESTS:-} cmd=${CONTINUATION_CMD_TESTS:-}
-      local t
-      for t in $api $cmd; do
-        [[ $t =~ $test_name ]] || refused+=("'$t' (CONTINUATION_API_TESTS, CONTINUATION_CMD_TESTS) is no test's name")
-      done
-      [ -n "$api$cmd" ] || refused+=("tests needs CONTINUATION_API_TESTS or CONTINUATION_CMD_TESTS, a test's name or more")
-      ;;
     copy)
       caller=${CONTINUATION_COPY_CALLER:-}
       [[ $caller =~ ^[A-Za-z0-9._@+-]+$ ]] || refused+=("CONTINUATION_COPY_CALLER='$caller' is not the login of the copy's caller")
@@ -480,7 +457,7 @@ render() {
       *) refused+=("$hook applies to cost and negative-control alone, not to $mode") ;;
     esac
   done
-  [[ -z ${CONTINUATION_TITLE_WORD:-} || ( $mode != tests && $CONTINUATION_TITLE_WORD =~ $title_word_form ) ]] ||
+  [[ -z ${CONTINUATION_TITLE_WORD:-} || $CONTINUATION_TITLE_WORD =~ $title_word_form ]] ||
     refused+=("CONTINUATION_TITLE_WORD='$CONTINUATION_TITLE_WORD' is not one word for the q= groups of cost, negative-control or copy")
   if ((${#refused[@]} > 0)); then
     printf 'continuation-run: render: %s\n' "${refused[@]}" >&2
@@ -494,16 +471,13 @@ render() {
   rendered=$(
     OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title CONTINUATION_MODE=$mode CONTINUATION_CLASS=$class CONTINUATION_DISK=$disk \
       CONTINUATION_DEADLINE=$deadline CONTINUATION_CPU_REQUEST=$cpu_request CONTINUATION_CPU_LIMIT=$cpu_limit \
-      CONTINUATION_MEMORY=$memory CONTINUATION_ISSUES=$issues CONTINUATION_API_TESTS=$api CONTINUATION_CMD_TESTS=$cmd \
+      CONTINUATION_MEMORY=$memory CONTINUATION_ISSUES=$issues \
       CONTINUATION_SQL_BEFORE=$sql_before CONTINUATION_SQL_AFTER=$sql_after \
       CONTINUATION_TITLE_WORD=${CONTINUATION_TITLE_WORD:-} \
       CONTINUATION_COPY_CALLER=$caller CONTINUATION_COPY_SECRET=${CONTINUATION_COPY_SECRET:-} \
       CONTINUATION_COPY_SECRET_KEY=${CONTINUATION_COPY_SECRET_KEY:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
-        with(select(strenv(CONTINUATION_MODE) != "tests");
-          .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
-          del(.spec.template.spec.runtimeClassName)) |
         with(select(strenv(CONTINUATION_DISK) == "network");
           .spec.template.spec.volumes += [{"name": "pgdata", "ephemeral": {"volumeClaimTemplate": {"spec": {
             "accessModes": ["ReadWriteOnce"], "storageClassName": "build-scratch", "resources": {"requests": {"storage": "200Gi"}}}}}}] |
@@ -731,74 +705,6 @@ sync_outputs() {
   done
 }
 
-run_tests() {
-  local bin=$1 dir=$2 name=$3 re t rc=0
-  shift 3
-  re="^($(
-    IFS='|'
-    echo "$*"
-  ))\$"
-  note "$name: $*"
-  (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db \
-    "$bin" -test.count=1 -test.v -test.timeout="$test_timeout" -test.run "$re") >"$out/$name.test.log" 2>&1 || rc=$?
-  upload "$out/$name.test.log"
-  for t in "$@"; do
-    printf '%s\t%s\t%s\n' "$name" "$t" "$(test_verdict "$out/$name.test.log" "$t")" >>"$verdicts"
-  done
-  ((rc == 0)) || skipped+=("$name: the test binary exited $rc")
-  note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
-}
-
-verdicts_of() {
-  local name t v
-  while IFS=$'\t' read -r name t v; do
-    rows+=("| $t | $name | $v |")
-    case $v in
-      PASS) ;;
-      FAIL) failed+=("$t") ;;
-      *) skipped+=("$t $v") ;;
-    esac
-  done <"$verdicts"
-}
-
-run_tests_mode() {
-  local -a api_names cmd_names rows=() failed=() skipped=()
-  read -r -a api_names <<<"$api_tests"
-  read -r -a cmd_names <<<"$cmd_tests"
-  ((${#api_names[@]} + ${#cmd_names[@]} > 0)) || fail "tests names no test (CONTINUATION_API_TESTS, CONTINUATION_CMD_TESTS)"
-  verdicts=$out/verdicts.tsv
-  : >"$verdicts"
-  start_test_pg
-  mkdir -p -- "$work/bin"
-  if ((${#api_names[@]} > 0)); then
-    logged api-build env GOWORK=off go -C "$src/packages/envoy" test -c -o "$work/bin/api.test" ./internal/dispatch/api/ ||
-      fail "the internal/dispatch/api test binary did not build at $head_commit (api-build.log)"
-    run_tests "$work/bin/api.test" "$src/$api_rel" api "${api_names[@]}"
-  fi
-  if ((${#cmd_names[@]} > 0)); then
-    logged cmd-build env GOWORK=off go -C "$src/packages/envoy" test -c -o "$work/bin/cmd.test" ./cmd/dispatch/ ||
-      fail "the cmd/dispatch test binary did not build at $head_commit (cmd-build.log)"
-    run_tests "$work/bin/cmd.test" "$src/$cmd_rel" cmd "${cmd_names[@]}"
-  fi
-  verdicts_of
-  {
-    printf '# The named tests, run %s\n\nHead %s; the Job'"'"'s Postgres: %s; %s.\n\n' "$run" "$head_commit" "$(sed -n 1p "$out/testpg.txt")" "$(cgroup_reading)"
-    printf '| Test | Package | Verdict |\n| --- | --- | --- |\n'
-    printf '%s\n' "${rows[@]}"
-  } >"$out/tests.md"
-  upload "$out/tests.md"
-  printf '\n========== tests ==========\n' >&2
-  cat -- "$out/tests.md" >&2
-  local why=""
-  ((${#failed[@]} == 0)) || why="${failed[*]} failed"
-  if ((${#skipped[@]} > 0)); then
-    [ -z "$why" ] || why="$why; "
-    why="${why}these gave no pass and no failure: ${skipped[*]}"
-  fi
-  [ -n "$why" ] || finish 0
-  ((${#failed[@]} == 0)) || finish 3 "$why (tests.md)"
-  finish 4 "$why (tests.md)"
-}
 
 apply_negative_control() {
   local patch=$job_dir/continuation-negative-control.patch
@@ -822,7 +728,7 @@ run_built_test() {
   mkdir -p -- "$out/continuation-fixtures"
   (cd -- "$src/packages/envoy" && DISPATCH_TEST_DATABASE_URL=$test_db \
     ISSUE_CONTINUATION_CAPTURE_DIR=$out/continuation-fixtures GOWORK=off \
-    go test -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
+    go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($names)\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
   upload "$out/built-test.log"
   tar -C "$out" -czf "$out/continuation-fixtures.tgz" continuation-fixtures
   upload "$out/continuation-fixtures.tgz"
@@ -1217,9 +1123,11 @@ run_cost() {
 }
 
 mint_token() {
-  local answer
+  local answer body
+  body=$(jq -cn '{name: "INFRA-7641 continuation cost"} + if $ARGS.positional == [] then {} else {projects: $ARGS.positional} end' --args "${@:4}") ||
+    fail "could not write the token request of $2"
   answer=$(curl -sf -X POST -H "X-Dispatch-User: $2" -H 'Content-Type: application/json' \
-    -d '{"name":"INFRA-7641 continuation cost"}' "http://127.0.0.1:$1/api/v1/me/agent-tokens") ||
+    -d "$body" "http://127.0.0.1:$1/api/v1/me/agent-tokens") ||
     fail "POST /api/v1/me/agent-tokens as $2 was refused on the copy"
   jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v1/me/agent-tokens as $2 answered no token"
 }
@@ -1227,9 +1135,9 @@ mint_token() {
 copy_limited=continuation-limited
 
 copy_limited_caller() {
-  mint_token "$1" "$copy_limited" "$4"
   restricted_member "$copy_limited" "$3" "$caller" pgfile_psql "$2" ||
     fail "could not make $copy_limited a restricted member of $3 on the copy (limited-caller.log)"
+  mint_token "$1" "$copy_limited" "$4" "$3"
 }
 
 run_copy() {
@@ -1298,9 +1206,9 @@ case $mode in
     bed "$@"
     exit
     ;;
-  cost | negative-control | tests | copy) ;;
+  cost | negative-control | copy) ;;
   *)
-    printf 'continuation-run: the mode %q is none of cost, negative-control, tests, copy, render, bed and help\n\n' "$mode" >&2
+    printf 'continuation-run: the mode %q is none of cost, negative-control, copy, render, bed and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -1312,8 +1220,6 @@ trap on_stop TERM INT
 head_commit=${CONTINUATION_COMMIT:-}
 run=${CONTINUATION_RUN:-}
 issues=${CONTINUATION_ISSUES:-}
-api_tests=${CONTINUATION_API_TESTS:-}
-cmd_tests=${CONTINUATION_CMD_TESTS:-}
 sql_before=${CONTINUATION_SQL_BEFORE:-}
 sql_after=${CONTINUATION_SQL_AFTER:-}
 title_word=${CONTINUATION_TITLE_WORD:-}
@@ -1352,12 +1258,11 @@ if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image 
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 
 note "run $run: $mode at $head_commit on the node $node, $cpus CPUs, results to $bucket"
-printf 'run=%s\nmode=%s\nhead_commit=%s\ncloned_head=%s\nnode=%s\nissues=%s\napi_tests=%s\ncmd_tests=%s\ncopy_caller=%s\nstarted=%s\n%s\n' \
-  "$run" "$mode" "$head_commit" "$(git -C "$src" rev-parse HEAD)" "$node" "$issues" "$api_tests" "$cmd_tests" "$caller" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
+printf 'run=%s\nmode=%s\nhead_commit=%s\ncloned_head=%s\nnode=%s\nissues=%s\ncopy_caller=%s\nstarted=%s\n%s\n' \
+  "$run" "$mode" "$head_commit" "$(git -C "$src" rev-parse HEAD)" "$node" "$issues" "$caller" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
 upload "$out/run.txt"
 
 case $mode in
   cost | negative-control) run_cost ;;
-  tests) run_tests_mode ;;
   copy) run_copy ;;
 esac

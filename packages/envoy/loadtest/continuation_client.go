@@ -14,9 +14,10 @@ import (
 )
 
 type continuationList struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Project string `json:"project,omitempty"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Project    string `json:"project,omitempty"`
+	FirstTotal int    `json:"first_page_total"`
 }
 
 var continuationIssues = continuationList{Name: "issues", Path: "/api/v2/issues"}
@@ -31,6 +32,10 @@ func (l continuationList) firstTarget() string {
 
 func (l continuationList) rankFirstTarget() string {
 	return l.firstTarget() + "&sort=rank"
+}
+
+func (l continuationList) checkPages(form string, place int) continuationPageCheck {
+	return newContinuationPageCheck(form, place, continuationLimit, l.FirstTotal)
 }
 
 type continuationClient struct {
@@ -221,20 +226,54 @@ type continuationMade struct {
 	second string
 }
 
-func (c *continuationClient) firstPages(ctx context.Context, list continuationList, target, form string) ([]continuationMade, error) {
+type continuationContent struct {
+	Issues int `json:"issues"`
+	Total  int `json:"total"`
+}
+
+type continuationPageCheck struct {
+	Form       string              `json:"form"`
+	Place      int                 `json:"place"`
+	Want       continuationContent `json:"want"`
+	Wrong      int                 `json:"wrong"`
+	FirstWrong continuationContent `json:"first_wrong"`
+}
+
+func newContinuationPageCheck(form string, place, limit, total int) continuationPageCheck {
+	return continuationPageCheck{Form: form, Place: place, Want: continuationContent{Issues: min(limit, total-place), Total: total}}
+}
+
+func (c *continuationPageCheck) read(page continuationPage) {
+	answered := continuationContent{Issues: len(page.Keys), Total: page.Total}
+	if page.Status != http.StatusOK || answered == c.Want {
+		return
+	}
+	if c.Wrong == 0 {
+		c.FirstWrong = answered
+	}
+	c.Wrong++
+}
+
+func (c continuationPageCheck) failure() string {
+	return fmt.Sprintf("%d of its pages at place %d are wrong: the first answered %d issues of a total of %d, not %d of %d",
+		c.Wrong, c.Place, c.FirstWrong.Issues, c.FirstWrong.Total, c.Want.Issues, c.Want.Total)
+}
+
+func (c *continuationClient) firstPages(ctx context.Context, list continuationList, target string, check *continuationPageCheck) ([]continuationMade, error) {
 	var made []continuationMade
 	for range continuationRequests {
 		at := time.Now()
-		page, err := c.get(ctx, target, form)
+		page, err := c.get(ctx, target, check.Form)
 		if err != nil {
 			return nil, err
 		}
+		check.read(page)
 		if page.Status == http.StatusOK && page.Next != "" {
 			made = append(made, continuationMade{at: at, second: page.Next})
 		}
 	}
 	if len(made) == 0 {
-		return nil, fmt.Errorf("no first page of %s (%s) answered 200 with a rel=\"next\" link", list.Path, form)
+		return nil, fmt.Errorf("no first page of %s (%s) answered 200 with a rel=\"next\" link", list.Path, check.Form)
 	}
 	return made, nil
 }

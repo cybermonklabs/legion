@@ -1,8 +1,7 @@
 # continuation-job.yaml: the heavy checks of the continued /api/v2 issue lists as one
 # Kubernetes Job template: the container clones the public repository at
 # CONTINUATION_COMMIT, checks it out and runs that tree's own job/continuation-run.sh in one mode
-# (cost and negative-control for c-continuation-cost, tests for the named Postgres-backed tests the
-# issue pod cannot compile or run, copy for c-continuation-cost on INFRA-7159's copy of production's
+# (cost and negative-control for c-continuation-cost, copy for c-continuation-cost on INFRA-7159's copy of production's
 # data). The script's header says what each mode does. It is agent-infra's catalog template
 # build-warm with every EDIT line edited, as issue-list-job.yaml is.
 #
@@ -11,7 +10,7 @@
 # left to its shell) and prints the Job to create; the script's header gives the exact lines. Each
 # ${NAME} is one of these, and the repository is public, so the deployment's image and bucket and
 # the submitting session are named at render, never here:
-#   ${CONTINUATION_MODE}       cost, negative-control, tests or copy
+#   ${CONTINUATION_MODE}       cost, negative-control or copy
 #   ${CONTINUATION_COMMIT}     the 40-hex pushed head whose tree runs: the script, the harness, the server
 #   ${CONTINUATION_RUN}        the run's name, the last part of the bucket prefix the results go to
 #   ${CONTINUATION_ISSUES}     cost and negative-control: the seed's issues (178440); else empty
@@ -21,8 +20,6 @@
 #                              dispatch after them (the script's header, "The SQL hooks"); else empty
 #   ${CONTINUATION_TITLE_WORD}  cost, negative-control and copy, optional: the word of the q= groups;
 #                              else empty, for the harness's own
-#   ${CONTINUATION_API_TESTS}  tests: the internal/dispatch/api tests to run, by name, space-separated
-#   ${CONTINUATION_CMD_TESTS}  tests: the cmd/dispatch tests to run, likewise
 #   ${CONTINUATION_COPY_CALLER}  copy: the login of the caller the copy's instructions name; else empty
 #   ${CONTINUATION_IMAGE}      the worker image the issue pod runs, by digest: Go, git, curl, jq,
 #                              gcloud, PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin, and
@@ -33,8 +30,7 @@
 #                              reports to it (SKILL.md, "Name your session")
 #   ${OMP_SESSION_TITLE}       that session's title
 #   ${CONTINUATION_CLASS} ${CONTINUATION_DEADLINE} ${CONTINUATION_CPU_REQUEST} ${CONTINUATION_CPU_LIMIT}
-#   ${CONTINUATION_MEMORY}     the mode's compute class, deadline and size: the render's table of
-#                              modes (continuation-run.sh, render_mode), each number with its reason
+#   ${CONTINUATION_MEMORY}     the mode's compute class, deadline and size (continuation-run.sh, render_mode)
 # The copy mode's render also sets the namespace to dispatch-scratch and adds the container's
 # CONTINUATION_DATABASE_URL from the Secret and key the copy's instructions name
 # (CONTINUATION_COPY_SECRET, CONTINUATION_COPY_SECRET_KEY at render); no value of it is in the Job.
@@ -46,15 +42,10 @@
 # clone), and the bucket, those files' and the results', is reached with the namespace's own Google
 # account through the metadata server.
 #
-# Sizing (references/sizing.md), here and in the render's table of modes: a number no run of its
-# kind (theorem.dev/kind infra-7641-continuation-<mode>) has measured is [placeholder], with the
-# figures it was estimated from, and a measured one is [measured], beside the run it was read
-# from. cost, negative-control and copy are timed: their
-# render sets the container's CPU request equal to its limit, gives the pod template the label
-# theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request, and deletes
+# Sizing: every mode is timed: its render gives a CPU request equal to the limit, the pod template
+# has the label theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request, and no
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md), as issue-list-job.yaml's load mode is. tests runs under gVisor, as the issue pod
-# runs Postgres and the same tests.
+# (references/timing.md), as in issue-list-job.yaml's load mode.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -72,8 +63,8 @@ spec:
   # two more tries bound the cost, and the deadline counts every try.
   backoffLimit: 2
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
-  ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
-  activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # the mode's, from the render's table of modes
+  ttlSecondsAfterFinished: 86400 # the admission maximum; the Job object then deletes itself
+  activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # the mode's (render_mode)
   # A verdict (3: the check ran and failed, which the negative control's growth verdict must) and a
   # harness failure continuation-run.sh read from its tools' text (4) end the Job: neither changes
   # on a rerun. A reclaim, and any other exit, counts against backoffLimit (references/sizing.md,
@@ -91,8 +82,8 @@ spec:
   template:
     # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
     metadata:
-      # The timed modes' render adds theorem.dev/cpu-qos: "guaranteed" here (Sizing, above).
       labels:
+        theorem.dev/cpu-qos: guaranteed   # Sizing, above
         theorem.dev/kind: infra-7641-continuation-${CONTINUATION_MODE}
         theorem.dev/omp-session: *omp-session
         owner: *owner
@@ -103,10 +94,6 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      # gVisor for tests, as the issue pod runs Postgres and the same tests. The render deletes this
-      # line for the timed modes, so Postgres and Dispatch are timed without gVisor's syscall cost
-      # (Sizing, above).
-      runtimeClassName: gvisor
       # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
       # build-scratch volume, whose root is root:root 0755.
       securityContext:
@@ -121,11 +108,10 @@ spec:
       # a SIGKILL before then can leave the copy with any of them.
       terminationGracePeriodSeconds: 120
       nodeSelector:
-        # The mode's (the render's table): build-timing-c4d-highcpu-32, on demand, without gVisor and
+        # The mode's (render_mode): build-timing-c4d-highcpu-32, on demand, without gVisor and
         # C4D alone, for cost and negative-control, whose data directory the render puts on a
         # build-scratch claim of its own; the on-demand class default for copy; each cannot resume
-        # and one rerun from scratch would cost the whole run. The Spot class spot for tests
-        # (references/sizing.md, "Which class").
+        # and one rerun from scratch would cost the whole run.
         cloud.google.com/compute-class: ${CONTINUATION_CLASS}
       volumes:
         - name: scratch
@@ -136,8 +122,7 @@ spec:
                 storageClassName: build-scratch
                 resources:
                   requests:
-                    # [placeholder] tests holds two test binaries and the Job's own Postgres, copy
-                    # the builds and no corpus, and cost and negative-control Go's build and module
+                    # copy holds the builds and no corpus, and cost and negative-control Go's build and module
                     # caches (about 6 GB), the trees and the logs; the render puts their data
                     # directory on a 200Gi build-scratch claim of its own, for the corpus of 178,440
                     # issues held twice (the template dispatch_seed and the run's clone, about 5 GB
@@ -163,10 +148,6 @@ spec:
               value: "${CONTINUATION_SQL_AFTER}"
             - name: CONTINUATION_TITLE_WORD
               value: "${CONTINUATION_TITLE_WORD}"
-            - name: CONTINUATION_API_TESTS
-              value: "${CONTINUATION_API_TESTS}"
-            - name: CONTINUATION_CMD_TESTS
-              value: "${CONTINUATION_CMD_TESTS}"
             - name: CONTINUATION_COPY_CALLER
               value: "${CONTINUATION_COPY_CALLER}"
             - name: CONTINUATION_BUCKET
@@ -215,11 +196,8 @@ spec:
             capabilities: {drop: [ALL]}
             seccompProfile: {type: RuntimeDefault}
           resources:
-            # cpu and memory: the mode's (the render's table of modes, each number with its
-            # reason); memory request = limit, since memory cannot be taken back. A timed mode's CPU
-            # request = its limit, which the pod template's theorem.dev/cpu-qos label keeps; tests'
-            # CPU limit is at least its request + 1, so the CPU-burst policy leaves the request alone.
-            # ephemeral-storage: [placeholder] the container's own layer, where the work is on the
-            # claims.
+            # cpu and memory: the mode's (render_mode); memory request = limit, since memory cannot be
+            # taken back, and the CPU request = its limit, which the pod template's
+            # theorem.dev/cpu-qos label keeps. The work is on the claims, not in the container's layer.
             requests: {cpu: "${CONTINUATION_CPU_REQUEST}", memory: "${CONTINUATION_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${CONTINUATION_CPU_LIMIT}", memory: "${CONTINUATION_MEMORY}", ephemeral-storage: 10Gi}

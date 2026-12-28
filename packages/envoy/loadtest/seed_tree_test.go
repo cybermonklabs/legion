@@ -11,7 +11,7 @@ import (
 
 // TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration: `stack.sh seed --corpus
 // dispatch-seed` reads its Dispatch build's tree with common.sh's dispatch_seed_tree before it drops
-// the old seed. The list seed writes artifact_version_forms, which migration 20261222010748 adds, so
+// the old seed. The list seed writes task_run_starts, which migration 20261224144057 adds, so
 // a tree that holds no such migration is refused there, naming it, and a tree that holds it is
 // taken.
 func TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration(t *testing.T) {
@@ -32,8 +32,11 @@ func TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
+			if err := os.WriteFile(filepath.Join(migrations, "20261222010748_artifact_versions_text_form.up.sql"), []byte("select 1;\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			if tc.migration {
-				if err := os.WriteFile(filepath.Join(migrations, "20261222010748_artifact_versions_text_form.up.sql"), []byte("select 1;\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(migrations, "20261224144057_version_task_run_starts.up.sql"), []byte("select 1;\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -52,7 +55,7 @@ func TestTheSeedRefusesADispatchBuiltWithoutTheListSeedsMigration(t *testing.T) 
 				}
 				return
 			}
-			if err == nil || !strings.Contains(string(out), "20261222010748") {
+			if err == nil || !strings.Contains(string(out), "20261224144057") {
 				t.Fatalf("a tree without the list seed's migration: err=%v output=%q, want a refusal naming it", err, out)
 			}
 		})

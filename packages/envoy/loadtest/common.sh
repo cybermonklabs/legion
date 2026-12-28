@@ -931,8 +931,8 @@ dispatch_seed_tree() {
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
-  compgen -G "$tree/internal/dispatch/store/migrations/20261222010748_*.up.sql" >/dev/null ||
-    die "the tree the Dispatch build was made from, $tree, holds no migration 20261222010748, whose artifact_version_forms the list seed writes; set up with a Dispatch commit that has it"
+  compgen -G "$tree/internal/dispatch/store/migrations/20261224144057_*.up.sql" >/dev/null ||
+    die "the tree the Dispatch build was made from, $tree, holds no migration 20261224144057, whose task_run_starts the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 

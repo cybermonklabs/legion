@@ -47,11 +47,7 @@ commands:
                    the continued /api/v2 issue lists timed as one caller, one request at a time,
                    against a Dispatch on loopback, and what the server's own executions read of the
                    continuation tables; writes summary.json and report.md as each phase ends and
-                   runs continuation-judge; exit 1 on a failed verdict
-  continuation-judge
-                   a file of access lines grouped by the cost run's forms or by production's
-                   continuation field and held to the read limits, with the cost run's growth
-                   verdict; exit 1 on a failed verdict
+                   judges the run; exit 1 on a failed verdict
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -161,8 +157,6 @@ func main() {
 		err = runIssueListTotals(os.Args[2:])
 	case "continuation-cost":
 		err = runContinuationCost(os.Args[2:])
-	case "continuation-judge":
-		err = runContinuationJudge(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
