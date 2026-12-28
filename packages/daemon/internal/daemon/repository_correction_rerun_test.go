@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 const (
@@ -35,6 +36,19 @@ func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
 	fact := r.prepared(intake.ObservedIssue(written))
 	fact.Delivered = &event
 	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
+	// Production wires Dispatch's workflow read into admission (workflow_configuration.go): a todo child without the
+	// legion label is admitted once that read binds it to its parent. The daemon reads it before its next pass (R72).
+	ctx := workflowRead(r.t, context.Background(), r.pool, r.records, r.admission)
+	if _, err := intake.ApplyFact(ctx, r.pool, "controller", fmt.Sprintf("tick-after-own-write-%d", seq), intake.ControllerTick{}, r.engine, r.admission); err != nil {
+		r.t.Fatalf("apply the pass after the workflow read: %v", err)
+	}
+	ctx = workflowRead(r.t, context.Background(), r.pool, r.records, r.admission)
+	if err := payOwedPasses(ctx, r.pool, r.engine, r.admission); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := testrank.DrainAdmission(ctx, r.pool, r.admission, r.engine, r.admission); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
@@ -42,6 +56,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	ctx := context.Background()
 	r := newCorrectionRig(t)
 	r.admission = admit.New(r.records, r.engine, 2, correctionProject, quietLogger())
+	r.admission.UseTaskAdmission(localWorkflowRead(r.pool, r.records, correctionProject), func(string) {})
 	root := correctionKey
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutGate(ctx, tx, openSpecGate(correctionKey, 1)); err != nil {
@@ -65,18 +80,20 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	r.childStatusWrite(4, "todo", "acme/tools")
 	rerun := recordOf(t, r.pool, r.records, rerunChildKey)
 	r.correctedOn(rerun, "acme/tools", "release/v7.1", "acme/tools", "acme/widgets")
-	if rerun.Generation != 2 || rerun.Phase != phase.Planning {
-		t.Fatalf("the rerun child is at generation %d in %s, want its next run (generation 2) planning on the corrected repository",
-			rerun.Generation, rerun.Phase)
+	// The rerun admits the child: the task workflow, not admission, starts its first phase (R69, spec.md:479), and
+	// admission queues the start of the child's own architect.
+	if rerun.Generation != 2 || rerun.Phase != phase.Admitted || rerun.Status != "in_progress" {
+		t.Fatalf("the rerun child is at generation %d %s in %s, want its next run (generation 2) admitted in progress on the corrected repository",
+			rerun.Generation, rerun.Status, rerun.Phase)
 	}
-	planners := 0
+	architects := 0
 	for _, start := range sweptStarts(t, r.pool, rerunChildKey) {
-		if start.role == claim.RolePlanner && start.task != "" {
-			planners++
+		if start.role == claim.RoleArchitect {
+			architects++
 		}
 	}
-	if planners != 1 {
-		t.Fatalf("the rerun child holds %d planner starts carrying a task, want the one its promotion queued: the planner is its first worker", planners)
+	if architects != 1 {
+		t.Fatalf("the rerun child holds %d architect starts, want the one its admission queued", architects)
 	}
 
 	composer, err := prompts.New(t.TempDir())

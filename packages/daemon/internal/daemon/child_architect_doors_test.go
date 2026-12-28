@@ -357,8 +357,9 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
+		// The close admits the child: the task workflow, not admission, starts its first phase (R69, spec.md:479).
+		if got, starts := readIssue(t, rig.pool, doorChild), rig.architectStarts(doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" || starts != 1 {
+			t.Fatalf("the child stands %s at %s with %d queued starts of its architect once %s is done, want admitted in progress with one", got.Status, got.Phase, starts, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
@@ -397,7 +398,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			// The child's start is its admission: the task workflow, not admission, starts its first phase (R69, spec.md:479).
+			want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil)
 			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {
