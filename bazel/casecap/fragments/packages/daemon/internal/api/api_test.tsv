@@ -555,11 +555,11 @@
 ["TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite"]	300
 ["TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord"]	300
 ["TestSettingsListATokenShapedProviderVariableByItsEntry"]	300
+["TestSettingsNeverNameTheRetiredBlockerMergeEndsWait"]	300
 ["TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret"]	300
 ["TestSettingsOfAMinimalConfigurationResolvesTheDefaults"]	300
 ["TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories"]	300
 ["TestSettingsOfNamesAProjectsExperiments"]	300
-["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300
 ["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]	300

@@ -24,10 +24,7 @@ const maxInt64 = uint64(^uint64(0) >> 1)
 type builtSQL string
 
 type Postgres struct {
-	blockerMergeProject string
-	blockerMergeMaxAge  time.Duration
-	blockerMergeNow     func() time.Time
-	state               atomic.Pointer[statePublication]
+	state atomic.Pointer[statePublication]
 }
 
 type statePublication struct {

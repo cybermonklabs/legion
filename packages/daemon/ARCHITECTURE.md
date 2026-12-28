@@ -238,10 +238,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon records the unfinished `blocked_by` dependencies at declaration.
   When none of those dependencies still blocks this generation, the daemon ends the wait and wakes the worker through the same path as the deadline.
   The decision uses the Dispatch mirror, not the worker's free-text reason for waiting.
-  The controller tick refreshes blocker status for each waiting worker, even when another task keeps working, the issue has no slot or the worker runs a retro after close.
-  With `blocker_merge_ends_wait`, the daemon retains each confirmed delivery for the waiting issue's generation.
-  Every planned merge must reach its default branch.
-  A plan with no merges needs the blocker to close.
+  Dispatch's issue events carry each blocker's status; the controller tick reads no blocker.
   A project pause defers this wake until settlement after the pause.
   The retro has its own wait, independent of the merge and close.
   A pod-update message is no news.

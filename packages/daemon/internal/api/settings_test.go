@@ -861,26 +861,13 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 	}
 }
 
-func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+func TestSettingsNeverNameTheRetiredBlockerMergeEndsWait(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		on   bool
-		want string
-	}{
-		"on":  {true, "true"},
-		"off": {false, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := settingsFixtureConfig(t)
-			cfg.BlockerMergeEndsWait = tc.on
-			encoded, err := json.Marshal(SettingsOf(cfg))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, present := keysOf(t, encoded)["blocker_merge_ends_wait"]
-			if got := string(raw); present != (tc.want != "") || got != tc.want {
-				t.Fatalf("settings.blocker_merge_ends_wait = %q (present %t), want %q", got, present, tc.want)
-			}
-		})
+	encoded, err := json.Marshal(SettingsOf(settingsFixtureConfig(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, present := keysOf(t, encoded)["blocker_merge_ends_wait"]; present {
+		t.Fatalf("settings.blocker_merge_ends_wait = %s, want it absent: the setting is retired and nothing reads it", raw)
 	}
 }

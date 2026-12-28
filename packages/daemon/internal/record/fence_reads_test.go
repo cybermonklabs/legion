@@ -38,7 +38,6 @@ var listedFencedReads = []string{
 }
 
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
-	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
 	const taskID = "a"
 	const rowID = "f152995c-de90-4632-9abd-93ce64e33c20"
 	worker := claim.Token("legion-test-test-1-implementer")
@@ -62,17 +61,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record FlowIssueFactsTx": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
-			return err
-		},
-		"record Postgres.AcceptBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := blockerMerges.AcceptBlockerMerges(ctx, tx, "A-1", 1, "merge", []string{"A-2"})
-			return err
-		},
-		"record Postgres.PutBlockerMergeReads": func(ctx context.Context, tx pgx.Tx) error {
-			return blockerMerges.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: "A-2", ReadAt: time.Now()}})
-		},
-		"record Postgres.ReconcileProvisionalBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := blockerMerges.ReconcileProvisionalBlockerMerges(ctx, tx, "A-1", 1, time.Now(), []string{"A-2"}, nil, nil)
 			return err
 		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {

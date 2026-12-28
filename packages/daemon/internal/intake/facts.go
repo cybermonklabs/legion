@@ -629,8 +629,6 @@ type IssueStatus struct {
 
 type ControllerTick struct {
 	Observed []IssueStatus
-
-	BlockerMerges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }

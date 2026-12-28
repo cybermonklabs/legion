@@ -181,8 +181,6 @@ func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents [
 	return children, nil
 }
 
-func (projectionStore) BlockerMergesEnabled() bool { return false }
-
 func (s projectionStore) IssuesOf(_ context.Context, _ pgx.Tx, _ string, keys []string) ([]record.Issue, error) {
 	var issues []record.Issue
 	for _, issue := range s.issues {

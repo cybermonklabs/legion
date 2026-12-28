@@ -2293,15 +2293,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		rows, facts, line, dropped, err = a.judgeAdmissionLine(ctx, tx, issues, slots, pending, read.facts, rows)
 		return err
 	}
-	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts, now)
-	if err != nil {
-		return 0, released, err
-	}
-	if acceptancesChanged {
-		if err := refreshLine(); err != nil {
-			return 0, released, err
-		}
-	}
 	read.slots = slots
 	judgement := a.judged(read, rows, facts, line, dropped)
 	waiting, err := a.releaseSlotsForWaits(ctx, tx, issues, slots, facts, &moves)
@@ -2716,9 +2707,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}
-			}
-			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
-				return admitted, released, err
 			}
 			admitted++
 		}

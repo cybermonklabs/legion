@@ -94,7 +94,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if blocking := blockers.Blocking(rows, *issue); len(blocking) > 0 {
+	if blocking := blockers.Unfinished(rows, issue.Key); len(blocking) > 0 {
 		wait.Blockers = blocking
 	}
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
@@ -193,19 +193,8 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 	if err != nil {
 		return err
 	}
-	if e.store.BlockerMergesEnabled() {
-		now := e.now()
-		for i, wait := range waits {
-			if i > 0 && waits[i-1].issue.Key == wait.issue.Key {
-				continue
-			}
-			if err := blockers.AcceptWaitMerges(ctx, tx, e.store, rows, *wait.issue, now); err != nil {
-				return err
-			}
-		}
-	}
 	finished := slices.DeleteFunc(waits, func(wait blockedWait) bool {
-		return slices.ContainsFunc(blockers.Blocking(rows, *wait.issue), func(blocker string) bool {
+		return slices.ContainsFunc(blockers.Unfinished(rows, wait.issue.Key), func(blocker string) bool {
 			return slices.Contains(wait.run.Wait.Blockers, blocker)
 		})
 	})

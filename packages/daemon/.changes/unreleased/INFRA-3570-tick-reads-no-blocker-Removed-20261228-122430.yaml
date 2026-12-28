@@ -1,0 +1,10 @@
+kind: Removed
+body: >-
+  The controller tick reads no blocker and no merge: a `blocked_by` wait ends when Dispatch's issue events or its
+  workflow read report the blocker done. The tick still re-reads the open children of issues whose phases started, so
+  a lost close of a child in another project is repaired on the next tick. `blocker_merge_ends_wait` is retired:
+  a `legion.yaml` that still sets it loads with a warning and the daemon reads nothing from it, and the state's
+  `settings` never name it.
+time: 2026-12-28T12:24:30Z
+custom:
+    Issue: INFRA-3570

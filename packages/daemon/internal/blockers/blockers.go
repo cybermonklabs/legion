@@ -16,19 +16,15 @@ import (
 )
 
 type Row struct {
-	Status             string
-	Blockers           []string
-	Seq                int64
-	Merge              *record.BlockerMerge
-	Accepted           map[string]string
-	acceptedGeneration uint64
+	Status   string
+	Blockers []string
+	Seq      int64
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
-			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq}
 	}
 	return rows
 }
@@ -71,6 +67,11 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 		}
 	}
 	return unfinished
+}
+
+func finished(rows map[string]Row, key string) bool {
+	row, ok := rows[key]
+	return ok && row.Status == record.DoneStatus
 }
 
 func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
@@ -188,7 +189,7 @@ func startedIssueLinks(rows map[string]Row, issue string, facts record.LineFacts
 	if waits, hasTaskAdmission := facts.TaskIssueWaits[issue]; hasTaskAdmission {
 		return waits
 	}
-	return UnfinishedStarted(rows, issue)
+	return Unfinished(rows, issue)
 }
 
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
@@ -250,10 +251,6 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
-		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
-			row.Accepted, row.acceptedGeneration = nil, issue.Generation
-			rows[issue.Key] = row
-		}
 		if _, begun := started[issue.Key]; begun {
 			judged = append(judged, issue.Key)
 		}
