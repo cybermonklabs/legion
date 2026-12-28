@@ -326,7 +326,7 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
+		envelope.Message, envelope.Errors = "", nil
 		if envelope.Message == "" && len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
 		}
