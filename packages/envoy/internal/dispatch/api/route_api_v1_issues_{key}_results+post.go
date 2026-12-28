@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyResults = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/results",
 	Caller:  callerRule{Kind: callerSignedIn},

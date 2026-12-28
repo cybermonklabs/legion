@@ -520,6 +520,12 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
           )
           return Response.json({ ok: false, error: "not_authed" })
         }
+        if (new URL(request.url).pathname === "/api/conversations.info") {
+          return Response.json({
+            ok: true,
+            channel: { id: "C00000000", is_im: false, is_mpim: false },
+          })
+        }
         const { body, refusal } = await readStandinBody(request)
         if (refusal !== undefined) return refusal
         posts.push({ authorization: request.headers.get("authorization"), body })
