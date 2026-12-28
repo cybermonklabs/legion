@@ -755,6 +755,20 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			names:    []string{namedCap, streamMaxConsumersFloor, serversRefusal.Error()},
 		},
 		{
+			name:     "the server's own refusal wrapped on its way out names the cap and the server that takes it",
+			refusal:  fmt.Errorf("reconcile %s: %w", Stream, serversRefusal),
+			deployed: uncapped,
+			request:  capped,
+			names:    []string{namedCap, streamMaxConsumersFloor, serversRefusal.Error()},
+		},
+		{
+			name:     "a request that went unanswered names no setting",
+			refusal:  nats.ErrTimeout,
+			deployed: uncapped,
+			request:  capped,
+			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
+		},
+		{
 			name:     "a refusal that is no API answer names no setting",
 			refusal:  errors.New("nats: insufficient resources"),
 			deployed: uncapped,
