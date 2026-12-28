@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -121,7 +123,10 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into request_invocation_steps (login, generation, step_key, physical_key) values ('alice', $1::uuid, 'send', $2)`, generation, physical); err != nil {
 		t.Fatal(err)
 	}
-	maintenancePass(t.Context(), database.Pool, served.settleOwedDeliveries)
+	maintenancePass(t.Context(), database.Pool)
+	if err := served.settleOwedDeliveries(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL, relay: true})
 	testwait.Until(t, "the old invocation's owed delivery (listener keys)", func() ([]string, bool) {
 		keys := keysOf(sends)
@@ -136,5 +141,37 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	requireInvocationRead(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/owed-call?step_key=send", nil, "alice"), "owed-call", nil, []string{"send"}, []string{"none"}, []*int{nil})
 	if countRows(t, database, `select count(*) from request_invocations where invocation_id = 'owed-call'`) != 0 {
 		t.Fatal("maintenance did not remove the expired invocation metadata")
+	}
+}
+
+func TestTheInvocationSweepLeavesAnInvocationThatARerunHolds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), seedExpiredInvocationSteps, 4); err != nil {
+		t.Fatal(err)
+	}
+	rerun, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rerun.Rollback(context.Background())
+	if _, err := rerun.Exec(t.Context(), `select from request_invocations where login = 'alice' and invocation_id = 'call-1' for update`); err != nil {
+		t.Fatal(err)
+	}
+	const left = `select count(*) from request_invocations i join request_invocation_steps s using (login, generation) where i.invocation_id = $1`
+	if err := sweepRequestInvocations(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if held, free := countRows(t, database, left, "call-1"), countRows(t, database, left, "call-2"); held != 2 || free != 0 {
+		t.Fatalf("steps left while a rerun holds call-1: call-1 %d, call-2 %d; want 2 and 0", held, free)
+	}
+	if err := rerun.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepRequestInvocations(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if rows := countRows(t, database, `select count(*) from request_invocations`); rows != 0 {
+		t.Fatalf("invocations left once the rerun let go: %d, want 0", rows)
 	}
 }
