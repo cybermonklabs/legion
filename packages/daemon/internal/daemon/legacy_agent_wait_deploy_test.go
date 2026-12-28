@@ -73,7 +73,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 // builds, because this release's record code reads the columns they add. issueStoppedByMigration
 // joins them for issues.stopped_by and claims.stopped_start_row.
 var planColumnMigrations = map[int]bool{
-	20261224115612: true, 20261224115613: true, 20261224115614: true, issueStoppedByMigration: true,
+	20261224115612: true, 20261224115613: true, 20261224115614: true, issueStoppedByMigration: true, 20261228042008: true,
 }
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {

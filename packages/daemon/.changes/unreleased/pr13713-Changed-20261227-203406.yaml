@@ -46,6 +46,10 @@ body: |-
   Dispatch's event log, whoever made it, not the listing's newest sequence, so a stop sent after that
   move still stops the new run; a listing whose event log shows no such move re-admits nothing, and
   the issue waits for its next event or the next reconcile.
+  Migration `20261228042008_issue_todo_move_seq` adds `issues.todo_move_seq`, the sequence of the
+  issue's newest move to `todo`, and a child its root's re-admission re-enters records that move, not
+  its newest Dispatch sequence; a child whose row predates the column records its newest sequence, as
+  before. The way back drops the column, which the release before never reads.
 time: 2026-12-27T20:34:06Z
 custom:
   Issue: pr13713

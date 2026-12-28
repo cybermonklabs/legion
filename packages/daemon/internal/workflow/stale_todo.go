@@ -41,6 +41,7 @@ func (e *Engine) keepStaleTodoReading(ctx context.Context, tx pgx.Tx, key string
 		e.logOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq, "reason", "no status change at or below the reading")
 		return nil
 	}
+	reading.TodoMoveSeq = change.Seq
 	if consumedTodoSource(*issue, *change) {
 		if err := e.recordOwnWrite(ctx, tx, *issue, reading); err != nil {
 			return err

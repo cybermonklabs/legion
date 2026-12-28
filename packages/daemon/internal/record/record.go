@@ -54,6 +54,7 @@ type Issue struct {
 	TreeGeneration        uint64
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64
+	TodoMoveSeq           int64
 	Merge                 Merge
 	CloseWaitSince        *time.Time
 	CloseWait             json.RawMessage
