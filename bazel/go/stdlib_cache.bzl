@@ -36,6 +36,7 @@ find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
 exec 9<"$tmp/sdk"
 export GOROOT=/proc/self/fd/9
 "$GOROOT/bin/go" build "$@"
+"$GOROOT/bin/go" build -trimpath encoding/json go/parser
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
