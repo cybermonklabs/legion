@@ -876,6 +876,7 @@ interface PendingDispatchInput {
   readonly withdrawn: Promise<undefined>;
   readonly claim: RelayDeliveryClaim;
   state: "reserved" | "accepted" | "handed";
+  takeEnded?: () => void;
 }
 
 type AgentStreamTurn = {
@@ -884,8 +885,8 @@ type AgentStreamTurn = {
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
     readonly withdrawn: string[];
-    readonly taking: Set<PendingDispatchInput>;
-    phase: "withdrawing" | "ended" | "waiting";
+    openWithdrawals: number;
+    hasEnded: boolean;
     timer?: NodeJS.Timeout;
     failure?: string;
   };
@@ -1020,7 +1021,6 @@ interface EnvoyExtensionLater {
   refreshAgentStreamSettings: (session: string) => void;
   publishAgentStreamTurn: (session: string, turnId?: string) => void;
   settleAgentStreamTurn: () => void;
-  settleStopTake: (owner: Relay, held: DeliveryClaim, input: PendingDispatchInput) => void;
   hostSessionID: () => string;
   sessionOpen: (id: string) => boolean;
   roleTopicFollows: RoleTopicFollows;
@@ -3299,7 +3299,6 @@ function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
     Pick<InboundDialPart, "underWay"> &
     Pick<DispatchReplyPart, "postDispatchReply"> &
-    Pick<EnvoyExtensionLater, "settleStopTake"> &
     Pick<
       PersonTurnsPart,
       | "commandAnswerKey"
@@ -3335,7 +3334,6 @@ function* acceptPersonTurn(
     acceptingDispatchAttempts,
     underWay,
     postDispatchReply,
-    settleStopTake,
     commandAnswerKey,
     returnedShells,
     pendingShellTimeLeft,
@@ -3461,7 +3459,7 @@ function* acceptPersonTurn(
             }
           } finally {
             acceptingDispatchAttempts.delete(scoped);
-            if (reserved !== undefined) settleStopTake(owner, held, reserved);
+            reserved?.takeEnded?.();
           }
           if (relayOpen(owner) && holdsPendingCommand({ owner, key })) {
             await vars.activeSessionContext?.sessionManager.ensureOnDisk();
@@ -4047,8 +4045,6 @@ function installDelivery(
   const armAskAwarenessForPersonInput: EnvoyExtensionLater["armAskAwarenessForPersonInput"] = (
     ...args
   ) => later.armAskAwarenessForPersonInput(...args);
-  const settleStopTake: EnvoyExtensionLater["settleStopTake"] = (...args) =>
-    later.settleStopTake(...args);
   const createRelayDeliveryClaim = (
     owner: Relay,
     relayed: ConsumerFrame,
@@ -4155,7 +4151,6 @@ function installDelivery(
         acceptingDispatchAttempts,
         underWay,
         postDispatchReply,
-        settleStopTake,
         commandAnswerKey,
         returnedShells,
         pendingShellTimeLeft,
@@ -5993,25 +5988,28 @@ function installAgentStream(
     );
   };
 
-  const settleAgentStreamTurn = (turn = vars.agentStreamTurn): void => {
-    if (turn === undefined) return;
-    if (turn.stop !== undefined && turn.stop.phase !== "waiting") {
-      turn.stop.phase = "ended";
-      return;
-    }
-    if (vars.agentStreamTurn === turn) vars.agentStreamTurn = undefined;
-    if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
+  const answerStop = (turn: AgentStreamTurn, stop: NonNullable<AgentStreamTurn["stop"]>): void => {
+    if (!stop.hasEnded || stop.openWithdrawals > 0) return;
+    clearTimeout(stop.timer);
     if (vars.shuttingDown) return;
-    if (vars.agentStreamTurn?.session !== turn.session) publishAgentStreamTurn(turn.session);
-    if (turn.stop === undefined) return;
-    expireAgentStreamInterrupts(turn, turn.stop);
-    if (turn.stop.replies.length === 0) return;
+    expireAgentStreamInterrupts(turn, stop);
+    if (stop.replies.length === 0) return;
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: turn.stop.withdrawn,
+      withdrawn: stop.withdrawn,
     });
-    for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+    for (const reply of stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+  };
+
+  const settleAgentStreamTurn = (): void => {
+    const turn = vars.agentStreamTurn;
+    if (turn === undefined) return;
+    vars.agentStreamTurn = undefined;
+    if (!vars.shuttingDown) publishAgentStreamTurn(turn.session);
+    if (turn.stop === undefined) return;
+    turn.stop.hasEnded = true;
+    answerStop(turn, turn.stop);
   };
   later.settleAgentStreamTurn = settleAgentStreamTurn;
 
@@ -6113,35 +6111,6 @@ function installAgentStream(
     }
   };
 
-  const stopTakes = new Map<PendingDispatchInput, AgentStreamTurn>();
-
-  const endStopWithdrawal = (
-    turn: AgentStreamTurn,
-    stop: NonNullable<AgentStreamTurn["stop"]>
-  ): void => {
-    const ended = stop.phase === "ended";
-    stop.phase = "waiting";
-    if (ended) settleAgentStreamTurn(turn);
-  };
-
-  const settleStopTake: EnvoyExtensionLater["settleStopTake"] = (owner, held, input) => {
-    const turn = stopTakes.get(input);
-    const stop = turn?.stop;
-    if (turn === undefined || stop === undefined) return;
-    stopTakes.delete(input);
-    stop.taking.delete(input);
-    if (input.state === "accepted" && owner.pendingInputs.get(held) === input) {
-      const messageID = input.address.message_id;
-      input.cancellation.abort();
-      input.claim.releaseReservation();
-      dropWaitingHandoff({ owner, held });
-      stop.withdrawn.push(messageID);
-      finishStopWithdrawal(turn, new Map([[messageID, input]]), true);
-    }
-    if (stop.taking.size === 0) endStopWithdrawal(turn, stop);
-  };
-  later.settleStopTake = settleStopTake;
-
   const interruptAgentStreamTurn = (
     session: string,
     turnId: string,
@@ -6175,7 +6144,7 @@ function installAgentStream(
       return;
     }
     const abortCalled = turn.stop !== undefined;
-    turn.stop ??= { replies: [], withdrawn: [], taking: new Set(), phase: "withdrawing" };
+    turn.stop ??= { replies: [], withdrawn: [], openWithdrawals: 1, hasEnded: false };
     const stop = turn.stop;
     expireAgentStreamInterrupts(turn, stop);
     if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
@@ -6194,16 +6163,30 @@ function installAgentStream(
     const withdrawal = withdrawForStop(context, turn);
     stop.withdrawn.push(...withdrawal.keys());
     const owner = relayFor({ vars, session: turn.session });
-    for (const [, input] of pendingInputsIn({ owner })) {
-      if (input.state !== "reserved" || stopTakes.has(input)) continue;
+    const taking: PendingDispatchInput[] = [];
+    for (const [held, input] of pendingInputsIn({ owner })) {
+      if (input.state !== "reserved" || input.takeEnded !== undefined) continue;
       if (!acceptingDispatchAttempts.has(commandAnswerKey(input.address))) continue;
-      stop.taking.add(input);
-      stopTakes.set(input, turn);
+      taking.push(input);
+      stop.openWithdrawals += 1;
+      input.takeEnded = () => {
+        if (input.state === "accepted" && owner?.pendingInputs.get(held) === input) {
+          const messageID = input.address.message_id;
+          input.cancellation.abort();
+          input.claim.releaseReservation();
+          dropWaitingHandoff({ owner, held });
+          stop.withdrawn.push(messageID);
+          finishStopWithdrawal(turn, new Map([[messageID, input]]), true);
+        }
+        stop.openWithdrawals -= 1;
+        answerStop(turn, stop);
+      };
     }
     try {
       const pending = abort.call(context);
       finishStopWithdrawal(turn, withdrawal, true);
-      if (stop.taking.size === 0) endStopWithdrawal(turn, stop);
+      stop.openWithdrawals -= 1;
+      answerStop(turn, stop);
       if (pending !== undefined) {
         void pending.catch((error: unknown) => {
           logger.warn("envoy: Oh My Pi's abort rejected", {
@@ -6215,10 +6198,8 @@ function installAgentStream(
     } catch (error) {
       finishStopWithdrawal(turn, withdrawal, false);
       stop.withdrawn.length = 0;
-      for (const input of stop.taking) stopTakes.delete(input);
-      stop.taking.clear();
-      const ended = stop.phase === "ended";
-      stop.phase = "waiting";
+      for (const input of taking) delete input.takeEnded;
+      stop.openWithdrawals = 0;
       clearTimeout(stop.timer);
       stop.timer = undefined;
       stop.replies.length = 0;
@@ -6240,7 +6221,6 @@ function installAgentStream(
           reason: stop.failure,
         })
       );
-      if (ended) settleAgentStreamTurn();
     }
   };
 
@@ -8963,7 +8943,7 @@ function installRunHooks(
       !vars.shuttingDown &&
       vars.sessionID !== "" &&
       session !== "" &&
-      (vars.agentStreamTurn?.session !== session || vars.agentStreamTurn.stop?.phase === "ended")
+      vars.agentStreamTurn?.session !== session
     ) {
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };

@@ -338,13 +338,15 @@ started.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is withdrawn once
 Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
 within the accept's own time limit, and names the message. If Dispatch refuses the accept, the
-message is not withdrawn and the answer does not name it. A run that starts during that wait is a
-turn of its own, with its own Stop.
+message is not withdrawn and the answer does not name it. If the abort throws, the message is not
+withdrawn either and runs as the next turn. The live view shows the turn's end at once, and a run
+that starts during that wait is a turn of its own, with its own Stop.
 The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
-so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
+so they do not return as cards, and writes a private `envoy-stop-withdrawn` transcript entry with
+the turn id, message ids and time: one for what it withdrew at once, and one for each message
+whose accept was answered after it. No such entry reaches the model or a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:

@@ -1413,6 +1413,7 @@ describe("the live view's stop", () => {
     await until("the Send's take to reach Dispatch", () => accepts.length === 1);
     await interrupt(first, "first-run-stop");
     await emit("agent_end", aborted);
+    expect(frames(session).at(-1)?.running).toBe(false);
     await emit("agent_start");
     const second = running();
     expect(second).not.toBe(first);

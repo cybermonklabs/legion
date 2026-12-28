@@ -388,7 +388,6 @@ async function openSession<H>(
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
     },
-    /** Keeps Dispatch's answer to the next accept back until `release`. */
     holdNextAccept() {
       const held = {
         asked: Promise.withResolvers<string>(),
