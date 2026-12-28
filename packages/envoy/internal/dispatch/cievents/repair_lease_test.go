@@ -1,0 +1,348 @@
+package cievents
+
+import (
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+)
+
+// A receipt that inherits its object's claim takes the claim's own lease, never another claim's: a
+// claim's boundary and its time come from one receipt. acme's object is read and its answer stored
+// and applied, so its receipt holds the ended claim through 2, whose lease is 'infinity'. A second
+// receipt of the object, of a copy lost after that, is read under a claim through 6, and GitHub cuts
+// off the answer, as a process that stops before the broker stores the answer leaves the claim. A
+// third receipt of the object, delayed, of a copy before 6, then inherits the claim. Once the claim
+// is 31 minutes old, the pass releases both receipts and reads the object again. The control: a
+// receipt that took the greatest boundary and the greatest time of the object's receipts apart holds
+// the claim through 6 with the ended lease's 'infinity', which no lapse reaches, and that receipt
+// keeps the object from being read again.
+func TestADelayedReceiptInheritsTheLeaseOfItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 {
+		t.Fatalf("the first pass read the object %d times, want once", reads)
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+		t.Fatalf("the first read's answer, applied, settled %d receipts, want the object's one", settled)
+	}
+	first, last := rig.loseCopies(3)
+	rig.receive(contracts.GithubCheckRun, "lease-second", first)
+	rig.drop("70000", true)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if claim := rig.claimOf("lease-second"); rig.github.taken()[acme.name].drops != 1 || claim != last+1 {
+		t.Fatalf("the second pass sent %d reads whose answer GitHub cut off and left the second receipt claimed through %d,"+
+			" want one read and the claim through %d", rig.github.taken()[acme.name].drops, claim, last+1)
+	}
+	rig.receive(contracts.GithubCheckRun, "lease-third", first+1)
+	rig.drop("70000", false)
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 2 || rig.owed(acme.name, 0) != 0 {
+		t.Errorf("with the claim through %d 31 minutes old the pass read the object %d times in all and left %d receipts owed,"+
+			" want the second read and none owed: the delayed receipt holds the claim's own lease", last+1, reads,
+			rig.owed(acme.name, 0))
+	}
+}
+
+// A claim an older release takes over a receipt that inherited an ended lease holds no lease of its
+// own, and the pass gives it one, so it lapses 30 minutes later and its object is read again. acme's
+// object is read and its answer stored and applied, so its receipt holds the ended claim through 2,
+// whose lease is 'infinity'. A second receipt of the object, of a copy lost after that, inherits that
+// claim, and the older release then claims it through 6: its claim writes claimed_through alone
+// (063e8d9a), so the receipt holds the claim through 6 and the ended lease's 'infinity', and the read
+// stops before its answer is stored. The next pass reads nothing, as the claim's lease starts there;
+// once that lease is 31 minutes old the pass reads the object again. The control: a repair that gives
+// a lease only to a claim with no time never reads the object again.
+func TestAClaimAnOlderReleaseTookOverAnEndedLeaseLapses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 {
+		t.Fatalf("the first pass read the object %d times, want once", reads)
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+		t.Fatalf("the first read's answer, applied, settled %d receipts, want the object's one", settled)
+	}
+	first, last := rig.loseCopies(3)
+	rig.receive(contracts.GithubCheckRun, "lease-second", first)
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = $1 where delivery_guid = 'lease-second'`,
+		last+1); err != nil {
+		t.Fatalf("claim the receipt as the older release does: %v", err)
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 || rig.owed(acme.name, 0) != 0 {
+		t.Fatalf("the pass that found the older release's claim read the object %d times in all and left %d receipts owed,"+
+			" want no more reads and none owed: the claim's lease starts there", reads, rig.owed(acme.name, 0))
+	}
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 2 || rig.owed(acme.name, 0) != 0 {
+		t.Errorf("with the older release's claim through %d 31 minutes into its lease the pass read the object %d times in"+
+			" all and left %d receipts owed, want the second read and none owed", last+1, reads, rig.owed(acme.name, 0))
+	}
+}
+
+// The search for a lapsed claim's answer is bounded in each pass and goes on in the next from where
+// it stopped, so a long run of other messages on its repository's repair subject neither holds the
+// claim for good nor takes the pass from its reads. acme's loss is two ranges, its first object alone
+// and then 7 more, and the pass may read 2 objects. GitHub cuts off the answer to the first object's
+// read, so its claim stays, and 20,000 other messages are then stored on acme/app's repair subject.
+// With the claim 31 minutes old, each of two passes of 1 s reads an object of the second range. The
+// claim's search reads at most 1,000 messages a pass, so within 20 more passes of 5 minutes the claim
+// is released and its object read again. The control: a search that reads the subject from its first
+// message under the pass's deadline takes each 1 s pass whole, and the pass reads nothing.
+func TestALapsedClaimsSearchBehindALongSubjectLeavesThePassToItsReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const prefix, searchReads = 20000, 1000
+	acme := &budgetAccount{name: "acme", id: 101, objects: 8, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{cuts: []int{1}}, acme)
+	rig.seen(acme)
+	rig.step.ReadsPerPass, rig.step.ReadPace = 2, time.Millisecond
+	rig.drop("70000", true)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if drops := rig.github.taken()[acme.name].drops; drops != 1 {
+		t.Fatalf("the first pass sent %d reads whose answer GitHub cut off, want the first object's read", drops)
+	}
+	js := rig.jetStream()
+	subject := contracts.GithubCIRepairSubject(acme.name, "app")
+	for sent := 0; sent < prefix; {
+		for range min(1000, prefix-sent) {
+			if _, err := js.PublishAsync(subject, []byte(`{"source":"another repair"}`)); err != nil {
+				t.Fatal(err)
+			}
+			sent++
+		}
+		select {
+		case <-js.PublishAsyncComplete():
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	rig.drop("70000", false)
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	for pass := 1; pass <= 2; pass++ {
+		before := rig.github.taken()[acme.name].reads
+		rig.step.Run(ctx, time.Now().Add(time.Second))
+		if got := rig.github.taken()[acme.name].reads - before; got == 0 || rig.github.reads()["70000"] != 0 {
+			t.Fatalf("1 s pass %d, with the lapsed claim's search behind %d messages, read %d objects and the claim's object %d"+
+				" times, want an object of the second range: the search leaves the pass to its reads", pass, prefix, got,
+				rig.github.reads()["70000"])
+		}
+	}
+	passes := 0
+	for passes < prefix/searchReads && rig.github.reads()["70000"] == 0 {
+		passes++
+		rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	}
+	if reads := rig.github.reads()["70000"]; reads != 1 {
+		t.Errorf("after %d more passes the lapsed claim's object was read %d times, want once: its search reads up to %d"+
+			" messages a pass and goes on from where it stopped", passes, reads, searchReads)
+	}
+}
+
+// The search for a lapsed claim's answer takes only an answer of the claim's own kind: a check run's
+// answer does not keep the claim of a check suite with the same id, head, context and attempt. acme's
+// check run 70000 is read and its answer stored; a check suite with the same id and head is then
+// claimed at the check run's boundary, as a read of it whose answer was cut off leaves it. With the
+// suite's claim 31 minutes old the release of lapsed claims frees it, so its receipt is owed again,
+// and the check run's claim stays. The control: a search that matches no kind keeps the suite's
+// claim for good on the check run's answer, which the CI intake applies to the check run alone.
+func TestAnotherKindsAnswerDoesNotKeepALapsedClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 || rig.storedAnswers(acme.name) != 1 {
+		t.Fatalf("the first pass read the check run %d times and stored %d answers, want one of each",
+			reads, rig.storedAnswers(acme.name))
+	}
+	through := rig.claimOf("budget-1")
+	rig.receive(contracts.GithubCheckSuite, "lease-suite", 1)
+	suite := receiptDebt{object: lanerepair.Object{Kind: contracts.GithubCheckSuite, Repo: acme.name + "/app", HeadSHA: readerSHA,
+		ID: 70000}, epoch: rig.epoch, rawSeq: 1, receiptSeq: 1001, delivery: "lease-suite"}
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, suite, through, false); err != nil || !claimed {
+		t.Fatalf("claim the check suite through %d: %t, %v; want the claim", through, claimed, err)
+	}
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	if err := rig.step.releaseLapsedClaims(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if claim := rig.claimOf("lease-suite"); claim != 0 {
+		t.Errorf("the check suite's lapsed claim holds through %d, want it released: the stored answer is the check run's", claim)
+	}
+	if claim := rig.claimOf("budget-1"); claim != through {
+		t.Errorf("the check run's claim holds through %d, want %d: its read's answer is stored", claim, through)
+	}
+}
+
+// An answer through boundary B settles each receipt of its object at or before B, whatever claim the
+// receipt holds when the CI intake applies it, a later read's claim through B2 > B included. acme's
+// object is read, its answer stored through 2, and the process stops there; a pass that missed the
+// answer releases the claim. 3 more copies arrive, the next pass claims the object through 5, and
+// GitHub cuts off that read's answer. The CI intake then applies the stored answer through 2, and it
+// settles the receipt. The control: an intake that settles a receipt only under its answer's own
+// claim, or under none, settles nothing, and once the later claim lapses the receipt is read again
+// though an applied answer covers it.
+func TestAnAnswerSettlesItsReceiptUnderALaterClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	rig.step.stopAfterStore = func() bool { return true }
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 || rig.storedAnswers(acme.name) != 1 {
+		t.Fatalf("the first pass read the object %d times and stored %d answers, want one of each",
+			reads, rig.storedAnswers(acme.name))
+	}
+	answered := rig.claimOf("budget-1")
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 0, claimed_at = null`); err != nil {
+		t.Fatalf("release the claim: %v", err)
+	}
+	rig.copies(3)
+	rig.step.stopAfterStore = nil
+	rig.drop("70000", true)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if later := rig.claimOf("budget-1"); rig.github.taken()[acme.name].drops != 1 || later != answered+3 {
+		t.Fatalf("the second pass sent %d reads whose answer GitHub cut off and left the receipt claimed through %d,"+
+			" want one read and the claim through %d", rig.github.taken()[acme.name].drops, later, answered+3)
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+		t.Errorf("the stored answer through %d, applied under the later claim through %d, settled %d receipts, want acme's one",
+			answered, answered+3, settled)
+	}
+}
+
+// A claim the pass releases behind its range's cursor is read in that pass: the release moves the
+// cursor back to the released receipt and gives the range the first turn, so the first pass after a
+// lease lapses reads the object again, as the crash runs of proof 2 in the CI lane's runbook
+// (docs/site/src/content/docs/dispatch/ci-lane.md) count on. acme's 15 objects are one range, and the
+// pass may read 5. GitHub cuts off the answer to the first object's read, so its claim stays, and two
+// passes leave the range's cursor past the first object with receipts still owed. With the first
+// object's claim 31 minutes old, the next pass reads it again. The control: a release that leaves the
+// cursor where it was reads later objects in that pass, and the first only once the range comes round.
+func TestAClaimReleasedBehindTheCursorIsReadInThatPass(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 15)
+	rig.step.ReadsPerPass = 5
+	rig.drop("70000", true)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.drops != 1 || got.reads == 0 || rig.owed(acme.name, 0) == 0 {
+		t.Fatalf("two passes sent %d reads whose answer GitHub cut off, read %d objects and left %d receipts owed,"+
+			" want the first object's read, others read and some owed, so the cursor is past the first object",
+			got.drops, got.reads, rig.owed(acme.name, 0))
+	}
+	rig.drop("70000", false)
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 {
+		t.Errorf("the first pass after the first object's claim lapsed read it %d times, want once: its released receipt is"+
+			" behind the range's cursor", reads)
+	}
+}
+
+// newLeaseRig is a budget rig of one installation, acme, with objects check runs of acme/app, each its
+// own receipt of a lost copy, whose token and window the process has seen; reads go 1 ms apart.
+func newLeaseRig(t *testing.T, objects int) (*budgetRig, *budgetAccount) {
+	t.Helper()
+	acme := &budgetAccount{name: "acme", id: 101, objects: objects, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	return rig, acme
+}
+
+// drop makes GitHub cut off, or no longer cut off, the answers to reads of object id.
+func (rig *budgetRig) drop(id string, cut bool) {
+	rig.github.mu.Lock()
+	defer rig.github.mu.Unlock()
+	if cut {
+		rig.github.dropped[id] = true
+	} else {
+		delete(rig.github.dropped, id)
+	}
+}
+
+// receive applies, as the CI intake does, a receipt of kind for acme/app's object 70000 at head
+// readerSHA, delivery guid, of the copy at raw.
+func (rig *budgetRig) receive(kind, guid string, raw int64) {
+	t, ctx := rig.t, rig.t.Context()
+	t.Helper()
+	msg := Message{PublishedAt: time.Now(), StreamSeq: uint64(1000 + raw), Receipt: &contracts.GitHubCIReceipt{
+		Repository: contracts.GitHubCIReceiptRepository{FullName: movedAccount + "/app", ID: 1}, HeadSHA: readerSHA,
+		Kind: kind, ObjectID: 70000, DeliveryGUID: guid, RawStream: cievidence.CopiesStream, RawSequence: uint64(raw),
+		RawEpoch: rig.epoch,
+	}}
+	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+		_, err := applyReceipt(ctx, tx, msg)
+		return err
+	}); err != nil {
+		t.Fatalf("apply the receipt %s: %v", guid, err)
+	}
+}
+
+// claimOf is the boundary of the claim the receipt of delivery guid holds, 0 for none.
+func (rig *budgetRig) claimOf(guid string) int64 {
+	rig.t.Helper()
+	var through int64
+	if err := rig.pool.QueryRow(rig.t.Context(), `select claimed_through from ci_receipt_debts where delivery_guid = $1`,
+		guid).Scan(&through); err != nil {
+		rig.t.Fatalf("read the claim of %s: %v", guid, err)
+	}
+	return through
+}
+
+func (rig *budgetRig) jetStream() natsgo.JetStreamContext {
+	rig.t.Helper()
+	js, err := rig.step.Publisher.Bus.Connection().JetStream()
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	return js
+}
+
+// copies stores n more copies on the copy stream, so the next read's boundary is n higher.
+func (rig *budgetRig) copies(n int) {
+	rig.t.Helper()
+	js := rig.jetStream()
+	for range n {
+		if _, err := js.Publish(cievidence.CopiesSubjectPrefix+"acme.app.check_run.completed", []byte("copy")); err != nil {
+			rig.t.Fatalf("store a copy: %v", err)
+		}
+	}
+}
+
+// loseCopies stores n copies and one more on the copy stream and purges the n, as a loss after the
+// rig's own, and records their range as the rig's own range is recorded: it answers the range's
+// first and last sequences. The copy after them bounds the next read.
+func (rig *budgetRig) loseCopies(n int) (first, last int64) {
+	t, ctx := rig.t, rig.t.Context()
+	t.Helper()
+	before, err := rig.step.Publisher.Bus.CIStreamInfo(ctx, cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, last = int64(before.LastSeq)+1, int64(before.LastSeq)+int64(n)
+	rig.copies(n + 1)
+	if err := rig.jetStream().PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: uint64(last + 1)}); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := rig.pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through,
+			earliest_at, observed_at, phase, receipt_covered_at, receipt_covered_epoch)
+		select stream_epoch, $1, $2, $3, earliest_at, observed_at, phase, receipt_covered_at, receipt_covered_epoch
+		from ci_loss_recovery where first_seq = 1`, first, last, last+1)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the lost range %d to %d: %v", first, last, err)
+	}
+	return first, last
+}
