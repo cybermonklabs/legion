@@ -628,6 +628,8 @@ type dispatchRun struct {
 	command        *exec.Cmd
 	bound          context.Context
 	stdout, stderr *bytes.Buffer
+	began          time.Time
+	mark           int
 }
 
 func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole, env []string, args ...string) dispatchRun {
@@ -638,11 +640,12 @@ func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole
 	command.Env = env
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	return dispatchRun{args: args, command: command, bound: bound, stdout: &stdout, stderr: &stderr}
+	return dispatchRun{args: args, command: command, bound: bound, stdout: &stdout, stderr: &stderr, began: time.Now(), mark: r.proxy.count()}
 }
 
 func (r *dispatchBrokerRig) ran(call dispatchRun, err error) rigRun {
 	r.t.Helper()
+	r.proxy.served(r.t, call.mark, call.began, call.args[0])
 	run := rigRun{stdout: call.stdout.String(), stderr: call.stderr.String()}
 	if call.bound.Err() != nil {
 		r.t.Fatalf("dispatch %s under bun did not exit before testwait.Context ended (%v); it printed:\n%s\n%s",
@@ -872,10 +875,11 @@ type recordingProxy struct {
 	inFlight map[int]struct{}
 	tokens   map[string]string
 	arrived  chan struct{}
+	took     map[int]time.Duration
 }
 
 func newRecordingProxy() *recordingProxy {
-	p := &recordingProxy{inFlight: map[int]struct{}{}, tokens: map[string]string{}, arrived: make(chan struct{}, 1)}
+	p := &recordingProxy{inFlight: map[int]struct{}{}, tokens: map[string]string{}, arrived: make(chan struct{}, 1), took: map[int]time.Duration{}}
 	p.landed = sync.NewCond(&p.mu)
 	return p
 }
@@ -929,6 +933,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 			}
 			p.mu.Lock()
 			p.records[index] = record
+			p.took[index] = time.Since(record.At)
 			delete(p.inFlight, index)
 			p.landed.Broadcast()
 			p.mu.Unlock()
@@ -958,6 +963,29 @@ func (p *recordingProxy) token(digest string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.tokens[digest]
+}
+
+func (p *recordingProxy) served(t *testing.T, mark int, began time.Time, command string) {
+	total := time.Since(began)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var server, before time.Duration
+	open := 0
+	for index := mark; index < len(p.records); index++ {
+		record := p.records[index]
+		if index == mark {
+			before = record.At.Sub(began)
+		}
+		took, answered := p.took[index]
+		if !answered {
+			open++
+			took = time.Since(record.At)
+		}
+		server += took
+		t.Logf("REQ %s %s %s %d us", command, record.Method, record.Route, took.Microseconds())
+	}
+	t.Logf("CMD %s total %d us, requests %d, open %d, server %d us, before the first %d us",
+		command, total.Microseconds(), len(p.records)-mark, open, server.Microseconds(), before.Microseconds())
 }
 
 func (p *recordingProxy) count() int {
