@@ -264,8 +264,7 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
-  Whether a link lies at that path still counts.
-  Where the unit found nothing there and a file or directory lies there when it ends, as with a cache that it wrote itself, what lies there then counts in place of nothing.
+  Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.

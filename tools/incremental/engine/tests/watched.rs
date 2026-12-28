@@ -490,21 +490,73 @@ fn a_file_with_which_the_plug_in_always_stops_is_not_called_checked() {
 }
 
 /// A unit looked for its cache without following a link, found nothing there, and wrote it, as an interpreter does with the
-/// compiled form of a module, and its plug-in says that it used the cache only in part. Whether the cache is there is for
-/// the plug-in's questions to say, so the run after it keeps the unit. A link that comes there later still counts: nothing
-/// says that the unit uses a link as it uses the file that it wrote.
+/// compiled form of a module, and its plug-in says that it used the cache only in part. Whether a link lies there still
+/// counts, and the engine is not told who put the file there, so the run after it runs the unit again: that is only slow.
+/// A link that comes there later counts as well.
 #[test]
-fn a_cache_that_its_unit_found_absent_and_wrote_counts_as_the_unit_left_it() {
+fn a_cache_that_its_unit_found_absent_and_wrote_runs_it_again() {
     let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
     let mut project = Project::new(&["cached=cache:module.cache"], &options);
     project.hands_out = true;
     assert_eq!(project.ran(), ["cached"]);
     let again = project.run();
-    assert!(again["cached"].starts_with("kept"), "what it wrote itself does not run it again: {again:?}");
+    assert!(again["cached"].contains(r#"{"link":"module.cache"}"#), "nothing lay there when it looked: {again:?}");
     fs::remove_file(project.scratch.path("module.cache")).unwrap();
     symlink("nowhere", project.scratch.path("module.cache")).unwrap();
     let linked = project.run();
     assert!(linked["cached"].contains(r#"{"link":"module.cache"}"#), "a link that leads nowhere: {linked:?}");
+}
+
+/// Writes `text` at `path` in the project once a waiting unit says in its memory that it looked there.
+fn write_when_looked(project: &Project, path: &str, text: &'static str) -> std::thread::JoinHandle<()> {
+    let (looked, at) = (project.scratch.path("memory/looked"), project.scratch.path(path));
+    std::thread::spawn(move || {
+        for _ in 0..3000 {
+            if looked.exists() {
+                return fs::write(&at, text).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the unit never looked");
+    })
+}
+
+/// The unit found nothing where its plug-in says that it used a file in part, and somebody else put a file there while it
+/// ran. The unit never saw that file, so the run after it runs the unit.
+#[test]
+fn a_cache_that_somebody_else_put_where_the_unit_found_nothing_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["waits=wait:module.cache"], &options);
+    project.hands_out = true;
+    let writer = write_when_looked(&project, "module.cache", "cache");
+    assert_eq!(project.ran(), ["waits"]);
+    writer.join().unwrap();
+    let again = project.run();
+    assert!(again["waits"].contains(r#"{"link":"module.cache"}"#), "it never saw that file: {again:?}");
+}
+
+/// The same, where another unit of the run wrote the file, before the plug-in said that the first one ended.
+#[test]
+fn a_cache_that_another_unit_wrote_where_the_unit_found_nothing_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["a=peek:module.cache", "b=cache:module.cache"], &options);
+    project.hands_out = true;
+    assert_eq!(project.ran(), ["a", "b"]);
+    let again = project.run();
+    assert!(again["a"].contains(r#"{"link":"module.cache"}"#), "it never saw that file: {again:?}");
+}
+
+/// The same, where the unit wrote its cache itself, and somebody else wrote other bytes there before the unit ended.
+#[test]
+fn a_cache_that_somebody_else_changed_after_the_unit_wrote_it_runs_it_again() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["waits=waitcache:module.cache"], &options);
+    project.hands_out = true;
+    let writer = write_when_looked(&project, "module.cache", "other");
+    assert_eq!(project.ran(), ["waits"]);
+    writer.join().unwrap();
+    let again = project.run();
+    assert!(again["waits"].contains(r#"{"link":"module.cache"}"#), "it never saw those bytes: {again:?}");
 }
 
 #[test]
