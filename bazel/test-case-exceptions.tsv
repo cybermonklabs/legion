@@ -11575,7 +11575,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADeliveryAKilledProcessLeftPendingIsSentByTheOther"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADispatchServerChangesNoSettingOfAProvisionedStream"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADocumentWriteOnOneProcessReachesTheOpenEditorOnTheOther"]	300	-
@@ -19575,7 +19574,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnEmptyCompleteVerifyReadAnswersTheRequest"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound"]	300	-
@@ -19608,11 +19606,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheStopIsInThePassLine"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyAnswersOpenHeadsFirst"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsListsARequestWrittenAgainDuringTheRead"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifySkipsFormerHeadReadAndMarksHoldingIssues"]	300	-
