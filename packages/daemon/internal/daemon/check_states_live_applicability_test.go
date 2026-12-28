@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -32,8 +34,6 @@ func init() {
 		Project: "ACME", Repo: "acme/legion", Issues: issues, Pane: (*statesProof).appPaneTarget, Run: (*statesProof).applicability})
 }
 
-// appPaneTarget is the pull request the tester pane tests: named's first part, legion/<key>.a in
-// acme/legion, at a commit of its own on that window's main.
 func (r *statesProof) appPaneTarget() statesPaneTarget {
 	issue := r.issues["named"][0]
 	number, err := statesAppNumber(issue, 1)
@@ -146,10 +146,28 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 			"submitted_at": pull.updatedAt.UTC().Format(time.RFC3339Nano), "user": map[string]any{"login": "alice", "type": "User"}},
 		"sender": map[string]any{"login": "alice", "type": "User"},
 	})
-	run := statesRun{id: int64(pull.number)*100 + 1, name: "ci-ok", status: "completed", conclusion: "success", startedAt: time.Now(), completedAt: time.Now()}
-	event := checkRunHook("completed", pull, pull.head, run)
-	event["repository"] = statesRepository(repo)
-	r.listener.post("check_run", event)
+	// An Actions check is not complete evidence without its workflow attempt and completed suite.
+	now := time.Now()
+	run := statesRun{id: int64(pull.number)*100 + 1, name: statesWindowCIJob, status: "completed", conclusion: "success", startedAt: now, completedAt: now}
+	repository := statesRepository(repo)
+	check := checkRunHook("completed", pull, pull.head, run)
+	check["repository"] = repository
+	jobURL := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", repo, run.workflowRunID(), run.id)
+	check["check_run"].(map[string]any)["html_url"] = jobURL
+	check["check_run"].(map[string]any)["details_url"] = jobURL
+	r.listener.post("check_run", check)
+
+	workflow := workflowRunHook(pull, pull.head, run)
+	workflow["repository"] = repository
+	workflowRun := workflow["workflow_run"].(map[string]any)
+	workflowRun["repository"] = repository
+	workflowRun["head_repository"] = repository
+	workflowRun["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.workflowRunID())
+	r.listener.post("workflow_run", workflow)
+	suite := checkSuiteHook(pull, pull.head, run)
+	suite["repository"] = repository
+	suite["check_suite"].(map[string]any)["repository"] = repository
+	r.listener.post("check_suite", suite)
 	return p
 }
 
@@ -216,8 +234,6 @@ func (r *statesProof) appPair(issue *statesIssue) (*statesApplicablePull, *state
 	return r.appOpen(issue, "acme/legion", ".a", 1), r.appOpen(issue, "acme/infra", ".b", 2)
 }
 
-// appWait asks read every 200 ms, through testwait.Holds, until it holds. After statesWait it
-// fails assertion with read's last detail, and the onTimeout diagnostics print after that line.
 func (r *statesProof) appWait(assertion string, read func() (bool, string), onTimeout ...func()) {
 	var detail string
 	if testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
@@ -295,12 +311,14 @@ func (r *statesProof) appRequireCompared(issue *statesIssue, id string, want ...
 		results := r.appResults(issue)
 		check, ok := statesAppCheck(results, id)
 		got := statesAppHeads(check)
-		return ok && slices.Equal(got, want) && check.PassStands.Reason != "not_yet_due", fmt.Sprintf("%s compared %v, reason %q, want %v", id, got, check.PassStands.Reason, want)
+		if len(want) == 0 {
+			return ok && len(got) == 0 && check.PassStands.Reason == dispatch.PassStandsReasonNoPullRequestOnBranches,
+				fmt.Sprintf("%s compared %v, reason %q, want no applicable pull requests", id, got, check.PassStands.Reason)
+		}
+		return ok && slices.Equal(got, want), fmt.Sprintf("%s compared %v, want %v", id, got, want)
 	})
 }
 
-// appRequireAnswers waits until the results route answers each check of want as want says
-// (PassStands.Answer).
 func (r *statesProof) appRequireAnswers(issue *statesIssue, want map[string]string) {
 	r.appWait("named-answers", func() (bool, string) {
 		results := r.appResults(issue)
@@ -344,7 +362,8 @@ func (r *statesProof) appRetract(id string) {
 func (r *statesProof) appRequireAnswer(issue *statesIssue, id, answer string) {
 	r.appWait("result-answer", func() (bool, string) {
 		check, found := statesAppCheck(r.appResults(issue), id)
-		return found && check.PassStands.Answer == answer && check.PassStands.Reason != "not_yet_due", fmt.Sprintf("%s = %+v, want %s", id, check.PassStands, answer)
+		return found && check.PassStands.Answer == answer && check.PassStands.Reason == "",
+			fmt.Sprintf("%s = %+v, want answer %q with no aggregate reason", id, check.PassStands, answer)
 	})
 }
 
@@ -438,10 +457,6 @@ func (r *statesProof) appNamed() {
 	r.appRequireCompared(issue, "k7", b.pull.head)
 }
 
-// appNoBranch opens and closes a third pull request on an unnamed branch while the named heads hold
-// contrasting answers: k6 passed at the first part's head, k7 has no result at the second's. Neither
-// the named checks' sets, their compared heads nor their answers change while the third is open or
-// after it closes.
 func (r *statesProof) appNoBranch() {
 	issue := r.issues["no-branch"][0]
 	a, b := r.appPair(issue)
@@ -488,10 +503,10 @@ func (r *statesProof) appMergeOrder() {
 		r.appResult(issue, "k6", "pass", a.pull.head)
 		r.appResult(issue, "k7", "pass", b.pull.head)
 		r.appResult(issue, "k1", "pass", c.pull.head)
-		r.appRequireAnswer(issue, "k6", "yes")
-		r.appRequireAnswer(issue, "k7", "yes")
+		r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
+		r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
 		r.appRequireCompared(issue, "k1", c.pull.head)
-		r.appRequireAnswer(issue, "k1", "yes")
+		r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
 		first, second := a, b
 		if row.reverse {
 			first, second = b, a
@@ -505,10 +520,46 @@ func (r *statesProof) appMergeOrder() {
 			r.appRequireMerged(issue, id, pull)
 			r.appRequireCompared(issue, "k6", a.pull.head)
 			r.appRequireCompared(issue, "k7", b.pull.head)
-			r.appRequireAnswer(issue, "k6", "yes")
-			r.appRequireAnswer(issue, "k7", "yes")
+			r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
+			r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
 			r.appRequireCompared(issue, "k1", c.pull.head)
-			r.appRequireAnswer(issue, "k1", "yes")
+			r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
+		}
+	}
+}
+
+func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePull) {
+	ctx := r.t.Context()
+	cfg := config.Config{Project: r.cfg.Project, DispatchURL: r.dispatch.base, DispatchTokenBroker: true}
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(ctx, cfg, func(name string) string {
+		value, _ := envValue(identity, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
+	}
+	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	const generation = 1
+	plan := dispatch.PlanWrite{
+		Generation: generation, Source: "default",
+		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"implementer"}}},
+	}
+	if err := client.PutPlan(ctx, issue.key, uuid.NewString(), plan); err != nil {
+		r.fail("acceptance-fixture", "write the plan of %s: %v", issue.key, err)
+	}
+	for _, pull := range pulls {
+		id, now, passed := uuid.NewString(), time.Now(), "passed"
+		write := dispatch.StepWrite{
+			Task: "default", Step: 1, Kind: "step", Role: "acceptance", Type: "review", Generation: generation,
+			StartedAt: &now, EndedAt: &now, Result: &passed,
+			StepPullRequest: &dispatch.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
+		}
+		if err := client.PutStep(ctx, issue.key, id, write); err != nil {
+			r.fail("acceptance-fixture", "write acceptance for %s#%d: %v", pull.repo, pull.pull.number, err)
+		}
+		if err := client.PutStepCommits(ctx, issue.key, id, write, dispatch.StepCommits{EndCommit: pull.pull.head}); err != nil {
+			r.fail("acceptance-fixture", "write accepted head for %s#%d: %v", pull.repo, pull.pull.number, err)
 		}
 	}
 }
@@ -526,6 +577,7 @@ func (r *statesProof) appOneFunction() {
 	r.appRequireCompared(issue, "k6", a.pull.head)
 	r.appRequireCompared(issue, "k7", b.pull.head)
 	r.appRequireCompared(issue, "k1", c.pull.head)
+	r.appAccept(issue, a, b, c)
 	before := map[string]map[string]bool{a.repo: r.appGroupIDs(a.repo), b.repo: r.appGroupIDs(b.repo)}
 	aID := r.appResult(issue, "k6", "pass", a.pull.head)
 	bID := r.appResult(issue, "k7", "pass", b.pull.head)
@@ -552,7 +604,7 @@ func (r *statesProof) appNoInterim() {
 	defer r.appClose(c, false)
 	r.appRequireSet(issue, c, "k1")
 	r.appRequireCompared(issue, "k1", c.pull.head)
-	r.appRequireAnswer(issue, "k1", "no")
+	r.appRequireAnswer(issue, "k1", dispatch.PassStandsNo)
 	check, ok := statesAppCheck(r.appResults(issue), "k1")
 	if !ok || len(check.PassStands.Subjects) != 1 ||
 		check.PassStands.Subjects[0].Basis.Commit != c.pull.head ||
@@ -573,6 +625,7 @@ func (r *statesProof) appUnnamedGates() {
 	defer r.appClose(d, false)
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
+	r.appAccept(issue, a, b, c, d)
 	before := map[string]map[string]bool{a.repo: r.appGroupIDs(a.repo), b.repo: r.appGroupIDs(b.repo)}
 	r.appResult(issue, "k6", "pass", a.pull.head)
 	r.appResult(issue, "k7", "pass", b.pull.head)

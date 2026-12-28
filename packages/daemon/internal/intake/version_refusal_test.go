@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon opens no consumer on a NATS server that can skip a message on a consumer filtering
-// on a wildcard and a literal at the same token: OpenConsumers answers an error naming the
-// server's version and the fixed releases (natsversion.Refusal), and the daemon's boot ends on it.
-// nats-server v2.10.29 is such a server. OpenConsumers decides on the version the connection
-// reports (natsversion.ConnectedRefusal), so the server here announces v2.10.29 to its clients
-// (testnats.StartAnnouncing); without the refusal it would open the consumers, being the linked
-// release, and the row would fail. The control is the package's own server, the clustered hub's
-// v2.15.3, on which the same call opens the consumers.
 func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

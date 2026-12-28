@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// The workspace read crosses the shim's lane with no chunk sequence, so its largest answer — the
-// most commits it lists and a long refusal — and its largest request — the most merged heads it
-// carries — have to fit one line, and both frames have to decode back to what was sent: the daemon
-// reads the work it names on the issue off the result as it arrives.
 func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 	commits := commitIDs(MaxWorkspaceWorkCommits)
 	mergedHeads := commitIDs(MaxWorkspaceWorkMergedHeads)
@@ -61,7 +57,6 @@ func commitIDs(n int) []string {
 	return ids
 }
 
-// olderWorkspaceWork is WorkspaceWork as a shim and a launcher built before MergedHeads decode it.
 type olderWorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
@@ -71,11 +66,6 @@ type olderWorkspaceWork struct {
 
 func (olderWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
 
-// No rollout updates the daemon and every pod's shim and launcher at once, so the merged heads
-// cross both ways. A request that carries them decodes, through the frame decoder's own body, into
-// the frame a shim or launcher built before the field reads, whole but for the heads; a request
-// with none puts nothing new on the wire. A line from a daemon built before the field decodes into
-// the frame with no head, which validates.
 func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *testing.T) {
 	sent := WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true, MergedHeads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}}
 	line, err := json.Marshal(sent)
@@ -111,8 +101,6 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	}
 }
 
-// A new reader may answer an old daemon, whose JSON decoder ignores fields it does not know. The
-// new daemon must distinguish an old reader's absent affirmation from a new reader's affirmation.
 func TestAWorkspaceWorkAnswerCrossesOldAndNewReaders(t *testing.T) {
 	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 	type oldAnswer struct {
@@ -140,14 +128,6 @@ func TestAWorkspaceWorkAnswerCrossesOldAndNewReaders(t *testing.T) {
 	}
 }
 
-// The daemon is the request's only sender and the shim the answer's, so a frame either end could
-// not act on is refused by name: a request with no id, no issue key or no budget, or that carries
-// more merged heads than the wire carries or a merged head that is no commit id, which the read
-// would put into a jj revset and a git command line; and an answer that answers no request,
-// refuses with no reason, names no working copy, lists more commits than the wire carries or
-// counts fewer than it lists, or names a head or a commit that is no commit id: the ids come from
-// the pod's jj, which its agent controls, and reach a hold record every issue pod's agent reads
-// and a message to the role.
 func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 	head := strings.Repeat("c", 40)
 	tooMany := commitIDs(MaxWorkspaceWorkCommits + 1)
@@ -177,6 +157,47 @@ func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 	} {
 		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+}
+
+// A pod's shim reads a SHA-256 repository's workspace at 64-digit commit ids, and the daemon reads
+// its answer, from an older shim as from a current one. The request takes 64-digit merged heads as
+// well: the daemon's read again sends the 64-digit commits origin holds (runtime/sandbox
+// leaveOutOriginHeld); an older shim refuses that request as malformed.
+func TestAWorkspaceWorkAnswerOfASHA256RepositoryIsRead(t *testing.T) {
+	head, commit := strings.Repeat("3f", 32), strings.Repeat("a1", 32)
+	for name, answer := range map[string]WorkspaceWorkResult{
+		"a reading at a SHA-256 head":        {ID: "x", OK: true, Head: head},
+		"a reading listing a SHA-256 commit": {ID: "x", OK: true, Head: head, Commits: []string{commit}, Count: 1},
+		"a refusal naming a SHA-256 head":    {ID: "x", Error: "jj failed", Head: head},
+	} {
+		if err := answer.Validate(); err != nil {
+			t.Errorf("%s: Validate = %v, want nil: a SHA-256 repository's commit id is 64 lowercase hex digits", name, err)
+		}
+	}
+	for name, answer := range map[string]WorkspaceWorkResult{
+		"a reading whose head is 41 hex digits":       {ID: "x", OK: true, Head: strings.Repeat("c", 41)},
+		"a reading whose head is 63 hex digits":       {ID: "x", OK: true, Head: strings.Repeat("c", 63)},
+		"a reading whose head is 65 hex digits":       {ID: "x", OK: true, Head: strings.Repeat("c", 65)},
+		"a reading listing a commit of 63 hex digits": {ID: "x", OK: true, Head: head, Commits: []string{strings.Repeat("c", 63)}, Count: 1},
+		"a reading whose 64-digit head is upper case": {ID: "x", OK: true, Head: strings.ToUpper(head)},
+	} {
+		if err := answer.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+	request := WorkspaceWork{ID: "x", Issue: "OSSV-1424", TimeoutMs: 1, MergedHeads: []string{strings.Repeat("5d", 32)}}
+	if err := request.Validate(); err != nil {
+		t.Errorf("a request naming a 64-digit merged head: Validate = %v, want nil: the read again sends the 64-digit commits origin holds", err)
+	}
+	for name, heads := range map[string][]string{
+		"a merged head of 63 hex digits":       {strings.Repeat("5", 63)},
+		"a 64-digit merged head in upper case": {strings.Repeat("5D", 32)},
+	} {
+		bad := WorkspaceWork{ID: "x", Issue: "OSSV-1424", TimeoutMs: 1, MergedHeads: heads}
+		if err := bad.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a request naming %s: Validate = %v, want ErrMalformedFrame", name, err)
 		}
 	}
 }

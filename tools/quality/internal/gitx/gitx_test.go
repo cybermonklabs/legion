@@ -12,13 +12,11 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// script is long enough that git's rename detection pairs it with its renamed copy.
 var script = strings.Repeat("echo one line of a script\n", 12)
 
 func TestChangesReportsARenameWithItsOldPath(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"a/old.sh": script})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head moves the file and edits it: git's rename detection still pairs the two.
 	head := testgit.Commit(t, repo, map[string]string{"b/new.sh": script + "echo an edit\n"}, []string{"a/old.sh"}, "rename")
 	got, err := Changes(context.Background(), repo, base, head)
 	if err != nil {

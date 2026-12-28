@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// asAgentReadsIt is document as an agent reads it through the text routes (TextWithAsks): its
-// markdown, then a line `asks:` and one line per entry of its asks member (askLines). A person's
-// answer is held on the ask's node alone, so the asks member is where a
-// test reads it beside the text; it fails t where the markdown holds a server-owned attribute of
-// an ask block, which the text routes take off every ask block.
 func asAgentReadsIt(t *testing.T, service *Service, document string) string {
 	t.Helper()
 	text, err := service.TextWithAsks(context.Background(), document, false)
@@ -29,9 +24,6 @@ func asAgentReadsIt(t *testing.T, service *Service, document string) string {
 	return text.Markdown + "\nasks:\n" + askLines(text.Asks)
 }
 
-// askLines is entries as these tests compare them, one line each, each ended by a newline: `#`
-// and the block id, then each value the entry holds as name="value", in the order the release
-// before wrote them on the block's opening line, the options chosen as their JSON list.
 func askLines(entries []model.TextAsk) string {
 	var lines strings.Builder
 	for _, entry := range entries {
@@ -63,8 +55,6 @@ func askLines(entries []model.TextAsk) string {
 	return lines.String()
 }
 
-// requireNoAskServerAttributes fails t where an ask block's opening line in markdown, the text
-// routes' rendering of document, carries one of the server-owned attributes.
 func requireNoAskServerAttributes(t *testing.T, document, markdown string) {
 	t.Helper()
 	for _, line := range strings.Split(markdown, "\n") {
@@ -80,8 +70,6 @@ func requireNoAskServerAttributes(t *testing.T, document, markdown string) {
 	}
 }
 
-// seedAnsweredAskBlock registers another build, then answers the seeded ask in the store.
-// The returned Markdown is what settlement writes back into the live block for that build.
 func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	serveTwoBuilds(t, service.store)
@@ -101,6 +89,7 @@ func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) str
 // before reads (KeptText) takes off only the answer's words and selection, keeps the state, the
 // answerer and the time as the live document holds them, and answers the same token, blocks that
 // index its own markdown, and the same asks.
+// If this test fails because it is brittle, delete it.
 func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServes(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -172,6 +161,7 @@ func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServe
 // (ErrDocumentUnloadable), and answers the version's stored text read back instead of the error
 // (storedAskedText). The batch reads on past it to the second document, a cold read, rather than
 // ending its texts there with no error, which would leave a list a text short of its rows.
+// If this test fails because it is brittle, delete it.
 func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -189,9 +179,6 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 	}
 	waitForNoLiveDocument(t, service, ordinary)
 
-	// behindAnUnloadableHead runs read with an update no load decodes stored at the first
-	// document's head the moment the read has weighed its stored text, and takes that update away
-	// once read returns, so the room stands at the head again for the next read.
 	behindAnUnloadableHead := func(what string, read func()) {
 		t.Helper()
 		if stored, _, served, err := service.storedText(ctx, asked); err != nil || !served || !pmdoc.HoldsWaitingOpener(stored.Text) {

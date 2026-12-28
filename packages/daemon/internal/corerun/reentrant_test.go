@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 )
 
@@ -40,9 +40,6 @@ func (c *reentrantTally) SettleFact(ctx context.Context, _ pgx.Tx) error {
 	return c.afterNested
 }
 
-// A fact's settle may synchronously apply a run-end event to the same issue.
-// Bookkeeping after settle would let that event mint the outer effect ID again
-// and then overwrite its newer state.
 func TestSameIssueReentrySeesTheOuterApplyBeforeSettle(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -66,8 +63,6 @@ func TestSameIssueReentrySeesTheOuterApplyBeforeSettle(t *testing.T) {
 	}
 }
 
-// Moving bookkeeping before settle must not commit it early: if the fact
-// fails after a nested apply, both events and both state writes roll back.
 func TestFailedSettleRollsBackNestedAndOuterApplies(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)

@@ -12,71 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// embeddingModel is the one `model` value every seeded vector carries, which the command prints
-// so a meaning measurement binds the same value the rows hold ($11 of the meaning statement of the
-// present, searchBM25MeaningPage).
 const embeddingModel = "seed-embed-v1"
 
-// embeddingDimensions is the width of `embeddings.embedding`, vector(1536) since migration 0072.
 const embeddingDimensions = 1536
 
-// embeddingCentres is how many clusters the vectors are drawn around, and embeddingJitter how far
-// a row is drawn from its centre. Two random vectors of 1,536 dimensions are near orthogonal, so
-// vectors drawn uniformly score about zero against a random query and every meaning arm of search
-// would return nothing: below api/search.go's searchMeaningFloor of 0.25 a row never reaches the
-// legs at all. A row drawn as normalise(centre + jitter * unit) scores about 1/sqrt(1+jitter^2)
-// against its centre - 0.89 at this jitter - and about zero against any other centre, so a query
-// taken from a centre finds that centre's rows and only those.
 const (
 	embeddingCentres = 50
 	embeddingJitter  = 0.5
 )
 
-// embeddingBatch is how many rows one update statement carries. Each vector is about 11 KB of
-// text, so a larger batch would make one statement several hundred megabytes.
 const embeddingBatch = 200
 
-// hnswBuildSettings keep the index build out of the host's shared memory. A parallel maintenance
-// operation asks for a dynamic shared memory segment sized by maintenance_work_mem, which lives
-// in /dev/shm, and a container holds that to 64 MB: CI's Postgres service refused one at
-// 63,999,456 bytes ("could not resize shared memory segment … No space left on device") on two
-// runs of this seed, whose embeddings heap of 13 MB at scale 0.01 is past
-// min_parallel_table_scan_size and so earns the build its workers. A build with no maintenance
-// workers holds its graph in the backend's own memory and asks the host for nothing, which is
-// the whole of what is needed here. How much memory that graph may take is the cluster's to say
-// (maintenance_work_mem), and the measurement protocol sets it: a bound written here would
-// override it, and at this tool's default scale — about 285,000 vectors — too small a one puts
-// pgvector back on the per-row on-disk insertions that dropping the index exists to avoid.
 var hnswBuildSettings = []string{
 	`set local max_parallel_maintenance_workers = 0`,
 }
 
-// writeEmbeddings gives a vector to every row embeddedRows names: half the issues, and one window
-// of each of half the documents, asks, comments and messages. It drops every HNSW index of
-// embeddings first (hnswIndexes) and builds each again after: about 285,000 per-row insertions
-// into an HNSW index at scale 1 would dominate the run, where one build at the cluster's
-// maintenance memory is a fraction of it (the plan's Decision "The seed drops and rebuilds the
-// HNSW index around its vector writes"). Each build is serial and bounded, for the reason
-// hnswBuildSettings gives.
-//
-// Where embeddings carries the per-row copy into meaning_vectors (perRowCopyStands), each batch
-// copies its vectors there in one statement (meaningVectorCopies) with that trigger off for the
-// batch, rather than through it: the trigger runs meaning_vectors_sync once for each vector, and
-// that function plans each of its statements again on each call (plan_cache_mode =
-// force_custom_plan). At scale 0.05 on the test server this step took 1m43.8s through the
-// trigger and 13.1s with this copy's first form, with the same rows in meaning_vectors; a vector
-// through the trigger read 213 to 300 buffers, where the update and the batch's copy read 83 to
-// 169. The trigger goes off and on again inside the batch's transaction (ALTER TABLE ... DISABLE
-// TRIGGER, which takes SHARE ROW EXCLUSIVE on embeddings until the batch ends, and nothing else
-// writes the seed's database), so a batch that fails rolls the turn-off back with its rows, and
-// the trigger is enabled after every batch, committed or not. That lock conflicts with the SHARE
-// UPDATE EXCLUSIVE lock autovacuum takes, so during this step an autovacuum or autoanalyze of
-// embeddings is cancelled when a batch waits on it, or skipped while a batch holds the lock; the
-// seed's last step, vacuum (analyze) of the whole database (seedRun.vacuum, settle.go), does that
-// work.
-// session_replication_role = replica would turn off every ordinary trigger of every table
-// instead, among them the statement trigger of embeddings that the seed's writes need,
-// search_coverage_embeddings_update, which counts the coverage.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	copies, err := r.perRowCopyStands(ctx)
 	if err != nil {
@@ -104,8 +54,6 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 			literal = literal[:0]
 			for index := from; index < to; index++ {
 				centre := centres[index%embeddingCentres]
-				// The first row of each cluster is the centre itself, so the command can name a
-				// row whose vector is exactly the query a measurement binds.
 				if index < embeddingCentres {
 					literal = append(literal, vectorLiteral(centre))
 					continue
@@ -159,17 +107,8 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	return nil
 }
 
-// hnswIndex is one HNSW index of embeddings: its name, and the statement that builds it as the
-// database holds it (pg_get_indexdef), without CONCURRENTLY, which the seed's own transaction
-// cannot run.
 type hnswIndex struct{ name, create string }
 
-// hnswIndexes reads from the catalog every HNSW index of embeddings that the database holds, by
-// its access method, before the seed drops it. A vector written while an index stands is one
-// per-row insertion into it, so each is dropped before the writes and built again after, as the
-// database held it: a database migrated to an earlier release (--no-migrate) gets back the
-// indexes it had and no other, such as the per-kind ones of migrations 20261206023335 to
-// 20261206023337 that a release before them never built.
 func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 	rows, err := r.database.Pool.Query(ctx, `
 		select c.relname::text, pg_get_indexdef(i.indexrelid)
@@ -191,12 +130,6 @@ func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 	return indexes, nil
 }
 
-// perRowCopyStands reports whether embeddings carries the trigger meaning_vectors_update
-// (migration 20261212052521) enabled as that migration made it, for every ordinary session: the
-// trigger that copies each vector written into meaning_vectors, which writeEmbeddings turns off
-// for each batch and stands in for. A database migrated to a release before meaning_vectors
-// (--no-migrate) has no such trigger, and the seed writes no copy there, as that release's
-// triggers would write none.
 func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 	var stands bool
 	if err := r.database.Pool.QueryRow(ctx, `select exists (select 1 from pg_trigger
@@ -207,37 +140,6 @@ func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 	return stands, nil
 }
 
-// meaningVectorCopies writes for the vectors of one batch, the rows of embeddings ($1, $2 are their
-// kinds and ids), what meaning_vectors_sync (migration 20261212052520) writes for each, in one
-// statement for the batch. It reads each row once, with its owner (meaning_vectors_owner), into
-// the materialized batch that both of its writes read. A row whose owner it finds in a project gets
-// the copy the function inserts, by the same insert. A row of the five kinds the function copies
-// whose owner it does not find, such as a window of a deleted comment, gets no copy, and its
-// owner's repair is queued, one for each such row, as the function queues it
-// (meaning_vectors_sync_owner, by the issue's key or by the owner key a window's id begins with). A
-// row of any other kind gets neither, as the function returns at once for it. On either path the
-// function first deletes a copy the row held before the write, from the partition the row's
-// project_key before the write or its owner names, or from every partition where neither names
-// one; those deletes find nothing on the seed's rows, which held no vector and so no copy before
-// the batch. The owner advisory lock the function takes keeps it from the server's fill, and no
-// server runs on the seed's database.
-//
-// The five kinds are tested on the batch's rows, in the repairs, and never on embeddings. There,
-// beside embedding is not null, they imply the predicate of the partial index
-// embeddings_vector_model (migration 20261204071104), and the planner reads the batch through that
-// index rather than by the primary key. The step plans with statistics from before its first
-// vector, which price the index at one row while it holds every vector the step has written so
-// far. PostgreSQL may move a prepared statement to its generic plan after five executions; in a
-// measured run of the scale 0.05 seed's 72 batches it had (pg_prepared_statements: 74 generic
-// plans, 5 custom), and that plan read the batch's 200 ids again for each row the index gave. At
-// scale 0.05 the 61st of the 72 batches read 12,200 rows of the index and discarded 2,439,800
-// pairs of rows; the step took 15.4 s with the kinds tested on embeddings and 8.0 s with the
-// statement before the repairs, which tested no kind, on a quiet machine. With the kinds tested in
-// the repairs, as here, the step took 5.83 s and 5.77 s against 5.63 s and 5.96 s for that
-// statement, alternated in one Job on another quiet machine
-// (TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan holds the plan). Reading the vector
-// into the materialized batch costs nothing measurable: the batch holds each vector as a pointer
-// to its TOAST value, under 50 kB for 200 rows.
 const meaningVectorCopies = `
 	with batch as materialized (
 	  select e.kind, e.id, e.model, e.embedding, o.project_key, o.owner_id, o.author_kind
@@ -261,12 +163,6 @@ const meaningVectorCopies = `
 	       owner_id = excluded.owner_id, author_kind = excluded.author_kind
 	 where (v.model, v.embedding) is distinct from (excluded.model, excluded.embedding)`
 
-// windowedKinds is each kind of row meaning search embeds in windows of its blocks rather than
-// whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a
-// message's. Each holds the embeddings kind of its windows, how many rows of the kind the plan
-// holds, and the owner key of the plan's row at an index, which each of that row's windows' ids
-// begins with (refs.writeWindows). refs.WindowKinds is the same kinds as a literal SQL list, the
-// list embeddings_window_owner's partial predicate names (migration 20261102233630).
 var windowedKinds = []struct {
 	kind  string
 	count func(plan *seedPlan) int
@@ -300,20 +196,6 @@ var windowedKinds = []struct {
 	},
 }
 
-// embeddedRows is every (kind, id) that gets a vector, in the order the vectors are drawn: every
-// other issue in plan order, then the first window by id of every other document, ask, comment
-// and message in plan order. An issue is embedded whole, through its own row; the other four are
-// embedded in windows of their blocks, and since migrations 20261102233626 to 20261102233629 hold
-// no row of their own kind, so a vector on a row of the kind itself would be a vector on nothing
-// and every window arm of meaning search would read no row. One window for each owner keeps the
-// count of the rule before windows, one vector for half the rows of each kind (about 285,000 at
-// scale 1); an owner with no window gets none.
-//
-// The issues' rows are the triggers', queued when the seed wrote each issue, and the windows are
-// the ones refs.WriteDocumentWindows and refs.WriteItemWindows wrote in the steps before this
-// one, read back here, so every row named is an update, not an insert. The issues come first so
-// the rows the clusters' centres go to (writeEmbeddings) and the query vector's row are issues,
-// as they were before windows.
 func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err error) {
 	for index := 0; index < len(r.plan.issues); index += 2 {
 		kinds = append(kinds, "issue")
@@ -326,12 +208,6 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 			owners = append(owners, windowed.owner(r.plan, index))
 		}
 	}
-	// A window's id is "<owner key>#<its first block>" (refs.writeWindows). The first window of
-	// every owner is read in one pass over the window rows and joined to the owners the rule takes.
-	// A probe for each owner's first window by id (order by id limit 1) is one the planner answers
-	// by walking the primary key of (kind, id) in order until a row of the owner turns up: at scale
-	// 0.01 it read 1,850 comment windows for each comment, half of them, which at scale 1 is about
-	// 185,000 rows for each of the 185,000 comments the rule takes.
 	rows, err := r.database.Pool.Query(ctx, `
 		select w.kind, w.id
 		  from unnest($1::text[], $2::text[]) with ordinality as o (kind, owner_key, n)
@@ -356,7 +232,6 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 	return kinds, ids, nil
 }
 
-// newEmbeddingCentres is the cluster centres, each a unit vector from the run's fixed seed.
 func newEmbeddingCentres() [][]float64 {
 	random := rand.New(rand.NewPCG(randomSeed+3, randomSeed^0x2545f4914f6cdd1d))
 	centres := make([][]float64, embeddingCentres)
@@ -366,7 +241,6 @@ func newEmbeddingCentres() [][]float64 {
 	return centres
 }
 
-// unitVector is a vector of embeddingDimensions normal components, normalised.
 func unitVector(random *rand.Rand) []float64 {
 	vector := make([]float64, embeddingDimensions)
 	for index := range vector {
@@ -375,8 +249,6 @@ func unitVector(random *rand.Rand) []float64 {
 	return normalise(vector)
 }
 
-// aroundCentre is one row's vector: its centre pushed in a random direction by embeddingJitter
-// and normalised again.
 func aroundCentre(centre []float64, random *rand.Rand) []float64 {
 	offset := unitVector(random)
 	vector := make([]float64, embeddingDimensions)
@@ -401,8 +273,6 @@ func normalise(vector []float64) []float64 {
 	return vector
 }
 
-// vectorLiteral is a vector as pgvector reads one. Six decimals is far finer than the differences
-// cosine distance turns on here and keeps a row's text to about 11 KB.
 func vectorLiteral(vector []float64) string {
 	out := make([]byte, 0, embeddingDimensions*10)
 	out = append(out, '[')

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A root waiting for a slot while its tree's cleanup is reserved is not lost and not admitted: the
-// promotion leaves it waiting, writes no start, and a later tick admits it once the cleanup is
-// confirmed, opening the tree's next lifecycle epoch under the normalized project the claims use.
 func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

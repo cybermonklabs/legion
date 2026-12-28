@@ -54,7 +54,6 @@ stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
 resolve_paths
-# Each Dispatch build below names its source itself.
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 
 [ $# -ge 3 ] || usage
@@ -96,19 +95,16 @@ out=$(cd -- "$out" && pwd -P)
 
 check_cpu_pinning
 lock_root "$ROOT"
-# A step started in the background goes with this script.
 trap 'jobs -pr | xargs -r kill -TERM 2>/dev/null || true' EXIT
 
 verdicts=$out/verdicts.txt
 failed=()
-# verdict STEP TEXT [failed]: one line of verdicts.txt; with "failed", the run exits 1 at its end.
 verdict() {
   printf '%s: %s\n' "$1" "$2" >>"$verdicts"
   note "$1: $2"
   [ "${3:-}" != failed ] || failed+=("$1")
 }
 
-# build_env SHA: the environment words that build Dispatch at SHA, or from --control-src.
 build_env() {
   if [ "$1" = control ]; then
     printf '%s\n' env -u LOADTEST_DISPATCH_COMMIT "LOADTEST_DISPATCH_SRC=$control_src"
@@ -117,7 +113,6 @@ build_env() {
   fi
 }
 
-# setup_at SHA|control: stack.sh setup with that Dispatch, refused unless its build names it.
 setup_at() {
   local -a envs
   local built
@@ -132,8 +127,6 @@ setup_at() {
   fi
 }
 
-# seed_once: the seed every step runs on, made by the base, or the kept one where
-# LOADTEST_REUSE_SEED=1 or --step control asks for it.
 seed_once() {
   local why made
   if [ "$which_steps" = control ]; then
@@ -153,8 +146,6 @@ seed_once() {
   note "reusing the seed the base made ($(jq -r .created_at "$ROOT/seed.meta.json"))"
 }
 
-# read_cache_stats DIR PID FILE: while process PID runs the step in DIR, from its window's start,
-# read the question-blocks cache's two gauges from Dispatch's /metrics every 30 s into FILE.
 read_cache_stats() {
   local dir=$1 pid=$2 file=$3 port body entries bytes tick=0
   wait_for_window "$dir" "$pid" >/dev/null || return 0
@@ -170,7 +161,6 @@ read_cache_stats() {
   done
 }
 
-# cache_stats DIR READINGS: head-cache-stats.txt from the readings and the step's window.
 cache_stats() {
   local dir=$1 readings=$2 file=$out/head-cache-stats.txt start end last
   start=$(jq -er .window_start "$dir/meta.json")
@@ -194,8 +184,6 @@ cache_stats() {
   fi
 }
 
-# run_step NAME KIND SHA|control: one run-step.sh of KIND (polls or writes) into <out>/NAME, with
-# Dispatch at SHA; for head-polls, the cache readings beside it.
 run_step() {
   local name=$1 kind=$2 at=$3 dir=$out/$1 pid reader="" rc=0 made want
   local -a envs flags
@@ -220,14 +208,11 @@ run_step() {
   [ "$made" = "$want" ] || die "step $name ran Dispatch $made (meta.json), not $want"
 }
 
-# set_aside_why DIR: the step's set-aside reason; a non-zero status for a step summary.json does not
-# set aside.
 set_aside_why() { jq -er '.set_aside.why // empty' "$1/summary.json"; }
 
 routes=$out/routes-polls-judged.txt
 printf '%s\n' 'GET /api/v1/references/questions' 'GET /api/v1/agents/{session_id}/answers' >"$routes"
 
-# polls_step NAME SHA|control: a polls step, run once more where it is set aside, then judged.
 polls_step() {
   local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt rc=0 qmap answers
   run_step "$name" polls "$at"
@@ -256,12 +241,10 @@ polls_step() {
   fi
 }
 
-# route_verdict REPORT ROUTE: the verdict cell of ROUTE's row in a server-latency report.
 route_verdict() {
   awk -v route="$2" 'index($0, "| " route " |") == 1 { n = split($0, cell, " \\| "); v = cell[n]; sub(/ \|$/, "", v); print v }' "$1"
 }
 
-# writes_step NAME SHA: a writes step and its routes' server time, which gates nothing.
 writes_step() {
   local name=$1 at=$2 dir=$out/$1 report=$out/$1-latency.txt
   run_step "$name" writes "$at"

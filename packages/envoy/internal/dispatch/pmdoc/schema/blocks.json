@@ -1,5 +1,5 @@
 {
-  "version": 22,
+  "version": 23,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -114,7 +114,39 @@
       "name": "requirement",
       "content": "paragraph+",
       "render": "host",
-      "attributes": {},
+      "attributes": {
+        "kind": {
+          "kind": "enum",
+          "choices": ["behavior", "structure", "property"],
+          "since": 23,
+          "creatable_since": 24
+        },
+        "under": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "supports": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "about": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "base": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "removes": {
+          "kind": "bool",
+          "since": 23,
+          "creatable_since": 24
+        }
+      },
       "since": 3,
       "creatable_since": 3
     },
@@ -184,7 +216,7 @@
         "pull_request": {
           "kind": "string",
           "since": 20,
-          "creatable_since": 23
+          "creatable_since": 24
         },
         "workspace": {
           "kind": "enum",
@@ -245,6 +277,47 @@
           "kind": "string",
           "since": 18,
           "creatable_since": 19
+        },
+        "statement": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "procedure": {
+          "kind": "enum",
+          "choices": ["program", "query", "agent"],
+          "since": 23,
+          "creatable_since": 24
+        },
+        "runner": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "selector": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "job": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "time_limit": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "base": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "removes": {
+          "kind": "bool",
+          "since": 23,
+          "creatable_since": 24
         }
       },
       "since": 3,
@@ -332,6 +405,71 @@
       },
       "since": 13,
       "creatable_since": 19
+    },
+    {
+      "name": "component",
+      "content": "paragraph+",
+      "render": "host",
+      "attributes": {
+        "name": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "kind": {
+          "kind": "enum",
+          "choices": ["interface"],
+          "since": 23,
+          "creatable_since": 24
+        },
+        "under": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "joins": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "base": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "removes": {
+          "kind": "bool",
+          "since": 23,
+          "creatable_since": 24
+        }
+      },
+      "since": 23,
+      "creatable_since": 24
+    },
+    {
+      "name": "conclusion",
+      "content": "paragraph+",
+      "render": "host",
+      "attributes": {
+        "statement": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
+        },
+        "difference": {
+          "kind": "enum",
+          "choices": ["files_differ", "code_breaks", "check_wrong", "statement_wrong"],
+          "since": 23,
+          "creatable_since": 24
+        },
+        "no_statement": {
+          "kind": "bool",
+          "since": 23,
+          "creatable_since": 24
+        }
+      },
+      "since": 23,
+      "creatable_since": 24
     }
   ]
 }

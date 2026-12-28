@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// A status write that Dispatch answers at the sequence it was fenced on, with another status than
-// it asked for, is a *StatusKept: Dispatch kept the issue as it stands and wrote nothing, so the
-// write never lands. An answer past that sequence is a write that landed, whatever status it
-// names, and an answer that names no status is no kept issue either.
 func TestAStatusWriteAnsweredAtItsFenceWithAnotherStatusIsKept(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

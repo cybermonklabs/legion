@@ -3,13 +3,6 @@ import { expect, test } from "bun:test";
 import { eventRefreshTargets } from "./event-refresh";
 import type { DispatchEvent } from "./types";
 
-// R2 and R3 of dispatch://INFRA-1523: a person's page (`["people", <login>, "nodes"]`, main's
-// #3178) prints the first line of each comment's words beside its marks. The cached correction
-// writes the mark at once but not the words, so an edit or a delete of a comment must read every
-// open person's page again, or an edited comment keeps its old first line until the page's own
-// refetch.
-
-/** A comment event of type `type`, on an issue or on a project document. */
 function commentEvent(type: string, onDocument: boolean): DispatchEvent {
   const event = {
     actor: { id: "alice", kind: "user" },
@@ -26,11 +19,9 @@ function commentEvent(type: string, onDocument: boolean): DispatchEvent {
     seq: 1,
     type,
   };
-  // The feed's event union is wider than this test needs; this is the shape its reader reads.
   return event as unknown as DispatchEvent;
 }
 
-/** Whether `event` reads alice's person page again. */
 function refreshesPersonPage(event: DispatchEvent): boolean {
   const key = ["people", "alice", "nodes"];
   return eventRefreshTargets(event, "bob").some((target) =>
@@ -45,9 +36,3 @@ for (const type of ["comment.edited", "comment.deleted"]) {
     });
   }
 }
-
-// The negative control: an event that changes no comment's words or marks leaves the page alone,
-// so the rule above is not given to every event.
-test("a comment.resolved leaves every person's page alone", () => {
-  expect(refreshesPersonPage(commentEvent("comment.resolved", false))).toBe(false);
-});

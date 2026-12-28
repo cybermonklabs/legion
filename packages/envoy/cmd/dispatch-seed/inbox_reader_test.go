@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -20,16 +21,16 @@ import (
 // on the reader, 600 threads are in the Inbox (80 unread), 40 agent conversations (10 unread),
 // and the reader's 1,000 dismissed threads and 300 answered asks are in no entry.
 func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
+	t.Parallel()
 	const reader = "inbox-reader@example.com"
 	ctx := t.Context()
 	database := storetest.Open(t)
+	output := seedOutputFile(t, 1)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
+		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, output), &stderr); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
-	// The seed writes no people row for the reader. Register the signed-in person so
-	// the Inbox read resolves access against the same snapshot as the seeded rows.
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
 		t.Fatalf("register the Inbox reader: %v", err)
 	}
@@ -38,8 +39,6 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the Inbox reader credential: %v", err)
 	}
-	// The heavy reader sees the eight public projects, not either private project
-	// that expert-press seeds for its separate access cases.
 	var publicSeen, privateSeen, privateHidden int
 	if err := database.Pool.QueryRow(ctx, `
 		with viewer as materialized (select `+access.ResolveArgumentSQL("$1")+` as arg)
@@ -94,8 +93,6 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	}
 }
 
-// unlistedReaderAsks describes the planned open asks absent from the actual page,
-// including their project and stored states.
 func unlistedReaderAsks(t *testing.T, database *store.Store, listed []inbox.AskRow) string {
 	t.Helper()
 	var opened []string

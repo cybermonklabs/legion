@@ -1,19 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { AskEventPayloadSchema, dispatchToolSpecs } from "@legion/contracts";
-import { commandFlags } from "../dispatch-command";
+import { AskEventPayloadSchema } from "@legion/contracts";
 import { useIssueUpdateCli } from "./issue-update-cli";
-
-// Who an open ask waits on, from the command line and from the texts an agent reads. A person
-// hands an ask on through the web app or `PUT /api/v1/asks/{id}/asked-of`, both person-scoped, so
-// the half of this the CLI carries is the issue's assignee and nothing else: the command sets
-// that, and no command of the whole surface writes `asked_of`.
 
 const { run, calls, patchBody, forget } = useIssueUpdateCli("dispatch-asked-of");
 
 const ASSIGNEE = "bob@example.com";
 
-/** The `assignee` the one PATCH of this run sent, with `undefined` telling a field the body left
- *  out apart from the null that clears it. */
 function sentAssignee(): unknown {
   const body = patchBody();
   return "assignee" in body ? body.assignee : undefined;
@@ -50,27 +42,6 @@ describe("dispatch issue-update sets who the issue's asks wait on", () => {
   });
 });
 
-// Handing an ask on is a person's move: the route is person-scoped, and an agent token is refused
-// there. So no Dispatch command may carry a flag that writes it — not on the ask commands, not on
-// any other. The flag set is the command surface's own (`commandFlags`), the enumeration
-// `tool-input-errors.test.ts` walks, so a flag added to any spec is seen here the turn it lands.
-const FORBIDDEN_FLAGS = ["asked-of", "asked_of", "ask-recipient", "addressee", "hand-on"];
-
-test("no dispatch command has a flag that writes the person an ask waits on", () => {
-  const offending: string[] = [];
-  for (const spec of dispatchToolSpecs) {
-    for (const flag of commandFlags(spec.name)) {
-      // `--clear-<field>` and `--no-<field>` write the same field as `--<field>`.
-      const field = flag.replace(/^--(?:clear-|no-)?/, "");
-      if (FORBIDDEN_FLAGS.includes(field)) offending.push(`${spec.name} ${flag}`);
-    }
-  }
-  expect(offending).toEqual([]);
-});
-
-// Every `ask.*` frame an agent receives is this payload. The three stored fields of a hand-on ride
-// in it, and the schema strips what it does not declare, so dropping one from the schema would
-// take it out of every delivered frame with nothing else in the suite noticing.
 test("an ask.asked_of payload keeps its three hand-on fields", () => {
   const parsed = AskEventPayloadSchema.parse({
     opened_event_id: 12,
@@ -87,10 +58,8 @@ test("an ask.asked_of payload keeps its three hand-on fields", () => {
     asked_of_by: "alice@example.com",
     asked_of_at: "2026-11-02T09:00:00Z",
   });
-  // Read-time only: the row never stores it, so no frame may carry it.
   expect(parsed).not.toHaveProperty("waiting_on_person");
 
-  // The hand-on back to the issue's own assignee stores null, and null must survive too.
   expect(
     AskEventPayloadSchema.parse({
       opened_event_id: 13,

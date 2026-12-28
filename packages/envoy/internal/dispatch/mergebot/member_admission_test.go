@@ -17,10 +17,6 @@ func (windowInputOnly) StagingWindowInput(context.Context, string) (string, erro
 	return "input", nil
 }
 
-// A member the window holds at its tested head leaves at its staging's end, not ready for the hold,
-// and its landing refuses it, in stage and land mode alike: nothing lifts the window's hold. The
-// window lists no admission for a held head, so the hold is read from that head's verdict; a member
-// with neither has no admission at all.
 func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
@@ -42,7 +38,7 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}},
 					mergewindow.Evaluation{Judgement: 1, PassAt: time.Now(), InputFingerprint: "input", Heads: tc.heads})
 				s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
-				notReady, ready, judged := b.notReadyAtConclusion(t.Context(), s, 7)
+				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}

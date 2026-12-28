@@ -56,8 +56,6 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "RPB", parityBeforeMergeCheck)
 		pair.record(t, issue, "k1", headCommit)
-		// From here GitHub names the parent's pull request for the fork's commit, and no event
-		// tells Dispatch of it.
 		pair.github.namesParentPulls(headCommit, parityParentPull(22415, headCommit, issue))
 
 		read := pair.read(t, issue, "the first read")
@@ -117,9 +115,6 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands(t *testi
 	after.callsNone(t)
 }
 
-// layInTheReleaseBeforesCommitRepo sets, on every stack, the commit repository of the first result
-// recorded there to the parent, as the release before's record route stores it for a pass at the
-// head of a parent's pull request it reads under the parent's key.
 func layInTheReleaseBeforesCommitRepo(t *testing.T, pair *parityPair) {
 	t.Helper()
 	pair.each(func(stack *parityStack) {

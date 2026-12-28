@@ -102,7 +102,7 @@ func decisionTrail(t *testing.T, m *Machine, recordID, requestID string) (events
 func newSecretRequest(t *testing.T, m *Machine, box string) Request {
 	t.Helper()
 	enr, key := newEnrollment(t, m.Store, "session", box+"-"+t.Name(), new(fixtureOperator), nil)
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it on "+box, "DEEL_API_KEY"), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it on "+box, "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create on %s = %+v, %v; want it pending on a record", box, req, err)
 	}
@@ -179,6 +179,7 @@ func linesOf(capture *logtest.Recorder, message string) []map[string]string {
 // request is untouched. The approver's dismissal takes the moved one out, and a second dismissal
 // answers the first one's values and writes nothing; each is logged once. The list that asks for
 // no state holds the overdue request before the sweep and not after it.
+// If this test fails because it is brittle, delete it.
 func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -267,6 +268,7 @@ func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 // machine logins wait on one approver, one written with a deadline already passed. Its decisions
 // are machine.ErrLoginExpired, the machine-login form of the refusal the check calls ErrExpired,
 // and write no event; the sweep is machine.Service.ExpirePending.
+// If this test fails because it is brittle, delete it.
 func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -274,6 +276,17 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	deadline := time.Now().Add(-time.Hour)
 	expiredID := insertMachineLogin(t, m, approver, "example-host-a", "BCDF-GHJK", deadline)
 	liveID := insertMachineLogin(t, m, approver, "example-host-b", "LMNP-QRST", time.Now().Add(time.Hour))
+	for _, terminal := range []struct{ event, code string }{
+		{"approved", "BCDF-BCDF"},
+		{"denied", "BCDF-LMNP"},
+		{"cancelled", "BCDF-QRST"},
+	} {
+		id := insertMachineLogin(t, m, approver, "terminal-host-"+terminal.event, terminal.code, time.Now().Add(time.Hour))
+		if _, err := m.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor)
+			values ($1, $2, $3, $4)`, id, terminal.event, approver, record.HumanActor(approver)); err != nil {
+			t.Fatalf("seed the machine login's %s event: %v", terminal.event, err)
+		}
+	}
 	logins := machineLogins(t, m)
 
 	want := []string{listing(liveID, "pending"), listing(expiredID, "expired")}
@@ -335,6 +348,7 @@ func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 // their times, and each newest first, so a page cut from the front never pushes a record a person
 // can decide off it. The records are written pending, expired, pending, expired, so the order by
 // time alone would interleave them.
+// If this test fails because it is brittle, delete it.
 func TestExpiredRowsAreListedAfterThePendingOnesEachNewestFirst(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -445,7 +459,7 @@ func TestExpiredSharedRequestOneLoginDismissesLeavesEveryList(t *testing.T) {
 	t.Run("a responsible person: that person's list, and anyone dismisses", func(t *testing.T) {
 		m, enr, key, operator := newFixture(t)
 		ctx := context.Background()
-		shared, err := m.Create(ctx, enr, signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
+		shared, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need the shared one", "SHARED_KEY"), "")
 		if err != nil || shared.State != "pending" || shared.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending on a record", shared, err)
 		}
@@ -492,7 +506,7 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, approver := newFixture(t)
 			ctx := context.Background()
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("Create = %+v, %v; want it pending on a record", req, err)
 			}
@@ -534,7 +548,7 @@ func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record", req, err)
 	}
@@ -556,6 +570,7 @@ func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 // record no list shows, so an expired record whose signed request does not verify for this broker
 // is left out with no line, list after list. A pending record left out is logged once, as it
 // always was.
+// If this test fails because it is brittle, delete it.
 func TestExpiredRecordLeftOutOfAStatesListIsNotLogged(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -564,7 +579,7 @@ func TestExpiredRecordLeftOutOfAStatesListIsNotLogged(t *testing.T) {
 
 	current := m.Audience
 	m.Audience = "https://the-old-public-url.example"
-	live, err := m.Create(ctx, enr, signRequest(t, m, key, "asked before the URL moved", "DEEL_API_KEY"), "")
+	live, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked before the URL changed", "DEEL_API_KEY"), "")
 	if err != nil || live.RecordID == nil {
 		t.Fatalf("Create under the old audience = %+v, %v", live, err)
 	}
@@ -632,12 +647,12 @@ func TestCoalescingSkipsARequestPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	first, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	first, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || first.RecordID == nil {
 		t.Fatalf("Create(first) = %+v, %v", first, err)
 	}
 	pastDeadline(t, m, first.ID)
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || again.Coalesced || again.State != "pending" || again.RecordID == nil || again.ID == first.ID || *again.RecordID == *first.RecordID {
 		t.Fatalf("Create(again) past the first one's deadline = %+v, %v; want a new pending request on a record of its own, not %s", again, err, *first.RecordID)
 	}

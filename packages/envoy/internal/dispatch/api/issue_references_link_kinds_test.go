@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// GET /api/v1/issues/{key}/references lists a link only where it is a mention, or a typed
-// block's pointer of a kind the installed block schema declares (refs.Closure): a decision's
-// decided_by, which the server states to the person who wrote the decision and stores as a
-// block_refs row to that person, is neither. An issue whose first document holds a decision citing
-// another issue in its uncertainty_reason lists that issue by the decision's mention, and not
-// alice, who wrote the decision, by its decided_by.
 func TestTheIssueReferencesRouteListsNoDecidedBy(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A session reply subject is <inbox>.<session id>.<token>, the token 26 characters of
-// crypto/rand.Text and new on every call, and the session's grant entry admits it and no other
-// session's.
 func TestASessionReplySubjectNamesItsSessionAndARandomToken(t *testing.T) {
 	t.Parallel()
 	inbox := natsgo.NewInbox()
@@ -37,15 +34,6 @@ func TestASessionReplySubjectNamesItsSessionAndARandomToken(t *testing.T) {
 	}
 }
 
-// A user whose one publish entry under _INBOX. is a session's (SessionReplies) publishes to that
-// session's reply subjects and to no other _INBOX. subject: not another session's, not a plain
-// inbox (_INBOX.<id>, which the listener's connection probe asked on before), not nats.go's request
-// inbox (_INBOX.<id>.<token>, which Dispatch's agent stream replay asked on before) or the relay's
-// old counter token (_INBOX.<id>.<n>, the same shape), and not the session's id with nothing after
-// it. The server enforces it: a watcher on _INBOX.> hears exactly the admitted publishes, a second
-// admitted one sent after the refused ones among them, and the session's connection is told of
-// every refusal, which is the control that the refusals are the grant's and the watcher is not
-// deaf.
 func TestASessionsReplyGrantAdmitsItsOwnReplySubjectsAlone(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -90,9 +78,6 @@ func TestASessionsReplyGrantAdmitsItsOwnReplySubjectsAlone(t *testing.T) {
 		inbox + ".1",
 		inbox + ".ses_one",
 	}
-	// A second reply subject of the session's own, published after the others: one connection's
-	// publishes reach a subscriber in the order they were sent, so the watcher hearing it next is
-	// the proof that none of the others reached it before it.
 	marker := bus.SessionReplySubject(inbox, "ses_one")
 	for _, subject := range append(append([]string{own}, others...), marker) {
 		if err := session.Publish(subject, []byte("done")); err != nil {
@@ -102,7 +87,6 @@ func TestASessionsReplyGrantAdmitsItsOwnReplySubjectsAlone(t *testing.T) {
 	if err := session.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the session: %v", err)
 	}
-	// No span of its own: the delivery can come late on a loaded machine with nothing wrong.
 	for _, want := range []string{own, marker} {
 		msg, err := heard.NextMsgWithContext(testwait.Context(t))
 		if err != nil || msg.Subject != want {

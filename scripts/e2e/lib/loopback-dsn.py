@@ -2,21 +2,22 @@
 """loopback-dsn.py: print what libpq reads from a PostgreSQL DSN, or refuse the DSN.
 
 usage:
-  loopback-dsn.py NAME WHAT
-  loopback-dsn.py NAME WHAT --dbname DATABASE
+  loopback-dsn.py NAME WHAT [--dbname DATABASE] [--reject-sslpassword]
 
 NAME is the environment variable that holds the DSN. WHAT is what the run does on that server,
 in a few words, and a refusal that is about the host ends with it. The DSN is read from the
 environment and never from the command line, so no process list holds its password.
 
 The helper prints the host and exits 0 when libpq reads one loopback host from the DSN:
-127.0.0.1, localhost or ::1. Every other answer is a refusal: one line on stderr that names what
-libpq read and why, and exit 1. It refuses a DSN with a character that does not print, a DSN
-whose host, hostaddr or service holds a character that does not print after libpq decodes it, a
-DSN libpq cannot parse, a DSN with no host, a host list of more than one, a `hostaddr`
-parameter, a `service` parameter, and a host that is not one of the three loopback names. It
-takes a DSN whose other keywords hold what they like: it writes none of them back, and libpq
-connects with what the DSN says.
+127.0.0.1, localhost or ::1. Every other answer is a refusal: one line on stderr that names the
+field and reason, never its value, and exit 1. It refuses a DSN with a character that does not
+print, a DSN whose host, hostaddr or service holds a character that does not print after libpq
+decodes it, a DSN libpq cannot parse, a DSN with no host, a host list of more than one, a
+`hostaddr` parameter, a `service` parameter even when empty, and a host outside the three loopback
+names. `--reject-sslpassword` also refuses an `sslpassword` parameter even when empty, for callers
+whose psql transport cannot keep that passphrase out of arguments. Without that opt-in it takes
+a DSN whose other keywords hold what they like: it writes none of them back, and libpq connects
+with what the DSN says.
 
 The caller clears PGHOSTADDR, PGSERVICE and PGSERVICEFILE before its first connection. This
 helper reads the DSN alone. psql reads PGHOSTADDR, and PGSERVICE with PGSERVICEFILE name an
@@ -34,8 +35,8 @@ prints it. libpq must read DATABASE as the database, the same host as the DSN na
 other keyword as the DSN sets it. Every value reaches that string as libpq decoded it, so this
 mode also refuses a value that holds a character that does not print: a newline in a password is
 a line break in a string the caller writes into a file, and a byte that is no UTF-8 text is a
-surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal names the
-database, the host, and every keyword libpq does not read back as the DSN sets it.
+surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal of the rebuilt
+string names DATABASE and every keyword libpq does not read back as the DSN sets it.
 
 libpq's own parser reads the DSN (PQconninfoParse, through ctypes), because a shell pattern and
 libpq disagree about which text is the host:
@@ -48,16 +49,19 @@ first `?` reads the host `localhost`. The run would then create and drop databas
 evil.example. libpq also decodes a percent sign in a parameter key, so `%68ost=` reaches it as
 `host=`, and it reads the whole DSN, so a newline in it hides nothing.
 
-A refusal prints the host, the hostaddr or the service name it read, and prints that value only
-when every character of it prints, so a refusal is one line and writes no escape sequence to the
-terminal. A refusal about another keyword names that keyword and prints no value of it. It
-prints no other part of the DSN, because the user name and the password are in it.
+A refusal names the field and reason but prints no value from the DSN: malformed user info can
+become a host, hostaddr, service or host-list value, so none of those values is safe to print.
 
-This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
-refused and the refusal names libpq: there is no second, weaker check to fall back on.
+This helper needs libpq itself. LOOPBACK_LIBPQ, when present, selects one absolute libpq file.
+An empty value, a relative path, a missing file, an unloadable file or a library without the
+required libpq symbols refuses every DSN. The helper attempts no discovery or fallback when
+LOOPBACK_LIBPQ is present. With that variable absent, ctypes.util.find_library("pq") selects
+libpq. If discovery finds none, every DSN is refused and the refusal names libpq.
+There is no second, weaker check to fall back on.
 
 Stage 1 also imports host_and_keywords and connection_string to construct its wrong-password
-and proxied connections to the run's own database.
+and proxied connections to the run's own database. The delivery-intents SQL helper imports the
+loader and host guard so its parser and connection use the same selected libpq.
 """
 
 import ctypes
@@ -67,7 +71,7 @@ import sys
 
 USAGE = __doc__.split("\n\n", 2)[1]
 
-#: The three host names this helper accepts.
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -90,22 +94,33 @@ class ConnInfoOption(ctypes.Structure):
 
 
 def libpq():
-    """Return libpq, with the two functions this helper calls declared."""
-    found = ctypes.util.find_library("pq")
-    if found is None:
-        raise Refusal(
-            "cannot be read: this machine has no libpq, which is the parser this check asks"
-            ' which host the DSN names (ctypes.util.find_library("pq") found none). Install the'
-            " PostgreSQL client library (libpq5 on Debian and Ubuntu)"
-        )
+    """Return the selected libpq, with the parser functions declared."""
+    selected = os.environ.get("LOOPBACK_LIBPQ")
+    if selected is not None:
+        if not os.path.isabs(selected) or not os.path.isfile(selected):
+            raise Refusal("cannot be read: LOOPBACK_LIBPQ must name an existing absolute libpq file")
+        found = selected
+    else:
+        found = ctypes.util.find_library("pq")
+        if found is None:
+            raise Refusal(
+                "cannot be read: this machine has no libpq, which is the parser this check asks"
+                ' which host the DSN names (ctypes.util.find_library("pq") found none). Install the'
+                " PostgreSQL client library (libpq5 on Debian and Ubuntu)"
+            )
     try:
         library = ctypes.CDLL(found)
     except OSError as error:
+        if selected is not None:
+            raise Refusal("cannot be read: the file LOOPBACK_LIBPQ names does not load as libpq") from error
         raise Refusal(f"cannot be read: this machine's {found} does not load: {error}") from error
-    library.PQconninfoParse.restype = ctypes.POINTER(ConnInfoOption)
-    library.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p)]
-    library.PQconninfoFree.restype = None
-    library.PQconninfoFree.argtypes = [ctypes.POINTER(ConnInfoOption)]
+    try:
+        library.PQconninfoParse.restype = ctypes.POINTER(ConnInfoOption)
+        library.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p)]
+        library.PQconninfoFree.restype = None
+        library.PQconninfoFree.argtypes = [ctypes.POINTER(ConnInfoOption)]
+    except AttributeError as error:
+        raise Refusal("cannot be read: the selected library has no libpq parser") from error
     return library
 
 
@@ -122,8 +137,8 @@ def parsed(library, dsn):
     message = ctypes.c_char_p()
     options = library.PQconninfoParse(dsn, ctypes.byref(message))
     if not options:
-        # libpq's own message quotes the text it stopped at, which can be the password, so the
-        # refusal says that libpq refused the DSN and not what it said about it.
+
+
         raise Refusal("is no connection string libpq can parse")
     read = {}
     index = 0
@@ -172,49 +187,50 @@ def connection_string(read):
     return " ".join(f"{keyword}={quoted(read[keyword])}" for keyword in sorted(read))
 
 
-def host_and_keywords(dsn, what):
-    """Return the one loopback host libpq reads from dsn and every keyword it reads, or raise
-    the Refusal dsn earns."""
-    code = unprintable_character(dsn)
-    if code is not None:
+def host_and_keywords(dsn, what, *, reject_sslpassword=False):
+    """Return the one loopback host and all libpq keywords, or raise a value-free Refusal.
+
+    reject_sslpassword refuses the parsed key's presence, even with an empty value, for callers
+    whose psql transport cannot keep a client-key passphrase out of process arguments.
+    """
+    if unprintable_character(dsn) is not None:
         raise Refusal(
-            f"holds U+{code:04X}, a character that does not print: libpq reads the whole DSN,"
+            "holds a character that does not print: libpq reads the whole DSN,"
             " and a reader that stops at the end of a line reads less of it"
         )
     read = parsed(libpq(), dsn.encode("utf-8", "surrogateescape"))
-    # libpq decodes a percent sign, so a value it read can hold a character that does not print
-    # where the DSN's own text holds none. These three are the values a refusal prints.
     for keyword in ("host", "hostaddr", "service"):
-        code = unprintable_character(read.get(keyword, ""))
-        if code is not None:
+        if unprintable_character(read.get(keyword, "")) is not None:
             raise Refusal(
-                f"gives {keyword} U+{code:04X}, a character that does not print: libpq decodes a"
+                f"gives {keyword} a character that does not print: libpq decodes a"
                 " percent sign in the DSN, and this refusal prints no value that holds one"
             )
-    if read.get("service", "") != "":
+    if "service" in read:
         raise Refusal(
-            f"must carry no service parameter: libpq reads service={read['service']} from"
-            " ~/.pg_service.conf, and that entry can set hostaddr, which sends the connection to"
-            " another address"
+            "must carry no service parameter: libpq reads its entry from ~/.pg_service.conf,"
+            " and that entry can set hostaddr, which sends the connection to another address"
+        )
+    if reject_sslpassword and "sslpassword" in read:
+        raise Refusal(
+            "must carry no sslpassword parameter: this caller's psql transport cannot keep"
+            " a client-key passphrase out of process arguments"
         )
     if read.get("hostaddr", "") != "":
         raise Refusal(
-            f"must carry no hostaddr parameter: libpq reads hostaddr={read['hostaddr']} and"
-            " connects to that address, whatever the host name is"
+            "must carry no hostaddr parameter: libpq connects to that address, whatever the"
+            " host name is"
         )
     host = read.get("host", "")
     if host == "":
         raise Refusal(f"names no host: libpq would read PGHOST or its own default, and {what}")
-    hosts = host.split(",")
-    if len(hosts) > 1:
-        named = ", ".join(hosts)
+    if "," in host:
         raise Refusal(
-            f"must name one host: libpq reads {len(hosts)} ({named}), and it connects to the next"
-            " one when the first does not answer"
+            "must name one host: libpq connects to the next host in a list when the first"
+            " does not answer"
         )
     if host not in LOOPBACK:
         raise Refusal(
-            f"must name 127.0.0.1, localhost or ::1: libpq reads the host {host}, and {what}"
+            f"must name 127.0.0.1, localhost or ::1: libpq reads a different host, and {what}"
         )
     return host, read
 
@@ -223,14 +239,11 @@ def rewritten(dsn, what, database):
     """Return the connection string that names database on the host dsn names, or raise the
     Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
     """
-    host, read = host_and_keywords(dsn, what)
-    # Every value the DSN sets reaches the rebuilt string, and libpq decodes a percent sign, so
-    # a value can hold a character that does not print where the DSN's own text holds none.
+    _, read = host_and_keywords(dsn, what)
     for keyword in sorted(read):
-        code = unprintable_character(read[keyword])
-        if code is not None:
+        if unprintable_character(read[keyword]) is not None:
             raise Refusal(
-                f"gives {keyword} U+{code:04X}, a character that does not print: it reaches the"
+                f"gives {keyword} a character that does not print: it reaches the"
                 " rewritten connection string, where a caller writes that string into a file,"
                 " and this refusal prints no value that holds one"
             )
@@ -240,7 +253,7 @@ def rewritten(dsn, what, database):
     lost = sorted(keyword for keyword in want if got.get(keyword) != want[keyword])
     if lost:
         raise Refusal(
-            f"cannot be rewritten to name the database {shown(database)} on the host {host}:"
+            f"cannot be rewritten to name the database {shown(database)}:"
             f" the rewritten connection string loses what the DSN sets for {', '.join(lost)}"
         )
     return string
@@ -251,9 +264,12 @@ def main(argv):
         print(__doc__, end="")
         return 0
     mode, database, rest = "host", "", argv
-    if len(argv) == 4 and argv[2] == "--dbname" and argv[3] != "":
-        mode, database, rest = "dbname", argv[3], argv[:2]
-    if len(rest) != 2:
+    reject_sslpassword = "--reject-sslpassword" in argv[2:]
+    if reject_sslpassword:
+        rest = argv[:2] + [value for value in argv[2:] if value != "--reject-sslpassword"]
+    if len(rest) == 4 and rest[2] == "--dbname" and rest[3] != "":
+        mode, database, rest = "dbname", rest[3], rest[:2]
+    if len(rest) != 2 or "--reject-sslpassword" in rest:
         print(USAGE, file=sys.stderr)
         return 2
     name, what = rest
@@ -263,9 +279,11 @@ def main(argv):
         return 1
     try:
         if mode == "dbname":
+            if reject_sslpassword:
+                host_and_keywords(dsn, what, reject_sslpassword=True)
             print(rewritten(dsn, what, database))
         else:
-            print(host_and_keywords(dsn, what)[0])
+            print(host_and_keywords(dsn, what, reject_sslpassword=reject_sslpassword)[0])
     except Refusal as refusal:
         print(f"{name} {refusal}", file=sys.stderr)
         return 1

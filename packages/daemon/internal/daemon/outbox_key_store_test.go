@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,12 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// streamStandIn is the Envoy listener in front of the notification stream, as a controller notice
-// meets it: every role lookup names ses_controller, live, and a publish is stored under the message
-// id of its dedupe key unless the stream holds a message under that id already, which it answers
-// as a duplicate and stores nothing (packages/envoy/cmd/listener's ForwardMsgID and KeptMsgID, and
-// the stream's 72-hour duplicate window). With maybeStored, the first publish of each key is
-// stored and answered 503 maybe_stored, as a listener whose bus did not acknowledge the write.
 type streamStandIn struct {
 	mu          sync.Mutex
 	maybeStored bool
@@ -71,16 +66,12 @@ func (s *streamStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{}`)
 }
 
-// publishes is every publish the stand-in was sent, in order, and how many messages the stream
-// stored.
 func (s *streamStandIn) publishes() ([]controllerRolePublish, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]controllerRolePublish(nil), s.sent...), len(s.stored)
 }
 
-// streamOutbox is an outbox over a store of its own, cloned from the package's migrated template,
-// with a registered controller, publishing to the stand-in at url.
 func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -89,20 +80,15 @@ func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 		notices: notify.New(url, ""), project: "legion", now: now}
 }
 
-// rowReader is what reads one row of the store: a pool of either kind, or a transaction.
 type rowReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// rowKey is the key outbox row id must go out under: legion-outbox:<id>:<created_at>, its
-// created_at as Postgres stored it, in integer microseconds since the epoch. It reads the row, so
-// it is called while the row is still queued.
 func rowKey(t testing.TB, pool rowReader, id int64) string {
 	t.Helper()
 	return fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, pool, id).UnixMicro())
 }
 
-// rowCreatedAt is outbox row id's created_at as Postgres stored it.
 func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 	t.Helper()
 	var createdAt time.Time
@@ -128,14 +114,6 @@ func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at
 	return row
 }
 
-// A store made afresh behind the same daemon, or cloned from the same template or backup, counts
-// its outbox rows on from the same number, so its first notice to a role has the id the other
-// store's first notice had. The listener forwards and keeps a role message under the message id of
-// its dedupe key, and the stream drops a second message under one message id inside its 72-hour
-// duplicate window, answering it with the first one's copy: a dedupe key that names the row's id
-// alone would lose the second store's notice to the first one's. So each notice goes under its row's
-// id and its created_at, which Postgres stamped (the rows here take the database's now(), since
-// mustOutboxRow gives no created_at), and both are stored.
 func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -174,10 +152,6 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	}
 }
 
-// A row the outbox runs again, here after the listener stored its first publish and answered it
-// 503 maybe_stored, goes out under the key its first attempt had, though the runner's clock moved
-// an hour between them: the key is built from the row's stored created_at, never from the clock, so
-// the stream drops the retry as a duplicate and the holder receives the notice once.
 func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{maybeStored: true}
@@ -210,8 +184,6 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	}
 }
 
-// Two rows one transaction writes share its now(), so their created_at is one; their ids still
-// differ, and so do their keys: both notices are stored.
 func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -266,9 +238,6 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	}
 }
 
-// A store restored from a backup taken after a row was written holds that row again, with its id
-// and its created_at. The old store published it already, so the restored store's publish goes out
-// under the same key, and the stream drops it as the duplicate it is.
 func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -309,11 +278,6 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	}
 }
 
-// A listener reports a forward it could not complete under the dedupe key the publish carried. A
-// report of a publish this daemon made before a restart is held again by the runner after it, on
-// the same store: the store keeps the key it published under. A report naming the same row's id
-// with another time is another store's row of that id, and queues nothing. The copy goes out under
-// the key of the row it copies, so a session that did get the forward recognises it.
 func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -366,10 +330,6 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	}
 }
 
-// The controller reads a notice back by the key its delivery named: its row's id and created_at,
-// or the row's id alone, the key a release before this one published. A key that names the row's
-// id with another time is another store's row of that id, and the daemon published no notice under
-// it (NOTICE_NOT_FOUND).
 func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
 	t.Parallel()
 	clock := time.Now().UTC()
@@ -418,11 +378,6 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	}
 }
 
-// A notice row can retry for most of the stream's 72 hours before a publish of it is forwarded, and
-// the listener can report that forward up to 72 hours after it. Each attempt keeps the row's key
-// afresh (store.KeepPublishedNoticeKey), so the report finds it kept: here the retry comes 71 hours
-// after the first attempt and the report two hours after the retry, 73 hours after the first
-// attempt, and the notice is queued again.
 func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -466,5 +421,224 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, row.ID)
 	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
 		t.Fatalf("the report of the retry's forward queued %v, its key kept %.1f hours before it (-1: not kept); want the row and its copy %s: the retry keeps the key afresh", got, hours, want)
+	}
+}
+
+// A notice row a refusal held goes out again under its key with the count of its refusals after
+// it (record.AfterRefusals), and the daemon keeps that key before the publish
+// (store.KeepPublishedNoticeKey), so the listener's report of a failed forward of that attempt
+// finds its row: the notice is queued again, and the copy goes out under that same key. The
+// control is a report under a key of the row that no attempt sent, a count of refusals the row
+// never met: no publish of this store's, so it queues nothing.
+func TestAReportOfAnAttemptAfterARefusalFindsItsRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	listener := newListenerStandIn(t, 0, "")
+	service := listener.answersAsRoleService(refusedUnclaimed)
+	runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+	first := publishKey(t, runner.pool, id)
+	retried := record.AfterRefusals(first, 1)
+	runRowAt(t, runner, id, 0)
+	service.holderTakes()
+	runRowAt(t, runner, id, 5*time.Minute)
+	if keys := publishedKeys(listener); len(keys) != 2 || keys[1] != retried || !slices.Equal(service.takenKeys(), []string{retried}) {
+		t.Fatalf("UNKNOWN: publishes under %v, the holder took %v; want the attempt after the refusal delivered under %s, so the report tests nothing",
+			keys, service.takenKeys(), retried)
+	}
+	sent := listener.publishes()[1]
+	report := func(eventID, key string) {
+		t.Helper()
+		if err := runner.rehold(ctx, laneReport{eventID, "delivery_failed", sent.Topic, sent.Message, json.RawMessage(*sent.Payload), key, "ses_live"}.envelope(t)); err != nil {
+			t.Fatalf("rehold the report under %s: %v", key, err)
+		}
+	}
+	never := record.AfterRefusals(first, 2)
+	report("evt-never-sent", never)
+	if got := queuedNotices(t, runner.pool); len(got) != 0 {
+		t.Fatalf("a report under %s, a count of refusals row %d never met, queued %v; want nothing: no attempt sent that key", never, id, got)
+	}
+	service.forwardFailed(retried)
+	report("evt-retried", retried)
+	got := queuedNotices(t, runner.pool)
+	if len(got) != 1 || !strings.Contains(got[0], fmt.Sprintf(`"resend_of": %d`, id)) {
+		t.Fatalf("a report under %s, the key of the attempt after the refusal, queued %v; want the copy of row %d", retried, got, id)
+	}
+	runRowAt(t, runner, noticeRowID(t, runner.pool), time.Hour)
+	if keys := publishedKeys(listener); len(keys) != 3 || keys[2] != retried {
+		t.Fatalf("publishes under %v; want the copy under %s, the key of the forward that failed", keys, retried)
+	}
+}
+
+// A controller notice its listener answered 404 holder_lapsed waits for its holder, and once the
+// holder is back the retry goes out under the row's key with the count of the refusal after it,
+// and is delivered. The controller reads the notice back by the key its delivery named, and by the
+// key of the refused attempt, both keys of the row. The control is a key the daemon's parse
+// refuses (record.ParseOutboxKey): a count after a key of the row's id alone, and a count of 0,
+// each answered 400 INVALID_KEY.
+func TestTheControllerReadsBackANoticeDeliveredAfterARefusalByItsDeliverysKey(t *testing.T) {
+	t.Parallel()
+	listener := newListenerStandIn(t, 0, "")
+	for _, gap := range incompleteSavedPublicationCases {
+		for _, callerHasPin := range []bool{false, true} {
+			t.Run("an incomplete saved publication, "+gap.name+", caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				listener := newListenerStandIn(t, 0, "")
+				listener.answersAsRoleService(answeredTaken).holderTakes()
+				runner, id, _ := queueControllerNotice(t, listener)
+				savedKey := fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, runner.pool, id).Add(-time.Hour).UnixMicro())
+				first := record.FirstPublish{DedupeKey: savedKey, Message: "the saved controller summary",
+					Payload: fmt.Sprintf(`{"reason":%q,"kind":"held","role":"tester","phase":"testing","origin":"daemon","class":"escalation","key":%q}`,
+						gap.sentinel, savedKey)}
+				row, saved := claimIncompleteSavedPublication(t, runner, id, first, gap, callerHasPin)
+				executed := runner.execute(ctx, row)
+				runner.settle(ctx, row, executed)
+				if sent := listener.publishes(); len(sent) != 0 {
+					t.Errorf("the controller's incomplete saved publication sent %+v; want no HTTP publication", sent)
+				}
+				wantIncompleteSavedPublicationHeld(t, runner, row, saved, gap, 0)
+				if retained, ok, err := store.PublishedControllerNotice(ctx, runner.pool, runner.dispatchProject, id, runner.now()); err != nil || ok {
+					t.Errorf("the controller can read retained publication %+v, found %t (%v); want none for the incomplete saved record", retained, ok, err)
+				}
+			})
+		}
+	}
+	for _, callerHasPin := range []bool{false, true} {
+		t.Run("a saved publication, caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener := newListenerStandIn(t, 0, "")
+			listener.answersAsRoleService(answeredTaken).holderTakes()
+			runner, id, _ := queueControllerNotice(t, listener)
+			row := claimedRow(t, runner, id)
+			derived := fmt.Sprintf("legion-outbox:%d:%d", id, row.CreatedAt.UnixMicro())
+			savedKey := fmt.Sprintf("legion-outbox:%d:%d", id, row.CreatedAt.Add(-time.Hour).UnixMicro())
+			notice := record.ControllerNotice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: "the saved controller instructions"}
+			marked := markedNotice{Notice: record.Notice(notice), Origin: noticeOrigin, Class: record.ClassEscalation, Key: savedKey}
+			payload, err := json.Marshal(marked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := record.FirstPublish{Message: "the saved controller summary", Payload: string(payload), DedupeKey: savedKey}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, first, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if callerHasPin {
+				row.FirstPublish = &first
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("publish with the complete stored pin: %v", err)
+			}
+			sent := listener.publishes()
+			if len(sent) != 1 || sent[0].DedupeKey != savedKey || sent[0].Message != first.Message ||
+				sent[0].Payload == nil || *sent[0].Payload != first.Payload {
+				t.Fatalf("HTTP publication %+v, want saved key %s, message %q and payload %s", sent, savedKey, first.Message, first.Payload)
+			}
+			retained, ok, err := store.PublishedControllerNotice(ctx, runner.pool, runner.dispatchProject, id, runner.now())
+			if err != nil || !ok || retained.Key != savedKey {
+				t.Fatalf("retained publication %+v, found %t (%v), want saved key %s", retained, ok, err, savedKey)
+			}
+			requireSameJSONB(t, runner.pool, retained.Payload, []byte(first.Payload))
+			var encoded []byte
+			if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, id).Scan(&encoded); err != nil {
+				t.Fatal(err)
+			}
+			var kept record.FirstPublish
+			if err := json.Unmarshal(encoded, &kept); err != nil || kept != first {
+				t.Fatalf("stored pin %s (%v), want the unchanged complete publication %+v", encoded, err, first)
+			}
+			grants := credential.New(nil)
+			grant, err := grants.MintController("ses_controller", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
+				Grants: grants, Now: runner.now}).Handler
+			for _, tc := range []struct {
+				key  string
+				want int
+			}{{savedKey, http.StatusOK}, {derived, http.StatusNotFound}} {
+				body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: tc.key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/controller/notice", bytes.NewReader(body)))
+				if response.Code != tc.want {
+					t.Fatalf("read under %s: got %d %s, want %d", tc.key, response.Code, response.Body, tc.want)
+				}
+				if tc.want == http.StatusOK {
+					var read api.ControllerNoticeResponse
+					if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+						t.Fatal(err)
+					}
+					if read.Issue != row.Issue {
+						t.Fatalf("read-back issue %q, want saved publication's issue %q", read.Issue, row.Issue)
+					}
+					requireSameJSONB(t, runner.pool, read.Notice, []byte(first.Payload))
+				}
+			}
+		})
+	}
+	service := listener.answersAsRoleService(refusedLapsed)
+	runner, id, _ := queueControllerNotice(t, listener)
+	first := publishKey(t, runner.pool, id)
+	delivered := record.AfterRefusals(first, 1)
+	runRowAt(t, runner, id, 0)
+	service.holderTakes()
+	runRowAt(t, runner, id, 5*time.Minute)
+	if keys := publishedKeys(listener); len(keys) != 2 || keys[1] != delivered {
+		t.Fatalf("UNKNOWN: publishes under %v, want the retry after the refusal under %s, so the read-back tests nothing", keys, delivered)
+	}
+	grants := credential.New(nil)
+	grant, err := grants.MintController("ses_controller", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := runner.now()
+	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
+		Grants: grants, Now: func() time.Time { return clock }}).Handler
+	for _, tc := range []struct {
+		name, key string
+		want      int
+		code      string
+	}{
+		{"the key of the delivery", delivered, http.StatusOK, ""},
+		{"the key of the refused attempt", first, http.StatusOK, ""},
+		{"control: a count of refusals after the row's id alone", record.AfterRefusals(record.OutboxKey(id), 1), http.StatusBadRequest, "INVALID_KEY"},
+		{"control: a count of 0", first + ":r0", http.StatusBadRequest, "INVALID_KEY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: tc.key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/legion/v1/controller/notice", bytes.NewReader(body)))
+			if response.Code != tc.want {
+				t.Fatalf("read the notice under %s: got %d %s, want %d", tc.key, response.Code, response.Body, tc.want)
+			}
+			if tc.code != "" {
+				var failure api.Failure
+				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || failure.Code != tc.code {
+					t.Fatalf("read the notice under %s: got %s (%v), want %s", tc.key, response.Body, err, tc.code)
+				}
+				return
+			}
+			var read api.ControllerNoticeResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+				t.Fatalf("decode the read-back under %s: %v", tc.key, err)
+			}
+			var marked struct {
+				Kind string `json:"kind"`
+				Key  string `json:"key"`
+			}
+			if err := json.Unmarshal(read.Notice, &marked); err != nil || read.Issue != "LEGION-2" || marked.Kind != "held" || marked.Key != delivered {
+				t.Fatalf("read the notice under %s: %+v (%v); want LEGION-2's held notice as its delivery under %s carried it", tc.key, read, err, delivered)
+			}
+		})
 	}
 }

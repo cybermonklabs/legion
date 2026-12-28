@@ -111,7 +111,7 @@ type IssueRuns struct {
 // never ran answers none. It reads the `part_of` tuples into those issues through
 // workflow_tuples_inbound, whose predicate the literal to_kind implies, and joins each to its node
 // row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
-// the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
+// the runs of the steps of the roles the issues' plans define, and the Legion facts consumer keeps the
 // count (legionfacts' run_tuples).
 // The rollup does not read MadeAt; acceptance uses IssueSteps instead.
 func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {

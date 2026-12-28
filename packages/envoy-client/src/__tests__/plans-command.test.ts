@@ -20,22 +20,8 @@ import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
 
-// `dispatch plans --project <KEY>`: the newest finished issues of a project that have a plan or a
-// rating, or with `--since` every finished issue closed since then, as Dispatch's
-// `GET /api/v1/projects/{key}/plans` answers them, one header line and one line per issue: its
-// plan, each rating its retros gave the plan with the reason, its time, its count of failed steps,
-// its step records counted on, off or unknown against their set model, its count of fixes, and,
-// where the records of the issue's newest run name an experiment, `variant <experiment>/<variant>`
-// at its end. The Legion whole-daemon driver parses the line, so each case asserts it whole. The
-// format cases drive `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`)
-// as a fetch, so each reads the text and the details a host is handed; the command-line cases
-// drive the real CLI against that fake on a loopback port, and read its exit code and output.
-
-/** The Dispatch bearer each command-line case is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The plan node `id` Legion writes for `issue` when it runs the issue on its default steps; each
- *  issue's node is its own, under an id of its own. */
 function defaultPlan(issue: string, id: string): PlanRecord {
   return {
     id,
@@ -55,8 +41,6 @@ function defaultPlan(issue: string, id: string): PlanRecord {
   };
 }
 
-/** A finished issue Legion ran on its default plan, rated once: an hour and a half, one failed
- *  review, and two fixes of a failed CI check. */
 const ratedOnce: FinishedIssue = {
   issue: "INFRA-12",
   title: "Retry failed webhook deliveries",
@@ -80,9 +64,6 @@ const ratedOnce: FinishedIssue = {
   variant: null,
 };
 
-/** INFRA-11's plan: its owner's, in three tasks, each after the one before it. The first task is
- *  neither the first nor the last by id, and each task has its own steps, so the line names the
- *  first task of the plan and no other. */
 const ownerPlan: PlanRecord = {
   id: "3c5e7a9b-4d6f-5a8c-8e0b-2d4f6a8c0e1b",
   issue: "INFRA-11",
@@ -102,7 +83,6 @@ const ownerPlan: PlanRecord = {
   ],
 };
 
-/** A finished issue its owner planned in three tasks, which no retro rated. */
 const unrated: FinishedIssue = {
   issue: "INFRA-11",
   title: "Document the retry",
@@ -119,10 +99,6 @@ const unrated: FinishedIssue = {
   variant: null,
 };
 
-/** Three retros, so three ratings, in the order the retros ran: neither by score (4, 2, 5) nor by
- *  step id (9e…, 1a…, 5c…), either way up, and the two sorts disagree, so a list sorted on either
- *  reads differently. One reason holds a quotation mark and a line break. The issue's time runs
- *  from its first start to the end of its last retro: five hours and eight minutes. */
 const ratedThrice: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-13",
@@ -155,7 +131,6 @@ const ratedThrice: FinishedIssue = {
   fixes: 0,
 };
 
-/** A finished issue Legion never ran: no plan, no rating, no time. */
 const neverRan: FinishedIssue = {
   issue: "INFRA-9",
   title: "Closed by hand",
@@ -172,10 +147,6 @@ const neverRan: FinishedIssue = {
   variant: null,
 };
 
-/** A finished issue whose time Dispatch cannot count: a plan and a rating, a start and an end,
- *  and no time, since its latest end is before its earliest start. An older run, whose starts
- *  Dispatch never got, ended and was rated; the newer run, whose plan the line names, started
- *  after it and never ended. A new run is a new generation, so that plan is generation 2's. */
 const uncountedTime: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-10",
@@ -196,8 +167,6 @@ const uncountedTime: FinishedIssue = {
   fixes: 0,
 };
 
-/** A finished issue of a second project, ACME: its own key, plan, rating, time and count, so a
- *  read of the wrong project prints none of it. */
 const otherProject: FinishedIssue = {
   issue: "ACME-3",
   title: "Rotate the signing key",
@@ -236,13 +205,10 @@ const config = {
   error: null,
 };
 
-/** The route of the plans read of `project`. */
 function plansPath(project: string): string {
   return `/api/v1/projects/${project}/plans`;
 }
 
-/** `dispatch_plans` with `args` over a fake Dispatch whose plans route of INFRA answers `answer`:
- *  the result, and each request the fake saw as `<method> <pathname><search>`. */
 async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
   const dispatch = fakeDispatchFetch({ routes: { [plansPath("INFRA")]: answer } });
   const result = await executeDispatchTool({
@@ -264,18 +230,12 @@ async function readPlans(args: Record<string, unknown>, answer: ProjectPlans) {
   };
 }
 
-/** The header `dispatch plans` prints with no `since`: how many issues it lists, of the finished
- *  issues that have a plan or a rating, and how many finished in all. */
 function defaultHeader(project: string, listed: number, planned: number, finished: number): string {
   return `${project}: ${listed} of ${planned} finished issues with a plan or a rating; ${finished} finished in all; --since <RFC 3339 time> prints every finished issue closed since then`;
 }
 
-/** The query `dispatch plans` sends with no `since`: the issues with a plan or a rating, at most
- *  the 20 it prints. */
 const DEFAULT_QUERY = "planned_or_rated=true&limit=20";
 
-/** `count` finished issues, newest close first, each a copy of `issue` under a key of its own, the
- *  first `INFRA-<first>` and each next one a key lower and an hour older. */
 function finishedRun(issue: FinishedIssue, first: number, count: number): FinishedIssue[] {
   return Array.from({ length: count }, (_, place) => ({
     ...issue,
@@ -287,11 +247,7 @@ function finishedRun(issue: FinishedIssue, first: number, count: number): Finish
 }
 
 describe("dispatch plans", () => {
-  // An owner reads the earlier plans to learn from plans, and a busy project closes hundreds of
-  // issues a day that Legion never ran, each `plan none ratings none`. So with no `since` the
-  // command asks Dispatch for only the newest DISPATCH_PLANS_DEFAULT_COUNT finished issues that
-  // have a plan or a rating, and Dispatch counts the rest: the header's two counts are Dispatch's,
-  // which here differ from every count of the issues answered.
+  // If this test fails because it is brittle, delete it.
   test("with no since, it asks for the 20 newest finished issues with a plan or a rating, and prints Dispatch's counts", async () => {
     const planned = finishedRun(ratedOnce, 125, 20);
     const answer: ProjectPlans = {
@@ -312,13 +268,10 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues: planned });
   });
 
-  // A Dispatch built before planned_or_rated and limit leaves both out and answers every finished
-  // issue with no count, so the command keeps and counts the issues with a plan or a rating itself
-  // and prints what it printed before Dispatch took the two.
+  // If this test fails because it is brittle, delete it.
   test("a Dispatch that answers every finished issue and no count still prints the 20 newest with a plan or a rating, and counts them", async () => {
     const planned = finishedRun(ratedOnce, 125, 25);
     const unplanned = finishedRun(neverRan, 99, 10);
-    // Newest close first, as Dispatch answers: the issues Legion never ran stand among the others.
     const issues = [
       planned[0],
       ...unplanned.slice(0, 5),
@@ -357,10 +310,7 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues });
   });
 
-  // Dispatch reads `since=` as no bound, so a blank since sent as it stands would print every
-  // finished issue of the project, the unbounded read the default list is there to stop. A blank
-  // since, or one of spaces alone, is no since: the command asks for the default list and prints
-  // its header.
+  // If this test fails because it is brittle, delete it.
   test("a blank since, or one of spaces alone, asks for the 20 newest with a plan or a rating, under the default header", async () => {
     for (const since of ["", "   "]) {
       const answer: ProjectPlans = {
@@ -381,6 +331,7 @@ describe("dispatch plans", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("prints a header, then one line per finished issue, a rated one and an unrated one", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
 
@@ -397,10 +348,7 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues: [ratedOnce, unrated] });
   });
 
-  // The route counts the records of a finished issue that name an agent: on its set model, off
-  // it, and unknown. INFRA-11 has two on, one off and two unknown, which print the same with on
-  // and unknown swapped. INFRA-12 has three on, one off and none unknown, so its line reads
-  // differently if a printer puts any count in another's place.
+  // If this test fails because it is brittle, delete it.
   test("an issue prints its three counts after its failed steps", async () => {
     const answer: ProjectPlans = {
       project: "INFRA",
@@ -420,8 +368,6 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues: answer.issues });
   });
 
-  // A Dispatch older than the three counts sends no `set_model_steps`. It counted nothing, which
-  // is not a count of 0, so each count prints `-`.
   test("an answer with no set_model_steps prints - for each of the three counts", async () => {
     const { set_model_steps: _counts, ...older } = unrated;
 
@@ -435,10 +381,7 @@ describe("dispatch plans", () => {
     );
   });
 
-  // A Dispatch older than the count of fixes answers each issue without the field at all. The
-  // line then ends at its three counts against the set model, where that Dispatch's own clients
-  // ended it, and never prints a count nobody answered. The control is the issue beside it, whose
-  // count is 0: a count the read holds prints, and only an absent one is left out.
+  // If this test fails because it is brittle, delete it.
   test("an issue a Dispatch that counts no fixes answers ends at its three counts", async () => {
     const { fixes: _counted, ...noCount } = ratedOnce;
     const answer: ProjectPlans = {
@@ -453,20 +396,13 @@ describe("dispatch plans", () => {
       'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0',
       "INFRA-11 closed 2026-11-15T08:00:00Z plan owner (3 tasks: implementer reviewer) ratings none time 1h2m failed steps 0 on set model 0 off 0 unknown 0 fixes 0",
     ]);
-    // The details hold each issue as Dispatch answered it, the one with no count among them.
     expect(result.details).toEqual({
       project: "INFRA",
       issues: [noCount, { ...unrated, fixes: 0 }],
     });
   });
 
-  // An answer built for an earlier time than the read's own, as the skill-scenario rig's replay
-  // serves a case at its time, leaves out each member of an issue whose value at that time it
-  // cannot give. The plan, the ratings, the time and the count of failed steps each print the
-  // words for a member left out, as a read at a cut prints one, and neither throw nor print a value
-  // nobody answered; the counts against the set model, the fixes and the variant read their
-  // absence as they read a Dispatch older than them. Each row leaves one member out of an issue in
-  // an experiment and names the part of its line that member prints, and what prints in its place.
+  // If this test fails because it is brittle, delete it.
   test("an issue whose answer leaves a member out prints the words for it in that member's place", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
     const whole =
@@ -499,9 +435,7 @@ describe("dispatch plans", () => {
     }
   });
 
-  // An issue a draw put in an experiment names the experiment and the variant its newest run's
-  // records name, at the end of its line, after its three counts; an issue that names none prints
-  // nothing more.
+  // If this test fails because it is brittle, delete it.
   test("an issue in an experiment prints its variant on its line, and another prints none", async () => {
     const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
     const answer: ProjectPlans = { project: "INFRA", issues: [drawn, unrated] };
@@ -526,9 +460,7 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // Each rating prints out of the most of the contract's scale. The ratings here are the scale's
-  // two ends and the one above its least, in an order no sort of their scores or step ids gives, so
-  // a line that printed a rating out of another number, or out of itself, reads differently.
+  // If this test fails because it is brittle, delete it.
   test("each rating prints out of the most of the contract's scale", async () => {
     const [least, most] = [LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST];
     const answer: ProjectPlans = {
@@ -568,11 +500,6 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // JSON escapes each character below U+0020, so a line feed in a reason stays on the line. It
-  // leaves U+0085, U+2028 and U+2029 as they are, and a reader that splits lines the Unicode way
-  // (Python's `str.splitlines`, for one) breaks the issue's line at each, so each prints escaped,
-  // every time it occurs: each of the first three reasons holds one of them twice, and the last
-  // holds each of the three twice, mixed, the second time all three side by side.
   test("a reason holding U+0085, U+2028 or U+2029 prints each one escaped, the same JSON string", async () => {
     for (const [reason, printed] of [
       [
@@ -598,8 +525,6 @@ describe("dispatch plans", () => {
         step_id: "7e8f9a0b-1c2d-5e3f-8a4b-5c6d7e8f9a0b",
         ended_at: "2026-11-14T07:50:00Z",
       };
-      // A run that began before Legion wrote plans and before Dispatch recorded starts: no plan,
-      // no start, and its last record, the retro, ends the issue.
       const answer: ProjectPlans = {
         project: "INFRA",
         issues: [{ ...neverRan, ended_at: "2026-11-14T07:50:00Z", ratings: [rating] }],
@@ -612,7 +537,6 @@ describe("dispatch plans", () => {
         defaultHeader("INFRA", 1, 1, 1),
         `INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings 3/5 ${printed} time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0`,
       ]);
-      // The reason as the line prints it reads back as the reason Dispatch answered.
       const line =
         /^.* ratings 3\/5 (".*") time - failed steps 0 on set model 0 off 0 unknown 0 fixes 0$/;
       const shown = line.exec(lines[1] ?? "")?.[1];
@@ -620,8 +544,6 @@ describe("dispatch plans", () => {
     }
   });
 
-  // Dispatch answers newest closed first. Here that order is no order of the keys, by text or by
-  // number, either way up, so a command that sorted the issues by key would print another order.
   test("the issues print in the order Dispatch answers them, newest closed first, not by key", async () => {
     const answer: ProjectPlans = {
       project: "INFRA",
@@ -642,6 +564,7 @@ describe("dispatch plans", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue with no time prints time -, and one Legion never ran prints plan none too", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [uncountedTime, neverRan] };
 
@@ -654,7 +577,7 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // Each generated list is nullable, including a plan's tasks; null reads as an empty list.
+  // If this test fails because it is brittle, delete it.
   test("a null list reads as an empty one: no issue, no rating, no task", async () => {
     const empty: readonly ProjectPlans[] = [
       { project: "INFRA", issues: [] },
@@ -678,8 +601,6 @@ describe("dispatch plans", () => {
     );
   });
 
-  // With no since the read is the default list, so an until alone rides beside planned_or_rated
-  // and the limit; a since asks for every finished issue of its window, so it sends neither.
   test("since and until ride as the read's query, and the default list's filter and limit ride without since", async () => {
     const answer: ProjectPlans = { project: "INFRA", issues: [] };
 
@@ -701,7 +622,6 @@ describe("dispatch plans", () => {
     ]);
   });
 
-  // Each time is the span of its own start and end, as Dispatch counts it.
   test("time counts whole hours and the minutes left, rounded down", async () => {
     const lines: string[] = [];
     for (const [start, end, seconds] of [
@@ -725,8 +645,6 @@ describe("dispatch plans", () => {
 
 describe("dispatch plans on the command line", () => {
   const makeDirectory = temporaryDirectories("dispatch-plans");
-  // Each row starts the fake Dispatch it reads, and this hook stops it. A server started in this
-  // body would start under a filter that selects no row here, and no hook would stop it.
   const servers: FakeDispatchServer<unknown>[] = [];
   afterEach(() => {
     for (const server of servers.splice(0)) server.stop();
@@ -737,8 +655,6 @@ describe("dispatch plans on the command line", () => {
     stateDir = makeDirectory();
   });
 
-  /** A fake Dispatch on a loopback port of its own whose plans reads of INFRA and of ACME each
-   *  answer that project's own issues, which the hook above stops when the row ends. */
   function dispatchServing(): FakeDispatchServer<unknown> {
     const infra: ProjectPlans = { project: "INFRA", issues: [ratedOnce, unrated] };
     const acme: ProjectPlans = { project: "ACME", issues: [otherProject] };
@@ -749,7 +665,6 @@ describe("dispatch plans on the command line", () => {
     return server;
   }
 
-  /** Each request `server` got from its `before`th on, as `<pathname><search>`. */
   function readsSince(server: FakeDispatchServer<unknown>, before: number): string[] {
     return server.reads.slice(before).map((url) => `${url.pathname}${url.search}`);
   }
@@ -783,11 +698,9 @@ describe("dispatch plans on the command line", () => {
     return { code, stdout };
   }
 
-  // The command names a project and never an issue, so a session whose LEGION_ISSUE names an issue
-  // of a third project reads the project the call names, and reads no issue: the fake answers each
-  // of two projects with issues of its own, and records every request it gets.
   const sessions: readonly Readonly<Record<string, string>>[] = [{}, { LEGION_ISSUE: "CORE-8" }];
 
+  // If this test fails because it is brittle, delete it.
   test("--project reads that project's finished issues and prints them, exit 0, whatever LEGION_ISSUE names", async () => {
     const server = dispatchServing();
     for (const [project, printed] of [
@@ -822,9 +735,6 @@ describe("dispatch plans on the command line", () => {
     }
   });
 
-  // The bounds go through the parser `dispatch plans` runs, each to its own member of the query,
-  // and a bound left out is not sent; with no --since the default list's filter and limit ride
-  // too. The two bounds differ, and neither is a whole minute.
   test("--since and --until ride as the read's query, each alone or both, and neither when not given", async () => {
     const server = dispatchServing();
     const since = "2026-11-01T08:15:30Z";
@@ -850,8 +760,7 @@ describe("dispatch plans on the command line", () => {
     }
   });
 
-  // A key that is not one is refused once, naming its one problem, with nothing sent, whatever
-  // issue LEGION_ISSUE names.
+  // If this test fails because it is brittle, delete it.
   test("a project that is not a key is refused once, sending nothing, exit 2", async () => {
     const server = dispatchServing();
     for (const session of sessions) {

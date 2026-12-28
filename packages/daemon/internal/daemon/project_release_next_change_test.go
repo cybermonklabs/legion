@@ -18,33 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// verifyingRoot is LEGION-208 as its merge leaves it: a root that waits in verifying at
-// generation 1, its status testing.
 func verifyingRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "U"}
 }
 
-// The daemon's boot writes no start for a claim the project release stopped that a queued start
-// already covers (workflow's startReleaseStopped), so the claim's one start may be a start of the
-// issue's generation: the boot's own start of a claim that works no step of the issue
-// (record.ReleaseStoppedStart), or, on an issue in verifying, the start of the open look of its
-// production check. A next change of the issue (workflow.Engine.StartNextChange) can come before
-// that start runs: it raises the issue's generation and closes the check as not run. The outbox's
-// generation fence then ends the boot's start, and its look fence ends the look's start. Either
-// start still starts the claim, resumed by rule and with no task, where the boot would start it:
-// the issue is in the workflow and its tree runs (releaseStoppedInRun). The same start of a claim
-// the daemon suspended, and of a claim of a tree that does not run, finishes without acting, and
-// the claim stays as it was.
-//
-// The negative control is each fence finishing every start it ends: the claim stays suspended by
-// the project release, and every delivery for it waits for a start that never comes
-// (bootStartComing).
 func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, fence := range []struct {
-		name string
-		// start writes the tester's one start on root, which waits in verifying.
+		name  string
 		start func(t *testing.T, rig *releaseDeliveryRig, root record.Issue)
 	}{
 		{name: "the generation fence, the boot's start", start: func(t *testing.T, rig *releaseDeliveryRig, root record.Issue) {
@@ -64,18 +46,18 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 	} {
 		for _, tc := range []struct {
 			name    string
-			by      supervise.SuspendSource
+			marked  bool
 			runs    bool
 			started bool
 		}{
-			{"a claim the project release stopped", supervise.SuspendedByProjectRelease, true, true},
-			{"a claim the daemon suspended", supervise.SuspendedByDaemon, true, false},
-			{"a claim the project release stopped in a tree that does not run", supervise.SuspendedByProjectRelease, false, false},
+			{"a claim the project release stopped", true, true, true},
+			{"a claim whose session the daemon ended", false, true, false},
+			{"a claim the project release stopped in a tree that does not run", true, false, false},
 		} {
 			t.Run(fence.name+": "+tc.name, func(t *testing.T) {
 				ctx := context.Background()
 				stored := stoppedByRelease(t, claim.RoleTester)
-				stored.SuspendedBy = tc.by
+				stored.ProjectReleaseStopped = tc.marked
 				rig := newReleaseDeliveryRig(t, stored)
 				root := verifyingRoot()
 				putOutboxIssue(t, rig.pool, rig.records, root)
@@ -94,8 +76,6 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				}); err != nil {
 					t.Fatalf("the next change of %s: %v", root.Key, err)
 				}
-				// The rows the next change queued beside the start are not this test's: the outbox
-				// below runs the tester's one start alone.
 				if _, err := rig.pool.Exec(ctx, `delete from outbox where not (kind = 'supervise' and payload->>'op' = 'start')`); err != nil {
 					t.Fatalf("deliver the rows of the next change: %v", err)
 				}
@@ -113,14 +93,15 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				}
 				held := machine.Claim()
 				if !tc.started {
-					if held.State != supervise.StateSuspended || held.SuspendedBy != tc.by {
-						t.Fatalf("the tester is %s by %q, want it left suspended by %s: the fence finishes this start", held.State, held.SuspendedBy, tc.by)
+					if held.State != supervise.StateQueued || held.ProjectReleaseStopped != tc.marked {
+						t.Fatalf("the tester is %s (release mark %t), want it left queued with the mark %t: the fence finishes this start",
+							held.State, held.ProjectReleaseStopped, tc.marked)
 					}
 					return
 				}
 				if held.State != supervise.StateLaunching {
-					t.Fatalf("the tester is %s by %q, want it started and launching: the start the next change ended was its one start",
-						held.State, held.SuspendedBy)
+					t.Fatalf("the tester is %s, want it started and launching: the start the next change ended was its one start",
+						held.State)
 				}
 				if held.Pending != nil {
 					t.Fatalf("the started tester holds the task %q, want none: the start put in place of a start the next change ended carries no task",
@@ -131,13 +112,6 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 	}
 }
 
-// The start a fence puts in place of a start of a claim the project release stopped serves the run
-// a start of the claim's role serves when the fence runs (record.Issue.GenerationOf), whatever the
-// generation of the row it replaces: the issue's own generation for a tester after the issue's next
-// change, and the tree's run for a root's architect, which the root's next change leaves.
-//
-// The negative control is that start written at the generation of the row it replaces: the
-// tester's at the generation before the next change, and the architect's at the root's own.
 func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.T) {
 	t.Parallel()
 	root := verifyingRoot()
@@ -154,7 +128,7 @@ func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.
 			t.Parallel()
 			stored := stoppedByRelease(t, tc.role)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := createPinnedForTest(t, sup, context.Background(), stored, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), stored); err != nil {
 				t.Fatalf("supervise the %s: %v", tc.role, err)
 			}
 			runner := &outbox{supervisor: sup, log: quietLogger()}

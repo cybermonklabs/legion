@@ -30,6 +30,7 @@ go_binary(
 
 go_test(
     name = "ci-webhook-replay_test",
+    size = "small",
     srcs = [
         "keeper_test.go",
         "replay_test.go",

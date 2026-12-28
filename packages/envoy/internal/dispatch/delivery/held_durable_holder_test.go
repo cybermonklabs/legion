@@ -3,34 +3,15 @@ package delivery
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// A token write that an earlier hold of a held durable gave up on must not change the row a later
-// hold of the same durable took. The durable takes the hold, the hold is lost and its row lapses,
-// as at its TTL, and the durable takes the hold again and records a take-over's start. Then the
-// first hold's token write, recordBound's subject alone, reaches the database: the test sends it
-// as a new call carrying the first hold's guard, the write ids the first hold expected, which is
-// what a statement that hold sent and gave up on carries. The durable keeps one holder id for its
-// whole life, so the row names the late write's holder; the write must still find a write id it
-// did not expect (duty.Hold.SetToken's guard), answer the loss, and leave the start. Had it
-// replaced the start, the next holder would create the durable after the stream's last message,
-// and the messages from the start on would never be delivered.
-//
-// The rows are the two ways a held durable is built, an intake's here (newHeldDurable) and the one
-// Dispatch's Legion state intake builds (NewHeldDurable), each twice: with the later hold recording
-// a start of its own, and with the hold's row recording a start before the first take, which the
-// later hold records again, as a take-over does that finds the durable where the earlier one left
-// it: a late write that compared tokens by value would find the token it expected. Both builds take
-// their hold in takeHold today; the second runs the exported constructor with the production
-// tuning, so a change that gave the Legion state durable a hold path or tuning of its own meets
-// this row. The hold clock is a fake the row never moves, so neither hold renews, and the first
-// hold stays lost only as the row's lapse makes it: the take and the run loop's drop of a lost hold
-// (heldDurable.run) are the row's own steps.
 func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecorded(t *testing.T) {
 	t.Parallel()
 	for _, built := range []struct {
@@ -99,5 +80,53 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 				}
 			})
 		}
+	}
+}
+
+func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBound(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `create table fenced_writes (holder text primary key)`); err != nil {
+		t.Fatal(err)
+	}
+	config := deliveryConsumerConfig(tuningFor(t))
+	WithFencedHold()(tuningFor(t))
+	bind := func(who string) (*heldDurable, context.Context) {
+		t.Helper()
+		d := newHeldDurable(tuningFor(t), nil, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config },
+			intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+		d.holdClock = fakeIntakeClock()
+		if d.takeHold(ctx); !d.holds() {
+			t.Fatalf("control: the %s did not take the durable's hold", who)
+		}
+		hold := d.hold
+		t.Cleanup(func() { _ = hold.Release(context.Background()) })
+		handling, abandon, err := d.handlingContext(ctx)
+		if err != nil {
+			t.Fatalf("the %s's bind: %v", who, err)
+		}
+		t.Cleanup(abandon)
+		return &d, handling
+	}
+	former, formerHandling := bind("former holder")
+	lapseHoldRow(t, pool, former.holder)
+	_, successorHandling := bind("successor")
+
+	if _, err := duty.ExecFenced(formerHandling, pool, `insert into fenced_writes (holder) values ('former')`); !errors.Is(err, duty.ErrFenced) {
+		t.Fatalf("the former holder's handling wrote with %v, want %v", err, duty.ErrFenced)
+	}
+	if cause := context.Cause(formerHandling); !errors.Is(cause, duty.ErrFenced) {
+		t.Errorf("the former holder's handling goes on after its refused write (cause %v), want it ended by %v", cause, duty.ErrFenced)
+	}
+	if _, err := duty.ExecFenced(successorHandling, pool, `insert into fenced_writes (holder) values ('successor')`); err != nil {
+		t.Fatalf("the successor's handling: %v", err)
+	}
+	rows, err := pool.Query(ctx, `select holder from fenced_writes order by holder`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(written, []string{"successor"}) {
+		t.Fatalf("written by %q (%v), want the successor alone", written, err)
 	}
 }

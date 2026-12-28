@@ -20,25 +20,19 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// slackEvent is an event_callback whose event_id is Ev0PV52K21, Slack's own published body.
 const slackEvent = `{"token":"z26uFbvR1xHJEdHE1OQiO6t8","team_id":"T061EG9RZ","api_app_id":"A0FFV41KK","event":{"type":"app_mention","user":"U061F7AUR","text":"<@U0LAN0Z89> is it everything a river should be?","ts":"1515449522.000016","channel":"C123ABC456","event_ts":"1515449522000016"},"type":"event_callback","event_id":"Ev0PV52K21","event_time":1515449522000016,"authed_users":["U0LAN0Z89"]}`
 
-// hook is the hook label the rows' GitHub deliveries carry, an App's webhook's; repositoryHook
-// and organizationHook are those of a repository's and an organization's hook, as the receiver
-// labels a signed request from each: its bare X-GitHub-Hook-ID, whatever its target type.
 var (
 	hook             = delivery.HookLabel("500000001")
 	repositoryHook   = delivery.HookLabel("600000001")
 	organizationHook = delivery.HookLabel("700000001")
 )
 
-// rig is a NATS account of a test's own holding the stores of the declaration.
 type rig struct {
 	js     natsgo.JetStreamContext
 	bodies natsgo.ObjectStore
 }
 
-// newRig makes the stores of the declaration on a NATS account of t's own.
 func newRig(t *testing.T) rig {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -51,8 +45,6 @@ func newRig(t *testing.T) rig {
 	return rig{js: js, bodies: bodies}
 }
 
-// write stores d as one attempt of the receiver does, its body's object first where its body is
-// one and then the delivery's message, which it answers.
 func (r rig) write(t *testing.T, d delivery.Delivery) *natsgo.Msg {
 	t.Helper()
 	if d.Object != "" {
@@ -66,8 +58,6 @@ func (r rig) write(t *testing.T, d delivery.Delivery) *natsgo.Msg {
 	return msg
 }
 
-// whole is a delivery of body from senderID on route, with its hook and its event, as one attempt
-// of the receiver makes it.
 func whole(route delivery.Route, senderID, hook, event string, body []byte) delivery.Delivery {
 	d := intaketest.Delivery(route, senderID, body)
 	d.Hook, d.Event = hook, event
@@ -82,8 +72,6 @@ func whole(route delivery.Route, senderID, hook, event string, body []byte) deli
 	return d
 }
 
-// requireSame requires that got is want, field by field: its received time the same moment, read
-// in UTC.
 func requireSame(t *testing.T, want, got delivery.Delivery) {
 	t.Helper()
 	require.True(t, want.Received.Equal(got.Received), "the received time %v read back as %v", want.Received, got.Received)
@@ -94,11 +82,6 @@ func requireSame(t *testing.T, want, got delivery.Delivery) {
 	require.Equal(t, want, got)
 }
 
-// A stored delivery reads the same in the processor as the receiver wrote it (R3, R5 and R7 of the
-// intake spec): each row stores a delivery as the receiver does, takes it through its route's
-// durable as the processor does, and reads each of its fields back: its body inline at or below
-// delivery.InlineLimit and an object of its attempt above it, and its sender's id whole in its
-// content, whatever the id holds, and in no header, subject or object name.
 func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testing.T) {
 	t.Parallel()
 	issueComment := intaketest.GitHubFixture(t, "issue-comment-created.json")
@@ -153,10 +136,6 @@ func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testin
 	}
 }
 
-// A delivery that would not read back whole is refused (R3, R5 and R7 of the intake spec): the
-// receiver's message refuses a delivery whose fields do not describe it, or that a header would
-// change, and the processor's read refuses a message that is no delivery the receiver stored, or
-// whose body is not the one its digest and size name.
 func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 	t.Parallel()
 	issueComment := intaketest.GitHubFixture(t, "issue-comment-created.json")

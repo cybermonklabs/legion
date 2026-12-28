@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// included is a GraphQL response as `gh api --include` prints it: the status line, the headers,
-// with remaining points left and graphQLReset as the reset, then extra headers, a blank line and
-// body.
 func included(status string, remaining int, body string, extra ...string) string {
 	headers := []string{status, "Content-Type: application/json; charset=utf-8", "X-Ratelimit-Limit: 12500",
 		fmt.Sprintf("X-Ratelimit-Remaining: %d", remaining), fmt.Sprintf("X-Ratelimit-Reset: %d", graphQLReset.Unix()),
@@ -25,15 +22,6 @@ func included(status string, remaining int, body string, extra ...string) string
 	return strings.Join(append(headers, extra...), "\r\n") + "\r\n\r\n" + body
 }
 
-// Of what GraphQL says, PUBLIC, PRIVATE and INTERNAL for the repository asked about alone are an
-// answer (graphQLAnswer). A rate limit of GraphQL's own, read from the error response alone, is a
-// *rateLimitError, which sends the read on to ls-remote: errors every one of which is RATE_LIMITED
-// or names the secondary rate limit, and what internal/githubrest reads as a limit (a 429; a 403
-// with no points left, a Retry-After, or a message naming the secondary limit or GitHub's abuse
-// detection mechanism). Everything else refuses, saying what GraphQL said. A wrong private or
-// internal would skip the rule pass for a public repository, and a wrong public would widen what
-// the shared check's fresh read of another remote counts as held, so none of these is read as an
-// answer.
 func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
 	t.Parallel()
 	const (
@@ -54,11 +42,9 @@ func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
 		exit    int
 		printed string
 		stderr  string
-		// want is the answer; limit, where want is empty, is a refusal for a rate limit; fails is
-		// what any other refusal says.
-		want  Visibility
-		limit bool
-		fails string
+		want    Visibility
+		limit   bool
+		fails   string
 	}{
 		{name: "PUBLIC", printed: included(ok, 12221, answerBody(theRepo, "PUBLIC")), want: Public},
 		{name: "PRIVATE", printed: included(ok, 12221, answerBody(theRepo, "PRIVATE")), want: Private},
@@ -143,11 +129,6 @@ func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
 	}
 }
 
-// The GraphQL read runs gh and reads what it printed with graphQLAnswer, standard output apart
-// from standard error, as the guard's own exact argv with the variables naming the repository and
-// keeping gh's output plain. Its answer stands; GraphQL's own rate limit goes on to ls-remote;
-// anything else refuses the call, naming the spent core limit, its reset and what GraphQL said,
-// and runs no git.
 func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
@@ -155,11 +136,9 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		graphql func(record string) string
-		// want is the answer, empty where the call is refused; source where the answer came from;
-		// fails what a refusal says of GraphQL.
-		want   Visibility
-		source VisibilitySource
-		fails  string
+		want    Visibility
+		source  VisibilitySource
+		fails   string
 	}{
 		{name: "an answer", graphql: func(r string) string { return graphQLAnswers(r, "PRIVATE") }, want: Private, source: VisibilityFromGraphQL},
 		{
@@ -243,9 +222,6 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 	}
 }
 
-// A caller's CLICOLOR_FORCE=1 does not reach the guard's gh reads, which would colour their
-// output past reading: the REST read and the GraphQL read each run with NO_COLOR=1 and
-// CLICOLOR_FORCE=0, and the call still answers.
 func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
@@ -272,17 +248,6 @@ func TestVisibilityKeepsGhsOutputPlain(t *testing.T) {
 	}
 }
 
-// GitHub's secondary rate limit is read with ls-remote, which can answer only public, and never
-// with GraphQL, whose requests count against the same secondary limit. A 403 whose message names
-// the secondary limit, "secondary rate limit" or "secondary rate-limit", is that limit whatever
-// X-RateLimit-Remaining says, as octokit's throttling plugin reads those words. The guard waits
-// only for a Retry-After the wait bound and the caller's bound have room for, and then makes the
-// REST read again. Any other secondary limit goes to ls-remote at once, which makes no API
-// request. So the guard waits for no reset: not where requests are left, since GitHub sends
-// X-RateLimit-Remaining and X-RateLimit-Reset for the core limit on every response and that reset
-// then says nothing of the secondary limit, and not where none are left, a reset a minute away
-// included, although GitHub's documentation asks a caller to wait for it before its next API
-// request.
 func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
@@ -290,8 +255,6 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 	spent := func(reset time.Time) string {
 		return fmt.Sprintf("'X-Ratelimit-Remaining: 0' 'X-Ratelimit-Reset: %d' ", reset.Unix())
 	}
-	// limitNamed answers the REST read with a 403 whose message says limit, as "secondary rate
-	// limit" or "secondary rate-limit", with headers beside it.
 	limitNamed := func(limit string) func(headers string) func(reads string) string {
 		return func(headers string) func(reads string) string {
 			return func(reads string) string {
@@ -304,13 +267,10 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 	}
 	secondary, hyphenated := limitNamed("secondary rate limit"), limitNamed("secondary rate-limit")
 	for _, tc := range []struct {
-		name string
-		rest func(reads string) string
-		git  string
-		// room is whether the caller's bound has room for a wait (boundPastAWait) or not (bound).
-		room bool
-		// want is the answer, empty where the call is refused; reads how many REST reads ran, waits
-		// the waits made, gitRuns how many times git ran, and fails what a refusal says.
+		name    string
+		rest    func(reads string) string
+		git     string
+		room    bool
 		want    Visibility
 		reads   int
 		waits   []time.Duration
@@ -397,12 +357,6 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 	}
 }
 
-// A wait for a near reset that the caller's bound would cut short is not made: the guard reads the
-// visibility through GraphQL at once, as it does for a caller whose bound is shorter than the wait
-// and the reads after it. The caller's bound is a second short of the wait and lsRemoteBound, the
-// least room the guard would need to wait (waitFits), and never past testwait.Remaining: the claim
-// holds for any bound under that sum, and the stand-in gh has the rest of it, minutes, to start on
-// a loaded machine.
 func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
 	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
@@ -432,13 +386,6 @@ func TestVisibilityWaitsForNoResetPastTheCallersBound(t *testing.T) {
 	}
 }
 
-// rateLimitFrom reads the REST read's error response alone, with internal/githubrest's model: a
-// 429, and a 403 with no requests left, a Retry-After, or a message naming the secondary limit or
-// GitHub's abuse detection mechanism, are a limit. It is the secondary limit where the message
-// names it, whatever X-RateLimit-Remaining says, or where the response has a Retry-After or leaves
-// requests, and the guard keeps only its Retry-After, never its X-RateLimit-Reset; otherwise it
-// is the installation's core limit, with its reset. The secondary limit's words in gh's own line,
-// a 404 naming it, and a 403 that says none of these are no limit.
 func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
 	t.Parallel()
 	reset := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
@@ -502,17 +449,6 @@ func TestRateLimitFromReadsTheErrorResponseAlone(t *testing.T) {
 	}
 }
 
-// When GitHub refuses the visibility read for a spent core limit whose reset is 30 minutes away,
-// past the wait bound, the guard reads the visibility through GitHub's GraphQL API, and only where
-// GraphQL refuses the read for a rate limit of its own through git's ls-remote. GraphQL's public
-// is scanned, and its private and internal are not; ls-remote's public is scanned. A GraphQL that
-// could not resolve the repository, and an ls-remote that fails, git's own line for a server that
-// asked for a credential included, refuse the push, naming the spent limit and its reset. In
-// every case gh's REST read and its GraphQL read run once each, as the guard's own exact argv
-// with the variable naming the repository, and nothing is waited for. git runs only after
-// GraphQL's rate limit, once, with the credential helper, the extra headers and
-// http.proactiveAuth emptied after the package's pins and before ls-remote, and with
-// GIT_TERMINAL_PROMPT=0.
 func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
@@ -553,15 +489,11 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 		return func(record string) string { return graphQLAnswers(record, visibility) }
 	}
 	for _, tc := range []struct {
-		name string
-		// graphql is what the stand-in gh's GraphQL read does, given the file it records its call
-		// in, and git what the stand-in git does after it records its call.
+		name    string
 		graphql func(record string) string
 		git     string
-		// gitRuns is how many times git runs: once where GraphQL is rate-limited, else never.
 		gitRuns int
-		// check reads the push's answer and the sources the guard reported.
-		check func(t *testing.T, err error, sources []VisibilitySource)
+		check   func(t *testing.T, err error, sources []VisibilitySource)
 	}{
 		{name: "GraphQL answers public", graphql: answers("PUBLIC"), git: answersTheRefs, check: scanned(VisibilityFromGraphQL)},
 		{name: "GraphQL answers private", graphql: answers("PRIVATE"), git: answersTheRefs, check: unscanned},
@@ -608,8 +540,6 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir())),
 			})
-			// A ref the push deletes, named for a host the rules refuse: its name is the push's one
-			// record, so a scan refuses the push and no scan passes it, and no git reads a commit.
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     t.TempDir(),
 				Remote:  "origin",
@@ -650,9 +580,6 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 	}
 }
 
-// A GraphQL read that the caller's bound stops refuses the call at once, naming the spent limit,
-// its reset and gh's stop, and does not go on to ls-remote: no bound is left for it. The bound
-// ends only once the stand-in gh has started, so it is a running gh the bound stops.
 func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
@@ -697,11 +624,6 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 	}
 }
 
-// An answer read without REST is kept by the rules a gh answer is (Guard.keepVisibility): public
-// for the pod's life in $XDG_STATE_HOME and private or internal for PrivateVisibilityBound in the
-// role's own state volume, so a second call inside the bound reads neither gh nor git. That holds
-// for GraphQL's answers and for ls-remote's public. Each call builds a guard of its own, as every
-// call site does.
 func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
@@ -713,8 +635,6 @@ func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
 		name    string
 		graphql func(record string) string
 		want    Visibility
-		// reads is how many times each of gh's two reads runs over the two calls, and gitRuns how
-		// many times git does.
 		reads   int
 		gitRuns int
 		sources []VisibilitySource

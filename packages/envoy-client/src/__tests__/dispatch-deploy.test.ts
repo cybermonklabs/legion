@@ -45,8 +45,6 @@ async function cli(argv: readonly string[]) {
       readText: () => {
         throw new Error("this call reads no file");
       },
-      // The deploy write is keyed, so the stand-in answers behind Dispatch's keyed layer, which
-      // names the write's key back on each 2xx, as Dispatch's own answers do.
       fetchImpl: Object.assign(
         keyedLayer(
           async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -72,6 +70,7 @@ async function cli(argv: readonly string[]) {
   return { code, output, requests, ledger: join(root, "sessions", "deploy-cli", "results.jsonl") };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a valid deploy dry-run writes nothing and an invalid one journals its refusal", async () => {
   const result = await cli([...record, "--dry-run"]);
   expect(result.code, result.output).toBe(0);

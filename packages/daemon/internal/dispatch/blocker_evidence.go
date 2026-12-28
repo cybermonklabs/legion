@@ -9,12 +9,10 @@ import (
 	"time"
 )
 
-// BlockerEvidence is Dispatch's issue snapshot and the records that can end a wait on it.
 type BlockerEvidence struct {
-	Issue      Issue       `json:"-"`
-	CreatedAt  time.Time   `json:"created_at"`
-	ReopenedAt []time.Time `json:"reopened_at"`
-	// Without a current state observation, a step start cannot rule out a newer generation.
+	Issue               Issue               `json:"-"`
+	CreatedAt           time.Time           `json:"created_at"`
+	ReopenedAt          []time.Time         `json:"reopened_at"`
 	GenerationObserved  bool                `json:"generation_observed"`
 	GenerationClearedAt time.Time           `json:"generation_cleared_at"`
 	Generations         []BlockerGeneration `json:"generations"`
@@ -24,26 +22,22 @@ type BlockerEvidence struct {
 	Dependents          []BlockerDependent  `json:"dependents"`
 }
 
-// BlockerGeneration records the earlier of Dispatch's first observation and the first step's start.
 type BlockerGeneration struct {
 	Generation uint64    `json:"generation"`
 	StartedAt  time.Time `json:"started_at"`
 }
 
-// BlockerPlan is one version of the blocker's plan, in force from MadeAt.
 type BlockerPlan struct {
 	Generation uint64            `json:"generation"`
 	MadeAt     time.Time         `json:"made_at"`
 	Tasks      []BlockerPlanTask `json:"tasks"`
 }
 
-// BlockerPlanTask is a task and its dependencies, nil where Dispatch has no record of them.
 type BlockerPlanTask struct {
 	ID    string   `json:"id"`
 	Needs []string `json:"needs"`
 }
 
-// UnmarshalJSON distinguishes unrecorded dependencies (null) from missing evidence.
 func (t *BlockerPlanTask) UnmarshalJSON(data []byte) error {
 	var task struct {
 		ID    string       `json:"id"`
@@ -69,7 +63,6 @@ func (n *blockerNeeds) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &n.values)
 }
 
-// BlockerMerge is a merge step and the pull request bound to it when it started.
 type BlockerMerge struct {
 	Generation uint64    `json:"generation"`
 	Task       string    `json:"task"`
@@ -78,13 +71,11 @@ type BlockerMerge struct {
 	StartedAt  time.Time `json:"started_at"`
 }
 
-// BlockerPull identifies a GitHub pull request attributed or linked to the blocker.
 type BlockerPull struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 }
 
-// BlockerDependent names an issue waiting on the blocker and when its current link was made.
 type BlockerDependent struct {
 	Key      string    `json:"key"`
 	LinkedAt time.Time `json:"linked_at"`
@@ -95,7 +86,6 @@ type blockerEvidenceResponse struct {
 	Observed *bool `json:"generation_observed"`
 }
 
-// BlockerEvidence reads the evidence at the Dispatch issue's last sequence, or refuses an incomplete answer.
 func (c *HTTPClient) BlockerEvidence(ctx context.Context, key string) (BlockerEvidence, error) {
 	var response struct {
 		issueResponse

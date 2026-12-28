@@ -17,7 +17,6 @@ load("//bazel:ci_tools.bzl", "ci_tools_registry")
 
 _SOURCED = ["git-mergetool--lib", "git-sh-i18n", "git-sh-setup"]
 
-# The programs of Alpine's git-daemon package that go on Git's exec path.
 _DAEMON_HELPERS = ["git-daemon", "git-http-backend"]
 
 _PROGRAMS = {
@@ -103,9 +102,6 @@ def _fetch_packages(rctx, release, arch, packages, registry):
     base = rctx.getenv("LEGION_ALPINE_COPY_BASE", "https://" + host)
     cdn = rctx.getenv("LEGION_ALPINE_CDN", "https://dl-cdn.alpinelinux.org")
 
-    # ghcr.io serves a public blob to a bearer of the anonymous pull token alone, one token for
-    # the whole package. A host that answers no token is asked for each blob with none: the
-    # sha256 still decides the bytes.
     token = _pull_token(rctx, "%s/token?service=%s&scope=repository:%s:pull" % (base, host, path))
     pending = []
     for name in sorted(packages.keys()):
@@ -114,12 +110,9 @@ def _fetch_packages(rctx, release, arch, packages, registry):
         copy = "%s/v2/%s/blobs/sha256:%s" % (base, path, digest)
         apk = "%s/alpine/%s/main/%s/%s-%s.apk" % (cdn, release, arch, name, entry["version"])
 
-        # Bazel applies an auth entry to its exact URL alone, so neither a redirect to the store
-        # that holds the blob nor the CDN carries the token.
         auth = {copy: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
         download = rctx.download(
             url = [apk, copy],
-            # An APK is a tar.gz stream, and extract() tells an archive's kind by its name.
             output = "downloads/%s.tar.gz" % name,
             sha256 = digest,
             auth = auth,
@@ -150,21 +143,12 @@ def _alpine_tools_impl(rctx):
     for name in sorted(packages.keys()):
         rctx.extract(archive = "downloads/%s.tar.gz" % name, output = "pkg/" + name)
 
-        # The package's own metadata (.PKGINFO, its signature, install scripts): no program reads
-        # it, and its names are no valid labels.
         for member in rctx.path("pkg/" + name).readdir():
             if member.basename.startswith("."):
                 rctx.delete(member)
 
-    # ca-certificates-bundle's compatibility links for OpenSSL 1.1, a link to a directory, which no
-    # program here reads.
     rctx.delete("pkg/ca-certificates-bundle/etc/ssl1.1")
 
-    # The loader's own search path, empty. musl reads <its prefix>/etc/ld-musl-<arch>.path, the
-    # prefix being the directory above the one the loader runs from, and with no such file
-    # searches /lib, /usr/local/lib and /usr/lib of the host for a library --library-path does
-    # not hold. An empty file is an empty search path, so a library the packages lack fails to
-    # load whatever the host holds.
     rctx.file("pkg/musl/etc/ld-musl-%s.path" % arch, "", executable = False)
 
     library_path = ":".join([
@@ -176,8 +160,6 @@ def _alpine_tools_impl(rctx):
     for name, program in _PROGRAMS.items():
         rctx.file("bin/" + name, _wrapper(rctx, release, library_path, program))
 
-    # Git's exec path. Each program Git starts from it by name gets the loader wrapper; each shell
-    # command and the libraries those source keep their bytes and run by their own #!/bin/sh.
     core = "git/usr/libexec/git-core"
     kinds = {}
     for helper in rctx.path("pkg/" + core).readdir():
@@ -203,9 +185,6 @@ def _alpine_tools_impl(rctx):
         else:
             rctx.file("exec/" + name, _wrapper(rctx, release, library_path, core + "/" + name))
 
-    # git-daemon's two servers, which the fixtures' local repositories run (git daemon, and git
-    # http-backend behind a CGI server), wrapped as Git's own helpers are. The package's git-shell
-    # is a link to git's usr/bin/git-shell, which no test runs.
     for name in _DAEMON_HELPERS:
         program = "git-daemon/usr/libexec/git-core/" + name
         if rctx.read("pkg/" + program)[:4] != "\177ELF":

@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// TestAMintFailureEchoingTheRefreshTokenReachesNeitherTheSessionNorTheLog: the real Google login
-// minter, against a token endpoint that echoes the refresh token in a status line Go's HTTP client
-// refuses, answers the session 502 MINT_FAILED, and neither that answer nor the broker's mint
-// failure line quotes the refresh token. The minter retries as the broker's does, waiting no real
-// time, so the error that reaches both is the last of its three attempts'.
-//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAMintFailureEchoingTheRefreshTokenReachesNeitherTheSessionNorTheLog(t *testing.T) {
 	const canary = "refresh-token-canary-77d2"
@@ -47,11 +41,11 @@ func TestAMintFailureEchoingTheRefreshTokenReachesNeitherTheSessionNorTheLog(t *
 		}
 	}()
 	logged := policytest.CaptureLog(t)
-	// retry waits no real time: the row is about what the failure quotes, not the backoff.
 	retry := &secrets.Retry{Sleep: func(context.Context, time.Duration) error { return nil }}
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: "http://" + listener.Addr().String(), Retry: retry}.Mint,
+		login := secrets.GoogleLogin{TokenURL: "http://" + listener.Addr().String(), Retry: retry}
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 		}
 	})
 	value := `{"type":"authorized_user","client_id":"client-id","client_secret":"` + "client-secret" + `","refresh_token":"` + canary + `"}`

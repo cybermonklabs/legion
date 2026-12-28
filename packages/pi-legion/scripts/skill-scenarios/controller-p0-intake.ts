@@ -44,8 +44,6 @@ interface RecordedPodCall extends TimedPodRow {
   changedEnvNames: readonly string[] | "unreadable" | undefined;
 }
 
-// Observed in controller-p0-claude-head-2, store implementer-2246-review5-fa4c310d-20261202T212646Z,
-// plus OLDPWD and _, the other shell names.
 export const SHELL_ENV_NAMES = {
   AGENT: true,
   AWS_PAGER: true,
@@ -58,8 +56,6 @@ export const SHELL_ENV_NAMES = {
   DEBIAN_FRONTEND: true,
   DELTA_PAGER: true,
   DISPATCH_HOST: true,
-  DISPATCH_SESSION_ID: true,
-  DISPATCH_STATE_DIR: true,
   EDITOR: true,
   ENVOY_CONFIG_FILE: true,
   GCM_INTERACTIVE: true,
@@ -107,7 +103,6 @@ export const SHELL_ENV_NAMES = {
 } as const;
 export const SHELL_ENV_PREFIXES = ["npm_config_"] as const;
 
-// T5 compares these runtime keys to the Go-checked testdata/agent-secrets-env-reads.txt.
 export const CLIENT_ENV_READS = {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: true,
   ACTIONS_ID_TOKEN_REQUEST_URL: true,
@@ -162,8 +157,11 @@ export const CLIENT_ENV_READS = {
   CLOUDSDK_CONFIG: true,
   CLOUDSDK_CORE_ACCOUNT: true,
   CODEX_THREAD_ID: true,
+  DISPATCH_SESSION_ID: true,
+  DISPATCH_STATE_DIR: true,
   DISPATCH_URL: true,
   ENVOY_SESSION_ID: true,
+  ENVOY_SESSION_TITLE: true,
   GCE_METADATA_HOST: true,
   GITHUB_ACTIONS: true,
   GOOGLE_APPLICATION_CREDENTIALS: true,
@@ -261,7 +259,6 @@ export function controllerP0Intake(
         reject(identityEvidence, "no matching pod row");
     }
   }
-  // A recorded identity's environment can be checked even if its pairing is unresolved.
   for (const { evidence, matched, pairingIncomplete, identity, changedEnvNames } of rows) {
     if (!matched && !pairingIncomplete) reject(evidence, "no matching direct Bash call");
     else if (identity) {

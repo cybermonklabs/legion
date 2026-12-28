@@ -5,9 +5,6 @@ import { keptEntry, pendingWrites, watchAnswers, watchWrites } from "./keyed-wri
 import { navigateInApp } from "./sends";
 import { expect, type Page } from "./test";
 
-/** Holds a label save until Bob has closed the issue, so Dispatch refuses the save. The label
- *  write is kept and shown with Retry: it is not inline, and ISSUE_CLOSED is not a conflict that
- *  only the reader can settle (`CONFLICT_CODES`). The returned `saves` keeps recording attempts. */
 export async function refuseLabelSave(
   page: Page,
   issue: { key: string; title: string },

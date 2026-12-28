@@ -165,7 +165,7 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			logged := &logtest.Buffer{}
 			accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				row.serve(t, r.Context(), app, link)
-			}), nil, slog.New(slog.NewTextHandler(logged, nil))).
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
 				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			lines := accesslogtest.Lines(logged.String())
 			if len(lines) != 1 {
@@ -198,8 +198,18 @@ func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, 
 	return 0, time.Time{}, nil
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
+func (h appHeld) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
 
-func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (appHeld) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (appHeld) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }

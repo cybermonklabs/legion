@@ -10,46 +10,28 @@ import { type CDPSession, expect, type Locator, test } from "./textarea-list-tes
 import { caret, openBox } from "./textarea-lists";
 import { SESSION, seedWritingBoxes } from "./writing-boxes";
 
-/** The screen of most rows. Its height sets the box's `max-h-[40dvh]`, its width the box's
- *  `text-sm`: below 1280 px a textarea takes 16 px type (`web/src/styles.css`). */
 const SCREEN = { height: 844, width: 1280 } as const;
-/** A wider screen of the same height, so the same cap and the same type. */
 const WIDE_SCREEN = { height: 844, width: 1600 } as const;
-/** The box's `max-h-[40dvh]` on those screens, in CSS pixels. */
 const CAP = 337.6;
-/** The box's `min-h-11`, one row of its text and more. */
 const ONE_ROW = 44;
-/** How far apart two heights may lie and still be one height: the layout's own fractions of a
- *  pixel, as at the cap. */
 const HALF_PIXEL = 0.5;
 
-/** The lines the first row types, enough to run past the cap. */
 const TYPED_LINES = 20;
-/** The lines of a draft past the cap, and the line the rows put the caret on in its middle. */
 const DRAFT_LINES = 30;
 const MIDDLE_LINE = 14;
 
-/** An input method's reading, and the shorter converted form it then shows and commits, after a
- *  list item's marker: there the box's newline key would continue the list. */
 const MARKER = "- ";
 const READING = "にほんごにゅうりょく".repeat(24);
 const CONVERTED = "日本語入力".repeat(24);
-/** The DevTools protocol's modifier bit for Shift. */
 const SHIFT = 8;
-/** The key code Chromium gives a key an input method takes. */
 const INPUT_METHOD_KEY = 229;
 
-/** The turns of a transcript long enough to scroll, how far a reader scrolls back from its end,
- *  and the lines of a draft that makes the box more than that much taller than one row. */
 const TURNS = 40;
 const SCROLLED_BACK = 100;
 const TALL_DRAFT_LINES = 12;
 
-/** A paragraph of words that wraps at the box's width on either screen. */
 const WRAPPING = Array(30).fill("wrapping words").join(" ");
 
-/** Two lines of wide letters and of narrow ones, so the narrow line wraps into fewer rows of the
- *  box: each paste row puts one over the other, of the same length or one character longer. */
 const WIDE_LINE = Array(20).fill("W".repeat(9)).join(" ");
 const NARROW_LINE = Array(20).fill("i".repeat(9)).join(" ");
 const NARROW_PASTES = [
@@ -57,29 +39,20 @@ const NARROW_PASTES = [
   { length: "one character longer", text: `${NARROW_LINE}i` },
 ] as const;
 
-/** What the box shows of its draft, read in one task, in CSS pixels. */
 interface BoxReading {
-  /** Its height on screen. */
   readonly height: number;
-  /** The height its text takes in a fresh box of its classes and its width. */
   readonly natural: number;
-  /** That height held between the box's `min-height` and `max-height`. */
   readonly fitted: number;
   readonly min: number;
   readonly max: number;
   readonly lineHeight: number;
   readonly paddingBottom: number;
-  /** How far its text runs past what it shows: 0 where nothing scrolls inside it. */
   readonly overflow: number;
   readonly scrollTop: number;
-  /** The lines of its text, 0 for none. */
   readonly lines: number;
-  /** Whether the line its caret is on, the end its selection moves from, shows whole: for a text
-   *  whose lines do not wrap. */
   readonly caretInView: boolean;
   readonly selection: readonly [number, number];
   readonly width: number;
-  /** The width of the composer's cell the box stands in. */
   readonly slot: number;
 }
 
@@ -89,9 +62,6 @@ function readBox(field: Locator): Promise<BoxReading> {
     const round = (value: number) => Math.round(value * 100) / 100;
     const style = getComputedStyle(box);
     const bounds = box.getBoundingClientRect();
-    // The text's own height, read off a box of the same classes, width and text whose height
-    // nothing has set, beside it so that it inherits what the box inherits. It shows nothing and
-    // takes no room, and leaves within this task.
     const probe = document.createElement("textarea");
     probe.className = box.className;
     probe.rows = box.rows;
@@ -146,19 +116,11 @@ function near(one: number, two: number): boolean {
   return Math.abs(one - two) <= HALF_PIXEL;
 }
 
-/** Whether the box scrolls inside itself just where its text runs past its cap: not at all, and
- *  from its top, while the text fits under the cap, and once the text runs past it by more than
- *  the pixel a rounding of the cap can hide. */
 function scrollsOnlyPastCap(at: BoxReading): boolean {
   if (at.natural <= at.max) return at.overflow <= 0 && at.scrollTop === 0;
   return at.natural - at.max <= 1 || at.overflow > 0;
 }
 
-/**
- * Waits until the box is as tall as its text, held between its minimum and its cap (`fitted`),
- * and each of `claims` holds of it, then answers that reading. Until then the poll answers the
- * claims that do not hold and the reading itself, so a failure shows both.
- */
 async function expectBox(
   field: Locator,
   message: string,
@@ -181,7 +143,6 @@ async function expectBox(
   return reading;
 }
 
-/** Writes `text` into `field` as a restored draft does, in one write of the box's value. */
 async function load(field: Locator, text: string): Promise<void> {
   await field.evaluate((textarea, value) => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
@@ -193,12 +154,10 @@ async function load(field: Locator, text: string): Promise<void> {
   await expect(field, "the draft stands in the box").toHaveValue(text);
 }
 
-/** `count` short lines that never wrap, `line 1` first. */
 function numbered(count: number): string {
   return Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
 }
 
-/** Selects from the caret of `field` to the end of its text. */
 async function selectToEnd(field: Locator): Promise<void> {
   await field.evaluate((box) => {
     if (!(box instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
@@ -206,7 +165,6 @@ async function selectToEnd(field: Locator): Promise<void> {
   });
 }
 
-/** Pastes `text` from the clipboard over the selection of `field`, as a reader's paste does. */
 async function paste(field: Locator, text: string): Promise<void> {
   const page = field.page();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -214,7 +172,6 @@ async function paste(field: Locator, text: string): Promise<void> {
   await field.press("ControlOrMeta+V");
 }
 
-/** Sets `words` as an input method's composition, whole, with its caret at their end. */
 async function compose(cdp: CDPSession, words: string): Promise<void> {
   await cdp.send("Input.imeSetComposition", {
     selectionEnd: words.length,
@@ -303,9 +260,6 @@ test("agent live composer: a space typed inside a wrapped word, which lets its f
   await page.setViewportSize(SCREEN);
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "agent live composer");
-  // The fewest letters after `x ` that run onto a third row at the box's width: the word starts a
-  // row of its own and breaks, and once a space follows its first letters those go up to the first
-  // row, and the rest fits in one row below it. Each count is read as the box's text height.
   const most = 2000;
   const natural = async (text: string) => {
     await load(field, text);
@@ -377,7 +331,6 @@ test("agent live composer: in a draft past its cap the box keeps the caret's lin
 
   const middle = ended.indexOf(`\nline ${MIDDLE_LINE + 1}\n`);
   await caret(field, middle);
-  // The reader scrolls the box until the caret's line stands in its middle.
   await field.evaluate((box, line) => {
     if (!(box instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
     const style = getComputedStyle(box);
@@ -462,8 +415,6 @@ test("agent live composer: one undo after typing over most of a long draft puts 
       underCap: at.height < at.max - HALF_PIXEL,
     })
   );
-  // Each input the box takes from here: an undo the box's history answers is an edit it writes
-  // itself, where the browser's own undo is a `historyUndo`.
   const inputs = await field.evaluateHandle((box) => {
     const types: string[] = [];
     box.addEventListener("input", (event) =>
@@ -543,9 +494,6 @@ test("agent live composer: an input method's composition lands once, the box fit
     "the box fits the converted form while it composes, shorter than it was for the reading",
     (at) => ({ shorter: at.height < reading.height - HALF_PIXEL })
   );
-  // Enter and Shift+Enter as an input method hands them to the page while it composes: key code
-  // 229 and no character, so the browser itself writes nothing for them. Enter would send the
-  // draft, and Shift+Enter continue the list item, were the box to take either.
   for (const modifiers of [0, SHIFT]) {
     for (const type of ["rawKeyDown", "keyUp"] as const) {
       await cdp.send("Input.dispatchKeyEvent", {
@@ -686,8 +634,6 @@ test("agent live composer: a deletion in a draft many rows tall leaves a reader 
       underCap: at.height < at.max - HALF_PIXEL,
     })
   );
-  // The caret goes to the draft's end before the reader scrolls, so no focus moves the transcript
-  // after its place is read.
   await caret(field, draft.length);
   const transcript = page.getByTestId("agent-thread");
   const fromEnd = () =>
@@ -725,7 +671,6 @@ test("agent live composer: a deletion in a draft many rows tall leaves a reader 
   await expectBox(field, `the box fits the draft, still ${TALL_DRAFT_LINES} lines`, (at) => ({
     lines: at.lines === TALL_DRAFT_LINES,
   }));
-  // Two frames, so a scroll the deletion made has reached the transcript's listener.
   await page.evaluate(() => {
     const { promise, resolve } = Promise.withResolvers<void>();
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));

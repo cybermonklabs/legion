@@ -33,7 +33,6 @@ func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
 			wantParent, wantFirstChild, wantAttempt := "in_progress", "backlog", 2
 			if name == beforeAnswer {
 				first, retry = current, old
-				// In the resuming route the finished mark commits before the answer is stored.
 				trigger = `create trigger hold_include_parent before update of status on request_keys
 					for each row when (new.idempotency_key = '` + includeParentRolloutKey + `' and new.status is not null)
 					execute function hold_include_parent()`
@@ -88,8 +87,6 @@ func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
 	}
 }
 
-// The isolated database parks the next write at its transaction boundary. End the exact
-// blocked backend before releasing the lock: killing its client alone may leave it waiting.
 func killIncludeParentWrite(t *testing.T, database *store.Store, first *dispatchProcess, path, body string, headers http.Header, trigger string) {
 	t.Helper()
 	ctx := t.Context()

@@ -2,12 +2,6 @@ package daemon
 
 import "testing"
 
-// A pull request a base's batch reads over GraphQL is the pull request GET /pulls/{number}
-// answers (githubPullRequest): GitHub's GraphQL state OPEN is the REST state `open`, and MERGED
-// and CLOSED are both `closed`, which only Merged tells apart, since REST answers a merged pull
-// request `closed` too. Each GraphQL state is spelled here as GitHub spells it, so a converter
-// that compares the state with any other spelling reads an open or a merged pull request as one
-// that was closed without a merge.
 func TestAGraphQLStateReadsAsTheRESTStateAndWhetherItMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -7,29 +7,17 @@ import (
 	"unicode/utf16"
 )
 
-// splitsPair reports whether position at, an index between UTF-16 units, falls inside a surrogate
-// pair: the unit before it is a high surrogate and the unit after it a low one. A cut there leaves
-// two halves that no Go string holds, and each reads back as U+FFFD. text.DisplayByte16 answers
-// the same question of a text it is already reading, which is how slice16 and context16 ask it,
-// so this form is read only by the tests below and by the frozen context16 of frozen_test.go.
 func splitsPair(units []uint16, at int) bool {
 	return at > 0 && at < len(units) && units[at-1]&0xFC00 == 0xD800 && units[at]&0xFC00 == 0xDC00
 }
 
-// Characters outside the Basic Multilingual Plane whose UTF-16 pairs agree on one unit: pairA and
-// pairB share a high surrogate (D83D), pairC and pairD share a low one (DE0A) under different high
-// ones (D83D, D83E).
 const (
-	pairA = "\U0001F4CA" // D83D DCCA
-	pairB = "\U0001F4CB" // D83D DCCB
-	pairC = "\U0001F60A" // D83D DE0A
-	pairD = "\U0001FA0A" // D83E DE0A
+	pairA = "\U0001F4CA"
+	pairB = "\U0001F4CB"
+	pairC = "\U0001F60A"
+	pairD = "\U0001FA0A"
 )
 
-// simpleDiff's span replaces whole characters: applied to current's UTF-16 units it yields want,
-// with neither end of it inside a surrogate pair, over every pair of texts of up to three
-// characters drawn from the pairs above, an ASCII character and a non-ASCII character of one UTF-16
-// unit.
 func TestSimpleDiffNeverCutsAPair(t *testing.T) {
 	t.Parallel()
 	alphabet := []string{pairA, pairB, pairC, pairD, "x", "\u26A1"}
@@ -67,7 +55,6 @@ func TestSimpleDiffNeverCutsAPair(t *testing.T) {
 	}
 }
 
-// The diff still keeps what both texts share: only the characters they disagree on are rewritten.
 func TestSimpleDiffKeepsWhatTheTextsShare(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -93,13 +80,9 @@ func TestSimpleDiffKeepsWhatTheTextsShare(t *testing.T) {
 	}
 }
 
-// A splice cuts a text node at the edges of its range, which fall between characters. An edge
-// inside a pair is a bug of this package's, not a fault in the caller's write, so it is an error
-// that is not ErrSchema (a verdict on the write, answered 400): half a character cannot be kept, and
-// a splice around it would write the other half twice or not at all.
 func TestSlice16RefusesARangeInsideAPair(t *testing.T) {
 	t.Parallel()
-	value := "a" + pairA + "b" // a, D83D, DCCA, b
+	value := "a" + pairA + "b"
 	for name, test := range map[string]struct {
 		from, to int
 		want     string
@@ -126,10 +109,9 @@ func TestSlice16RefusesARangeInsideAPair(t *testing.T) {
 	}
 }
 
-// A quote's context is cut at positions in UTF-16 units; a cut inside a pair keeps the whole pair.
 func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	t.Parallel()
-	value := "a" + pairA + "b" // a, D83D, DCCA, b
+	value := "a" + pairA + "b"
 	for _, test := range []struct {
 		from, to int
 		want     string
@@ -147,7 +129,6 @@ func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	}
 }
 
-// referenceUnits16 is the UTF-16 length by definition: the units utf16.Encode writes.
 func referenceUnits16(value string) int {
 	return len(utf16.Encode([]rune(value)))
 }

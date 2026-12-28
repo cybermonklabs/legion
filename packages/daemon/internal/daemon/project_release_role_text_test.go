@@ -9,15 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The release asks each running role of a pod once, the reviewer's included, with the one text
-// supervise.ReleaseTask builds for the release's round, the issue and the release's bound. Both
-// roles run in one pod with unpushed work, so the release asks both of them in one ask, and each
-// role is asked once. The issue has a pull request open, which the rig's GitHub answers, since a
-// reviewer's launch reads the head it reviews and its base from it and is refused without one.
 func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
-	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}},
+	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}, podLoadSettle: idleRigFastPodLoadSettle},
 		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, pull: true, plan: &plan})
 	pair := rig.issue("pair")
 	rig.launchAll()
@@ -34,14 +29,10 @@ func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 			t.Fatalf("the %s was asked %d times, want once; its messages: %+v", role, len(asks),
 				rig.agents.role(pair.key, string(role)).Messages)
 		}
-		// The daemon publishes the text as a JSON string (notify's publish), and the listener
-		// relays that payload as it came, so the ask is the text once it is decoded.
 		var text string
 		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
 			t.Fatalf("decode the release's ask to the %s, %q: %v", role, asks[0].Text, err)
 		}
-		// release.BoundAt is the bound the daemon built the asks with: the run's bound and the
-		// release's GET both read the release's stored row, and the view's JSON keeps every digit.
 		if want := supervise.ReleaseTask(projectReleaseRound(release.ID), pair.key, release.BoundAt); text != want {
 			t.Errorf("the release's ask to the %s is:\n%s\nwant the release's text:\n%s", role, text, want)
 		}

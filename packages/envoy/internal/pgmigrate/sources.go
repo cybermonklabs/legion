@@ -11,17 +11,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TableColumn names one column of a table of schema public; Table is the table's name without
-// its schema.
 type TableColumn struct {
 	Table, Column string
 }
 
-// ColumnSource is one place in a migration's file where a statement writes a value into a column.
-// File is the migration's file name, Line the 1-based line of the file on which the written
-// expression starts, and Text that line trimmed of surrounding space. Calls names each function the
-// expression calls, in lower case and once each, in the order the text holds them; a qualified name
-// by its last part, and a SQLValueFunction, such as current_timestamp, by its keyword.
 type ColumnSource struct {
 	File  string
 	Line  int
@@ -29,26 +22,6 @@ type ColumnSource struct {
 	Calls []string
 }
 
-// ColumnSources answers, for each listed column, each place in the ordinary files of migrations
-// whose statement can write a value into it, in the migrations' order and then the files' line
-// order. A column of no place has no entry.
-//
-// A table is listed when it is named without a schema or in schema public. The places are an
-// INSERT's expression at the column's position in its column list, in each row of its VALUES or
-// at that position of its SELECT's targets, of every branch where the SELECT is a UNION, INTERSECT
-// or EXCEPT; every expression of an INSERT with no column list, for each listed column of its
-// table; the expression of the column's SET in an UPDATE or in an INSERT's ON CONFLICT DO UPDATE,
-// the expression at the column's position where one SET assigns several columns; and the column's
-// default or generated expression in a CREATE TABLE or an ALTER TABLE … ADD COLUMN, its ALTER
-// COLUMN … SET DEFAULT, and its ALTER COLUMN … TYPE … USING. An INSERT or UPDATE inside a WITH
-// clause is a place as the statement's own is. A function's body and a DO block are strings to the
-// parser, so a statement inside one is no place.
-//
-// Each file is split into statements once, as Statements splits it, and only a statement whose
-// text without comments names a listed table as a word, in any case, is parsed (parseTree), so a
-// statement the parser cannot read stops the answer only where it names a listed table. Such a
-// statement is an error naming its file and line, and so is a SELECT whose targets no position can
-// match to the INSERT's column list, such as one that holds a *.
 func ColumnSources(migrations []Migration, columns []TableColumn) (map[TableColumn][]ColumnSource, error) {
 	listed := map[string][]string{}
 	for _, column := range columns {
@@ -148,8 +121,7 @@ type placeReader struct {
 	listed            map[string][]string
 	from, size, start int
 	places            []columnPlace
-	// unplaced names the first column of a table whose written expression no position matched.
-	unplaced string
+	unplaced          string
 }
 
 func (r *placeReader) visit(m protoreflect.Message) {
@@ -260,8 +232,6 @@ func (r *placeReader) add(table, column string, expressions ...*pg_query.Node) {
 	for _, expression := range expressions {
 		start, calls := expressionFacts(expression)
 		offset := r.from + start
-		// The parser gives a location to every expression it reads; the statement's start keeps
-		// one that has none, or one outside the statement's text, on the statement's line.
 		if start < 0 || start >= r.size {
 			offset = r.start
 		}
@@ -275,11 +245,6 @@ func (r *placeReader) unplace(table, column string) {
 	}
 }
 
-// selectExpressions answers the expression at position at of each row selected writes: of each
-// VALUES row, or of the targets, in each branch of a set operation. A negative at answers every
-// expression of each row. ok is false where a row holds no expression at that position, or its
-// targets hold a *, whose columns the parse tree does not count. A nil selected, as an INSERT …
-// DEFAULT VALUES holds, writes no expression.
 func selectExpressions(selected *pg_query.SelectStmt, at int) (expressions []*pg_query.Node, ok bool) {
 	if selected == nil {
 		return nil, true
@@ -324,9 +289,6 @@ func expandsStar(target *pg_query.Node) bool {
 	return len(fields) > 0 && fields[len(fields)-1].GetAStar() != nil
 }
 
-// expressionFacts answers where expression starts, the least location of any node under it, -1
-// where none has one, and the names of the functions it calls, once each, by their locations. A
-// node's own location can stand after its start, as an operator's or a cast's does.
 func expressionFacts(expression *pg_query.Node) (start int, calls []string) {
 	type call struct {
 		at   int32
@@ -358,8 +320,6 @@ func expressionFacts(expression *pg_query.Node) (start int, calls []string) {
 	return start, calls
 }
 
-// sqlValueFunctionName is the keyword a SQLValueFunction of op is written as. The op's names are
-// Postgres's SVFOP_ constants, one for each keyword, with _N on the form that takes a precision.
 func sqlValueFunctionName(op pg_query.SQLValueFunctionOp) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(op.String(), "SVFOP_"), "_N"))
 }

@@ -6,41 +6,44 @@ import awaitingPersonBody from "./fixtures/legion-issue/awaiting_person.json";
 import planningBody from "./fixtures/legion-issue/planning.json";
 import { agentsAtWork, roleStateWord } from "./role-words";
 
-// The bodies the server at this branch's head answered (`fixtures/README.md`): at planning, one
-// role per claim state the daemon names and `role-unlisted` in a state it does not; awaiting a
-// person, the architect working and the planner idle.
 const PLANNING: LegionIssueResponse = planningBody;
 const AWAITING_PERSON: LegionIssueResponse = awaitingPersonBody;
 
-/** A claim state no list holds, which the planning body's `role-unlisted` is in. */
 const UNKNOWN = "unknown_state";
 
-/** The plan's role table: claim states, and one unknown, with the role words Dashboard draws for
- *  each, or none for a claim that is not listed. */
-const ROLE_TABLE: readonly { readonly state: string; readonly words: string | undefined }[] = [
-  { state: "working", words: ROLE_STATE_WORDS.in_turn },
-  { state: "ready", words: ROLE_STATE_WORDS.idle },
-  { state: "idle", words: ROLE_STATE_WORDS.idle },
-  { state: "registered", words: ROLE_STATE_WORDS.idle },
-  { state: "suspended", words: ROLE_STATE_WORDS.paused },
-  { state: "queued", words: ROLE_STATE_WORDS.starting },
-  { state: "launching", words: ROLE_STATE_WORDS.starting },
-  { state: "launch_uncertain", words: ROLE_STATE_WORDS.starting },
-  { state: "shim_connected", words: ROLE_STATE_WORDS.starting },
-  { state: "failed", words: ROLE_STATE_WORDS.failed },
-  { state: "retired", words: undefined },
-  { state: UNKNOWN, words: ROLE_STATE_WORDS.another },
+const ROLE_TABLE: readonly {
+  readonly state: string;
+  readonly inTurn: boolean;
+  readonly words: string | undefined;
+}[] = [
+  { state: "working", inTurn: true, words: ROLE_STATE_WORDS.in_turn },
+  { state: "running", inTurn: true, words: ROLE_STATE_WORDS.in_turn },
+  { state: "running", inTurn: false, words: ROLE_STATE_WORDS.idle },
+  { state: "ready", inTurn: false, words: ROLE_STATE_WORDS.idle },
+  { state: "idle", inTurn: false, words: ROLE_STATE_WORDS.idle },
+  { state: "registered", inTurn: false, words: ROLE_STATE_WORDS.idle },
+  { state: "suspended", inTurn: false, words: ROLE_STATE_WORDS.paused },
+  { state: "queued", inTurn: false, words: ROLE_STATE_WORDS.starting },
+  { state: "starting", inTurn: false, words: ROLE_STATE_WORDS.starting },
+  { state: "launching", inTurn: false, words: ROLE_STATE_WORDS.starting },
+  { state: "launch_uncertain", inTurn: false, words: ROLE_STATE_WORDS.starting },
+  { state: "shim_connected", inTurn: false, words: ROLE_STATE_WORDS.starting },
+  { state: "failed", inTurn: false, words: ROLE_STATE_WORDS.failed },
+  { state: "failed to start", inTurn: false, words: ROLE_STATE_WORDS.failed },
+  { state: "retired", inTurn: false, words: undefined },
+  { state: UNKNOWN, inTurn: false, words: ROLE_STATE_WORDS.another },
 ];
 
 const ROLES = PLANNING.state?.roles ?? [];
 
 describe("the role table", () => {
-  for (const { state, words } of ROLE_TABLE) {
-    test(`${state}: ${words ?? "not listed"}`, () => {
-      // The captured body holds a role in this state.
-      const role = ROLES.find((claim) => claim.state === state)?.role;
-      if (role === undefined) throw new Error(`the captured body holds no role in ${state}`);
-      expect(roleStateWord(state)).toBe(words);
+  for (const { state, inTurn, words } of ROLE_TABLE) {
+    test(`${state}${inTurn ? " in a turn" : ""}: ${words ?? "not listed"}`, () => {
+      const role = ROLES.find((claim) => claim.state === state && claim.in_turn === inTurn)?.role;
+      if (role === undefined) {
+        throw new Error(`the captured body holds no role in ${state}, in a turn ${inTurn}`);
+      }
+      expect(roleStateWord(state, inTurn)).toBe(words);
       const drawn = agentsAtWork(ROLES).filter((line) => line.role === role);
       expect(drawn).toEqual(words === undefined ? [] : [{ role, words }]);
     });

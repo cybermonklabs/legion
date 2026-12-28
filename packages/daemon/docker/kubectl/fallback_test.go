@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The fallback is available only to an unconfigured in-cluster caller that supplied a request
-// timeout and no other connection flag. Target, credential, unknown and config commands leave the
-// child's environment unchanged.
 func TestFallbackSelection(t *testing.T) {
 	helper, err := filepath.Abs("fallback.sh")
 	if err != nil {

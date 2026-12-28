@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestCheckPersonLoginTakesOnlyAStoredEmail: a login is taken only in the form the people table
-// holds it, and each refusal says what is wrong with it.
 func TestCheckPersonLoginTakesOnlyAStoredEmail(t *testing.T) {
 	for _, login := range []string{"alice@example.com", "dave.o'neil+x@example.co.uk", "\u00e4@example.com"} {
 		if err := CheckPersonLogin(login); err != nil {

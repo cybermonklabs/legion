@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The echo of a phase status the daemon wrote before a close can reach the record after the close
-// committed. The engine records it with the committed done kept, at its sequence, so admission
-// records nothing over it (echoUnderClose). A person's move and a route's confirmed move are left
-// to admission, as every other newer status of a closed issue is.
 func TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

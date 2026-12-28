@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestAnIssueDueDateIsADayOrNothing holds parseIssueDueDate's grammar: absent leaves the field alone;
-// JSON null clears it; a JSON string in YYYY-MM-DD from 0001-01-01 to 9999-12-31 that formats back
-// to itself with no trimming is taken; and any other string or JSON type is refused with
-// DUE_DATE_INPUT.
 func TestAnIssueDueDateIsADayOrNothing(t *testing.T) {
 	t.Parallel()
 

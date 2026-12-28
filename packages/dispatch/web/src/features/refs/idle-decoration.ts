@@ -1,4 +1,3 @@
-/** Replacing this source would interrupt focus or a selection the reader is using. */
 export function decorationWouldInterrupt(element: HTMLElement): boolean {
   const document = element.ownerDocument;
   if (element.contains(document.activeElement)) return true;

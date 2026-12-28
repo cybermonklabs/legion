@@ -15,28 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The minute sweep's list (sweepClaims) holds, beside the project's live claims, an entry for each
-// machine the supervisor holds whose claim the live read does not, so a claim retired at the read
-// and retried while the sweep's reconciliation runs is refreshed by that same sweep, as main's
-// read of every claim made it: the retired claim's entry is in the list, and the plugin refresh
-// judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
-// on a stale contract, and posts its StalePlugin. A refresh handed the live claims alone posts
-// nothing for it. The list's read is one read of the project's live claims, which returns no row
-// of the fixture's retired history, poisoned.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	seedHistory(t, pool, true)
-	// The deployment ships the plugin of contract 24, below the daemon's own: a claim registered on
-	// it is one the plugin refresh relaunches (staleForTheLane).
 	sup, _ := newPluginSupervisor(t, 24, true)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
-	if err := sup.store.PutClaim(ctx, retired); err != nil {
+		Generation: 1, State: supervise.StateQueued, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
+	if _, err := sup.store.PutClaim(ctx, retired); err != nil {
 		t.Fatalf("store the retired claim: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{retired}); err != nil {
@@ -52,7 +42,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		}}
 
 	mark := trace.mark()
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	if err != nil {
 		t.Fatalf("the sweep's read: %v", err)
 	}
@@ -61,12 +51,10 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Errorf("the sweep read %v, want one read of the project's live claims", reads)
 	}
 	at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if at < 0 || claims[at].State != supervise.StateRetired || claims[at].Issue != retired.Issue {
+	if at < 0 || claims[at].State != supervise.StateQueued || claims[at].Issue != retired.Issue {
 		t.Fatalf("the sweep's list %v holds no entry of the retired claim's machine", claims)
 	}
 
-	// The retry the operator makes while the sweep's reconciliation runs: the claim's machine
-	// launches it again, and its agent registers on a stale contract.
 	machine, _ := sup.Machine(token)
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("retry: %v", err)
@@ -93,7 +81,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	}
 }
 
-// A start after restart loads the retired role on demand and resumes its recorded session.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -107,19 +94,19 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	seedHistory(t, pool, false)
 	st := outboxTreeStore(t, pool)
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		Generation: 1, State: supervise.StateQueued, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 		Failure: "kept failure", FailureCause: supervise.CauseDied}); err != nil {
 		t.Fatalf("store the retired implementer: %v", err)
 	}
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, ok := sup.Machine(token); ok {
-		t.Fatalf("boot restored retired claim %s", token)
+		t.Fatalf("the new supervisor already holds the queued claim %s", token)
 	}
 	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
 	if err != nil || !found || stored.Failure != "kept failure" {
-		t.Fatalf("stored retired claim before start = %+v, found=%t err=%v", stored, found, err)
+		t.Fatalf("stored queued claim before start = %+v, found=%t err=%v", stored, found, err)
 	}
 	trace := &claimsTrace{}
 	traced := tracedStore(t, pool.Config().ConnString(), trace)
@@ -144,7 +131,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 		t.Fatalf("the start did not load %s", token)
 	}
 	testwait.Returns(t, "the restored machine's decisions in flight to end", restored.Wait)
-	if got := restored.Claim(); got.State == supervise.StateRetired || got.Session != "ses-implementer" {
+	if got := restored.Claim(); got.State == supervise.StateQueued || got.Session != "ses-implementer" {
 		t.Errorf("the implementer after the start is %s on session %q, want it retried on its kept session", got.State, got.Session)
 	}
 	if resumed := resumesOf(rt, token); len(resumed) != 1 {

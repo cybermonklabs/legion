@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// recordedGitHubBody is GitHub's documented example of a delivery,
-// scripts/fixtures/github/recorded/<name>.json (SOURCES.md), decoded as the webhook route decodes
-// it.
 func recordedGitHubBody(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded", name+".json"))
@@ -23,18 +20,6 @@ func recordedGitHubBody(t *testing.T, name string) map[string]any {
 	return body
 }
 
-// Every pull-request, review, comment and check delivery the listener publishes, and every other
-// delivery that names its repository, carries the repository's numeric id (repository_id) and
-// GraphQL node id (repository_node_id) beside its owner/name (repo), in each envelope it publishes
-// (a mention copy, a default-branch run's copy). A renamed repository keeps both ids under its new
-// name, and a repository made later under the old name has ids of its own, so a reader tells the
-// two apart (INFRA-979 row 76). Each case is GitHub's own example of the kind (recorded/), or the
-// listener's fixture where GitHub's example is no delivery the listener publishes or the kind has
-// none: a comment on a pull request that mentions the trigger, a finished Actions job of the
-// default branch, a real run of Legion's release workflow (its repository since moved to
-// cybermonklabs/legion under the same ids) and a repository's rename. Control: the same body
-// without the two ids publishes payloads that carry neither, never an empty or zero id; a
-// repository event, whose payload needs the id, publishes none.
 func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 	t.Parallel()
 	const exampleNode = "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"
@@ -48,16 +33,13 @@ func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 		name, event string
 		body        func(*testing.T) map[string]any
 		id, node    string
-		// envelopes is how many envelopes the listener publishes of the body.
-		envelopes int
+		envelopes   int
 	}{
 		{"pull_request opened", "pull_request", recorded("pull_request-opened"), "1000005", "SCRUBBED_NODE_ID_4", 1},
 		{"pull_request synchronize", "pull_request", recorded("pull_request-synchronize"), "1000005", "SCRUBBED_NODE_ID_4", 1},
 		{"pull_request closed", "pull_request", recorded("pull_request-closed"), "1000005", "SCRUBBED_NODE_ID_4", 1},
 		{"pull_request_review submitted", "pull_request_review", recorded("pull_request_review-submitted"), "1000006", "SCRUBBED_NODE_ID_5", 1},
 		{"pull_request_review_comment created", "pull_request_review_comment", recorded("pull_request_review_comment-created"), "1000007", "SCRUBBED_NODE_ID_5", 1},
-		// A comment that mentions the trigger is published three times: its two mention copies and
-		// itself.
 		{"issue_comment on a pull request", "issue_comment", func(t *testing.T) map[string]any {
 			t.Helper()
 			body := githubFixture(t, "issue-comment-pr-created")
@@ -67,7 +49,6 @@ func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 		{"issue_comment on an issue", "issue_comment", recorded("issue_comment-created"), "1000006", "SCRUBBED_NODE_ID_6", 1},
 		{"merge_group checks_requested", "merge_group", recorded("merge_group-checks_requested"), "1000001", "SCRUBBED_NODE_ID_1", 1},
 		{"check_run of a finished Actions job", "check_run", fixture("check-run-actions-job-without-pr"), "1296269", exampleNode, 1},
-		// GitHub's example is a run of the default branch, published on its default-branch topic too.
 		{"workflow_run completed on the default branch", "workflow_run", recorded("workflow_run-completed"), "1000002", "SCRUBBED_NODE_ID_3", 2},
 		{"workflow_run completed", "workflow_run", fixture("workflow-run-completed"), "1146927990", "R_kgDORFy7dg", 1},
 		{"issues opened", "issues", recorded("issues-opened"), "1000005", "SCRUBBED_NODE_ID_5", 1},
@@ -116,14 +97,6 @@ func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 	}
 }
 
-// A marker that stands for a CI delivery the hub cannot take whole carries the repository's ids as
-// every other payload of the delivery does (INFRA-979 row 76): the marker of GitHub's lane's copy
-// (GithubCICopyMarker), which the webhook route publishes for a copy past the hub's max payload,
-// of each event the lane copies, and the CI lane's own marker (GithubCIMarkerEnvelope) of a job
-// and a run. Each case is GitHub's own example of the event (recorded/), or the listener's fixture
-// of a commit status, whose repository GitHub's example names with an id and no node id, so its
-// marker carries the id alone. Control: the same body without the two ids gives markers that carry
-// neither key.
 func TestEveryCIMarkerCarriesItsRepositorysIDs(t *testing.T) {
 	t.Parallel()
 	recorded := func(name string) func(*testing.T) map[string]any {
@@ -170,7 +143,6 @@ func TestEveryCIMarkerCarriesItsRepositorysIDs(t *testing.T) {
 					t.Fatalf("the payload on %s is no marker (%v): %s", marker.Topic, err, marker.Payload)
 				}
 				for key, want := range map[string]string{"repository_id": tc.id, "repository_node_id": tc.node} {
-					// A key whose want is "" is one GitHub sent no value of, which the marker leaves out.
 					if value, ok := fields[key]; (want == "" && ok) || (want != "" && value != want) {
 						t.Errorf("the marker on %s carries %s %v, want %q: %s", marker.Topic, key, value, want, marker.Payload)
 					}

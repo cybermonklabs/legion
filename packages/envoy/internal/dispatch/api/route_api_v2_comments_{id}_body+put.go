@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
 			"its author alone (403 NOT_AUTHOR), over the body its editor read: " +
@@ -37,7 +37,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs: v2CommentIDs(),
-		// The thread's margin record is projected again (projectThreadMark), held to its size bound.
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,

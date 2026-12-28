@@ -9,12 +9,12 @@ import (
 )
 
 func TestRunQuotesGitArgumentsAndStderr(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{"f.txt": "f\n"})
 	const missing = "ordinary name café"
 	args := []string{"show", "--no-patch", missing}
 
-	_, err := run(context.Background(), dir, "git", args...)
+	_, err := run(testrepo.Context(context.Background()), dir, "git", args...)
 	if err == nil {
 		t.Fatal("run succeeded for a missing Git revision")
 	}

@@ -18,21 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The clean stop, DELETE /v1/sessions/<session_id>, removes the session's live registration as the
-// conditions it names say, under each condition alone, both, or none, and removes nothing else:
-// the session's interest row stands, and so do its 30-day known-session record and that record's
-// topics, with last_seen moved to the stop where the registration went
-// (session.KnownSessions.TouchWithin) and left where it stayed. So a publish on a topic the session
-// followed still counts it once its interest row is gone too, from the record alone, and counts it
-// connected only where its registration stayed. The rows are the conditions of the stop: none; the
-// client instance that registered; another client instance; a moment at the registration; a
-// moment before it; both, matching; both, with another instance; both, with the moment before.
-// The record is read from the known-session bucket's leader (session.KnownSessions.Read), so a
-// stop that deletes it fails its row whatever this listener's copy still holds. The known-session
-// store's clock moves a minute before each stop, and the session registry's stands where the rig
-// built it (listenerDeliveryHarness.sessionClock), so every registration stays live unless the
-// stop removed it. Control: a clean stop under both conditions that also deletes the
-// known-session record fails the row "both, matching".
 func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 	t.Parallel()
 	rig := newRecipientRig(t)
@@ -42,9 +27,6 @@ func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 		instanceReason = "the registration belongs to another client instance"
 		laterReason    = "the registration was written after the moment the delete belongs to"
 	)
-	// The if_not_registered_after of a row's stop, against the moment the registration was written
-	// (session.SessionEntry.UpdatedAt): none, that very moment, a millisecond after it, or a
-	// millisecond before it.
 	const (
 		noMoment = iota
 		atTheRegistration
@@ -52,14 +34,11 @@ func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 		beforeTheRegistration
 	)
 	for i, tc := range []struct {
-		name string
-		// instance is the client_instance_id the stop names, "" for none, and moment its
-		// if_not_registered_after.
+		name     string
 		instance string
 		moment   int
 		deleted  bool
-		// reason is what a stop that keeps the registration answers.
-		reason string
+		reason   string
 	}{
 		{"no condition", "", noMoment, true, ""},
 		{"the client instance that registered", registered, noMoment, true, ""},
@@ -149,15 +128,6 @@ func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 	}
 }
 
-// A conditional stop judges its condition on the live revision it would delete before it touches
-// the known-session record: a stop that keeps the registration - another client instance's, or a
-// moment before the registration - answers 200 with deleted false and its reason, as before the
-// stop copied the live scope, however the record reads, and leaves the record as it was, at the
-// same revision. Rows run over a malformed record, a value no reader decodes, and over the
-// registration's own readable record, on which a copy made before the condition would write the
-// live entry's scope and admission token and move the record's revision. Control: a stop whose
-// condition admits the registration deletes it, over the malformed record too, which the copy
-// reads as no record and leaves as it is.
 func TestAConditionalStopThatKeepsTheRegistrationReadsNoKnownRecord(t *testing.T) {
 	t.Parallel()
 	rig := newRecipientRig(t)
@@ -224,8 +194,6 @@ func TestAConditionalStopThatKeepsTheRegistrationReadsNoKnownRecord(t *testing.T
 	}
 }
 
-// knownRecordAtTheLeader is sessionID's known-session record as the bucket stream's leader holds
-// it (session.KnownSessions.Read), which must be there.
 func knownRecordAtTheLeader(t *testing.T, known *session.KnownSessions, sessionID string) session.KnownSession {
 	t.Helper()
 	record, found, err := known.Read(testwait.Context(t), sessionID)

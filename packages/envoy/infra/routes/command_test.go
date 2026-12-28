@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// opener opens h through the target's context, and records the target.
 func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	return func(target routes.Target) (routes.Source, error) {
 		*opened = target
@@ -25,7 +24,6 @@ func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	}
 }
 
-// runRoutes runs `envoy-infra routes` with args over h.
 func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) {
 	var stdout, stderr bytes.Buffer
 	var opened routes.Target
@@ -33,10 +31,7 @@ func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) 
 	return code, stdout.String(), stderr.String(), opened
 }
 
-// `routes record` writes the record of a finished roll and `routes check` reads it back: exit 0
-// for the clean hub, 1 once another process held a route, 2 once a pod cannot be read, each with
-// its verdict's line and the findings above it. Each run opens the hub named by its flags and
-// closes it. A record of another hub is refused.
+// If this test fails because it is brittle, delete it.
 func TestRecordThenCheck(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()
@@ -86,11 +81,6 @@ func TestRecordThenCheck(t *testing.T) {
 	require.Contains(t, stderr, "is the record of envoy/envoy-nats, not of envoy/other")
 }
 
-// A record file is text a person or a process can edit, and routes check prints its fields to the
-// operator's terminal: it refuses, exit 2, a record whose namespace, StatefulSet or pod name is no
-// DNS label, whose pod uid is no UUID, or whose CA entry is no SHA-256 in hex, naming the field and
-// not its value, so no escape sequence written into the record reaches the terminal. Control: the
-// record as routes record wrote it, exit 0.
 func TestCheckRefusesARecordWithAFieldOfAnotherForm(t *testing.T) {
 	const escape = "\x1b]0;written\x07\x1b[2J"
 	for _, row := range []struct {
@@ -131,9 +121,6 @@ func TestCheckRefusesARecordWithAFieldOfAnotherForm(t *testing.T) {
 	}
 }
 
-// The record's context is compared by its name as well as its cluster's server: a context renamed
-// in the kubeconfig, its cluster the same, is refused, exit 2, and recording again through it is
-// the remedy. Control: the same name and server, exit 0.
 func TestCheckRefusesARecordOfARenamedContext(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "routes.json")
 	h := cleanHub()
@@ -156,8 +143,6 @@ func TestCheckRefusesARecordOfARenamedContext(t *testing.T) {
 	require.Contains(t, output, `is the record taken through context "staging" of the cluster at "https://one.example.invalid", not through context "staging-renamed" of the cluster at "https://one.example.invalid"`)
 }
 
-// A record of a roll that has not finished is not written, and record exits 2; nor is one taken
-// once a pod's route port requires authorization.
 func TestRecordRefusesAnUnfinishedRoll(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()
@@ -248,9 +233,7 @@ func TestRecordAndCheckReportAHubTheyCannotClose(t *testing.T) {
 	require.Contains(t, stderr, stuck.Error())
 }
 
-// The command's usage: a missing subcommand or flag is a usage error, exit 2, and so is a word or
-// flag it does not take, which it does not echo, as no word given to envoy-infra is echoed; --help
-// is the usage alone, exit 0. None opens the hub.
+// If this test fails because it is brittle, delete it.
 func TestRoutesUsage(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	for _, row := range []struct {

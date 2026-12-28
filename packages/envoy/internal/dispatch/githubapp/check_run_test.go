@@ -7,16 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// CheckRun reads one check run by its id, including the App that created it.
 func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress","app":{"id":15368}}`, checkRunCommit)
@@ -47,8 +46,6 @@ func TestCheckRunWithoutAnAppAnswersZeroAppID(t *testing.T) {
 	}
 }
 
-// GitHub's 404 for a check run is ErrRepositoryUnreadable, as every repository read's is: the
-// installation cannot see the run, which says nothing of whose it is.
 func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -60,8 +57,6 @@ func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
 	}
 }
 
-// An answer that is not the run asked for, or that names no name or no whole commit, is an
-// error and never a run: a result held to a run must be held to that run's own facts.
 func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	for name, body := range map[string]string{
 		"another id":     fmt.Sprintf(`{"id":98,"name":"go-checks","head_sha":%q}`, checkRunCommit),
@@ -79,7 +74,6 @@ func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	}
 }
 
-// A client with no App key answers ErrNoAppKey, as every read of this package does.
 func TestCheckRunWithNoAppKey(t *testing.T) {
 	var client *Client
 	if _, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrNoAppKey) {
@@ -87,8 +81,6 @@ func TestCheckRunWithNoAppKey(t *testing.T) {
 	}
 }
 
-// CreateCheckRun posts one completed run with its conclusion, its output and its external id, and
-// answers the id GitHub gave it; UpdateCheckRunOutput patches the run's output and nothing else.
 func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	var body map[string]any
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +120,6 @@ func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	}
 }
 
-// A write GitHub refuses, and a create it answers with no run id, is an error naming what GitHub
-// answered, never a run.
 func TestCheckRunWritesRefused(t *testing.T) {
 	for name, answer := range map[string]struct {
 		status int
@@ -249,5 +239,181 @@ func TestCheckRunsAtReadsStatusAndConclusionOnEveryPage(t *testing.T) {
 	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
 	if err != nil || len(runs) != 2 || runs[0].Status != "in_progress" || runs[1].Status != "completed" || runs[1].Conclusion != "success" {
 		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+}
+
+func (f *pollGitHub) sent() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+type rawCIRead struct {
+	name, method, path, query string
+	read                      func(ctx context.Context, client *Client) ([]byte, int, error)
+}
+
+var rawCIReads = []rawCIRead{
+	{"check run", http.MethodGet, "/repos/acme/web/check-runs/97", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.CheckRunJSON(ctx, "installation-token", "acme", "web", 97)
+	}},
+	{"check suite", http.MethodGet, "/repos/acme/web/check-suites/9001", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.CheckSuiteJSON(ctx, "installation-token", "acme", "web", 9001)
+	}},
+	{"workflow run", http.MethodGet, "/repos/acme/web/actions/runs/50405667600", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.WorkflowRunJSON(ctx, "installation-token", "acme", "web", 50405667600)
+	}},
+	{"workflow run attempt", http.MethodGet, "/repos/acme/web/actions/runs/50405667600/attempts/2", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.WorkflowRunAttemptJSON(ctx, "installation-token", "acme", "web", 50405667600, 2)
+	}},
+	{"workflow job", http.MethodGet, "/repos/acme/web/actions/jobs/901", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.WorkflowJobJSON(ctx, "installation-token", "acme", "web", 901)
+	}},
+	{"suite runs page", http.MethodGet, "/repos/acme/web/check-suites/9001/check-runs", "filter=latest&page=1&per_page=100", firstSuiteRunsPage},
+}
+
+func firstSuiteRunsPage(ctx context.Context, c *Client) (body []byte, status int, err error) {
+	listed := c.ListSuiteCheckRuns(ctx, "installation-token", "acme", "web", 9001, 30, func(pageBody []byte, pageStatus int, pageErr error) (bool, error) {
+		body, status, err = pageBody, pageStatus, pageErr
+		return true, nil
+	})
+	if listed != nil {
+		return nil, 0, listed
+	}
+	return body, status, err
+}
+
+// Each raw CI reader sends exactly its object's request, and answers GitHub's body byte for byte
+// with GitHub's status, a 404 and a 502 included, with no error: the repair publishes what GitHub
+// answered, and only a read GitHub gave no answer to is an error.
+func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
+	for _, read := range rawCIReads {
+		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusBadGateway} {
+			t.Run(read.name+"/"+strconv.Itoa(status), func(t *testing.T) {
+				answer := fmt.Sprintf(`{ "id" : 97,  "answered": %d }`, status)
+				client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(status)
+					fmt.Fprint(w, answer)
+				})
+				body, got, err := read.read(t.Context(), client)
+				if err != nil {
+					t.Fatalf("read: %v, want GitHub's %d as an answer", err, status)
+				}
+				if got != status || string(body) != answer {
+					t.Fatalf("read = %d %q, want %d %q", got, body, status, answer)
+				}
+				if n := fake.sent(); n != 1 {
+					t.Fatalf("GitHub was sent %d requests, want 1", n)
+				}
+				if sent := fake.last(t); sent.method != read.method || sent.path != read.path || sent.query != read.query {
+					t.Fatalf("read asked for %s %s?%s, want %s %s?%s", sent.method, sent.path, sent.query, read.method, read.path, read.query)
+				}
+			})
+		}
+	}
+}
+
+const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+
+// StatusContextJSON asks for one context of one commit in one GraphQL request, the plan's query
+// with its four variables, and answers GitHub's whole JSON answer and status, a 502 included.
+func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			answer := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"FAILURE","description":"1 failed","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z"}}}}}}`
+			if status != http.StatusOK {
+				answer = `{"message":"Bad Gateway"}`
+			}
+			var sent struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+					t.Errorf("decode the GraphQL request: %v", err)
+				}
+				w.WriteHeader(status)
+				fmt.Fprint(w, answer)
+			})
+			body, got, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+			if err != nil {
+				t.Fatalf("StatusContextJSON: %v, want GitHub's %d as an answer", err, status)
+			}
+			if got != status || string(body) != answer {
+				t.Fatalf("StatusContextJSON = %d %q, want %d %q", got, body, status, answer)
+			}
+			if n := fake.sent(); n != 1 {
+				t.Fatalf("GitHub was sent %d requests, want 1", n)
+			}
+			if request := fake.last(t); request.method != http.MethodPost || request.path != "/graphql" {
+				t.Fatalf("StatusContextJSON sent %s %s, want POST /graphql", request.method, request.path)
+			}
+			if !strings.Contains(sent.Query, "context(name:") || sent.Query != statusContextQueryText {
+				t.Fatalf("query = %q, want the plan's query %q", sent.Query, statusContextQueryText)
+			}
+			want := map[string]any{"owner": "acme", "name": "web", "oid": checkRunCommit, "context": "ci/marked"}
+			if !reflect.DeepEqual(sent.Variables, want) {
+				t.Fatalf("variables = %v, want %v", sent.Variables, want)
+			}
+		})
+	}
+}
+
+// A body past the client's limit is a *ResponseTooLargeError for each raw CI reader, which the
+// repair records as a 200 too large to keep: 1 MiB for one object, and PollResponseLimit for a
+// page of a suite's runs.
+func TestARawCIReadPastTheClientsLimitIsResponseTooLarge(t *testing.T) {
+	reads := append([]rawCIRead{}, rawCIReads...)
+	reads = append(reads, rawCIRead{"status context", http.MethodPost, "/graphql", "", func(ctx context.Context, c *Client) ([]byte, int, error) {
+		return c.StatusContextJSON(ctx, "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+	}})
+	for _, read := range reads {
+		t.Run(read.name, func(t *testing.T) {
+			size := responseLimit + 1
+			if read.name == "suite runs page" {
+				size = PollResponseLimit + 1
+			}
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"pad":%q}`, strings.Repeat("x", size))
+			})
+			_, _, err := read.read(t.Context(), client)
+			if tooLarge := (*ResponseTooLargeError)(nil); !errors.As(err, &tooLarge) {
+				t.Fatalf("read of a body past the limit: %v, want *ResponseTooLargeError", err)
+			}
+		})
+	}
+}
+
+// A page of a suite's runs is read whole up to PollResponseLimit: a page of 100 runs, each with an
+// output.summary and an output.text at GitHub's cap of 65,535 characters, is about 13 MB.
+func TestASuiteRunsPageAtGitHubsOutputCapsIsAnsweredWhole(t *testing.T) {
+	var page strings.Builder
+	page.WriteString(`{"total_count":100,"check_runs":[`)
+	for i := range 100 {
+		if i > 0 {
+			page.WriteString(",")
+		}
+		fmt.Fprintf(&page, `{"id":%d,"output":{"summary":%q,"text":%q}}`, i+1, strings.Repeat("s", 65535), strings.Repeat("t", 65535))
+	}
+	page.WriteString(`]}`)
+	answer := page.String()
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, answer) })
+	body, status, err := firstSuiteRunsPage(t.Context(), client)
+	if err != nil || status != http.StatusOK || len(body) != len(answer) {
+		t.Fatalf("the first page of ListSuiteCheckRuns = %d bytes, %d, %v, want all %d bytes and 200", len(body), status, err, len(answer))
+	}
+}
+
+// A client with no App key answers ErrNoAppKey from each raw CI reader, as every read of this
+// package does.
+func TestEachRawCIReaderWithNoAppKey(t *testing.T) {
+	var client *Client
+	for _, read := range rawCIReads {
+		if _, _, err := read.read(t.Context(), client); !errors.Is(err, ErrNoAppKey) {
+			t.Fatalf("%s on a nil client: %v, want ErrNoAppKey", read.name, err)
+		}
+	}
+	if _, _, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked"); !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("StatusContextJSON on a nil client: %v, want ErrNoAppKey", err)
 	}
 }

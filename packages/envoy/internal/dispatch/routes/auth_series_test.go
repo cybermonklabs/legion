@@ -18,14 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
 
-// authSeriesCounts reads envoy_dispatch_auth_duration_seconds's per-credential counts from
-// registry's /metrics output. Labels with zero observations are absent.
 func authSeriesCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -53,8 +52,6 @@ func authSeriesCounts(t *testing.T, registry *metrics.Registry) map[string]int64
 	return counts
 }
 
-// requireAuthSeriesMoved checks that act changed envoy_dispatch_auth_duration_seconds's counts by
-// want under each label and by nothing under any other.
 func requireAuthSeriesMoved(t *testing.T, registry *metrics.Registry, what string, want map[string]int64, act func()) {
 	t.Helper()
 	before := authSeriesCounts(t, registry)
@@ -71,8 +68,6 @@ func requireAuthSeriesMoved(t *testing.T, registry *metrics.Registry, what strin
 	}
 }
 
-// startAuthSeriesGitHub starts a fake GitHub API that serves installation lookup, token mint and
-// pull-request reads, paired with a throwaway AppConfig, so the router's GitHub proxy answers 200.
 func startAuthSeriesGitHub(t *testing.T) (*auth.AppConfig, string) {
 	t.Helper()
 	const token = "ghs_auth_series_proxy_token"
@@ -109,11 +104,6 @@ func startAuthSeriesGitHub(t *testing.T) (*auth.AppConfig, string) {
 	}, server.URL
 }
 
-// The router's /auth routes that resolve a credential (GET /auth/whoami, POST /auth/logout) and
-// the GitHub proxy (/api/github/rest/) are each observed once under their credential label on
-// envoy_dispatch_auth_duration_seconds. Routes that resolve no credential and run no access gate
-// (the sign-in flow /auth/start, /auth/callback and /auth/_dev/signin, and GET /api/v1) record
-// nothing.
 func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) {
 	t.Parallel()
 	app, githubURL := startAuthSeriesGitHub(t)
@@ -131,7 +121,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build cookie router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx)
+		handler, background := New(ctx, roles.All)
 		cleanupRouterBackground(t, background)
 		rig.handler = handler
 
@@ -213,7 +203,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build header router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx)
+		handler, background := New(ctx, roles.All)
 		cleanupRouterBackground(t, background)
 
 		send := func(method, target, login string, wantStatus int) {
@@ -262,7 +252,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build dev sign-in router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx)
+		handler, background := New(ctx, roles.All)
 		cleanupRouterBackground(t, background)
 
 		requireAuthSeriesMoved(t, registry, "GET /auth/_dev/signin", map[string]int64{}, func() {

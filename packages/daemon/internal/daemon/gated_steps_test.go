@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A boot publishes the design-gate steps it is configured with onto the project's Dispatch row,
-// through the outbox: the boot queues one row addressed to the project key and the lane writes
-// it. The daemon keeps no record of what it last published, so a boot that finds its own row
-// still unpublished queues no second; and because that row can have been queued by a boot on a
-// list the operator has changed since, the boot writes its own list into it. A boot after the
-// row ran publishes again — which is what lets a deployment that changed its list have the new
-// one written without anyone asking.
 func TestGatedStepsPublishAtBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,9 +52,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		t.Fatalf("outbox rows = %d after the publish ran, want none", rows)
 	}
 
-	// An operator changes the list while the row of the boot before is still waiting for the
-	// lane. The row waits for as long as Dispatch is down or has yet to take the route, so this
-	// boot writes its own list into it rather than leaving the stale one to be published.
 	boot.gatedSteps = []record.DesignStep{record.DesignStepSpec}
 	if err := boot.queueGatedStepsPublish(ctx); err != nil {
 		t.Fatalf("the boot whose publish waits: %v", err)
@@ -80,7 +70,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		t.Fatalf("Dispatch was sent %v, want %v: the boot on a changed list publishes its own", client.gatedSteps, want)
 	}
 
-	// The next boot gates nothing, and publishes that rather than leaving the stale list standing.
 	boot.gatedSteps = []record.DesignStep{}
 	if err := boot.queueGatedStepsPublish(ctx); err != nil {
 		t.Fatalf("the boot that gates nothing: %v", err)
@@ -93,8 +82,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
-// The publish executor refuses a runner with no Dispatch client rather than dropping the row, as
-// every other Dispatch write of the outbox does: the row is retried once a client is there.
 func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, time.Now())
@@ -104,14 +91,6 @@ func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	}
 }
 
-// The router's 404 of a Dispatch that has no route for a write (dispatch.NoRoute) is a wait only
-// for a kind whose route a Dispatch may not serve yet: the record lane's step records and plans,
-// and the role holders' publication (waitsForTheRoute). The outbox's execute, which each row's run
-// passes, decides it by the row's kind, so a step record and a plan wait here though their
-// executors say nothing of that answer, and the wait wraps nothing of Dispatch's refusal, so no
-// permanentRefusal ends the row on it. The gated steps' publication, whose route stands on every
-// Dispatch it is sent to, meets the same answer as a failure, and retries it. A handler's 404
-// NOT_FOUND "not found", which a Dispatch that serves the route answers, is no wait for any kind.
 func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -151,10 +130,6 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 	}
 }
 
-// designGatesPublications is every design-gates publication the outbox holds, by the issue it is
-// addressed to, with the row's id: the kind's unique partial index allows one row per issue, so a
-// second pass that queued beside a pending row would be read here as a changed id, and a second
-// row of one issue could not be written at all.
 func designGatesPublications(t *testing.T, pool *store.Pool) map[string]int64 {
 	t.Helper()
 	queued := map[string]int64{}
@@ -184,7 +159,6 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	records := record.NewStore()
 	boot := &workflowRuntime{pool: pool, records: records, dispatchProject: gatePublishProject, gatedSteps: gatePublishSteps}
 	const gated, done, ungated, missing, child = "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
-	// The boot's deployment gates both steps, so each row it publishes holds its tree.
 	criteria := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", Holds: new(true)}
 	spec := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", Holds: new(true)}
 	approved := 1
@@ -232,8 +206,6 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 		t.Fatalf("the boot queued publications for %v, want one for %s", queued, gated)
 	}
 
-	// A restart loop: the same record read again queues no second row, and writes nothing into
-	// the one still pending, which is the row the lane goes on to run.
 	if err := boot.queueRecordedGatesPublish(ctx); err != nil {
 		t.Fatalf("a second boot's pass: %v", err)
 	}

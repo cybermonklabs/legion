@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// verdictTB is a testing.TB that records the verdict a helper reaches, a failure or a skip, and
-// ends the helper's goroutine there, as testing.T ends a test's. Any other method of testing.TB
-// panics on the nil TB it embeds, so a helper that goes on past a missing server fails the test.
 type verdictTB struct {
 	testing.TB
 	verdict string
@@ -36,16 +33,14 @@ func (v *verdictTB) end(verdict string) {
 	runtime.Goexit()
 }
 
-// With LEGION_TEST_PG_DSN unset, testDSN fails the test on GitHub Actions and skips it anywhere
-// else, naming the variable either way: store_test starts its own Postgres in CI, so a skip there
-// would be a pass that tested nothing, and a cache would keep it.
 func TestTestDSNFailsInCIWhenItsPostgresIsMissing(t *testing.T) {
-	// Not parallel: it sets LEGION_TEST_PG_DSN and GITHUB_ACTIONS with t.Setenv.
-	for _, row := range []struct{ githubActions, want string }{
-		{"true", "fail: "},
-		{"", "skip: "},
+	for _, row := range []struct{ name, bazel, githubActions, want string }{
+		{"Bazel", "/runfiles", "", "fail: "},
+		{"GitHub Actions", "", "true", "fail: "},
+		{"plain Go", "", "", "skip: "},
 	} {
-		t.Run("GITHUB_ACTIONS="+row.githubActions, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("TEST_SRCDIR", row.bazel)
 			t.Setenv("LEGION_TEST_PG_DSN", "")
 			t.Setenv("GITHUB_ACTIONS", row.githubActions)
 			var tb verdictTB

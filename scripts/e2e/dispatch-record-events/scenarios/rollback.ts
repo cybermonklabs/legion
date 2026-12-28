@@ -1,7 +1,3 @@
-// run.sh's rollback mode: the release before serves again on the migrated database, alone and
-// beside this build, and settles this build's record rows unpublished inside a window the
-// announcements open (rbWindow). await-holder waits for another process to take the outbox, which
-// run.sh arranges between the phases.
 import { frames } from "../driver/bus";
 import { iso, sleep } from "../driver/clock";
 import { outboxHolder, recordRows, sql, sqlJson } from "../driver/db";
@@ -98,13 +94,6 @@ export async function rbBoth(): Promise<void> {
   saveState(state);
 }
 
-// rbWindow holds each record row the release before settled unpublished to the windows the rows of
-// server_build_announcements open, which a reader that copies the records reads to know which
-// writes have no event: each announcement of a build that publishes neither event opens a window
-// at the announced_at of the announcement before it, less 10 minutes, and the next announcement
-// whose emits holds both closes it, at the later of its announced_at and published_at, plus 10
-// minutes; a window no such announcement closes stays open. It waits first for the release before,
-// now serving alone, to be announced.
 export async function rbWindow(): Promise<void> {
   const state = loadState();
   const margin = 600_000;

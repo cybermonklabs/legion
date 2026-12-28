@@ -1,11 +1,16 @@
 """The labels and tags of Docker image loaders that tests may use.
 
-IMAGE_TAGS ties a pulled image to the tag of its digest in .github/ci-images.yaml. The
-loader and the test that starts it use the same tag. A locally built loader is listed in
-BUILT_IMAGE_LOADERS; its tag is derived from its Bazel label.
+IMAGE_TAGS ties each pulled loader to a tag that contains the first eight hex digits of its
+oci.pull digest in MODULE.bazel. Update the tag and pull together. A locally built loader is
+listed in BUILT_IMAGE_LOADERS and its tag comes from its Bazel label.
+
+The loader and the test that starts it use the same tag. Docker tests in one job share an
+image store, so docker_refusal rejects a tag that names a loader the test did not declare.
 """
 
 IMAGE_TAGS = {
+    "//bazel/images:base_debian_bookworm_slim": "ghcr.io/cybermonklabs/legion/ci:debian-bookworm-slim-99c0b25c",
+    "//bazel/images:base_debian_trixie_slim": "ghcr.io/cybermonklabs/legion/ci:debian-trixie-slim-f6b08b09",
     "//bazel/images:ci_busybox": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
     "//bazel/images:ci_clickhouse_server": "ghcr.io/cybermonklabs/legion/ci:clickhouse-server-26.8.34.13-8b28eb09",
     "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
@@ -17,10 +22,10 @@ IMAGE_TAGS = {
     "//bazel/images:ci_ubuntu_24_04": "ghcr.io/cybermonklabs/legion/ci:ubuntu-534baea6",
 }
 
-# A listed label must be made by built_image_loader. A target that happens to end in the same
-# suffix is not a loader just because it has that name.
 BUILT_IMAGE_LOADERS = [
-    "//bazel/images/testdata/built:probe_built_load",
+    "//packages/envoy:intake_receiver_image_built_load",
+    "//packages/envoy:smoke_image_built_load",
+    "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load",
 ]
 
 BUILT_IMAGE_LOADER_SUFFIX = "_built_load"

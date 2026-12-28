@@ -20,6 +20,7 @@ import (
 // since that value holds the key it mints with. Named revert: key a github-app-kms release by its
 // value alone, and the second secret is served the first one's token; leave such a release
 // unkeyed, and its two releases mint twice.
+// If this test fails because it is brittle, delete it.
 func TestAKMSScopeTokenIsSharedOnlyByReleasesOfOneSecret(t *testing.T) {
 	t.Parallel()
 	value := policytest.TypeValue(policy.TypeGitHubAppKMS)

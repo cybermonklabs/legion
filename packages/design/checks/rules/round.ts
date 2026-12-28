@@ -5,8 +5,6 @@ import { bare } from "../typescript";
 
 const CLASS_CALLS = new Set(["cn", "clsx", "cx", "classNames", "twMerge", "twJoin"]);
 
-/** The class expression a string stands in: the nearest `className` or `class` attribute, or call
- *  of a class helper, around it; the string itself where there is none. */
 function classExpression(node: ts.Node): ts.Node {
   for (let at = node.parent; at !== undefined; at = at.parent) {
     if (ts.isJsxAttribute(at) && /^(className|class)$/.test(at.name.getText())) return at;

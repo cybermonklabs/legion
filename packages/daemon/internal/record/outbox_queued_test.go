@@ -8,10 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The outbox says whether a row of a kind is still queued for an issue (OutboxQueued), whatever its
-// lease. It answers false where none is, true once one is queued, and false for a row of another
-// issue or of another kind. BranchQueued is its read of the issue_branch kind.
 func TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -58,4 +56,38 @@ func TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue(t *testing.T) {
 			t.Errorf("a %s row of %s reads as queued = %t, want %t", tc.kind, tc.issue, got, tc.want)
 		}
 	}
+}
+
+func TestTaskAttestationReadQueuedFencesTheRunEntry(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	read := TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5}
+	inTx(t, st, func(tx pgx.Tx) {
+		other, err := NewOutboxRow("ACME-1", CloseRead{Generation: 2}, time.Now())
+		must(t, err)
+		must(t, records.Enqueue(ctx, tx, other))
+		readRow, err := NewOutboxRow("ACME-2", read, time.Now())
+		must(t, err)
+		must(t, records.Enqueue(ctx, tx, readRow))
+		for _, tc := range []struct {
+			issue string
+			read  TaskAttestationRead
+			want  bool
+		}{
+			{"ACME-2", read, true},
+			{"ACME-1", read, false},
+			{"ACME-2", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5}, false},
+			{"ACME-2", TaskAttestationRead{Generation: 2, Task: "other", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5}, false},
+			{"ACME-2", TaskAttestationRead{Generation: 2, Task: "review", Attempt: 2, AttestationPosition: 4, AttestationEntry: 5}, false},
+			{"ACME-2", TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 3, AttestationEntry: 5}, false},
+			{"ACME-2", TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 4}, false},
+		} {
+			got, err := records.TaskAttestationReadQueued(ctx, tx, tc.issue, tc.read)
+			must(t, err)
+			if got != tc.want {
+				t.Errorf("TaskAttestationReadQueued(%s, %+v) = %t, want %t", tc.issue, tc.read, got, tc.want)
+			}
+		}
+	})
 }

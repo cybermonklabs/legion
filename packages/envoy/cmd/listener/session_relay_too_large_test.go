@@ -8,14 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayTooLargeLine is the WARN written for each replacement notice.
 const relayTooLargeLine = "session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message"
 
-// relayPausedPrefix begins the INFO line for a session that answered no frame.
 const relayPausedPrefix = "session relay paused: the session answered no frame"
 
-// An oversized relay frame becomes a notice, and only the session's answer settles it. The fake
-// clock holds every receipt, pause and retry deadline until the row advances it.
 func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 	t.Parallel()
 	window := newNoticeAckWindow(t)
@@ -43,8 +39,6 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		for _, reply := range answerDone(marker) {
 			standIn.reply(marker, reply)
 		}
-		// The marker is answered after the notice, on the stand-in's connection, so it is the fence
-		// that reads the notice's settlement.
 		requireSettledBefore(t, rig.consumers, sessionID, largeSeq, marker.seq)
 		func() {
 			rig.relays.framesMu.Lock()
@@ -55,8 +49,6 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 				}
 			}
 		}()
-		// noticeAckWindow keeps automatic redelivery beyond the bounded binary's deadline.
-		// Its 1 h floor leaves more than 3558 s above the measured 41.788 s run.
 		warnings := edgeSessionLogLines(rig.harness.logs.String(), "WARN", relayTooLargeLine, sessionID)
 		if len(warnings) != 1 || warnings[0]["event_id"] != large.EventID || warnings[0]["stream_seq"] != float64(largeSeq) {
 			t.Errorf("the relay wrote %+v, want one WARN %q naming event %s at stream sequence %d", warnings, relayTooLargeLine, large.EventID, largeSeq)
@@ -106,7 +98,6 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		expireReceiptWait(t, fake)
 		fake.AwaitArmedAt(t, "the unanswered notice's pause backoff", fake.Now().Add(relayPauseFirst))
 		requireOnePause(t, rig, sessionID)
-		// The pause has been armed, but not expired: read before it restarts at the ack floor.
 		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 		if err != nil {
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)

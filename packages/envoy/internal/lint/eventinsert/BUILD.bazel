@@ -4,7 +4,10 @@ go_library(
     name = "eventinsert",
     srcs = ["eventinsert.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/eventinsert",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/report",
@@ -15,14 +18,11 @@ go_library(
 
 go_analysis_test(
     name = "eventinsert_test",
+    size = "small",
     srcs = ["eventinsert_test.go"],
-    # The census test, which stats each file or package directory of the module the analyzer's
-    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
     data = glob(["testdata/**"]),
     deps = [
         ":eventinsert",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

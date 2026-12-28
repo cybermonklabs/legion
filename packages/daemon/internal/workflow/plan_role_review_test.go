@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// A step of the type review whose role the owner's plan defines gets the commit its run before
-// read, as a reviewer and a role of the deployment's do: the plan defines
-// critic, of the type review, and task a is `implementer critic`; the critic's first task names no
-// commit, it fails at X, the implementer pushes Y, and the critic's second task names X. The
-// deployment defines no critic, so the type that keeps the commit is the one the plan's role block
-// gives the step. The two controls stay in the suite: with the commit the critic's phases row holds
-// cleared between the rounds, the second task names none, so the commit comes from that row alone;
-// and with the role of the type testing no commit is kept, so the commit follows the role's type.
 func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -37,9 +29,6 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
-				t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
-			}
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
 			given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
@@ -88,24 +77,45 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 	}
 }
 
-// A review step of a role of the plan moves the commit its agent read only inside its fences, and
-// otherwise leaves the agent's earlier head where it stands, so the step's next task still names
-// it: the critic, a role of the plan of the type review, fails at X on its first entry, the
-// implementer pushes Y, and the critic completes its second entry at a commit not spelled as a
-// head (Y's short form), at entry 0, or with the entry's task taken off its row. The controls stay
-// in the suite: a head of the entry that stands moves the commit to Y, and a role of the
-// deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing.
+func TestAReviewStepOfARoleOfAPlanInASHA256RepositoryGetsTheCommitTheReviewBeforeItRead(t *testing.T) {
+	t.Parallel()
+	commitW, commitX, commitY := strings.Repeat("a1", 32), strings.Repeat("b2", 32), strings.Repeat("c3", 32)
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
+	given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
+	mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", commitW, 0)
+	first := roleEntryRowOf(t, pool, engine, key, "critic")
+	reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", commitX, first.Entry)
+	row := rowNowOf(t, pool, key, "critic")
+	kept := false
+	for _, read := range row.Reviews {
+		kept = kept || read.Head == commitX
+	}
+	if row.ReviewedHead != commitX || !kept {
+		t.Fatalf("the critic's step after its fail at the 64-digit %s holds reviewed head %q and history %+v, want that commit in both", commitX, row.ReviewedHead, row.Reviews)
+	}
+	reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", commitY, 0)
+	second := roleEntryRowOf(t, pool, engine, key, "critic")
+	if second.Entry <= first.Entry {
+		t.Fatalf("the critic stands on entry %d after the implementer's second pass, want one above %d", second.Entry, first.Entry)
+	}
+	if says := reviewedPartOf(commitX); !strings.Contains(second.EntryTask, says) {
+		t.Fatalf("the critic's second task = %q, want it to say %q", second.EntryTask, says)
+	}
+}
+
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
-	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
 	const stepCommitZ = "4444444444444444444444444444444444444444"
 	for _, tc := range []struct {
-		name       string
-		deployment bool
-		commit     string
-		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
-		zero bool
-		// taskless takes the entry's task off the critic's row before its second completion.
+		name     string
+		commit   string
+		zero     bool
 		taskless bool
 		want     string
 	}{
@@ -113,29 +123,15 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 		{name: "a completion of entry 0", commit: stepCommitY, zero: true, want: stepCommitX},
 		{name: "a row that holds no entry's task", commit: stepCommitY, taskless: true, want: stepCommitX},
 		{name: "the control: a head of the entry that stands", commit: stepCommitY, want: stepCommitY},
-		{name: "the control: a role of the deployment, a completion of entry 0", deployment: true, commit: stepCommitY, zero: true, want: stepCommitX},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			if tc.deployment {
-				engine = deploymentEngine()
-			}
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
-			if tc.deployment {
-				seedStepsPlan(t, pool, key, gen, "implementer", "critic")
-				if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 2", key); err != nil {
-					t.Fatalf("store the type of the critic: %v", err)
-				}
-			} else {
-				given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
-				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
-				mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
-			}
-			if got := engine.keepsOneCommit(walkOf(t, pool, engine, key), "critic"); got != tc.deployment {
-				t.Fatalf("the critic keeps one commit = %t, want %t: it is a role of the deployment only where the case says so", got, tc.deployment)
-			}
+			given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
+			given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
+			mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
@@ -169,8 +165,6 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	}
 }
 
-// A later plan version can move the critic to step 3 while step 2's historical row remains.
-// Only the current step's type decides its sentence, not the type that wrote those older rows.
 func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 	t.Parallel()
 	const task = "Check the change."
@@ -212,9 +206,6 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 	}
 }
 
-// Each version has one critic step. Moving it preserves the same agent's history, but a key
-// change must not turn the previous agent's review into this agent's own, at either position. A
-// new task b, given beside the stopped task a, which then needs it, inherits none of a's reviews.
 func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -290,9 +281,6 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	}
 }
 
-// A reviewer's legacy reviewed head with no historical provenance stays uncredited
-// (reviewround: "such a head stays uncredited"): after the agent key changes, the row keeps it
-// only for the agent whose run left it, and no reviewer's task names it.
 func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"one", "two"} {
@@ -337,8 +325,6 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 	}
 }
 
-// Entry counters belong to roles. Even a shared claim key must not let one role's high counter
-// replace another role's own review, or supply its other-agent sentence.
 func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Project: "LEGION", Phase: phase.Step}

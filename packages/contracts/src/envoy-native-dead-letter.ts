@@ -1,5 +1,4 @@
-import { utf8Bytes } from "./dispatch-text-rules";
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { isOriginSubject, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   AGENT_INPUT_REFUSAL_CASES,
@@ -8,11 +7,9 @@ import {
   deadLetterSubject,
   ENVOY_ROLE_MAILBOX_PREFIX,
   isContextId,
-  isSubjectToken,
   parseSessionMailboxSubject,
   roleDeadLetterSubject,
 } from "./envoy-native-subjects";
-import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const DEAD_LETTER_FORMS = ["session", "role", "inherited"] as const;
 
@@ -23,8 +20,6 @@ interface DeadLetterFields {
   sender_routing: { session_id: string; subject: string };
 }
 
-/** The role lease's holder and epoch pair whose refusal a role-form record records, under the
- *  names a role frame's request gives them (`RoleFrameRequest`). No other form carries it. */
 interface DeadLetterHolder {
   holder: string;
   holder_generation: number;
@@ -54,14 +49,19 @@ function isNonEmpty(value: string): boolean {
   return value !== "";
 }
 
-/** Whether `value` is a subject a copy came from or a sender is told on: tokens of
- *  `isSubjectToken`, of at most SUBJECT_MAX_BYTES. */
-function isOriginSubject(value: string): boolean {
-  return utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken);
+/** Reads the reason for which a recipient refuses a message for good. */
+export function readDeadLetterReason(reader: RecordReader): DeadLetterFields["reason"] {
+  reader.keys(["kind"], ["case"]);
+  const reason = {
+    kind: reader.matching("kind", isNonEmpty, "a refusal reason"),
+    ...(reader.has("case") ? { case: reader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) } : {}),
+  };
+  if ((reason.kind === AGENT_INPUT_REFUSED) !== (reason.case !== undefined)) {
+    reader.fail("agent_input_refused requires its case, and other reasons carry none");
+  }
+  return reason;
 }
 
-/** Decodes a dead letter from its bytes or its text, refusing an incomplete routing or copy
- *  identity before a position may advance. */
 export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
   const reader = RecordReader.parse(DEAD_LETTER, body).keys(DEAD_LETTER_KEYS, HOLDER_KEYS);
   const form = reader.oneOf("form", DEAD_LETTER_FORMS);
@@ -81,16 +81,7 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
     mailbox_seq: identityReader.integer("mailbox_seq", JSON_SEQUENCE_MAX, 1),
   };
   const recipientReader = reader.object("recipient");
-  const reasonReader = reader.object("reason").keys(["kind"], ["case"]);
-  const reason = {
-    kind: reasonReader.matching("kind", isNonEmpty, "a refusal reason"),
-    ...(reasonReader.has("case")
-      ? { case: reasonReader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) }
-      : {}),
-  };
-  if ((reason.kind === AGENT_INPUT_REFUSED) !== (reason.case !== undefined)) {
-    reader.fail("agent_input_refused requires its case, and other reasons carry none");
-  }
+  const reason = readDeadLetterReason(reader.object("reason"));
   const routingReader = reader.object("sender_routing").keys(["session_id", "subject"]);
   const fields = {
     identity,
@@ -112,8 +103,6 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
     } catch {
       reader.fail("recipient names no role's dead-letter subject");
     }
-    // roleDeadLetterSubject holds the recipient to the role mailbox's grammar, and its prefix is as
-    // long as ENVOY_ROLE_MAILBOX_PREFIX, so the recipient's mailbox subject needs no rule of its own.
     if (
       identity.mailbox_subject !==
       `${ENVOY_ROLE_MAILBOX_PREFIX}${recipient.project}.${recipient.role}`
@@ -154,8 +143,6 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
   return { form, ...fields, recipient };
 }
 
-/** Rebuilds the wire object so an extra host field cannot retain the refused payload, and refuses
- *  what decodeDeadLetter refuses. */
 export function encodeDeadLetter(value: DeadLetter): string {
   const text = encodeRecord({
     form: value.form,
@@ -189,14 +176,6 @@ export function encodeDeadLetter(value: DeadLetter): string {
   return text;
 }
 
-/**
- * The copy a record refused, so a repeated report names the same record. A session or inherited
- * form's is the refusing context with the copy's mailbox subject and sequence, so copies from two
- * predecessors' mailboxes at one sequence are two. A role form's is the mailbox stream identity
- * with the mailbox subject and sequence, and no part of the holder pair: a record a replica stores
- * after a holder change names the first writer's copy, and a reused subject and sequence under
- * another stream identity is another copy.
- */
 export function deadLetterIdentity(value: DeadLetter): string {
   const decoded = decodeDeadLetter(encodeDeadLetter(value));
   return JSON.stringify(

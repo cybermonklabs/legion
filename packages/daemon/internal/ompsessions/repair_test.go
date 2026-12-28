@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The errors of the helper's own steps: one carrying 42P01 is no "no table", and a failed COMMIT's
-// says whether the transaction did not commit or whether that is not known. What each outcome of a
-// try leads to is pg.DecideSessionStep's, which platform/pg's
-// TestEachFailureOfATransactionIsClosedRetriedOrReturned holds row by row.
 func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 	t.Parallel()
 	server := func(severity, code, message string) *pgconn.PgError {
@@ -34,8 +30,6 @@ func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 	panicked := server("PANIC", "XX000", "could not write to file")
 	lost := fmt.Errorf("write failed: %w", io.ErrUnexpectedEOF)
 
-	// Errors in the transaction helper's own steps preserve diagnostics without exposing
-	// a PgError that the missing-table policy could mistake for one from the caller's SQL.
 	t.Run("a step's error keeps the SQLSTATE in text only", func(t *testing.T) {
 		missing := server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)
 		for name, own := range map[string]error{
@@ -55,13 +49,6 @@ func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 		}
 	})
 
-	// Every failure of COMMIT is closed and returned (rows 13 and 14), and its error says what is
-	// known of the transaction: where the server refused COMMIT on a connection pgx kept, with
-	// ROLLBACK or with an error that is neither FATAL nor PANIC, that it did not commit, naming the
-	// SQLSTATE where there is one; where the connection ended, which pgx closed, or the server sent
-	// FATAL or PANIC, that whether it committed is not known. Each keeps the text of the error COMMIT
-	// met, says the client runs the transaction no more, and is a step's error, which does not unwrap
-	// to the error COMMIT met.
 	t.Run("a failed COMMIT's error says whether the transaction committed", func(t *testing.T) {
 		const notCommitted, notKnown = "so the transaction did not commit", "whether the transaction committed is not known"
 		for _, row := range []struct {
@@ -101,28 +88,16 @@ func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 	})
 }
 
-// tracer is a pgx QueryTracer and ConnectTracer on the client's connection configuration, which
-// every connection the helper opens in place of one keeps (Conn.Config answers a copy that holds
-// it): it records each statement the client sends with the backend pid it went to, the connection
-// it went on and how it ended, counts the connections opened and keeps the last one opened (raw),
-// runs its hook, where one is set, before a statement is sent, and its end hook, where one is set,
-// once the statement answered or failed.
 type tracer struct {
 	mu       sync.Mutex
 	sent     []sentTo
 	connects int
-	// latest is the connection opened last, which the client holds now.
-	latest *pgx.Conn
-	before func(conn *pgx.Conn, sql string)
-	after  func(sql string, err error)
-	// running is the statement sent last, which the end hook is told of: pgx runs one statement at
-	// a time on a connection, and the test's client uses one connection at a time.
-	running string
+	latest   *pgx.Conn
+	before   func(conn *pgx.Conn, sql string)
+	after    func(sql string, err error)
+	running  string
 }
 
-// sentTo is one statement the client sent: its text, the backend it went to, conn, the number of
-// connections the client had opened since the last take when it sent it (0 on the connection it
-// had then), and err, the statement's error, nil where the server took it.
 type sentTo struct {
 	sql  string
 	pid  uint32
@@ -170,29 +145,24 @@ func (r *tracer) TraceConnectEnd(_ context.Context, data pgx.TraceConnectEndData
 	r.latest = data.Conn
 }
 
-// current is the connection the tracer saw open last.
 func (r *tracer) current() *pgx.Conn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.latest
 }
 
-// hook sets what runs before each statement the client sends, nil for nothing.
 func (r *tracer) hook(before func(conn *pgx.Conn, sql string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.before = before
 }
 
-// hookEnd sets what runs once each statement the client sent answered or failed, with its text and
-// its error, nil for nothing.
 func (r *tracer) hookEnd(after func(sql string, err error)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.after = after
 }
 
-// take is what the client sent since the last take, and how many connections it opened since.
 func (r *tracer) take() (sent []sentTo, connects int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -201,7 +171,6 @@ func (r *tracer) take() (sent []sentTo, connects int) {
 	return sent, connects
 }
 
-// openings are the backends the opening of each try went to, in order.
 func openings(sent []sentTo) []uint32 {
 	var pids []uint32
 	for _, s := range sent {
@@ -212,7 +181,6 @@ func openings(sent []sentTo) []uint32 {
 	return pids
 }
 
-// sentCount is how many of sent are statement.
 func sentCount(sent []sentTo, statement string) int {
 	n := 0
 	for _, s := range sent {
@@ -223,7 +191,6 @@ func sentCount(sent []sentTo, statement string) int {
 	return n
 }
 
-// texts are the statements of sent, in order.
 func texts(sent []sentTo) []string {
 	statements := make([]string, len(sent))
 	for i, s := range sent {
@@ -232,21 +199,15 @@ func texts(sent []sentTo) []string {
 	return statements
 }
 
-// isWork reports whether sql is a statement of a transaction's work: none of the openings, the
-// read-only check, COMMIT and ROLLBACK.
 func isWork(sql string) bool {
 	return !isOpening(sql) && sql != readOnlyCheck && sql != "commit" && sql != "rollback"
 }
 
-// distinct reports whether no two of pids are one backend.
 func distinct(pids []uint32) bool {
 	sorted := slices.Sorted(slices.Values(pids))
 	return len(slices.Compact(sorted)) == len(pids)
 }
 
-// endBackend ends the backend pid from killer, a connection of the same login, which may end it
-// (pg_terminate_backend), and waits up to 5 s for it to exit, as a server or a pool that ended the
-// connection would: the backend sends its client a FATAL 57P01 and closes the socket.
 func endBackend(t *testing.T, killer *pgx.Conn, pid uint32) {
 	t.Helper()
 	var ended bool
@@ -255,8 +216,6 @@ func endBackend(t *testing.T, killer *pgx.Conn, pid uint32) {
 	}
 }
 
-// gone waits until pg_stat_activity, read on admin, lists none of pids: a backend exits a moment
-// after its client's Terminate, which the client sent as it closed the connection.
 func gone(t *testing.T, admin *pgx.Conn, pids []uint32) {
 	t.Helper()
 	ids := make([]int64, len(pids))
@@ -273,7 +232,6 @@ func gone(t *testing.T, admin *pgx.Conn, pids []uint32) {
 	})
 }
 
-// alive reports whether pg_stat_activity, read on admin, lists pid.
 func alive(t *testing.T, admin *pgx.Conn, pid uint32) bool {
 	t.Helper()
 	var listed bool
@@ -283,10 +241,6 @@ func alive(t *testing.T, admin *pgx.Conn, pid uint32) bool {
 	return listed
 }
 
-// repairDatabase is a database of the test's own holding Oh My Pi's two tables, which the test's
-// login made and owns, with the session podSessionFile in them as Oh My Pi would have written it,
-// its URL, and an admin connection to it as that login: the test's own reads and writes run on it,
-// and it ends the client's backends, which run as the same login.
 func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 	t.Helper()
 	ctx := context.Background()
@@ -336,8 +290,6 @@ func TestConnectURLUsesDescribeExec(t *testing.T) {
 	})
 }
 
-// tracedConn uses the same dial as ConnectURL and adds trace. A reopen carries the tracer to the
-// replacement, which raw can read.
 func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	t.Helper()
 	config, err := pgx.ParseConfig(dsn)
@@ -354,11 +306,6 @@ func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	return conn
 }
 
-// testLogin is a login of the test's own, signed in with a password of its own that the test draws
-// at random, made by the test's login, which holds its SET option (dropRole needs it), with grants
-// run as the test's login after it is made (each a format of one %s, the role), and a URL of dsn's
-// database that signs in as it, its password in it, as the URL file holds one. The role is dropped
-// when the test ends, once what the tables' owner granted it is taken back.
 func testLogin(t *testing.T, admin *pgx.Conn, dsn, prefix string, grants ...string) (role, roleURL string) {
 	t.Helper()
 	ctx := context.Background()
@@ -393,9 +340,6 @@ func testLogin(t *testing.T, admin *pgx.Conn, dsn, prefix string, grants ...stri
 	return role, parsed.String()
 }
 
-// setDatabaseDefault makes setting, `<name> = <value>`, a default of admin's database, which each
-// session that connects to it from then on starts with (ALTER DATABASE … SET); the test's login
-// made the database (testdb.PlainDatabase), and so may.
 func setDatabaseDefault(t *testing.T, admin *pgx.Conn, setting string) {
 	t.Helper()
 	ctx := context.Background()
@@ -408,9 +352,6 @@ func setDatabaseDefault(t *testing.T, admin *pgx.Conn, setting string) {
 	}
 }
 
-// noRollback is what is wrong with sent where a failed try rolled back, "" for nothing: the client
-// closes a connection it cannot repair while its transaction is open, so the pool closes the server
-// connection rather than hand it to the next client.
 func noRollback(sent []sentTo) string {
 	if n := sentCount(sent, "rollback"); n > 0 {
 		return fmt.Sprintf("the client sent %d ROLLBACK, want none: it closes a connection it cannot repair with the transaction open", n)
@@ -418,17 +359,8 @@ func noRollback(sent []sentTo) string {
 	return ""
 }
 
-// claudeContent is a Claude Code transcript's content, with a multi-byte character.
 var claudeContent = []byte("{\"type\":\"user\",\"message\":\"größer\"}\n")
 
-// A transaction whose server connection the client cannot repair runs again from its start on a new
-// connection, and the old one is closed with no ROLLBACK: each backend the test ends from a tracer
-// hook, from another connection of the same login, just before a statement of the work, on 1, 2 and
-// 3 tries, is gone, and the write succeeds after that many closes and writes its row once. A
-// transaction that fails on every try, as one of a login without rights on the tables does (42501),
-// fails after 4, each connection closed, and names the SQLSTATE. The caller's Conn holds the new
-// connection throughout, and answers the next call on it once the login has its rights; once its
-// holder closes it, a call errs and opens nothing.
 func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -525,21 +457,11 @@ func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFo
 	})
 }
 
-// A connection that ends before the client sent COMMIT holds nothing that can have committed, so
-// the transaction runs again on one more connection: ended at the opening, and just before a
-// statement of the work. Once COMMIT was sent nobody knows whether it committed, so a connection
-// that ends there is closed and its error returned, with no second connection and no second
-// write: a retry would answer a write that landed as moved, which stops the keeper saving the
-// file. A context that ends inside a try is its error, with no second connection. And a reopen the
-// server refuses, the login made NOLOGIN after its first connection, ends the call with that
-// refusal, which names no password.
 func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dsn, admin := repairDatabase(t, "legion_ompsessions_lost")
 
-	// tried is what is wrong with a call whose first try lost its connection and whose second
-	// answered: the client opened one more connection, on a backend of its own, and the first is gone.
 	tried := func(t *testing.T, conn *Conn, sent []sentTo, connects int) {
 		t.Helper()
 		pids := openings(sent)
@@ -657,7 +579,6 @@ func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
 		role, roleURL := testLogin(t, admin, dsn, "legion_ompsessions_nologin", "GRANT SELECT ON public.omp_session_files TO %s")
 		trace := &tracer{}
 		conn := tracedConn(t, roleURL, trace)
-		// The login's own second connection ends its first: a login may end a backend of its own.
 		killer := connectFor(t, roleURL)
 		if _, err := admin.Exec(ctx, "ALTER ROLE "+role+" NOLOGIN"); err != nil {
 			t.Fatal(err)
@@ -689,13 +610,6 @@ func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
 	})
 }
 
-// A COMMIT the server refuses on a connection it keeps, here for a deferred constraint trigger
-// whose function raises once the write's statements ran, rolled the transaction back, so the
-// call's error says the transaction did not commit, naming the SQLSTATE and keeping the server's
-// message, and it is no *MovedError and no server error. As after every failure of COMMIT, the
-// client closes the connection with no ROLLBACK and runs the transaction no more: the call opened
-// no second connection, sent one COMMIT, and the table holds no row at the path. Once the trigger
-// is dropped, the next call on the same Conn writes the row, on a new connection.
 func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -753,18 +667,10 @@ func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(
 	}
 }
 
-// A write under a read-only default of the login (ALTER ROLE … SET) or of the database (ALTER
-// DATABASE … SET) refuses with *ReadOnlyDefaultError and writes nothing, though BEGIN READ WRITE
-// would let it: it reads that default as the reset value of default_transaction_read_only right
-// after its opening, rolls back, and keeps its connection, the same backend before and after, with
-// no second connection. Each read answers under it. A session-level SET another client left on the
-// connection is no default of either, and refuses no write.
 func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// refusesEachWrite holds conn, a connection under a read-only default, to refusing each write
-	// and answering each read.
 	refusesEachWrite := func(t *testing.T, conn *Conn, trace *tracer, admin *pgx.Conn) {
 		t.Helper()
 		pid := raw(conn).PgConn().PID()
@@ -863,17 +769,8 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 	})
 }
 
-// testMark begins each statement this test runs itself through the helper, so the tracer's hook
-// tells it from the client's own.
 const testMark = "/* left-setting-test */ "
 
-// The inherited 300ms timer is derived from the 600ms pause, not from server load. Actual
-// Read and Replace, and both complete capable openings delayed immediately after their unique
-// BEGIN, survive on the backend the timer was left on. The controls omit or delay the stop.
-// Both the ordinary reset and a 10s database default are retained, as are hostile session
-// isolation/access defaults. Commit, explicit rollback and callback failure restore the outside
-// session value. A parse stall longer than the left timer can still end the connection before
-// any SQL executes; the separate clock-free server-record assertion decides stop placement.
 func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1049,8 +946,6 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 	}
 }
 
-// delayedOpening plants the delay after the unique BEGIN, never between the leading SET and
-// BEGIN, where a SELECT would take a snapshot and prevent the isolation/access override.
 func delayedOpening(t *testing.T, opening string, pause time.Duration) string {
 	t.Helper()
 	lines := strings.Split(opening, "\n")
@@ -1069,8 +964,6 @@ func delayedOpening(t *testing.T, opening string, pause time.Duration) string {
 	return strings.Join(slices.Insert(lines, at+1, fmt.Sprintf("SELECT pg_catalog.pg_sleep(%g);", pause.Seconds())), "\n")
 }
 
-// stopBeforeLast is opening with its stop of the transaction_timeout timer moved to just before its
-// last statement: after every reset of the opening.
 func stopBeforeLast(t *testing.T, opening string) string {
 	t.Helper()
 	const stop = "SET LOCAL transaction_timeout = 0"

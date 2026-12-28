@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"net/url"
@@ -32,9 +33,6 @@ func migrateEnv(t *testing.T, dsn string) map[string]string {
 	}
 }
 
-// listRepairProject lists the project REL in DISPATCH_PARENT_STATUS_RULE_PROJECTS, made with
-// migrateProject where db has none, so that migrate runs the parent status repair and readiness
-// asks for its receipt.
 func listRepairProject(t *testing.T, db *store.Store, env map[string]string) {
 	t.Helper()
 	if !migrateRead[bool](t, db, `select exists (select 1 from projects where key = 'REL')`) {
@@ -69,6 +67,13 @@ func releaseResult(t *testing.T, env map[string]string, code int, want string, a
 	return out + errOut
 }
 
+func releaseWaitSnapshot(t *testing.T, env map[string]string, code int, want string, flags ...string) string {
+	t.Helper()
+	env = maps.Clone(env)
+	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_MIGRATE_WAIT_ONCE"] = "1", "1"
+	return releaseResult(t, env, code, want, append([]string{"migrate", "wait"}, flags...)...)
+}
+
 func migrateSQL(t *testing.T, db *store.Store, sql string, args ...any) {
 	t.Helper()
 	if _, err := db.Pool.Exec(testwait.Context(t), sql, args...); err != nil {
@@ -92,7 +97,7 @@ func openReleaseDB(t *testing.T, dsn string) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Pool.Close)
-	return db
+	return storetest.WithTestDeadline(t, db)
 }
 
 func releaseDSN(t *testing.T, dsn, parameter, value string) string {
@@ -153,8 +158,8 @@ func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout 2s must exit 0 within those two seconds, a wall-clock bound load could make a correct product miss.
 func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
 	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
@@ -163,7 +168,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	}
 	releaseResult(t, env, 0, id, "migrate")
 	migrateEmbeddedVersions(t, openReleaseDB(t, dsn))
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
+	releaseWaitSnapshot(t, env, 0, "")
 }
 
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
@@ -183,7 +188,6 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	}
 }
 
-// Allow a readiness snapshot to finish even when the test database shares a busy runner.
 const releaseTestTimeout = "1500ms"
 
 const migrateProject = `
@@ -236,21 +240,15 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	releaseResult(t, env, 1, "AsksOutsideAnchorArtifactIndex:", "migrate")
 }
 
-// These are the durable conditions readiness reads, with a write each pass must make to restore it.
-// Three passes record receipts in one table, so each refuses only its own row (when). The parent
-// status repair's row asks for a listed project (listRepairProject).
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
-	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "", "pass document-search-fill"},
-	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "", "pass session-titles-fill"},
+	readiness.PassIssueLastEventFill: {`delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
 	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
-	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
 	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
 }
 
-// migrateRefuseWrite makes every verb on table fail, or only those whose row meets when.
 func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string) {
 	t.Helper()
 	if when != "" {
@@ -261,8 +259,8 @@ func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string)
 		fmt.Sprintf(`create trigger refuse_migrate_write before %s on %s for each row %sexecute function refuse_migrate_write()`, verb, table, when))
 }
 
-//nolint:paralleltest // each row's migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name its undone pass, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
+	t.Parallel()
 	for _, pass := range releasePasses {
 		t.Run(pass.Name, func(t *testing.T) {
 			row, ok := undoneReleasePass[pass.Name]
@@ -280,18 +278,47 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			if !strings.Contains(text, "test refused the write") {
 				t.Fatalf("the pass failed before the staged trigger: %s", text)
 			}
-			releaseResult(t, env, 1, row.missing, "migrate", "wait", "--timeout", releaseTestTimeout)
+			releaseWaitSnapshot(t, env, 1, row.missing)
 		})
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the missing assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
+func TestMigrateWaitReportsMissingPassAfterASlowRead(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	releaseResult(t, env, 0, "", "migrate")
+	row := undoneReleasePass[readiness.PassVersionCountsFill]
+	migrateSQL(t, db, row.change)
+	slowReleaseWait(t, db, env, 1, "missing "+row.missing)
+}
+
+func slowReleaseWait(t *testing.T, db *store.Store, env map[string]string, code int, want string) {
+	t.Helper()
+	const app = "slow-release-wait"
+	migrateSQL(t, db, fmt.Sprintf(`
+		alter table release_pass_receipts rename to release_pass_receipts_state;
+		create view release_pass_receipts as
+		with delayed as materialized (
+			select state.* from pg_sleep(case when current_setting('application_name') = '%s'
+				then extract(epoch from interval '%s') else 0 end)
+			cross join release_pass_receipts_state state
+		)
+		select * from delayed`, app, releaseTestTimeout))
+	defer migrateSQL(t, db, `drop view release_pass_receipts;
+		alter table release_pass_receipts_state rename to release_pass_receipts`)
+	waitEnv := maps.Clone(env)
+	waitEnv["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", app)
+	releaseWaitSnapshot(t, waitEnv, code, want, "--timeout", releaseTestTimeout)
+}
+
 func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	migrateRefuseWrite(t, db, "dashboard_builds", "insert", "")
 	releaseResult(t, env, 1, "dashboard-assets", "migrate")
-	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
+	releaseWaitSnapshot(t, env, 1, "assets")
 }
 
 func seedOldReleaseAssets(t *testing.T, db *store.Store) {
@@ -349,15 +376,15 @@ func TestMigratePublishesThisBuildsAssetsAndPrunesBeyondTheNewest(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout 2s must exit 0 within those two seconds, a wall-clock bound load could make a correct product miss.
 func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	seedOldReleaseAssets(t, db)
 	migrateRefuseWrite(t, db, "dashboard_builds", "delete", "")
 	releaseResult(t, env, 1, "prune dashboard builds", "migrate")
 	requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", "2s")
+	releaseWaitSnapshot(t, env, 0, "")
 	migrateSQL(t, db, `drop trigger refuse_migrate_write on dashboard_builds`)
 	releaseResult(t, env, 0, "", "migrate")
 	if n := migrateRead[int](t, db, `select count(*) from dashboard_builds`); n != dashboard.KeepNewest {
@@ -365,10 +392,6 @@ func TestMigrateExitsNonZeroWhenThePruneFails(t *testing.T) {
 	}
 }
 
-// Over the state a rollback leaves, text_trees a plain table while schema_migrations records the
-// migrations that partition it, the migrations run nothing and no partition can be attached. The
-// step fails naming the recovery as written, so no pod of this build starts, and it leaves the
-// table as it is.
 func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -385,8 +408,6 @@ func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
 	}
 }
 
-// The step makes the partition of text_trees for this build's display-tree version, so its pods
-// find it attached when they first serve.
 func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 	t.Parallel()
 	dsn := storetest.Empty(t)
@@ -420,19 +441,7 @@ func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
 		)
 		insert into artifact_versions (artifact_id, number, created_at, markdown)
 		select id, 1, '2026-10-01 UTC', 'The document' from seeded`, documents)
-	migrateSQL(t, db, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select 'REL-1', n, 'comment.created', jsonb_build_object('kind','session','id','ses_' || n,
-			'origin', jsonb_build_object('session_title','Title ' || n)), '{}', false, '2026-10-01 UTC'
-		from generate_series(1, 2) n`)
-	// The events' deferred triggers write titles and issue/session pairs at commit. Clear them
-	// only after those triggers have run so both release fills owe their rows.
-	migrateSQL(t, db, `delete from session_titles;
-		delete from session_titles_backfill;
-		insert into session_titles_backfill default values;
-		delete from issue_sessions;
-		delete from issue_sessions_fill;
-		insert into issue_sessions_fill default values;
-		update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false;`)
+	migrateSQL(t, db, `delete from artifact_version_counts`)
 }
 
 func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
@@ -445,7 +454,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				db = storetest.Open(t)
 				dsn = db.Pool.Config().ConnString()
 				seedReleaseFill(t, db, 2)
-				migrateSQL(t, db, migrateOwnerless+`delete from document_search;`)
+				migrateSQL(t, db, migrateOwnerless)
 			} else {
 				dsn = storetest.Empty(t)
 				db = openReleaseDB(t, dsn)
@@ -464,14 +473,12 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:  true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:    true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`: seeded,
-				`select count(*) = 2 from document_search`:                                           seeded,
-				`select count(*) = 2 from session_titles`:                                            seeded,
-				`select count(*) = 2 from issue_sessions`:                                            seeded,
-				`select not exists(select 1 from issue_sessions_fill)`:                               true,
-				`select not exists(select 1 from projects where owner is null)`:                      true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'issue-last-event-fill'`:                true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,
+				`select count(*) = 2 and count(*) filter (where version_count = 1) = 2 from artifact_version_counts`: seeded,
+				`select not exists(select 1 from projects where owner is null)`:                                      true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)
@@ -517,26 +524,23 @@ func holdReleaseAssetLock(t *testing.T, db *store.Store) func() {
 
 func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *testing.T) {
 	t.Parallel()
-	const documents = store.DocumentSearchFillBatch + 2
+	const documents = store.VersionCountFillBatch + 2
 	resumed := storetest.Open(t)
 	seedReleaseFill(t, resumed, documents)
-	// Retain just the last search row. The fill's upsert waits on that row's lock, which
-	// cannot affect the first batch (the artifact IDs are in order).
-	migrateSQL(t, resumed, `delete from document_search where artifact_id < (select max(artifact_id::text)::uuid from document_search)`)
 	ctx := testwait.Context(t)
 	tx, err := resumed.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select artifact_id from document_search for update`); err != nil {
+	if _, err := tx.Exec(ctx, `select id from artifacts where id in (select id from artifacts order by id offset $1) for update`, store.VersionCountFillBatch); err != nil {
 		t.Fatal(err)
 	}
 	env := migrateEnv(t, resumed.Pool.Config().ConnString())
 	p := startReleaseCommand(t, env, "migrate")
-	waitForReleaseLock(t, resumed, "transactionid", "%insert into document_search%", 1, p)
-	if got := migrateRead[string](t, resumed, `select artifact_id::text from document_search_backfill where not done`); got != "00000000-0000-0000-0000-000000001000" {
-		t.Fatalf("first committed fill cursor = %s", got)
+	waitForReleaseLock(t, resumed, "transactionid", "%insert into artifact_version_counts%", 1, p)
+	if got := migrateRead[int](t, resumed, `select count(*) from artifact_version_counts`); got != store.VersionCountFillBatch {
+		t.Fatalf("the fill committed %d version counts before the batch that waits, want its first batch of %d", got, store.VersionCountFillBatch)
 	}
 	if err := p.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -548,14 +552,10 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 	releaseResult(t, env, 0, "", "migrate")
 	whole := storetest.Open(t)
 	seedReleaseFill(t, whole, documents)
-	migrateSQL(t, whole, `delete from document_search where artifact_id < (select max(artifact_id::text)::uuid from document_search)`)
 	env["DATABASE_URL"] = whole.Pool.Config().ConnString()
 	releaseResult(t, env, 0, "", "migrate")
 	for _, sql := range []string{
-		`select md5(string_agg(d::text, ',' order by artifact_id)) from document_search d`,
-		`select md5(string_agg(d::text, ',' order by artifact_id)) from document_search_backfill d`,
-		`select md5(string_agg(s::text, ',' order by session_id)) from session_titles s`,
-		`select md5(string_agg(s::text, ',' order by issue_key, session_id)) from issue_sessions s`,
+		`select md5(string_agg(c::text, ',' order by artifact_id)) from artifact_version_counts c`,
 		`select md5(string_agg(version::text, ',' order by version)) from schema_migrations`,
 		`select md5(string_agg(pass || build, ',' order by pass, build)) from release_pass_receipts`,
 		`select md5(string_agg(build || path, ',' order by build, path)) from dashboard_build_assets`,
@@ -566,11 +566,6 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 	}
 }
 
-// repairPlant is what a process of an older build leaves where the rule holds in REL, over
-// migrateProject: REL-1 closed over REL-2, which is open, and the ask its close withdrew. The ask
-// has an ask.opened and an ask.resolved event, as one Dispatch wrote has, numbered off REL-1's own
-// counter as the broker numbers events: the reopen finds the ask through its events, and its own
-// events take the next numbers.
 const repairPlant = `
 	insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
 	values ('REL-2', 'REL', 2, 'An open child', 'todo', 'REL-1', '{"kind":"session","id":"old"}', 'V');
@@ -595,14 +590,8 @@ const repairPlant = `
 		'resolution', ask.resolution), false
 	from ask, bumped;`
 
-// TestMigrateRepairsTheParentStatusesOnEveryRun: migrate reopens a listed issue that an older
-// build closed over an open one, through a person's reopen as Dispatch's system actor, which
-// comments and restores the ask the close withdrew, and records this build's receipt. A second run
-// finds that receipt and repairs again: a process of an older build can close another such issue
-// after the first run, and a roll forward to this build must still repair it.
-//
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, a wall-clock bound load could make a correct product miss.
 func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	listRepairProject(t, db, env)
@@ -617,7 +606,7 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	if got := migrateRead[int](t, db, receipt); got != 1 {
 		t.Fatalf("parent status repair receipts = %d after migrate, want 1", got)
 	}
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+	releaseResult(t, env, 0, "", "migrate", "wait")
 
 	migrateSQL(t, db, `
 		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
@@ -631,9 +620,6 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	}
 }
 
-// TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails: a reopen the repair cannot write fails
-// migrate's run with exit 1, naming the pass, and records no receipt, so a step-on process of this
-// build is not ready on that run.
 func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -652,19 +638,10 @@ func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
 	}
 }
 
-// TestTwoMigrateRunsAtOnceRepairEachParentOnce: two migrate runs at once over the same plant reopen
-// REL-1 once, with one comment of Dispatch's system actor. Both read REL-1 closed: the test holds
-// REL-1's row, so one run's reopen waits on it under REL-1's owner lock while the other's waits on
-// that lock. Once the row is free the first reopens REL-1, and the second, under the lock, finds it
-// open and writes nothing (parentStatusRepair.call's leaves), as migrate's run beside a step-on
-// process's once-ready repair does.
 func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	// The decisions step's first phase takes the owner lock of REL-1, whose ask has no node, so a
-	// run waiting there would read REL-1 only after the other run reopened it; held, the only
-	// owner lock a run waits on is the reopen's.
 	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
@@ -720,8 +697,6 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	}
 }
 
-// requireReleaseIssues fails t unless db holds each issue as "<status> <parent>", with "-" for no
-// parent, as want gives it.
 func requireReleaseIssues(t *testing.T, db *store.Store, want map[string]string) {
 	t.Helper()
 	got := migrateRead[map[string]string](t, db, `select jsonb_object_agg(key, status || ' ' || coalesce(parent_key, '-')) from issues`)
@@ -730,8 +705,8 @@ func requireReleaseIssues(t *testing.T, db *store.Store, want map[string]string)
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the held assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	db := openReleaseDB(t, dsn)
 	env := migrateEnv(t, dsn)
@@ -739,11 +714,9 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	migrate := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock_shared%", 1, migrate)
 	migrateEmbeddedVersions(t, db)
-	// A timeout while the lock is held is a negative control: DDL (and all other passes)
-	// have completed, but a command that only checks DDL would exit zero here.
-	releaseResult(t, env, 1, "assets", "migrate", "wait", "--timeout", releaseTestTimeout)
+	releaseWaitSnapshot(t, env, 1, "assets")
 	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "release-wait")
-	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", "30s")
+	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", testwait.PastTheRun.String())
 	testwait.Eventually(t, "migrate wait to read assets before release", func() bool {
 		select {
 		case <-wait.Exited:
@@ -761,8 +734,8 @@ func TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // each row's migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name exactly its missing prerequisites, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
-func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
+func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
+	t.Parallel()
 	t.Run("database unreachable", func(t *testing.T) {
 		dsn := "postgres://dispatch@" + testport.Refused(t) + "/dispatch?sslmode=disable"
 		releaseResult(t, migrateEnv(t, dsn), 1, "missing database", "migrate", "wait", "--timeout", "250ms")
@@ -785,21 +758,83 @@ func TestMigrateWaitTimesOutNamingEveryMissingPrerequisite(t *testing.T) {
 			name = rows[i].missing
 		}
 		t.Run(name, func(t *testing.T) {
-			db := storetest.Open(t)
-			env := migrateEnv(t, db.Pool.Config().ConnString())
-			listRepairProject(t, db, env)
-			releaseResult(t, env, 0, "", "migrate")
+			env := migrateEnv(t, "")
+			env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "REL"
+			db := storetest.OpenBuilt(t, storetest.Built{
+				Key: "migrate wait with all prerequisites",
+				Build: func(ctx context.Context, dsn string) error {
+					db, err := store.Open(ctx, dsn)
+					if err != nil {
+						return err
+					}
+					defer db.Pool.Close()
+					env["DATABASE_URL"] = dsn
+					listRepairProject(t, db, env)
+					releaseResult(t, env, 0, "", "migrate")
+					return nil
+				},
+			})
+			env["DATABASE_URL"] = db.Pool.Config().ConnString()
 			for j, row := range rows {
 				if all || i == j {
 					migrateSQL(t, db, row.sql)
 				}
 			}
-			text := releaseResult(t, env, 1, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			text := releaseWaitSnapshot(t, env, 1, "")
 			for j, row := range rows {
 				if got, want := strings.Contains(text, row.missing), all || i == j; got != want {
 					t.Errorf("output names %q = %t, want %t:\n%s", row.missing, got, want, text)
 				}
 			}
 		})
+	}
+}
+
+func TestMigrateNamesASettingItDoesNotKnowAtWarnAndGoesOn(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	const unknown, value = "DISPATCH_SET_AHEAD_OF_ITS_RELEASE", "a-value-migrate-never-prints"
+	env[unknown] = value
+	code, out, errOut := runReleaseCommand(t, env, "migrate")
+	if code != 0 {
+		t.Fatalf("migrate with %s set: exit %d, want 0:\n%s%s", unknown, code, out, errOut)
+	}
+	if warned := strings.Count(errOut, migrateUnknownSettingLine+" setting="+unknown+"\n"); warned != 1 {
+		t.Errorf("migrate named %s at WARN %d times, want once:\n%s", unknown, warned, errOut)
+	}
+	if strings.Contains(out+errOut, value) {
+		t.Errorf("migrate printed the value of a setting it does not know:\n%s%s", out, errOut)
+	}
+	wait := maps.Clone(env)
+	delete(wait, unknown)
+	releaseWaitSnapshot(t, wait, 0, "")
+	requireConfigCheck(t, env, 1, unknown+": unknown")
+}
+
+func TestMigrateEndsOnARemovedOrInvalidSettingBeforeItOpensTheDatabase(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	database := "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
+	for _, row := range []struct{ name, value, class string }{
+		{removedSettings[0].Name, "a-removed-value", "removed"},
+		{"DISPATCH_MAX_LIVE_ROOMS", "not-a-count", "invalid"},
+	} {
+		t.Run(row.class, func(t *testing.T) {
+			env := migrateEnv(t, database)
+			env[row.name] = row.value
+			code, out, errOut := runReleaseCommand(t, env, "migrate")
+			if code != 1 || !strings.Contains(errOut, row.name+": "+row.class) {
+				t.Errorf("migrate with a %s setting: exit %d, stdout %q, stderr %q; want exit 1 naming %s: %s", row.class, code, out, errOut, row.name, row.class)
+			}
+			if strings.Contains(out+errOut, row.value) {
+				t.Errorf("migrate printed the value of a %s setting:\n%s%s", row.class, out, errOut)
+			}
+			requireConfigCheck(t, env, 1, row.name+": "+row.class)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("migrate with a removed or an invalid setting made %d connections to its database, want none", n)
 	}
 }

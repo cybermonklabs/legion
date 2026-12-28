@@ -21,9 +21,9 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	p := tasksPlan{
 		order: []string{"a", "b", "c", "d"},
 		needs: map[string][]string{"c": {"a"}, "d": {"a", "b", "c"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer reviewer", "c": "implementer", "d": "tester"},
+		steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer reviewer", "d": "implementer input-check"},
 	}
-	artifact := r.document("plan.md", r.planText(p))
+	artifact := r.document("plan.md", inputCheckRole+r.planText(p))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register first plan: %d %s", status, body)
 	}
@@ -34,7 +34,7 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 			Version  struct{ Number int } `json:"version"`
 		}
 		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]string{
-			"name": "plan.md", "content": r.planText(p),
+			"name": "plan.md", "content": inputCheckRole + r.planText(p),
 		}, http.StatusCreated, &written)
 		if written.Artifact.ID != artifact || written.Version.Number != wantVersion {
 			t.Fatalf("upload plan version %d: got %+v for artifact %s", wantVersion, written, artifact)
@@ -59,7 +59,6 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 		reviewer.endTurn()
 	}
 
-	// The next version restarts b, but b must wait because a has not passed.
 	p.needs["b"] = []string{"a"}
 	if status, body := give(2); status != http.StatusOK {
 		t.Fatalf("give b an unfinished prerequisite: %d %s", status, body)

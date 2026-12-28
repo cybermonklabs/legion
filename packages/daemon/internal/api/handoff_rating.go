@@ -11,23 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planRatingOf holds a completion's rating of the plan to the rule of a rating and returns it,
-// nil for a completion that names neither member, or the refusal PLAN_RATING_INPUT: one of the two
-// without the other, or a rating and a reason that break the rule Dispatch's store holds the
-// rating to as well (steprecord.CheckRating), a rating outside steprecord.RatingLeast to
-// RatingMost, or a reason that is blank or holds more than RatingReasonMax characters, counted as
-// code points. A member written with a value is named, an empty reason included. It reads nothing
-// of the issue: a rating is never required and never refused for where it comes. The completion
-// that ends the retro records it, and every other completion, and a production check's report,
-// takes it and drops it (retroRatingOptionalContract). The rating is built only where each rule has
-// held, so no caller reads either member of the request itself. The refusal is a 400 its caller
-// writes before anything is recorded, so the same completion sent again, corrected, is taken.
 func planRatingOf(req HandoffCompleteRequest) (*record.PlanRating, *intake.Refusal) {
 	if req.PlanRating == nil && req.PlanReason == nil {
 		return nil, nil
 	}
-	// The pair, and then the rule of a rating. Each member is read only past the case that finds
-	// it named.
 	var wrong string
 	switch {
 	case req.PlanRating == nil:

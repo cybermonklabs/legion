@@ -44,8 +44,6 @@ func TestCallCancellationPreservesItsCauseAndStopsItsSession(t *testing.T) {
 			for i := range args {
 				args[i] = quote(args[i])
 			}
-			// The response prefix is written before either helper announces readiness.
-			// exec retains the command's session while the helper creates another group.
 			gh := filepath.Join(t.TempDir(), "gh")
 			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' %s\nexec %s\n", quote(row.prefix), strings.Join(args, " "))
 			if err := os.WriteFile(gh, []byte(script), 0o700); err != nil {

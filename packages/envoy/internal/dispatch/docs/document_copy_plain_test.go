@@ -1,13 +1,5 @@
 //go:build !race
 
-// This file holds the settlement that stamps more blocks than ygo's default pending queue of
-// 100,000, which the race build does not compile. The regression is an update of more items than
-// that queue holds, so the test cannot stamp fewer blocks, and under the race detector it grew the
-// binary by about 2.7 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone).
-// The test starts no goroutine of its own: the settlement runs once, on its goroutine. The
-// settlement's concurrent paths stay under the detector in the package's other settlement tests.
-// docs_norace_settlement_test runs it at full size.
-
 package docs
 
 import (
@@ -31,12 +23,11 @@ import (
 //nolint:paralleltest // run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor pod), and beside the package's other tests it would add that heap to theirs.
 func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	service, artifactID := newTestService(t)
-	// The settlement runs below, once, on the test's own goroutine.
 	service.settle = stagedAhead
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	const blocks = 100_001 // Each stamp parks one item in a new decoder with a 100,000-item queue.
+	const blocks = 100_001
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(txn *crdt.Transaction) {
@@ -74,7 +65,6 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the settled document's head: %v", err)
 	}
-	// Eviction must not supply a stamp the settlement failed to persist.
 	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("evict the settled room: %v", err)
 	}

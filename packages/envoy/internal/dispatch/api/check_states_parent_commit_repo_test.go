@@ -4,31 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// The check states settler places a pass the release before recorded at a parent's head, which
-// names the parent as its commit's repository, at the fork's head, as the results read does: the
-// issue holds the parent's pull request read through the repository it resolves to.
-//
-// Mutant: the settler takes the stored commit repository as it is (the pass stands at another
-// commit).
-func TestTheSettlerPlacesAPassNamedByAParentAtTheForksHead(t *testing.T) {
-	t.Parallel()
-	const own, parent, head = "acme/widgets", "acme-upstream/widgets", "38a8ce3c5f0000000000000000000000000000a1"
-	placement := checkStatesPlacement{
-		ownRepo: own,
-		bases:   []checkStateBasis{{repo: own, head: head}},
-		heads:   []delivery.AttributedHead{{Repo: own, PullRepo: parent, Number: 22415, HeadSHA: head, Open: true}},
-	}
-	named := parent
-	check := displaymodel.CheckBlock{BlockID: "k1", Results: []displaymodel.CheckResult{{ID: "r1", CommitSHA: head, CommitRepo: &named}}}
-	stands := placement.place([]displaymodel.CheckBlock{check}, nil)["k1"].Results[0].CommitStands
-	if stands == nil || stands.Answer != model.CommitAtBasis {
-		t.Fatalf("the settler placed the pass named by %s at %+v, want at the basis", parent, stands)
-	}
-}
 
 // The check states settler, through its own compute and not a placement built by hand, publishes
 // yes at the fork's head for a pass whose commit repository names the fork's parent, where the

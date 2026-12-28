@@ -1,79 +1,4 @@
 #!/usr/bin/env bash
-# Drives the pull request of a fork's parent through one whole Dispatch process (dispatch://INFRA-3663,
-# W2-F): a real envoy-dispatch learns the parent's pull request from the fork's commit, keeps it
-# under the parent's own repository with the fork it was read through (`read_via`), shows a pass
-# recorded at the fork's commit standing at it, reads it on a timer with the fork's installation
-# token, closes it once GitHub says it merged, and moves a row stored under the fork, as the release
-# before stored such rows, to the parent's key.
-#
-# It starts one Dispatch server over an empty database of the run's own, which the server migrates
-# at boot, with e2e/run-server.sh (lib-processes.sh's boot_server), on a port the kernel chooses, and
-# the two fakes run-server.sh needs - e2e/fake-envoy.ts and e2e/fake-github.ts - each on a port the
-# OS chooses; no secrets broker, which nothing here reads. The server runs with
-# DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s and DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s:
-# a delivery reconcile pass every 3 s, which reads an open parent's pull request once 10 s have
-# passed since its last read. It stops every process it started when it exits, also when a check
-# fails, so the run can drop its database after it.
-#
-# The fake GitHub serves two repositories. acme/fork is installed (installation 1) and public, the
-# issue resolves to it, and it holds the commit H1. acme-upstream/widgets is its parent: public, and
-# the App is not installed on it, so its installation lookup is GitHub's 404; its pull request #7
-# has its head at H1 on a branch of acme/fork, and acme/fork's read of H1's pull requests
-# (`GET /repos/acme/fork/commits/H1/pulls`) names that pull request, as GitHub names a fork's
-# parent's pull request. Setup: the project PPR, the issue PPR-1 resolving to acme/fork, its
-# verification.md holding one ordinary before_merge check c1, and the tester role of PPR-1 for this
-# run's session.
-#
-# Rows, each run whatever the rows before it showed:
-#
-#   - read-through-keys-parent: `dispatch result` records a pass of c1 at H1; the store holds pull
-#     request 7 under acme-upstream/widgets alone, read via acme/fork, open, attributed to PPR-1.
-#   - pass-stands-at-parent: `dispatch api --path /api/v1/issues/PPR-1/results` compares c1 with
-#     {kind: pull_request, repo: acme-upstream/widgets, pull_request: 7, commit: H1} and its pass
-#     stands; `dispatch results --issue PPR-1` names acme-upstream/widgets#7 on the line of that
-#     head.
-#   - timer-reads-with-fork-token: within 30 s the fake GitHub serves `pull` acme-upstream/widgets#7
-#     at least once, and each such request carries installation 1's token, acme/fork's.
-#   - metrics-caller: GET /metrics counts those calls in envoy_dispatch_github_requests_total
-#     under caller="parent_pull_requests", installation="1".
-#   - merged-upstream-closes: the fake answers pull request 7 merged at M1; within 30 s its row is
-#     merged at M1, still read via acme/fork and attributed to PPR-1, branch_commits holds M1 on
-#     acme-upstream/widgets's main, and the results read names the head merged.
-#   - no-read-after-close: the fake served pull request 7 once since it merged, the read that
-#     closed it, and still once 30 s (three periods) later.
-#   - move-of-a-stored-fork-row: psql stores pull request 8 under acme/fork, open, its url the
-#     parent's, read two days ago, as the release before stored such rows, and the fake answers it
-#     merged with its head on acme/fork; within 30 s no row is under acme/fork, the row under
-#     acme-upstream/widgets is merged and read via acme/fork, and the server's log holds `a parent's
-#     pull request moved to its own repository` with number=8.
-#
-# Inputs: DATABASE_URL (an empty database on this machine that the run created and may drop; the
-# server migrates it and this driver reads and writes its rows), and optionally
-# DISPATCH_E2E_SERVER_BIN (the envoy-dispatch binary to serve, default $TMPDIR/bin/envoy-dispatch,
-# this head's build), DEV_SIGNIN_LOGIN (the person the dev sign-in route signs in to own the
-# project, default alice) and PARENT_PULL_REQUESTS_EVIDENCE_DIR (a directory the run writes its
-# evidence to: the server's log, server.log; each answer of GET /__fixture/requests it read, one
-# JSON line each in fixture-requests.jsonl with the row that read it; each psql answer with its
-# SQL, psql-answers.txt; and the scrape of /metrics, metrics.txt). The server accepts the bearer
-# `e2e-token` (run-server.sh). Each unmet input is exit 2.
-#
-# Each passing check prints `PASS: <row> <what>`; a row's first failing check prints
-# `FAIL: <row> <what>: <observed>` and ends that row, and the next row runs. A failing setup step
-# (`boot`, `setup`) prints its FAIL line and exits 1, since no row can run without it. The last line
-# is `PASS: parent-pull-requests.sh complete: 7 of 7 rows passed`, or a FAIL line naming each row
-# that failed, and then the script exits 1.
-#
-# Negative control: DISPATCH_E2E_SERVER_BIN built from 70d2847f, the base, which keys the parent's
-# pull request under the fork it was read through and has no read_via, no timer and no move. There
-# read-through-keys-parent reads `acme/fork#7 read_via= state=open`, pass-stands-at-parent compares
-# with a head that names no repository, timer-reads-with-fork-token sees no read of
-# acme-upstream/widgets#7, metrics-caller counts no parent_pull_requests call,
-# merged-upstream-closes finds no row of acme-upstream/widgets#7, no-read-after-close counts no read
-# that closed it, and move-of-a-stored-fork-row reads `acme/fork#8 read_via= state=open`: every row
-# FAILs.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list. Each row runs in a subshell of its
-# own, whose `fail` ends that row alone.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
@@ -105,21 +30,14 @@ readonly stamp
 readonly session="parent-pull-requests-$stamp"
 readonly project=PPR
 readonly fork=acme/fork parent=acme-upstream/widgets
-# The commits of the run: pull request 7's head and merge commit, and pull request 8's. The
-# database and the fake are the run's own, so fixed commits name nothing of another run.
 readonly h1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 m1=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
 readonly h8=a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8 m8=b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8
 readonly check_control="A wrong head leaves no pass standing."
-# How long each poll reads, once a second.
 readonly poll_limit=30
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 
-# The attribution rule the server stamps on each row it reads (delivery.AttributionRuleVersion),
-# read from this checkout as ci-check.sh's stage_head mirrors it, so the reconcile's head pass,
-# which reads again a row of an older rule, leaves the row move-of-a-stored-fork-row stores to the
-# step under test.
 readonly attribution_source="$script_dir/../../../envoy/internal/dispatch/delivery/attribution.go"
 attribution_rule="$(sed -n 's/^const AttributionRuleVersion = \([0-9][0-9]*\)$/\1/p' "$attribution_source" 2>/dev/null)" || true
 [[ "$attribution_rule" =~ ^[0-9]+$ ]] || {
@@ -142,7 +60,6 @@ readonly evidence
 work_dir
 cli_env
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
-# The rows that printed a FAIL line, one a line: rows run in subshells, so the runner reads it here.
 : >"$work/failed"
 readonly server_log="$work/the server.log"
 
@@ -164,21 +81,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# fail SECTION WHAT OBSERVED: lib.sh's `fail`, which also notes SECTION in $work/failed, so the row
-# runner reads that a row it ran in a subshell printed its verdict.
 fail() {
   printf 'FAIL: %s %s: %s\n' "$1" "$2" "$3" >&2
   [[ -z "$work" ]] || printf '%s\n' "$1" >>"$work/failed"
   exit 1
 }
 
-# keep FILE NAME: copies FILE into the evidence directory as NAME, where the run keeps one.
 keep() {
   [[ -z "$evidence" ]] || cp -- "$1" "$evidence/$2"
 }
 
-# db SECTION WHAT SQL: the one value SQL reads, into $answer (lib.sh's `query`), kept with its SQL in
-# the evidence's psql answers.
 db() {
   query "$1" "$2" "$3"
   [[ -z "$evidence" ]] ||
@@ -186,15 +98,12 @@ db() {
       >>"$evidence/psql-answers.txt"
 }
 
-# want_db SECTION WHAT WANT SQL: the one value SQL reads (db) is WANT.
 want_db() {
   db "$1" "$2" "$4"
   [[ "$answer" == "$3" ]] || fail "$1" "$2" "read '$answer', want '$3'"
   pass "$1" "$2"
 }
 
-# await_value SECTION WHAT WANT SQL: reads SQL (db) once a second until it answers WANT, for at most
-# $poll_limit seconds, and passes; else fails with the last answer.
 await_value() {
   local deadline=$((SECONDS + poll_limit))
   while :; do
@@ -208,27 +117,16 @@ await_value() {
   done
 }
 
-# heads_of NUMBER: the SQL of every row of pull request NUMBER, whatever its repository, as one
-# value, `<repo>#<number> read_via=<read_via> state=<state>` each in repository order, or `no row`.
-# It reads read_via through to_jsonb, so a server of a build before the column (the negative
-# control's) answers its rows with an empty read_via rather than a psql error.
 heads_of() {
   printf "select coalesce(string_agg(h.repo || '#' || h.number || ' read_via=' || coalesce(to_jsonb(h) ->> 'read_via', '') || ' state=' || h.state, '; ' order by h.repo), 'no row') from pull_request_heads h where h.number = %d" "$1"
 }
 
-# --- the fake GitHub ----------------------------------------------------------------------------
 
-# The two repositories the fake serves, as e2e/fake-github.ts takes them, keyed by full name: the
-# fork, whose read names the parent as GitHub's `parent` does, and the parent. fake rewrites them
-# with a jq filter and gives the fake both whole, which replaces every repository it served and
-# empties its request log and its counts (PUT /__fixture/repos).
 jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" \
   '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h], parent: $p},
     ($p): {installation_missing: true, installation_id: 2, contents: "read", visibility: "PUBLIC"}}' \
   >"$work/fixture.json"
 
-# fake SECTION WHAT FILTER JQ-ARGS...: applies FILTER to the two repositories and seeds the fake with
-# them (ci-check.sh's `fake`, over two repositories).
 fake() {
   local section="$1" what="$2" filter="$3" code
   shift 3
@@ -242,8 +140,6 @@ fake() {
   pass "$section" "$what"
 }
 
-# fixture_requests SECTION WHAT: the fake's request log and counts since its last seed
-# (GET /__fixture/requests), in $work/requests.json, and kept as one line of the evidence.
 fixture_requests() {
   local code
   code="$(curl -sS --max-time 60 -o "$work/requests.json" -w '%{http_code}' \
@@ -254,18 +150,13 @@ fixture_requests() {
       "$work/requests.json" >>"$evidence/fixture-requests.jsonl"
 }
 
-# pull_reads SECTION NUMBER: fixture_requests, and sets $reads to the installations the fake's log
-# names for each read of pull request NUMBER of the parent (route `pull`), as a JSON array.
 pull_reads() {
   fixture_requests "$1" "read the fake GitHub's request log"
   reads="$(jq -c --arg k "$parent#$2" '[.log[] | select(.route == "pull" and .key == $k) | .installation]' \
     "$work/requests.json")" || fail "$1" "read the fake GitHub's request log" "unreadable: $(head -c 600 "$work/requests.json")"
 }
 
-# --- Dispatch -----------------------------------------------------------------------------------
 
-# results_json SECTION: `dispatch api --path /api/v1/issues/<key>/results`, the answer's JSON in
-# $work/body. A note the CLI prints before a JSON answer is left out of it.
 results_json() {
   cli api --path "/api/v1/issues/$key/results" >"$work/api.out" 2>"$work/api.err" ||
     fail "$1" "dispatch api --path /api/v1/issues/$key/results" "it exited $?: $(<"$work/api.out") $(<"$work/api.err")"
@@ -275,7 +166,6 @@ results_json() {
   keep "$work/body" "$1-results.json"
 }
 
-# --- boot ---------------------------------------------------------------------------------------
 
 db boot "read the run's database before the server starts" \
   "select count(*) from information_schema.tables where table_schema = 'public'"
@@ -288,7 +178,6 @@ fake setup "seed the fake GitHub with $fork (installation 1, public, holding $h1
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s \
   boot_server setup "the server" "$server_bin"
 
-# --- setup: the person, the project, the issue, its check and the tester's role -----------------
 
 sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
@@ -320,7 +209,6 @@ fake setup "the fake names $parent#7, headed at $h1 on $fork's branch $key-popup
    | .[$f].commit_pulls = {($h): ["\($p)#7"]}' \
   --arg f "$fork" --arg p "$parent" --arg h "$h1" --arg ref "$key-popup"
 
-# --- the rows -----------------------------------------------------------------------------------
 
 row_read_through_keys_parent() {
   local row="$1"
@@ -460,9 +348,6 @@ readonly rows=(
 )
 rows_failed=()
 
-# run_row NAME: runs row_NAME, dashes read as underscores, in a subshell of its own, so a check that
-# fails ends that row and no other. A row that ends non-zero with no FAIL line of its own, as bash
-# ends it on an unset variable, gets one here.
 run_row() {
   local before code=0
   before="$(wc -l <"$work/failed")"

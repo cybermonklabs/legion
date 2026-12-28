@@ -30,7 +30,7 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 		rig, relay := unsubscribeFilterLossRig(t, sessionID, topic, kept)
 		var err error
 		read, ctx := loseFilterRead(t, rig, relay, func(ctx context.Context) {
-			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, sessionID, filterAfterUnsubscribe)
+			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, rig.deps.sessions, sessionID, filterAfterUnsubscribe)
 		})
 		if ctx.Err() != context.Canceled || !strings.Contains(read.failure, bus.ErrRequestLostWithConnection.Error()) {
 			t.Fatalf("the filter read returned %q with context %v, want actual connection loss followed by cancellation at its return", read.failure, ctx.Err())
@@ -39,13 +39,11 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 			t.Fatalf("the fence replaced its interrupted filter read's loss with %v; want bus.ErrRequestLostWithConnection even after cancellation", err)
 		}
 
-		// Cancel another real, unanswered Info read without dropping its connection. This must
-		// remain cancellation, not acquire the connection-loss identity of the preceding call.
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		read = logFilterReadReturn(rig, nil)
 		interruptFilterRead(t, relay, cancel, func() {
-			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, sessionID, filterAfterUnsubscribe)
+			err = rig.deps.consumers.storedFilterWrite(ctx, rig.deps.registry, rig.deps.sessions, sessionID, filterAfterUnsubscribe)
 		})
 		if !strings.Contains(read.failure, context.Canceled.Error()) ||
 			!errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -67,8 +65,6 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 			t.Fatalf("refollow discarded its interrupted filter read's loss: %v; want bus.ErrRequestLostWithConnection, not apparent success", err)
 		}
 
-		// The HTTP unsubscribe must report the same unanswered work, even though its topic and
-		// known-session record writes completed before the consumer's Info read lost its reply.
 		body := unsubscribeBody(t, sessionID, topic)
 		var answer *httptest.ResponseRecorder
 		read, _ = loseFilterRead(t, rig, relay, func(ctx context.Context) {
@@ -79,13 +75,11 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 			t.Fatalf("the unsubscribe discarded its filter read's loss (read: %q): %d %s; want 503 naming the lost request, not 200", read.failure, answer.Code, answer.Body.String())
 		}
 
-		// A definite refusal is still logged best-effort filter work, not an unanswered loss.
-		// Exercise storedFilterWrite, refollow and the HTTP route with that same non-loss failure.
 		refusal := fmt.Errorf("the filter read was refused: %w", bus.ErrConsumerNotGranted)
 		rig.deps.consumers.consumers.SetInfoFault(func(string) error { return refusal })
 		defer rig.deps.consumers.consumers.SetInfoFault(nil)
 		read = logFilterReadReturn(rig, nil)
-		err = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, sessionID, filterAfterUnsubscribe)
+		err = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, rig.deps.sessions, sessionID, filterAfterUnsubscribe)
 		if !errors.Is(err, errFilterNotWritten) || errors.Is(err, bus.ErrRequestLostWithConnection) || read.failure != refusal.Error() {
 			t.Fatalf("the fence answered %v for a definite refusal (read: %q), want a filter not written, without connection loss", err, read.failure)
 		}
@@ -99,8 +93,6 @@ func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
 	})
 }
 
-// unsubscribeFilterLossRig keeps the registry on a direct connection while the real consumer
-// Info request travels through a relay that can leave that request unanswered before a cut.
 func unsubscribeFilterLossRig(t *testing.T, sessionID string, topics ...string) (*sessionConsumerRig, *testnats.UnansweredRelay) {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -110,12 +102,10 @@ func unsubscribeFilterLossRig(t *testing.T, sessionID string, topics ...string) 
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
 	rig := newPromptSessionConsumerRig(t, uri, relay.URL())
-	freezeRegistrationBudgets(rig.deps)
 	registerReconnectSession(t, rig, consumerRegistration(sessionID, "epoch-1", topics...))
 	return rig, relay
 }
 
-// loseFilterRead drops a real Info request's connection and cancels its caller at the failure log.
 func loseFilterRead(t *testing.T, rig *sessionConsumerRig, relay *testnats.UnansweredRelay, call func(context.Context)) (*filterReadReturnLog, context.Context) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -127,8 +117,6 @@ func loseFilterRead(t *testing.T, rig *sessionConsumerRig, relay *testnats.Unans
 	return read, ctx
 }
 
-// interruptFilterRead waits for the real Info request and its confirming flush before either
-// cutting the connection or canceling the call. No injected loss substitutes for the bus error.
 func interruptFilterRead(t *testing.T, relay *testnats.UnansweredRelay, interrupt, call func()) {
 	t.Helper()
 	relay.Arm(1)
@@ -149,9 +137,6 @@ func interruptFilterRead(t *testing.T, relay *testnats.UnansweredRelay, interrup
 	testwait.Receive(t, "the interrupted filter read and its caller to return", done)
 }
 
-// filterReadReturnLog cancels synchronously at storedFilterStep's failure log: the
-// consumer read has returned its own error, but the fence has not yet read the bucket again.
-// Only the call under test uses this logger; its completion synchronizes reads of failure.
 type filterReadReturnLog struct {
 	logs    *cmdtest.LockedBuffer
 	cancel  context.CancelFunc

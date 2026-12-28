@@ -1,6 +1,3 @@
-// run.sh's core mode: one record per step or plan write that sets a field, published on the record
-// family alone, in no issue's event list, with the issue's sequence, its fenced writes and alice's
-// unread dot unmoved.
 import { frames, streamCounts } from "../driver/bus";
 import { iso } from "../driver/clock";
 import { type Answer, asDaemon, daemon, type Json, must, req, signIn } from "../driver/http";
@@ -232,7 +229,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The issue's own event lists hold no record; the whole log holds each one, owned by no issue.
   {
     const v1 = (await issueEvents(key, 1)).filter((event) => recordTypes.includes(event.type));
     const v2 = (await issueEvents(key, 2)).filter((event) => recordTypes.includes(event.type));
@@ -252,7 +248,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The issue as alice reads it is as it was before the record writes.
   {
     const after = await listed(key);
     check(
@@ -273,7 +268,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The timeline as the record family alone states it equals the steps read.
   {
     const steps = await must("GET", `/api/v1/issues/${key}/steps`, { cookie: sessions.alice });
     const fromApi = new Map<string, Json>();
@@ -329,7 +323,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // A fenced write sent at the sequence read before a record write is not refused.
   const surfaces: { label: string; send: (sequence: number) => Promise<Answer> }[] = [
     {
       label: "PATCH /api/v1/issues/{key} (title)",
@@ -388,7 +381,6 @@ export async function core(): Promise<void> {
     );
   }
 
-  // The other quiet events light the dot as on main: a change of role holders moves last_seq.
   {
     const read = await lastSeq(key);
     await markRead(key, read);
@@ -406,6 +398,5 @@ export async function core(): Promise<void> {
     );
   }
 
-  // What the event store's writer reads: the ENVOY_NOTIFICATIONS stream.
   await streamCounts(key);
 }

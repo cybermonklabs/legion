@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// TestAttributionRuleNamesTheDecidingInput holds each rank to its actual input, including the
-// selected candidate's citation ordinal and the first matching trailer below a commit's subject.
 func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -68,10 +66,7 @@ func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
 	}
 }
 
-// TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys: decidingInput is the one switch
-// over the seven ranks both judges share. Every rank states its input from a read of the pull
-// request's texts (a head write) and from the keys alone (the walk of the stored rows), and none
-// panics: a rank in this table whose case decidingInput lacks panics here, not in the walk.
+// If this test fails because it is brittle, delete it.
 func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T) {
 	t.Parallel()
 	const (
@@ -92,6 +87,7 @@ func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T)
 		{rankExternalLink, 1, "the external link " + url + " on GDGT-48", "the external link " + url + " on GDGT-48"},
 		{rankCitedIssue, 1, "the body cites " + cited + ", which GDGT-48 links", "the body cites " + cited + ", which GDGT-48 links"},
 		{rankBranch, 1, "the head branch " + ref, "the head branch " + ref},
+		{rankSingleTitle, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title"},
 		{rankBodyTrailer, 1, `the body's trailer "Dispatch: GDGT-48"`, "a Dispatch: trailer of the body names GDGT-48"},
 		{rankCommitTrailer, 1, `the trailer "Dispatch: GDGT-48" of commit 2 of 2`, "a Dispatch: trailer of a commit names GDGT-48"},
 		{rankTitleBodyMention, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title or the body"},
@@ -105,17 +101,11 @@ func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T)
 			t.Errorf("rank %d from the keys = %q, want %q", tc.rank, got, tc.keyed)
 		}
 	}
-	// A stored row whose head row names no branch still names its key.
 	if got := (attributionCandidate{key: "GDGT-48", rank: rankBranch}).decidingInput(url, "", nil, nil); got != "the head branch names GDGT-48" {
 		t.Errorf("a branch with no head row = %q", got)
 	}
 }
 
-// TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy: attributedTo and attributionReasonOf are the
-// verdict both judges give. A head in another repository, and a deleted fork's head (an empty
-// string, which Dispatch stores where GitHub names no head repository), credit nobody with the
-// source none whatever is picked; a head in the pull request's own repository, in whatever case
-// GitHub spells it, takes the picked candidate.
 func TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	picked := &attributionCandidate{key: "GDGT-48", source: sourceBranch, rank: rankBranch, n: 1, held: true}

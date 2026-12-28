@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// accessRecorder is the bot's StagingTokens, keeping whether each access asked for workflows.
 type accessRecorder struct {
 	mu    sync.Mutex
 	asked []bool
@@ -24,7 +23,6 @@ func (a *accessRecorder) StagingAccess(_ context.Context, _ string, workflows bo
 	return StagingAccess{Token: "placeholder", Proxy: &conflicts.Proxy{URL: "http://agent-secrets:password@proxy.test:3128", CA: "authority"}}, nil
 }
 
-// memberChanges answers each member's changed files from changes, or err, counting the reads.
 type memberChanges struct {
 	StagingReads
 	changes map[int]MemberChange
@@ -39,11 +37,6 @@ func (m memberChanges) Changes(_ context.Context, _ string, number int, _ string
 	return m.changes[number], m.err
 }
 
-// A staging's push takes the workflows profile exactly when a member's change leaves, adds or
-// removes a file under .github/workflows/, read from the members' changed files, and its request
-// carries the access's token and proxy. A list GitHub cut short, or one not of the member's head,
-// takes the workflows profile, since no read decides it; one that cannot be read builds no request
-// and asks for no access. No push takes the plain profile on a list no read decided.
 func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 	members := []Member{{Number: 1, Head: "aaaa"}, {Number: 2, Head: "bbbb"}}
 	for _, row := range []struct {
@@ -81,10 +74,6 @@ func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 	}
 }
 
-// Each decision reads the members' change lists again: GitHub lists a pull request's files as a
-// diff against its base, which can change while its head does not, so a head whose list gains a
-// workflow file after its base changed takes the workflows access at the next write. A read that
-// fails decides nothing, so the next write reads again.
 func TestMergeBotWorkflowsDecisionIsReadForEachWrite(t *testing.T) {
 	reads := 0
 	changes := map[int]MemberChange{1: {Files: []string{"README.md"}}}
@@ -112,7 +101,6 @@ func TestMergeBotWorkflowsDecisionIsReadForEachWrite(t *testing.T) {
 	}
 }
 
-// endedStagings is the staging store as finishStagings reads it: ended stagings whose refs remain.
 type endedStagings struct {
 	StagingStore
 	ended []Staging
@@ -123,7 +111,6 @@ func (s endedStagings) StagingRefsToDelete(context.Context, string, time.Duratio
 }
 func (endedStagings) RecordStagingRefsDeleted(context.Context, string, uuid.UUID) error { return nil }
 
-// refDeletes is the conflict worker as a ref delete reaches it, keeping each request.
 type refDeletes struct {
 	StagingBuilder
 	requests []conflicts.DeleteRefsRequest
@@ -134,8 +121,6 @@ func (d *refDeletes) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRe
 	return nil
 }
 
-// A ref delete takes the plain access, through its proxy, whatever its staging's members change,
-// and reads no change list: GitHub needs no workflows permission to delete a ref.
 func TestMergeBotRefDeletesTakeThePlainAccess(t *testing.T) {
 	tokens := &accessRecorder{}
 	reads := 0

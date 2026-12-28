@@ -6,14 +6,9 @@ import (
 	"testing"
 )
 
-// decisionBlock is an ask block as a writer writes one: a question and two options inside an
-// `ask` directive, which the browser reader draws a decision card for.
 const decisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// cardInTheTree is where the parse's own tree holds the first ask block: the top-level block
-// WalkAskBlocks finds an `ask` in, which is what a caller reading a body the parse stood on reads
-// (itemblocks.Check). FindDecisionCard answers the same place, from the tree goldmark read.
 func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	t.Helper()
 	doc, err := Parse(markdown)
@@ -30,10 +25,6 @@ func cardInTheTree(t *testing.T, markdown string) (DecisionCard, bool) {
 	return DecisionCard{}, false
 }
 
-// Over a body the parse reads, FindDecisionCard answers what the parse's own tree says: the first
-// top-level block holding an `ask`, by its place and its type, and no card where the tree holds no
-// `ask`. So the rule answers one body one way, whether it reads the Proof tree a parse that stood
-// left or the goldmark tree a refusal left behind.
 func TestFindDecisionCardAnswersWhatTheParsedTreeHolds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -69,10 +60,6 @@ func TestFindDecisionCardAnswersWhatTheParsedTreeHolds(t *testing.T) {
 	}
 }
 
-// A body the parse refuses is read all the same: the refusal is a verdict on the tree goldmark
-// built, and the reader draws its card from that same tree, so the card is found whether the body
-// is refused for a block the schema holds nothing like, for nesting past a bound, for the elements
-// it makes or for the cells its tables would be padded with.
 func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -132,12 +119,6 @@ func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 	}
 }
 
-// An opening line the browser reader opens an `ask` container on is an ask block wherever it
-// stands, whatever this parser's own grammar makes of that line: the reader draws its card from
-// the container it opened, so the card is found for an opener carrying no attributes, one written
-// with four colons, one carrying a label, and each of them inside a quote, a list item or a
-// callout. The place the card is named at is the one the reader draws it at, since the rewrite
-// keeps every line of the body and the order they stand in.
 func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n"
@@ -232,9 +213,6 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 	}
 }
 
-// A line the reader opens no `ask` container on opens none here either: another directive's name,
-// a name the colons run into, a line the opener does not end, attributes no `}` closes, and an
-// opener a fenced code block or an indented line holds, which both parsers read as text.
 func TestFindDecisionCardFindsNoCardWhereNoAskOpens(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -259,9 +237,6 @@ func TestFindDecisionCardFindsNoCardWhereNoAskOpens(t *testing.T) {
 	}
 }
 
-// A body whose lines end in a lone carriage return draws its card where the same body with each
-// lone carriage return written as a line feed draws it: the browser's parser ends a line there and
-// opens the `ask`, and so does this reader, whether the opener carries braces or not.
 func TestFindDecisionCardEndsALineAtALoneCarriageReturn(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -279,11 +254,6 @@ func TestFindDecisionCardEndsALineAtALoneCarriageReturn(t *testing.T) {
 	}
 }
 
-// A body whose opening line stands behind one byte-order mark is read as the browser's parser
-// reads it: that parser drops one U+FEFF before it reads the first line, and so does this read
-// (text.WithoutLeadingMark), so the ask block opened on that line is found at its own place, with
-// attributes or without. A second mark after the first is the line's first character to both, so
-// the line is a paragraph and no card is found behind two marks.
 func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {
 	t.Parallel()
 	for _, opener := range []string{":::ask", ":::ask{urgency=\"med\"}"} {
@@ -297,14 +267,8 @@ func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {
 	}
 }
 
-// A body heavy enough to stop goldmark where it reads it (nodeGuard) is read on from the line it
-// stopped at, so an ask block standing past that line is found too, at its own place in the
-// body: a mebibyte of markdown, which is what one write may send, carries far more lines than the
-// guard reads at once.
 func TestFindDecisionCardReadsOnPastTheElementGuard(t *testing.T) {
 	t.Parallel()
-	// Each paragraph of one line counts about two of the nodes the guard counts, so twice the
-	// limit's worth of them passes nodeGuard*MaxDocumentElements, where one read stops.
 	const paragraphs = 2 * MaxDocumentElements
 	body := strings.Repeat("x\n\n", paragraphs) + decisionBlock + "\n"
 	if _, err := Parse(body); !errors.Is(err, ErrTooManyElements) {

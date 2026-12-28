@@ -10,8 +10,6 @@ type removalRead struct {
 	found bool
 }
 
-// associateDeparture freezes the authority and run choice before any cause
-// download. A successful missing-evidence read is a decision too, not a retry.
 func (b *Bot) associateDeparture(ctx context.Context, repo string, h *endedHead, state *outcomeState, reads map[string]groupRunRead) error {
 	if h.decision != nil && h.decision.associated {
 		return nil
@@ -43,9 +41,6 @@ func (b *Bot) associateDeparture(ctx context.Context, repo string, h *endedHead,
 	return nil
 }
 
-// eligibleDepartureRun compares only GitHub timestamps. The removal itself
-// identifies the exact group; exactly one failed run/attempt completed before
-// that event is authority. Multiple candidates or missing dates are unbound.
 func eligibleDepartureRun(runs []GroupRun, event RemovalEvent) GroupRun {
 	var chosen GroupRun
 	found := false

@@ -13,57 +13,41 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A phase worker's start that another role's start takes out (Store.EnqueueStart) may be the one
-// start of a claim the project release stopped: the daemon's boot writes none for a claim a queued
-// start already covers (workflow's startReleaseStopped), and the outbox's phase fence would start
-// that claim with no task rather than finish the row (the daemon's releaseStoppedStart). So the
-// statement that takes the row out leaves that role the start the fence makes, due at once, at
-// the generation a start of the role serves now. A row of an earlier generation is such a start
-// too: a next change raises the issue's generation and deletes no queued row, and the outbox's
-// generation fence starts that claim (the daemon's releaseStoppedInRun). The statement leaves none
-// where no such start is owed: for a row of the caller's own role, whose later start starts the
-// claim itself, and for a row whose role's claim the daemon suspended, which the phase fence
-// finishes.
 func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name string
-		key  string
-		// role, stands and generation are the role, phase and generation of the start the issue
-		// owes before the call, a start the release held, and by is who suspended that role's
-		// claim.
+		name       string
+		key        string
 		role       claim.Role
 		stands     phase.Phase
 		generation uint64
-		by         supervise.SuspendSource
-		// started is whether the call leaves that role a start of its own.
-		started bool
-		why     string
+		released   bool
+		started    bool
+		why        string
 	}{
 		{name: "a tester's start an implementer's takes out", key: "LEGION-301", role: claim.RoleTester, stands: phase.Testing,
-			generation: 3, by: supervise.SuspendedByProjectRelease, started: true,
+			generation: 3, released: true, started: true,
 			why: "the tester's start was its claim's one start, which the outbox's phase fence would have run as a start with no task"},
 		{name: "an implementer's start a later one of its own takes out", key: "LEGION-302", role: claim.RoleImplementer,
-			stands: phase.Implementing, generation: 3, by: supervise.SuspendedByProjectRelease,
+			stands: phase.Implementing, generation: 3, released: true,
 			why: "the later start of the same role starts that claim itself"},
-		{name: "a tester's start whose claim the daemon suspended", key: "LEGION-303", role: claim.RoleTester, stands: phase.Testing,
-			generation: 3, by: supervise.SuspendedByDaemon,
-			why: "the outbox's phase fence finishes the start of a claim no project release stopped"},
+		{name: "a tester's start whose claim's session the daemon ended", key: "LEGION-303", role: claim.RoleTester, stands: phase.Testing,
+			generation: 3,
+			why:        "the outbox's phase fence finishes the start of a claim no project release stopped"},
 		{name: "a tester's start of an earlier generation", key: "LEGION-304", role: claim.RoleTester, stands: phase.Testing,
-			generation: 2, by: supervise.SuspendedByProjectRelease, started: true,
+			generation: 2, released: true, started: true,
 			why: "a next change left the tester's start of generation 2 its claim's one start, which the outbox's generation fence would have run as a start with no task at generation 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The issue stands in implementing at generation 3 (issueFixture), where a head that
-			// started conflicting moved it, and this is the implementer's start of that move.
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing,
 				Task: "Merge main into the branch and resolve the conflict.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
-				putSuspendedClaim(t, tx, tc.key, tc.role, tc.by)
+				putEndedClaim(t, tx, tc.key, tc.role, tc.released)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.role, Generation: tc.generation,
 					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)
@@ -105,8 +89,6 @@ type startRow struct {
 	request SuperviseRequest
 }
 
-// startRows is every supervise row of issue, oldest first by id, each payload decoded as the
-// outbox decodes it (DecodeOutboxPayload), so a row this reads is one a lane can run.
 func startRows(t *testing.T, tx pgx.Tx, issue string) []startRow {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), "select "+outboxColumns+" from outbox where issue = $1 and kind = $2 order by id",
@@ -137,32 +119,29 @@ func startRows(t *testing.T, tx pgx.Tx, issue string) []startRow {
 	return starts
 }
 
-func putSuspendedClaim(t *testing.T, tx pgx.Tx, key string, role claim.Role, by supervise.SuspendSource) {
+func putEndedClaim(t *testing.T, tx pgx.Tx, key string, role claim.Role, released bool) {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")
 	must(t, err)
 	token, err := claim.NewToken(project, key, role)
 	must(t, err)
-	putSuspendedClaimToken(t, tx, key, token, role, by)
+	putEndedClaimToken(t, tx, key, token, role, released)
 }
 
-func putSuspendedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Token, role claim.Role, by supervise.SuspendSource) {
+func putEndedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Token, role claim.Role, released bool) {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")
 	must(t, err)
 	if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, release_stopped)
 		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0, $6)`,
-		string(token), project, key, string(role), string(supervise.StateSuspended), string(by)); err != nil {
-		t.Fatalf("record the claim %s (%s) on %s suspended by %s: %v", token, role, key, by, err)
+		string(token), project, key, string(role), string(supervise.StateQueued), released); err != nil {
+		t.Fatalf("record the claim %s (%s) on %s queued, stopped by the project release %t: %v", token, role, key, released, err)
 	}
 }
 
-// EnqueueStart's release-stopped replacement compares both role and named claim, checks the stored
-// token the replaced row stands for — its named claim when set, else its role's own token, so a
-// keyed claim stopped on that role is not a row naming no claim's — and preserves `claim` only when
-// the replaced row named one.
 func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -252,7 +231,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 				Generation: 3, Phase: phase.Implementing, Task: "Carry on.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issueFixture(tc.key), phase.Implementing)
-				putSuspendedClaimToken(t, tx, tc.key, tc.storedTok, tc.storedRole, supervise.SuspendedByProjectRelease)
+				putEndedClaimToken(t, tx, tc.key, tc.storedTok, tc.storedRole, true)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owedRole,
 					Claim: tc.owedClaim, Generation: 3, Phase: phase.Testing, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)
@@ -289,35 +268,21 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 	}
 }
 
-// On a tree root after its next change a start of the root's architect serves the tree's run and
-// every other start of the root serves the root's own generation (Issue.GenerationOf). So the
-// start EnqueueStart leaves a stopped claim in place of the row it takes out serves the generation
-// a start of that claim's own role serves now, not the caller's and not the taken row's. The root
-// here stands at generation 3 on its tree's run 2. The architect's start at the run and a
-// tester's start at the root's own generation are each one a lane would run. The architect's start
-// at an earlier run, and the tester's start at the run, behind the root's own generation, are
-// starts a next change left behind, which the outbox's generation fence starts their claims in
-// place of (the daemon's releaseStoppedInRun). Each, taken out by a start of the other role,
-// leaves its stopped claim a start: the architect's at the tree's run 2, and the tester's at the
-// root's generation 3.
 func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name string
-		key  string
-		// owed, stands and generation are the role, phase and generation of the start the root
-		// owes before the call, whose role's claim the project release stopped; later and laterAt
-		// are the role and generation of the caller's start.
+		name       string
+		key        string
 		owed       claim.Role
 		stands     phase.Phase
 		generation uint64
 		later      claim.Role
 		laterAt    uint64
-		// want is the generation of the start the call leaves the owed role.
-		want uint64
+		want       uint64
 	}{
 		{name: "the architect's start at the tree's run that an implementer's takes out", key: "LEGION-341",
 			owed: claim.RoleArchitect, stands: phase.Accepting, generation: 2, later: claim.RoleImplementer, laterAt: 3, want: 2},
@@ -338,7 +303,7 @@ func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRo
 				if stored.GenerationOf("start", claim.RoleArchitect) != 2 || stored.GenerationOf("start", claim.RoleTester) != 3 {
 					t.Fatalf("the root as stored = %+v, want its architect's start at the tree's run 2 and every other start at its generation 3: the case's premise", stored)
 				}
-				putSuspendedClaim(t, tx, tc.key, tc.owed, supervise.SuspendedByProjectRelease)
+				putEndedClaim(t, tx, tc.key, tc.owed, true)
 				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owed, Generation: tc.generation,
 					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
 				must(t, err)

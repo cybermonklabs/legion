@@ -15,26 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// backgroundSinceVersion is the migration that adds claims.activity_background_since.
 const backgroundSinceVersion = 20261220044941
 
-// A session reports at the end of every turn and on each change of what it reads, so the newest
-// report of a job that runs for hours is minutes old. The store keeps, beside the report, when the
-// stretch of reports that each said background work runs began (activity_background_since), and
-// every reader of the claim gets it: the claim read the sweep and a restored machine take
-// (claimSelect), the rules' role-claim read (record's readRoleClaims), and the launch's report
-// read (ClaimActivity). A report that says work runs keeps the start the
-// stored report carries; a report that says nothing runs clears it, and the next report of
-// running work starts a new stretch; a report older than the stored one is dropped, but one that
-// says nothing runs from inside the stored stretch ends it, the newer report's moment its new
-// start; and a launch clears it with the rest of the report, so the new process's first report of
-// running work starts its own stretch, even one dated before the dead process's.
 func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-implementer")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	report := func(minute int, running bool) {
@@ -47,8 +35,6 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 			t.Fatalf("PutClaimActivity at minute %d, running %t = %t, %v", minute, running, known, err)
 		}
 	}
-	// stretch holds every reader to one answer: whether background work runs and since when, the
-	// zero time for no stretch.
 	stretch := func(when string, background bool, since time.Time) {
 		t.Helper()
 		claims, err := everyStoredClaim(ctx, st)
@@ -86,16 +72,9 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	report(20, true)
 	report(30, true)
 	stretch("after two more reports of the same work", true, at(10))
-	// Readings taken before the last one, which arrive last. One from before the stretch began
-	// says nothing runs, and one from inside it says work runs: both are dropped, and the stretch
-	// stands.
 	report(5, false)
 	report(25, true)
 	stretch("after stale reports from before the stretch and of running work", true, at(10))
-	// One from inside the stretch says nothing runs. It is dropped, but it ends the stretch it
-	// falls inside: the work the newest report names began after it, and the store holds no
-	// running report between the two but the newest, so the stretch starts there. The report
-	// itself stands as it was.
 	report(27, false)
 	stretch("after a stale report that nothing runs", true, at(30))
 	if gotAt, background, kinds, _ := storedActivity(t, st, c.Token); !gotAt.Equal(at(30)) || !background || kinds != "async-job" {
@@ -106,13 +85,12 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	stretch("after a report that nothing runs", false, time.Time{})
 	report(50, true)
 	stretch("after work began again", true, at(50))
-	// The same reading sent twice is written again and keeps its stretch.
 	report(50, true)
 	stretch("after the same report again", true, at(50))
 
 	c.Generation++
 	c.State = supervise.StateLaunching
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the launch that replaced the process: %v", err)
 	}
 	stretch("after the launch that replaced the process", false, time.Time{})
@@ -120,15 +98,6 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	stretch("after the new process's first report of running work", true, at(45))
 }
 
-// The migration that adds activity_background_since gives each row whose stored report says work
-// runs that report's own moment, the earliest moment of its stretch the store still holds, and
-// leaves a row whose report says nothing runs, and one that has reported nothing, with none. Its
-// way back (migrations.WayBack), which an operator runs with every daemon of the database stopped
-// before the release before starts, goes up, back and up again over those rows: the schema, the
-// versions recorded, the triggers and every row stand after the way back as they stood before the
-// migration, and after the second application as after the first, the column filled again.
-//
-// The control is the way back without its drop of the column, which the comparison must report.
 func TestTheBackgroundSinceMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	t.Run("up, back and up again", func(t *testing.T) {

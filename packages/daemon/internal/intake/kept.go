@@ -1,38 +1,5 @@
 package intake
 
-// The facts of a pull request the daemon does not record yet. A
-// synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
-// delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
-// with its message's stream position (StreamPoint), and with no read of GitHub. The path that
-// records the pull request - an opened from the stream, or the opened, branch read or link read that
-// stands for a read of GitHub (PullRequestOpened.StreamAt, PullRequestBranchReadDone.StreamAt,
-// PullRequestLinkReadDone.StreamAt, the boot's link reads) - records it at a recording point: its
-// message's stream position, or the stream's last sequence read just before its read of GitHub. In
-// the recorder's own transaction, after its handlers, the kept facts apply in stream order
-// (replayRecorded), so no later fact of the pull request comes between:
-//
-//   - a synchronize, a close or a merge, which change the head, the base, the state or the merge
-//     the recording holds, applies only where it is newer than the recording point, and an older
-//     one does nothing, as a live one that commits after the recording does nothing either
-//     (keepOrJudge, stateKinds);
-//   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
-//     delivered after the recording: a read recorder carries no checks and no reviews, and a
-//     dequeue asks for a read of the merge queue or, a removal by the merge that reports the merge
-//     (PullRequestDequeued.Merge), applies that merge, which is final, so an older one changes
-//     nothing the recording could hold newer (a pull request recorded merged takes no merge again);
-//   - a review applies by its own content, with its body restored and its author's permission read
-//     as a recorded pull request's review is (ResolveReview), and those reads are made before the
-//     recorder's transaction (resolveKeptReviews), never inside it.
-//
-// The fact that keeps and every recorder of one pull request run in series on the pull request's
-// identity (legion_take_pull_request_keys), so no fact is lost between its read of "not recorded"
-// and a recorder's commit. A review kept after the recorder's reads and before its transaction is
-// one the transaction cannot apply, so the transaction rolls back and the recorder reads the kept
-// reviews again, up to keptReviewAttempts times; past them it fails with a retryable error
-// (errKeptReviewUnresolved), its consumer or its read job runs it again, and the review stays kept
-// meanwhile. Kept facts of a pull request no path records are deleted once they are older than the
-// stream's MaxAge (Consumers.DeleteExpiredKeptFacts).
-
 import (
 	"cmp"
 	"context"
@@ -56,41 +23,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// StreamPoint is a position on the notification stream: the stream's creation time and a sequence
-// on it. A stream made again starts its sequences again at 1 under a later creation time, so points
-// are ordered by the creation time first (Before). The zero point is unknown.
 type StreamPoint struct {
 	Created time.Time
 	Seq     uint64
 }
 
-// Known says whether p names a position.
 func (p StreamPoint) Known() bool { return p.Seq > 0 }
 
-// Before says whether p is strictly before q (compare).
 func (p StreamPoint) Before(q StreamPoint) bool { return p.compare(q) < 0 }
 
-// compare orders p and q by the creation time first and then the sequence. The creation times are
-// compared at the microseconds PostgreSQL keeps, since one side is often read back from the store
-// (a kept fact's, a row's recording point) and the other is JetStream's, in nanoseconds.
 func (p StreamPoint) compare(q StreamPoint) int {
 	return cmp.Or(p.Created.Truncate(time.Microsecond).Compare(q.Created.Truncate(time.Microsecond)), cmp.Compare(p.Seq, q.Seq))
 }
 
-// keptPoint is the stream position of a kept row's message.
 func keptPoint(row record.KeptPullRequestFact) StreamPoint {
 	return StreamPoint{Created: row.StreamCreated, Seq: row.StreamSeq}
 }
 
-// streamMessageKey is the context key of the message a durable consumer delivered (streamMessage).
 type streamMessageKey struct{}
 
-// streamMessage is what the keep and the recording read of the message a consumer delivered, or a
-// give-up replay replays: the consumer's project, the message's stream position, the configured
-// renames its pull request is named under (ConsumerSpec.Renames), the consumer's clock when it was
-// handled, which a kept fact's bound is counted from, and the message as a give-up record holds it
-// (record.IntakeMessage), which a kept row keeps so a kept review GitHub reports gone is given up
-// whole: a function, so a delivery that keeps nothing builds no header block.
 type streamMessage struct {
 	project string
 	point   StreamPoint
@@ -108,66 +59,30 @@ func streamMessageOf(ctx context.Context) (streamMessage, bool) {
 	return m, ok && m.point.Known()
 }
 
-// unresolvedReviewKey marks the context of a review the consumer applies with no read of GitHub,
-// because its pull request was not recorded when it looked (handleMessage).
 type unresolvedReviewKey struct{}
 
-// errWaitForRecording is the failure of a review the consumer applied unread whose pull request a
-// path recorded after the consumer looked. It is a RetryLater that is Waiting, so it is naked at its
-// delay; a consumer records its delivery as one that ended and never gives it up at the bound
-// (waitsForRecording), and its next delivery finds the pull request recorded and applies, its reads
-// made then.
 var errWaitForRecording = errors.New("the fact's pull request was recorded after the consumer read it unrecorded")
 
-// recordingWait is errWaitForRecording as the RetryLater a fact's transaction fails with, naming why.
 func recordingWait(why string) error {
 	return &RetryLater{After: time.Second, Waiting: true, Err: fmt.Errorf("%w: %s", errWaitForRecording, why)}
 }
 
-// waitsForRecording says whether err is a retry that is no failure: a review's wait for its pull
-// request's recording (errWaitForRecording), or a recorder whose kept reviews kept changing past
-// its local attempts (errKeptReviewUnresolved). A consumer naks either at its delay and records
-// its delivery as one that ended, which the bound never gives up (consumerRun.recordFailure).
 func waitsForRecording(err error) bool {
 	return errors.Is(err, errWaitForRecording) || errors.Is(err, errKeptReviewUnresolved)
 }
 
-// keptReviewAttempts is how many times ApplyFact runs a recorder whose transaction found a review
-// kept after its reads (errKeptReviewUnresolved), each attempt reading the kept reviews afresh
-// before its transaction. Past the last, the recorder fails with a retryable error (keptReviewRetry).
 const keptReviewAttempts = 3
 
-// errKeptReviewUnresolved is what a KeptReviewHold with no read error is: a recorder's attempt
-// whose transaction found a review kept for the pull request it records that its reads before the
-// transaction did not read. The attempt rolls back, so it writes nothing, and the review stays kept.
 var errKeptReviewUnresolved = errors.New("a review was kept for the pull request after the recorder read its kept reviews")
 
-// KeptReviewHold is the failure of a recording a review kept for its pull request holds back:
-// the read of the review's body or of its author's permission failed (Err), or the review was kept
-// after the recorder's reads of the kept reviews (Err nil; errKeptReviewUnresolved). The recording
-// wrote nothing, and the review stays kept until a recording applies it or the kept facts' bound
-// deletes it; a consumer that delivered the recorder never gives it up at its own bound meanwhile
-// (consumerRun.recordFailure). Its text names the kept review and the read's error, so a caller
-// that answers a person (the handoff route) can tell it from a fault of the database.
 type KeptReviewHold struct {
-	// PullRequest is the pull request whose recording the review holds back, as the recorder
-	// names it.
-	PullRequest PullRequestLink
-	// Source and EventID are the kept review's event.
+	PullRequest     PullRequestLink
 	Source, EventID string
-	// Err is the read's error, nil for a review kept after the recorder's reads (readFailed).
-	Err error
-	// names is PullRequest's repository under each name of its rename pair.
-	names []string
-	// rowID is the kept review whose read failed, set with Err; zero for a review kept after the
-	// pre-read.
-	rowID int64
+	Err             error
+	names           []string
+	rowID           int64
 }
 
-// readFailed says whether the hold is a kept review whose read failed (Err, with its row rowID),
-// rather than a review kept after the recorder's reads. It is the one test of that: the recorder's
-// attempts run again only for the other kind (ApplyFact), and only this kind writes its hold with
-// the failure, also on a daemon stop (consumerRun.failed, recordFailure).
 func (e *KeptReviewHold) readFailed() bool {
 	return e.Err != nil
 }
@@ -187,12 +102,6 @@ func (e *KeptReviewHold) Unwrap() error {
 	return errKeptReviewUnresolved
 }
 
-// ReviewGone is a kept review's read that GitHub answered 404 or 410 (Status): the review, its
-// pull request or its repository is gone, and no later read of it is answered. The resolver wraps
-// such a read in it (ReviewResolver.ResolveKeptReview); the recording then gives the review up
-// into the intake's give-up records in its own transaction and records the pull request
-// (giveUpGoneReviews), where every other failure of a read holds the recording back
-// (KeptReviewHold).
 type ReviewGone struct {
 	Status int
 	Err    error
@@ -204,23 +113,10 @@ func (e *ReviewGone) Error() string {
 
 func (e *ReviewGone) Unwrap() error { return e.Err }
 
-// keptReviewRetry is the retryable error of a recorder whose last local attempt still found a
-// review kept after its reads: a RetryLater that is Waiting, which a consumer naks at its delay and
-// records as a delivery that ended (waitsForRecording), and which a read job's row retries on its
-// backoff.
 func keptReviewRetry(err error) error {
 	return &RetryLater{After: time.Second, Waiting: true, Err: err}
 }
 
-// BootWithout is the boot's fact without its read of the pull request held holds back, and true;
-// a boot that read no such pull request answers false. The boot read every pull request its
-// running issues link, and one pull request whose kept review cannot be read must not hold back
-// the rest of the boot (the claims it starts, its sweep, the repair after it): the boot's caller
-// (the daemon's workflowRuntime.booted) applies the boot again without it, so each run leaves out
-// one more read and the boot ends within one run more than it has reads. Left out of the reads,
-// the pull request stays unrecorded with its facts kept, and the boot's take of its links queues
-// that pull request's link read, as it queues a link whose read failed (workflow's
-// takeBootLinks). That read records it, on its own schedule.
 func BootWithout(booted DaemonBooted, held *KeptReviewHold) (DaemonBooted, bool) {
 	if booted.Links == nil {
 		return booted, false
@@ -241,7 +137,6 @@ func BootWithout(booted DaemonBooted, held *KeptReviewHold) (DaemonBooted, bool)
 	return booted, true
 }
 
-// Kept fact kinds, as kept_pull_request_facts.kind names them.
 const (
 	keptSynchronize = "synchronize"
 	keptClosed      = "closed"
@@ -251,12 +146,8 @@ const (
 	keptChecks      = "checks"
 )
 
-// stateKinds are the kinds that change what a recording holds of the pull request (its head, its
-// base, its state or its merge), so one older than the recording point does nothing.
 var stateKinds = []string{keptSynchronize, keptClosed, keptMerged}
 
-// keptKindOf is the kind, repository and number of a fact that is kept while its pull request is
-// not recorded, and false for every other fact.
 func keptKindOf(fact Fact) (kind, repo string, number int, ok bool) {
 	switch f := fact.(type) {
 	case PullRequestSynchronized:
@@ -275,7 +166,6 @@ func keptKindOf(fact Fact) (kind, repo string, number int, ok bool) {
 	return "", "", 0, false
 }
 
-// decodeKept is the fact a kept row holds.
 func decodeKept(kind string, raw []byte) (Fact, error) {
 	var fact Fact
 	var err error
@@ -301,16 +191,12 @@ func decodeKept(kind string, raw []byte) (Fact, error) {
 	return fact, nil
 }
 
-// decodeKeptAs is raw decoded as a fact of type F.
 func decodeKeptAs[F Fact](raw []byte) (Fact, error) {
 	var f F
 	err := json.Unmarshal(raw, &f)
 	return f, err
 }
 
-// PullRequestNamesOf is repo and the other name of the configured rename pair that names it, the
-// names one pull request's facts can carry: the keep reads them under its consumer's renames, and a
-// recording under its engine's (workflow.Engine.PullRequestNames).
 func PullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
 	names := []string{repo}
 	if partner, paired := renames.Partner(repo); paired {
@@ -319,18 +205,11 @@ func PullRequestNamesOf(renames ghrepo.Renames, repo string) []string {
 	return names
 }
 
-// recordable is a pull request a recorder fact can record, and the point the fact records it at
-// when no stream message delivered the fact: for a fact that stands for a read of GitHub, the
-// stream position read just before that read (StreamAt), the zero point where none was read.
 type recordable struct {
 	link PullRequestLink
 	at   StreamPoint
 }
 
-// recordedPullRequests is each pull request a recorder fact can record, with its point: an
-// opened's, a link read's, each pull request a branch read found open, and each pull request the
-// boot's link reads read. Every other fact records none. It is the one list of the recorders: the
-// identity keys (pullRequestNumbers) and the recording points (recordingPoints) both read it.
 func recordedPullRequests(fact Fact) []recordable {
 	switch f := fact.(type) {
 	case PullRequestOpened:
@@ -356,8 +235,6 @@ func recordedPullRequests(fact Fact) []recordable {
 	return nil
 }
 
-// pullRequestNumbers is the numbers of the pull requests a fact can keep a fact of or record, whose
-// identity locks ApplyFact takes before anything else of the fact. Every other fact names none.
 func pullRequestNumbers(fact Fact) []int {
 	if _, _, number, ok := keptKindOf(fact); ok {
 		return []int{number}
@@ -369,11 +246,6 @@ func pullRequestNumbers(fact Fact) []int {
 	return numbers
 }
 
-// recordingPoints is, by pull request (pointKey), the point at which the fact records each pull
-// request it can record: the stream position of the message that delivered it, and for a fact that
-// stands for a read of GitHub, its recordedPullRequests point. Two pull requests of one number in
-// two repositories, which one boot can read at two points, each keep their own. A pull request
-// absent has no known point.
 func recordingPoints(ctx context.Context, fact Fact) map[PullRequestLink]StreamPoint {
 	message, delivered := streamMessageOf(ctx)
 	points := map[PullRequestLink]StreamPoint{}
@@ -389,25 +261,10 @@ func recordingPoints(ctx context.Context, fact Fact) map[PullRequestLink]StreamP
 	return points
 }
 
-// pointKey is pull request number of repo as a fact's recording points name it: the repository
-// with its letter case folded, as GitHub compares a repository's name, and the number.
 func pointKey(repo string, number int) PullRequestLink {
 	return PullRequestLink{Repo: strings.ToLower(repo), Number: number}
 }
 
-// ReviewResolver is the handler that makes a kept review's reads of GitHub before the recorder's
-// transaction applies it (the workflow engine, with the daemon's readers): ResolveKeptReview
-// answers the review with its author's permission read, as the consumer resolves a recorded pull
-// request's review (resolveReviewPermission), and a
-// ReviewGone where GitHub answers a read 404 or 410; PullRequestNames answers the names a pull
-// request of repo can be kept under, repo and the other name of its configured rename pair;
-// Project is the project whose daemon records the pull request, whose kept reviews alone its
-// recording applies (record.TakeKeptPullRequestFacts takes the recording issue's project's);
-// GiveUpGoneReview gives up, in the recording's transaction, a kept review GitHub reports gone, as
-// the daemon's records do (record.Store.GiveUpGoneKeptReview, which wakes the notice that counts
-// it on commit); and Logger is the daemon's log, where a recording writes that give-up's line. A
-// recorder whose handlers hold none applies kept reviews as they were kept, as a daemon with no
-// review readers applies every review.
 type ReviewResolver interface {
 	ResolveKeptReview(ctx context.Context, review PullRequestReview) (PullRequestReview, error)
 	PullRequestNames(repo string) []string
@@ -416,29 +273,19 @@ type ReviewResolver interface {
 	Logger() *slog.Logger
 }
 
-// resolvingKeptReviewKey marks the context of a kept review's reads (resolveKeptReviews).
 type resolvingKeptReviewKey struct{}
 
-// ResolvingKeptReview says whether ctx is the context of a kept review's reads, made just before
-// the transaction that records its pull request: a reader that skips a review of a pull request the
-// record does not hold (the daemon's reviewedRepository) reads this one all the same.
 func ResolvingKeptReview(ctx context.Context) bool {
 	resolving, _ := ctx.Value(resolvingKeptReviewKey{}).(bool)
 	return resolving
 }
 
-// keptResolution is what a recorder's reads before its transaction made of the reviews kept for the
-// pull requests it can record: each review resolved, by its kept row's id; each review GitHub
-// reported gone, by its kept row's id, which the recording gives up (giveUpGoneReviews); and the
-// resolver, nil where its handlers hold none.
 type keptResolution struct {
 	resolver ReviewResolver
 	reviews  map[int64]PullRequestReview
 	gone     map[int64]goneReview
 }
 
-// goneReview is a kept review GitHub reported gone at a recorder's reads: the pull request it is
-// kept for (number, under names), its event, and the read's answer (status) and error.
 type goneReview struct {
 	number          int
 	names           []string
@@ -447,7 +294,6 @@ type goneReview struct {
 	err             error
 }
 
-// reviewResolverOf is the ReviewResolver among handlers, nil for none.
 func reviewResolverOf(handlers []Handler) ReviewResolver {
 	for _, handler := range handlers {
 		if resolver, ok := handler.(ReviewResolver); ok {
@@ -457,11 +303,6 @@ func reviewResolverOf(handlers []Handler) ReviewResolver {
 	return nil
 }
 
-// resolveKeptReviews reads, in a read-only transaction of its own, the reviews kept for prs, the
-// pull requests a fact can record, under each pull request's names, and resolves each with
-// resolver, outside any transaction. No pull requests, and handlers with no resolver, read nothing.
-// A read GitHub answered 404 or 410 (ReviewGone) marks its review gone, for the recording to give
-// up; any other read that fails answers a KeptReviewHold naming the pull request it holds back.
 func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullRequestLink, resolver ReviewResolver) (keptResolution, error) {
 	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
 	if resolver == nil || len(prs) == 0 {
@@ -515,22 +356,12 @@ func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullReques
 	return resolution, nil
 }
 
-// recordingKey is the context key of a fact's recording (recording).
 type recordingKey struct{}
 
-// withRecording is ctx carrying rec, the recording of the fact whose transaction ctx is the body's
-// context of: a value added to that context, so the context it answers is still in the body's
-// commit scope, and NoteRecorded reads rec from the context the fact's handlers are given. The
-// transaction boundary's guard admits it as a derivation of a body's context (textcheck's
-// contextDerivations).
 func withRecording(ctx context.Context, rec *recording) context.Context {
 	return context.WithValue(ctx, recordingKey{}, rec)
 }
 
-// recording is what ApplyFact keeps of one fact's transaction for its recorders: the identity locks
-// it holds, the point at which it records each pull request, the kept reviews its reads resolved,
-// and the pull requests its handlers recorded (NoteRecorded), whose kept facts it applies after
-// them (replayRecorded).
 type recording struct {
 	held     map[int]bool
 	points   map[PullRequestLink]StreamPoint
@@ -544,8 +375,6 @@ type newRecord struct {
 	point  StreamPoint
 }
 
-// takePullRequestKeys takes the identity locks of numbers that rec does not hold yet, in ascending
-// order, in one statement (legion_take_pull_request_keys).
 func takePullRequestKeys(ctx context.Context, tx pgx.Tx, rec *recording, numbers []int) error {
 	var take []int
 	for _, number := range numbers {
@@ -566,13 +395,6 @@ func takePullRequestKeys(ctx context.Context, tx pgx.Tx, rec *recording, numbers
 	return nil
 }
 
-// keepOrJudge applies the rule of a kept kind's fact that a durable consumer delivered, once its
-// identity lock is held: where no row of its pull request exists under either name of its pair, it
-// keeps the fact (kept true); where the row's recording point is not before the fact's and the fact
-// is a state kind, the fact is older than the recording and does nothing (older true). Any other
-// fact applies as before. A fact with no stream position (the daemon's own reads of a recorded pull
-// request) is neither kept nor judged. hooks are the fact's test hooks (hooksFor), nil in
-// production.
 func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fact, hooks *TestHooks) (kept, older bool, err error) {
 	kind, repo, number, ok := keptKindOf(fact)
 	if !ok {
@@ -621,30 +443,14 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 	return true, false, nil
 }
 
-// Keeper is a handler that acts on a fact kept for a pull request the daemon does not record yet,
-// in place of applying it (Handler.Apply): the workflow queues the read of a linked pull request
-// its close or merge names (workflow.Engine's KeptFact). ApplyFact calls it for each kept fact, and
-// a replay applies the fact itself once its pull request is recorded.
 type Keeper interface {
 	KeptFact(ctx context.Context, tx pgx.Tx, fact Fact) error
 }
 
-// ErrPullRequestKeyNotHeld is the refusal of a fact that records a pull request its own key set did
-// not name (pullRequestNumbers): every pull-request key is taken in sorted order before any handler
-// runs and before any leaf lock, so a key taken late would be out of that order. The attempt is
-// refused with nothing written, and ApplyFact runs the fact again with the pull request in its key
-// set (unnamedKeysBound), every key taken in sorted order before the handlers; a fact that joins a
-// transaction already open is refused with no rerun. A recorder of this package names each pull
-// request it can record (TestEveryRecorderNamesItsPullRequests), so this refusal says that a new
-// recorder was added without its row there.
 var ErrPullRequestKeyNotHeld = errors.New("the fact records a pull request whose identity key it did not take before its handlers")
 
-// unnamedKeysBound is how many pull requests a fact can be refused for recording without naming
-// them (ErrPullRequestKeyNotHeld), each adding its key to the fact's next attempt, before ApplyFact
-// answers the refusal.
 const unnamedKeysBound = 8
 
-// pullRequestKeyNotHeld is ErrPullRequestKeyNotHeld for the pull request it names, under names.
 type pullRequestKeyNotHeld struct {
 	names  []string
 	number int
@@ -656,8 +462,6 @@ func (e *pullRequestKeyNotHeld) Error() string {
 
 func (e *pullRequestKeyNotHeld) Unwrap() error { return ErrPullRequestKeyNotHeld }
 
-// repo is the first of the names the refused recording gave, the repository a rerun reads its kept
-// reviews under (with the other name of its pair, ReviewResolver.PullRequestNames).
 func (e *pullRequestKeyNotHeld) repo() string {
 	if len(e.names) == 0 {
 		return ""
@@ -665,13 +469,6 @@ func (e *pullRequestKeyNotHeld) repo() string {
 	return e.names[0]
 }
 
-// NoteRecorded tells the fact's transaction that its handlers recorded pull request number, under
-// names, as a new row: ApplyFact writes the row's recording point, the fact's point of that pull
-// request under any of names (recordingPoints), and applies the pull request's kept facts after
-// its handlers (replayRecorded). A fact that did not take that pull request's identity key is
-// refused (ErrPullRequestKeyNotHeld), and the handler that recorded it must fail its transaction
-// with that refusal; the key is never taken late, since every key comes before the handlers and
-// before any leaf lock. A record written outside ApplyFact keeps no point and applies nothing.
 func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) error {
 	rec, ok := ctx.Value(recordingKey{}).(*recording)
 	if !ok {
@@ -696,14 +493,6 @@ func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) er
 	return nil
 }
 
-// replayRecorded applies, after the handlers of the fact that recorded them, the kept facts of each
-// pull request rec recorded, in stream order and through the same handlers, each with its own
-// settlers: a state kind only where it is newer than the recording point, a settlement, a dequeue
-// and a review whatever their point, a review as the recorder's reads resolved it. A kept review
-// those reads found gone is given up first (giveUpGoneReviews). A kept review those reads did not
-// read was kept after them, and the attempt fails (errKeptReviewUnresolved) for ApplyFact to run
-// again. Every kept fact of the pull request is deleted. A pull request recorded at no known point
-// (a test that applies an opened with no position) applies every kept fact, so none is lost.
 func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []Handler) error {
 	for _, pr := range rec.recorded {
 		if err := giveUpGoneReviews(ctx, tx, rec.resolved, pr); err != nil {
@@ -759,13 +548,6 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 	return nil
 }
 
-// giveUpGoneReviews gives up, in tx, the recorder's, each review kept for pr that the recorder's
-// reads found gone (keptResolution.gone): the kept row goes whole into the intake's give-up records
-// as given up gone, counted as every give-up is, through the resolver's records
-// (ReviewResolver.GiveUpGoneReview), which wake the notice that counts it once tx commits; and the
-// review's fact mark is forgotten, as a review the consumer gives up was never marked, so a replay
-// of the record reads GitHub again and applies the review once GitHub answers. The give-up line,
-// written once tx commits, names the review's event id and GitHub's answer.
 func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution, pr newRecord) error {
 	for _, id := range slices.Sorted(maps.Keys(resolution.gone)) {
 		gone := resolution.gone[id]
@@ -792,37 +574,15 @@ func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution
 	return nil
 }
 
-// TestHooks are the seams the tests of kept facts hold a fact where it stands with. Each is nil, and
-// Unserialized false, in production: UseTestHooks and UseTestHooksFor refuse outside a test binary.
-// A fact runs the hooks registered for a pull request it names (UseTestHooksFor, by number: the
-// pull request it keeps a fact of, or one it can record), else the process's (UseTestHooks).
 type TestHooks struct {
-	// BeforeTransaction runs at the start of ApplyFact, before the fact lock and the transaction;
-	// an error it answers fails the apply, as a handler's failure does, so a consumer naks it.
-	BeforeTransaction func(ctx context.Context, source, eventID string, fact Fact) error
-	// AfterKeptReviewsResolved runs after a recorder's reads of its kept reviews (resolveKeptReviews)
-	// and before its transaction, with the attempt it is of, from 1 to keptReviewAttempts.
+	BeforeTransaction        func(ctx context.Context, source, eventID string, fact Fact) error
 	AfterKeptReviewsResolved func(ctx context.Context, source, eventID string, fact Fact, attempt int)
-	// AfterPullRequestKeys runs right after the fact took its pull requests' identity locks.
-	AfterPullRequestKeys func(ctx context.Context, source, eventID string, fact Fact)
-	// AfterKeptRead runs after a kept kind's read of whether its pull request is recorded (found),
-	// before the fact keeps or applies.
-	AfterKeptRead func(ctx context.Context, source, eventID string, fact Fact, found bool)
-	// Applied runs inside the fact's transaction right after its handlers applied it (a fact the
-	// settle step lets apply), and for each kept fact a recording applies (replayRecorded), right
-	// after it and after the recorder's own, with the kept row's source and event id; a kept fact
-	// runs the hooks of its own number.
-	Applied func(ctx context.Context, source, eventID string, fact Fact)
-	// Transact is the transaction a test runs the fact in, in place of the runner's
-	// (store.TransactScoped); nil keeps the runner's. testpg.TransactUnserialized is the one a test
-	// gives to take away the pool's fact gate and the barrier throughout the fact's transaction,
-	// its handlers included, so only the identity lock can put a fact that keeps and a recorder in
-	// series.
-	Transact func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
+	AfterPullRequestKeys     func(ctx context.Context, source, eventID string, fact Fact)
+	AfterKeptRead            func(ctx context.Context, source, eventID string, fact Fact, found bool)
+	Applied                  func(ctx context.Context, source, eventID string, fact Fact)
+	Transact                 func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
 }
 
-// testHookSet is the hooks of the process (global) and of each pull request number (byNumber), an
-// immutable snapshot each registration replaces.
 type testHookSet struct {
 	global   *TestHooks
 	byNumber map[int]*TestHooks
@@ -833,8 +593,6 @@ var (
 	testHooks   atomic.Pointer[testHookSet]
 )
 
-// hooksFor is the test hooks fact runs: the first pull request number it names that has hooks of
-// its own, else the process's; nil in production, where no hook is registered.
 func hooksFor(fact Fact) *TestHooks {
 	set := testHooks.Load()
 	if set == nil {
@@ -850,8 +608,6 @@ func hooksFor(fact Fact) *TestHooks {
 	return set.global
 }
 
-// updateTestHooks replaces the hook set with change applied to a copy of it, and answers the
-// restore that applies undo the same way.
 func updateTestHooks(change func(*testHookSet), undo func(*testHookSet)) (restore func()) {
 	apply := func(f func(*testHookSet)) {
 		testHooksMu.Lock()
@@ -870,8 +626,6 @@ func updateTestHooks(change func(*testHookSet), undo func(*testHookSet)) (restor
 	return func() { apply(undo) }
 }
 
-// UseTestHooks sets the process's hooks until restore: those of every fact that names no pull
-// request with hooks of its own. It panics outside a test binary.
 func UseTestHooks(hooks TestHooks) (restore func()) {
 	if !testing.Testing() {
 		panic("intake.UseTestHooks is a test seam")
@@ -880,10 +634,6 @@ func UseTestHooks(hooks TestHooks) (restore func()) {
 	return updateTestHooks(func(s *testHookSet) { previous, s.global = s.global, &hooks }, func(s *testHookSet) { s.global = previous })
 }
 
-// UseTestHooksFor sets the hooks of every fact that names pull request number (by number alone,
-// whatever its repository), until restore: tests that each use a pull request number of their own
-// may hold their facts at once. It panics outside a test binary, and for a number that has hooks
-// already.
 func UseTestHooksFor(number int, hooks TestHooks) (restore func()) {
 	if !testing.Testing() {
 		panic("intake.UseTestHooksFor is a test seam")
@@ -896,11 +646,6 @@ func UseTestHooksFor(number int, hooks TestHooks) (restore func()) {
 	}, func(s *testHookSet) { delete(s.byNumber, number) })
 }
 
-// WithStreamPositionForTests is ctx carrying a stream message of project at point, as a consumer's
-// delivery carries one, for a test that applies a stream fact itself, under the configured rename
-// pairs renames where it gives them (ConsumerSpec.Renames). Its message, which a fact it keeps
-// holds, is the test's own: consumer "tests" on subject "tests", stored at at, with no payload. It
-// panics outside a test binary.
 func WithStreamPositionForTests(ctx context.Context, project string, point StreamPoint, at time.Time, renames ...ghrepo.Renames) context.Context {
 	if !testing.Testing() {
 		panic("intake.WithStreamPositionForTests is a test seam")
@@ -914,10 +659,6 @@ func WithStreamPositionForTests(ctx context.Context, project string, point Strea
 	return withStreamMessage(ctx, message)
 }
 
-// StreamPoint is the notification stream's position now: its creation time and its last sequence,
-// read fresh from JetStream through a handle of its own, as DispatchTarget reads it. A read of
-// GitHub that can record a pull request reads it just before it begins (PullRequestOpened.StreamAt
-// and the other read facts' StreamAt), so every message stored before the read is at or before it.
 func (c *Consumers) StreamPoint(ctx context.Context) (StreamPoint, error) {
 	stream, err := c.js.Stream(ctx, notificationStream)
 	if err != nil {
@@ -927,22 +668,10 @@ func (c *Consumers) StreamPoint(ctx context.Context) (StreamPoint, error) {
 	return StreamPoint{Created: info.Created, Seq: info.State.LastSeq}, nil
 }
 
-// KeptFactsDeletedLine is the line a deletion pass writes when it deleted kept facts: the facts of
-// pull requests no path recorded within the kept facts' bound (DeleteExpiredKeptFacts).
 const KeptFactsDeletedLine = "intake: kept facts of pull requests no path recorded were deleted after their bound"
 
-// KeptFactsBoundWithoutMaxAge is the kept facts' bound on a stream that deletes nothing (a MaxAge
-// of 0): the production MaxAge, so the table cannot grow without a bound of its own. A stream that
-// keeps every message for ever still delivers a message of any age, and a fact of one older than
-// this bound finds its pull request unrecorded and is kept again.
 const KeptFactsBoundWithoutMaxAge = 72 * time.Hour
 
-// keptFactsBound is how long a kept fact is held on a stream whose MaxAge is maxAge, as the
-// consumers read it when they opened (consumerRun.maxAge): maxAge, after which JetStream itself
-// keeps no message, and KeptFactsBoundWithoutMaxAge where the stream deletes nothing. The deletion
-// pass (DeleteExpiredKeptFacts) and a hold's exemption from the did-not-end give-up
-// (consumerRun.noteRedelivery) both read it, so a hold exempts a delivery only while the deletion
-// pass keeps its review.
 func keptFactsBound(maxAge time.Duration) time.Duration {
 	if maxAge <= 0 {
 		return KeptFactsBoundWithoutMaxAge
@@ -950,11 +679,6 @@ func keptFactsBound(maxAge time.Duration) time.Duration {
 	return maxAge
 }
 
-// DeleteExpiredKeptFacts is one deletion pass: it deletes this project's kept facts kept at or
-// before the consumers' clock less the kept facts' bound (keptFactsBound), and answers how many it
-// deleted. It reads first, read-only, whether any has expired, so a pass with nothing to delete
-// takes no read-write transaction. A pass that deletes any writes KeptFactsDeletedLine with the
-// count.
 func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	bound := keptFactsBound(c.maxAge)
 	before := c.spec.Clock.Now().Add(-bound)
@@ -982,9 +706,6 @@ func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	return deleted, nil
 }
 
-// sweepKeptFacts runs a deletion pass every sweepEvery, the failure sweep's period, until ctx ends;
-// with ConsumerSpec.KeptSweepTicks set (a test's), one pass for each moment it delivers and none
-// else. A pass that fails is logged and the next one tries again.
 func (c *Consumers) sweepKeptFacts(ctx context.Context) error {
 	ticks := c.spec.KeptSweepTicks
 	if ticks == nil {

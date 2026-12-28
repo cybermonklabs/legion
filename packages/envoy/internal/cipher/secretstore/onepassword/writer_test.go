@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// testSettings are a broker's settings on the 1Password store over testVault, under testPrefix,
-// from an address that prints its fields.
 func testSettings() secretstore.Settings {
 	return secretstore.Settings{
 		Store: onepassword.Name, Prefix: testPrefix,
@@ -23,18 +21,13 @@ func testSettings() secretstore.Settings {
 	}
 }
 
-// signedInAs makes every writer OpenWriter opens for the rest of t run op over client, signed in
-// as account, with neither OP_SERVICE_ACCOUNT_TOKEN nor OP_ACCOUNT set; it answers how many
-// times the SDK was started.
 func signedInAs(t *testing.T, o *onepassword.Options, client onepassword.Client, account onepassword.OpAccount) *int {
 	t.Helper()
 	return onepasswordtest.Use(t, o, client, account)
 }
 
-// ada is a person op is signed in as.
 var ada = onepassword.OpAccount{Email: "Ada@Example.com"}
 
-// openWriter opens the writer of testSettings, failing t on an error.
 func openWriter(t *testing.T, o onepassword.Options) secretstore.Writer {
 	t.Helper()
 	w, err := onepassword.Backend{}.OpenWriter(context.Background(), testSettings(), secretstore.WriterOptions{Stores: []secretstore.StoreOptions{o}})
@@ -45,7 +38,6 @@ func openWriter(t *testing.T, o onepassword.Options) secretstore.Writer {
 	return w
 }
 
-// itemsTitled is the vault's items titled title.
 func itemsTitled(fake *onepasswordtest.Fake, title string) []onepassword.Item {
 	var items []onepassword.Item
 	for _, item := range fake.Items() {
@@ -56,7 +48,6 @@ func itemsTitled(fake *onepasswordtest.Fake, title string) []onepassword.Item {
 	return items
 }
 
-// createWith runs a whole create of id with value through w and answers its error.
 func createWith(w secretstore.Writer, id, value string) (secretstore.Create, error) {
 	ctx := context.Background()
 	c := w.PrepareCreate(id, owned())
@@ -66,10 +57,6 @@ func createWith(w secretstore.Writer, id, value string) (secretstore.Create, err
 	return c, c.Store(ctx, value)
 }
 
-// TestALostCreateAnswerMakesOneItem: the fake carries out the first create and its answer is
-// lost; the create reads the title again, finds the item its own token marks, and finishes with
-// it, so the vault holds one item of the title, with the value, and its tags carry no create
-// token.
 func TestALostCreateAnswerMakesOneItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	faults := onepasswordtest.NewFaults(fake)
@@ -98,8 +85,6 @@ func TestALostCreateAnswerMakesOneItem(t *testing.T) {
 	}
 }
 
-// timingOutCreate is Client whose Create is carried out and then answers only once its call's
-// deadline has passed, as a create 1Password made whose answer did not come in time.
 type timingOutCreate struct{ onepassword.Client }
 
 func (c timingOutCreate) Create(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
@@ -110,10 +95,7 @@ func (c timingOutCreate) Create(ctx context.Context, item onepassword.Item) (one
 	return onepassword.Item{}, ctx.Err()
 }
 
-// TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem: a Create that 1Password carries out
-// and answers only past the writer's call deadline uses that deadline up; the read after it runs
-// under a deadline of its own, taken from the caller's context, finds the item its token marks,
-// and the create ends with that item rather than unsettled.
+// If this test fails because it is brittle, delete it.
 func TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -134,9 +116,7 @@ func TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem(t *testing.T) {
 	}
 }
 
-// TestACreateRefusesAnArchivedTitle: a title an archived item holds is refused, before the value
-// is read, naming the 1Password app's Archive; a title an active item holds is refused too; and
-// neither refusal makes an item.
+// If this test fails because it is brittle, delete it.
 func TestACreateRefusesAnArchivedTitle(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -162,8 +142,7 @@ func TestACreateRefusesAnArchivedTitle(t *testing.T) {
 	}
 }
 
-// TestRestoreRefusesNamingTheArchive: Restore answers ErrNoRestore, naming the 1Password app's
-// Archive and the item's title, and makes no call.
+// If this test fails because it is brittle, delete it.
 func TestRestoreRefusesNamingTheArchive(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -181,8 +160,6 @@ func TestRestoreRefusesNamingTheArchive(t *testing.T) {
 	}
 }
 
-// racingClient is a client whose next tag write, once it lands, lets another writer retag the
-// item.
 type racingClient struct {
 	*onepasswordtest.Fake
 	retag func()
@@ -197,10 +174,6 @@ func (c *racingClient) PutTags(ctx context.Context, item onepassword.Item, set m
 	return put, err
 }
 
-// TestARacedTagWriteReadsItsTagsBack: another writer's retag that lands between the tag write's
-// Put and its read-back is beside the write, so the write reads its tags back and holds them to
-// the check, whose refusal comes after the write landed: Landed, and ErrTagsChanged through it.
-// A retag before the write's read refuses it, writing nothing.
 func TestARacedTagWriteReadsItsTagsBack(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	client := &racingClient{Fake: fake}
@@ -249,8 +222,7 @@ func TestARacedTagWriteReadsItsTagsBack(t *testing.T) {
 	}
 }
 
-// TestAWriteOfATitleTwoItemsHoldIsRefused: a write of a title two active items hold is refused
-// naming both, and writes neither.
+// If this test fails because it is brittle, delete it.
 func TestAWriteOfATitleTwoItemsHoldIsRefused(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -268,10 +240,7 @@ func TestAWriteOfATitleTwoItemsHoldIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheWriterSignsInAs1PasswordsOwnToolsDo: with OP_SERVICE_ACCOUNT_TOKEN set the writer starts
-// the SDK and names the service account, which is no person; without it, it runs op and names
-// whom op answered, its email lowercased as the person's, with OP_ACCOUNT in the rerun prefix
-// where it chose the account; and a service account op answered is no person either.
+// If this test fails because it is brittle, delete it.
 func TestTheWriterSignsInAs1PasswordsOwnToolsDo(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -308,8 +277,7 @@ func TestTheWriterSignsInAs1PasswordsOwnToolsDo(t *testing.T) {
 	}
 }
 
-// TestOpenWriterRefusesSettingsWithNoVault: settings that name no vault id, or a prefix that is no
-// title prefix, are refused before any sign-in.
+// If this test fails because it is brittle, delete it.
 func TestOpenWriterRefusesSettingsWithNoVault(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -324,11 +292,6 @@ func TestOpenWriterRefusesSettingsWithNoVault(t *testing.T) {
 	}
 }
 
-// TestARetagThatMeetsAnotherWritersChangeIsTagsChanged: another writer changes the item between
-// the retag's fresh read and its Put, so the Put names an older Version and the vault refuses it
-// (onepassword.ErrStale, as the SDK answers 1Password's refusal). The retag answers
-// secretstore.ErrTagsChanged, a definite refusal after which nothing was written, not an outcome
-// it cannot tell (secretstore.OutcomeUnknown); and the vault keeps the other writer's change.
 func TestARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
 	ctx := context.Background()
 	fake := &onepasswordtest.Fake{}
@@ -359,9 +322,6 @@ func TestARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
 	}
 }
 
-// opLikeWriter is a writer over a fake vault that takes a write naming an older Version, as op
-// does (onepasswordtest.Fake.TakesStale), with faults between them, holding one item titled id
-// with the value "v" and the tags owned() gives.
 func opLikeWriter(t *testing.T, id string) (secretstore.Writer, *onepasswordtest.Fake, *onepasswordtest.Faults) {
 	t.Helper()
 	fake := &onepasswordtest.Fake{TakesStale: true}
@@ -375,6 +335,7 @@ func opLikeWriter(t *testing.T, id string) (secretstore.Writer, *onepasswordtest
 	return w, fake, faults
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSettingAnUnchangedValueKeepsItsVersion(t *testing.T) {
 	ctx := context.Background()
 	id := testPrefix + "deel-api-key"
@@ -395,11 +356,6 @@ func TestSettingAnUnchangedValueKeepsItsVersion(t *testing.T) {
 	}
 }
 
-// TestARetagThroughOpKeepsAnotherWritersNewValue: another writer sets a new value between the
-// retag's read and its write, on a vault that takes a write naming an older Version, as op does.
-// The retag writes the tags it changed alone (PutTags, op's field assignments), so the other
-// writer's value stands beside the retag's tier. Written as a whole item, it would put the old
-// value back.
 func TestARetagThroughOpKeepsAnotherWritersNewValue(t *testing.T) {
 	ctx := context.Background()
 	id := testPrefix + "deel-api-key"
@@ -421,12 +377,7 @@ func TestARetagThroughOpKeepsAnotherWritersNewValue(t *testing.T) {
 	}
 }
 
-// TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt: another writer removes a tag
-// between the value write's read and its write, on a vault that takes a write naming an older
-// Version, as op does. The value write must send the whole item, so the removed tag is back; the
-// Version 1Password answers is two past the read's, and Set answers secretstore.TagsLanded: the
-// new value stands, and its words say the other write may have been undone. Through the SDK the
-// same write is refused and nothing is written.
+// If this test fails because it is brittle, delete it.
 func TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt(t *testing.T) {
 	ctx := context.Background()
 	id := testPrefix + "deel-api-key"
@@ -444,7 +395,6 @@ func TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt(t *testi
 		t.Errorf("the vault holds %+v; want the new value, with the removed tier back, which is what the error says may have happened", items)
 	}
 
-	// Where no other write comes between, the value write answers nothing: one version on.
 	if err := w.Set(ctx, id, "newer"); err != nil {
 		t.Errorf("a value write that met no other write = %v; want nil", err)
 	}

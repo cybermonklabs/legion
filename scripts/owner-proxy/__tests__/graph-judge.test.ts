@@ -186,7 +186,6 @@ test("the isolation probe reads the judge's effective settings and offered tools
     "the judge was offered read, write; a judge has no tools, so its answer is not used"
   );
   expect(await checkJudge({ ...request, omp: fakeOmp("clean-omp-2", "false", "[]") })).toBeNull();
-  // The operator's memory reaching a judge would put recalled facts in its packet's place.
   const remembering = await checkJudge({
     ...request,
     omp: fakeOmp("memory-omp", "false", "[]", "local"),
@@ -196,7 +195,6 @@ test("the isolation probe reads the judge's effective settings and offered tools
 });
 
 test("the settings check runs in the directory it is given, where the judges run", async () => {
-  // This omp answers the advisor on only where its working directory holds project settings.
   const omp = executable(
     join(dir, "project-omp"),
     `#!/bin/sh

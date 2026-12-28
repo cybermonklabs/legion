@@ -1,6 +1,0 @@
-{
-  "id": "tree",
-  "lean": {
-    "modules": ["Cores.Tree"]
-  }
-}

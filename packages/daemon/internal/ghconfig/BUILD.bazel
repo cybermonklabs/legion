@@ -19,13 +19,14 @@ go_library(
 
 go_test(
     name = "ghconfig_test",
+    size = "small",
     srcs = [
         "bundle_test.go",
         "ghconfig_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":ghconfig"],
     tags = ["x86_64"],
+    tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/paneuser",

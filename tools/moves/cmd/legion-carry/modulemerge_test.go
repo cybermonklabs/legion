@@ -67,38 +67,32 @@ type moduleMergeFixture struct {
 	dir, base, bin string
 	m              manifest.Manifest
 	files          map[string]string
+	env            []string
 }
 
 func newModuleMergeFixture(t *testing.T) moduleMergeFixture {
 	t.Helper()
-	// Build before replacing the caller's populated module cache with the fixture's empty one.
 	bin := testrepo.LegionCarry(t, ".")
-	testrepo.Isolate(t)
 	proxy := moduleMergeProxy(t)
-	for name, value := range map[string]string{
-		"GOPROXY":     (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String(),
-		"GOMODCACHE":  t.TempDir(),
-		"GOSUMDB":     "off",
-		"GONOSUMDB":   "*",
-		"GONOPROXY":   "none",
-		"GOPRIVATE":   "",
-		"GOTOOLCHAIN": "local",
-		"GOENV":       "off",
-		"GOVCS":       "*:off",
-	} {
-		t.Setenv(name, value)
+	env := []string{
+		"GOPROXY=" + (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String(),
+		"GOMODCACHE=" + t.TempDir(),
+		"GOSUMDB=off",
+		"GONOSUMDB=*",
+		"GONOPROXY=none",
+		"GOPRIVATE=",
+		"GOTOOLCHAIN=local",
+		"GOENV=off",
+		"GOVCS=*:off",
 	}
-	// Even an explicitly selected, unrelated workspace must not affect the scratch module.
 	decoy := t.TempDir()
 	testrepo.Write(t, decoy, map[string]string{
 		"go.mod":  "module example.com/decoy\n\ngo 1.27.3\n",
 		"go.work": "go 1.27.3\n\nuse .\n",
 	})
-	t.Setenv("GOWORK", filepath.Join(decoy, "go.work"))
-	// Downloaded module directories are read-only. Let Go remove this test's cache before
-	// TempDir's ordinary RemoveAll cleanup runs.
-	t.Cleanup(func() { moduleMergeGo(t, decoy, "clean", "-modcache") })
-	download := moduleMergeGo(t, decoy, "mod", "download", "-json", "example.com/unused@v1.0.0")
+	env = append(env, "GOWORK="+filepath.Join(decoy, "go.work"))
+	t.Cleanup(func() { moduleMergeGo(t, decoy, env, "clean", "-modcache") })
+	download := moduleMergeGo(t, decoy, env, "mod", "download", "-json", "example.com/unused@v1.0.0")
 	var sums struct{ Sum, GoModSum string }
 	if err := json.Unmarshal([]byte(download), &sums); err != nil || sums.Sum == "" || sums.GoModSum == "" {
 		t.Fatalf("download stale-sum fixture: %v\n%s", err, download)
@@ -140,7 +134,7 @@ var Values = []any{lib.Version, outside.Version, replaced.Value, mapreplaced.Val
 	}
 	dir := testrepo.Init(t, files)
 	return moduleMergeFixture{
-		dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD"), bin: bin, files: files,
+		dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD"), bin: bin, files: files, env: env,
 		m: manifest.Manifest{
 			ID: moduleMergeID, Kind: manifest.ModuleMerge, Sources: []string{"a", "a/nested"}, Module: "example.com/root",
 			Replace: []string{"example.com/map-replaced=example.com/mapfork@v1.0.0"}, Ignore: []string{"ignored"},
@@ -152,9 +146,15 @@ var Values = []any{lib.Version, outside.Version, replaced.Value, mapreplaced.Val
 
 func (f moduleMergeFixture) run(t *testing.T, args ...string) {
 	t.Helper()
-	if out, err := testrepo.Try(f.dir, f.bin, args...); err != nil {
+	if out, err := testrepo.TryCommand(f.command(f.dir, args...)); err != nil {
 		t.Fatalf("legion-carry failed:\n%s\n%v", out, err)
 	}
+}
+
+func (f moduleMergeFixture) command(dir string, args ...string) *exec.Cmd {
+	cmd := testrepo.Command(dir, f.bin, args...)
+	cmd.Env = append(cmd.Env, f.env...)
+	return cmd
 }
 
 func (f moduleMergeFixture) mapCommit(t *testing.T) {
@@ -181,6 +181,7 @@ func mergedModule(t *testing.T, dir string) *modfile.File {
 }
 
 func TestModuleMergeRaisedRequirement(t *testing.T) {
+	t.Parallel()
 	f := newModuleMergeFixture(t)
 	f.move(t)
 	base := mergedModule(t, f.dir)
@@ -213,14 +214,14 @@ func TestModuleMergeRaisedRequirement(t *testing.T) {
 		t.Fatalf("map ignore missing: %+v", root.Ignore)
 	}
 	t.Run("map settles folded replacement conflict", func(t *testing.T) {
-		// The folded modules replace one module with two different modules; only the map's
-		// target declares package mapreplaced, so the offline build proves which one won.
+		t.Parallel()
 		for _, tc := range []struct{ name, folded, replace, wantOld string }{
 			{"module", "example.com/map-replaced", "example.com/map-replaced=example.com/mapfork@v1.0.0", "example.com/map-replaced"},
 			{"every version", "example.com/map-replaced v1.0.0", "example.com/map-replaced=example.com/mapfork@v1.0.0", "example.com/map-replaced"},
 			{"one version", "example.com/map-replaced v1.0.0", "example.com/map-replaced@v1.0.0=example.com/mapfork@v1.0.0", "example.com/map-replaced@v1.0.0"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				files := maps.Clone(f.files)
 				files["a/go.mod"] = mergeModuleA + "replace " + tc.folded + " => example.com/fork v1.1.0\n"
 				files["a/nested/go.mod"] = mergeModuleB + "replace " + tc.folded + " => example.com/outside v1.9.0\n"
@@ -238,13 +239,11 @@ func TestModuleMergeRaisedRequirement(t *testing.T) {
 				if !maps.Equal(got, want) {
 					t.Fatalf("replacements = %v, want %v", got, want)
 				}
-				t.Setenv("GOPROXY", "off")
-				moduleMergeGo(t, c.dir, "build", "./a")
+				moduleMergeGo(t, c.dir, slices.Concat(c.env, []string{"GOPROXY=off"}), "build", "./a")
 			})
 		}
 	})
-	t.Setenv("GOPROXY", "off")
-	moduleMergeGo(t, f.dir, "build", "./a")
+	moduleMergeGo(t, f.dir, slices.Concat(f.env, []string{"GOPROXY=off"}), "build", "./a")
 }
 
 func requireModuleVersion(t *testing.T, f *modfile.File, path, version string) {
@@ -258,12 +257,9 @@ func requireModuleVersion(t *testing.T, f *modfile.File, path, version string) {
 }
 
 func TestModuleMergeTidy(t *testing.T) {
+	t.Parallel()
 	f := newModuleMergeFixture(t)
 	f.mapCommit(t)
-	// Where GOFLAGS is empty, go reads it from the go env file, so a -modfile there would take
-	// the fold's go mod edit and go mod tidy elsewhere unless the fold reads no such file. The
-	// redirect target exists and parses, so a fold that read the file would rewrite it rather
-	// than stop at a missing file.
 	goEnv := filepath.Join(t.TempDir(), "env")
 	redirect := filepath.Join(t.TempDir(), "redirect.mod")
 	const redirected = "module example.com/redirect\n\ngo 1.27.3\n"
@@ -273,9 +269,9 @@ func TestModuleMergeTidy(t *testing.T) {
 	if err := os.WriteFile(goEnv, []byte("GOFLAGS=-modfile="+redirect+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GOENV", goEnv)
-	out, err := testrepo.Try(f.dir, f.bin, "apply", "-C", f.dir, moduleMergeID)
-	t.Setenv("GOENV", "off")
+	cmd := f.command(f.dir, "apply", "-C", f.dir, moduleMergeID)
+	cmd.Env = append(cmd.Env, "GOENV="+goEnv)
+	out, err := testrepo.TryCommand(cmd)
 	if got, readErr := os.ReadFile(redirect); readErr != nil || string(got) != redirected {
 		t.Errorf("the fold followed the go env file's -modfile to %s: %v\n%s", redirect, readErr, got)
 	}
@@ -283,7 +279,7 @@ func TestModuleMergeTidy(t *testing.T) {
 		t.Fatalf("legion-carry failed:\n%s\n%v", out, err)
 	}
 	before := map[string]string{"go.mod": testrepo.Read(t, f.dir, "go.mod"), "go.sum": testrepo.Read(t, f.dir, "go.sum")}
-	moduleMergeGo(t, f.dir, "mod", "tidy")
+	moduleMergeGo(t, f.dir, f.env, "mod", "tidy")
 	for name, want := range before {
 		if got := testrepo.Read(t, f.dir, name); got != want {
 			t.Errorf("second tidy changes %s:\nbefore:\n%s\nafter:\n%s", name, want, got)
@@ -316,10 +312,11 @@ func TestModuleMergeTidy(t *testing.T) {
 }
 
 func TestModuleMergeTools(t *testing.T) {
+	t.Parallel()
 	f := newModuleMergeFixture(t)
 	f.move(t)
 	testrepo.Git(t, f.dir, "checkout", "-q", "-b", "branch", f.base)
-	moduleMergeGo(t, f.dir, "mod", "edit", "-tool=example.com/tools/cmd/branch", "a/nested/go.mod")
+	moduleMergeGo(t, f.dir, f.env, "mod", "edit", "-tool=example.com/tools/cmd/branch", "a/nested/go.mod")
 	testrepo.Commit(t, f.dir, nil, nil, "branch adds a tool")
 	f.run(t, "-C", f.dir, "move")
 	var got []string
@@ -331,13 +328,14 @@ func TestModuleMergeTools(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("folded tool union = %v, want %v", got, want)
 	}
-	t.Setenv("GOPROXY", "off")
+	offline := slices.Concat(f.env, []string{"GOPROXY=off"})
 	for i, tool := range got {
-		moduleMergeGo(t, f.dir, "build", "-o", filepath.Join(t.TempDir(), fmt.Sprintf("tool-%d", i)), tool)
+		moduleMergeGo(t, f.dir, offline, "build", "-o", filepath.Join(t.TempDir(), fmt.Sprintf("tool-%d", i)), tool)
 	}
 }
 
 func TestModuleMergeImports(t *testing.T) {
+	t.Parallel()
 	f := newModuleMergeFixture(t)
 	f.mapCommit(t)
 	f.run(t, "apply", "-C", f.dir, moduleMergeID)
@@ -356,9 +354,7 @@ func TestModuleMergeImports(t *testing.T) {
 		t.Fatalf("unselected text changed: %s", got)
 	}
 	t.Run("module path with no dot", func(t *testing.T) {
-		// A module path with no dot in its first element is also a word: a target name, a label's
-		// package element, a file name and prose can equal it. Only an importpath value names the
-		// module there; each %[1]s marks one, and every other census stays as it is.
+		t.Parallel()
 		const build = `go_library(
     name = "census",
     srcs = ["census.go"],
@@ -408,6 +404,7 @@ go_library(
 		testrepo.Contains(t, "dotless ordinary string", census, `const Name = "census"`)
 	})
 	t.Run("refusals leave checkout untouched", func(t *testing.T) {
+		t.Parallel()
 		cases := []struct {
 			name, want string
 			change     func(*manifest.Manifest, map[string]string)
@@ -435,13 +432,14 @@ go_library(
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				files := maps.Clone(f.files)
 				m := f.m
 				tc.change(&m, files)
 				files[moduleMergeManifest] = mapJSON(t, m)
 				dir := testrepo.Init(t, files)
 				before := testrepo.Git(t, dir, "rev-parse", "HEAD")
-				out, err := testrepo.Try(dir, f.bin, "apply", "-C", dir, moduleMergeID)
+				out, err := testrepo.TryCommand(f.command(dir, "apply", "-C", dir, moduleMergeID))
 				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "exit status 1") {
 					t.Fatalf("expected refusal/failure containing %q, got %v\n%s", tc.want, err, out)
 				}
@@ -456,11 +454,11 @@ go_library(
 	})
 }
 
-func moduleMergeGo(t *testing.T, dir string, args ...string) string {
+func moduleMergeGo(t *testing.T, dir string, env []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GO111MODULE=on")
+	cmd.Env = append(append(cmd.Environ(), env...), "GOWORK=off", "GOFLAGS=", "GO111MODULE=on")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -468,8 +466,6 @@ func moduleMergeGo(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// moduleMergeProxy packages checked-in source fixtures with x/mod/zip. It has no fallback
-// proxy and the test uses an empty module cache, so every dependency comes from these files.
 func moduleMergeProxy(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile("testdata/modulemerge/proxy.json")

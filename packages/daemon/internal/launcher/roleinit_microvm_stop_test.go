@@ -27,53 +27,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stop path of a microVM role, row by row. Each row runs in a stage of its own PID
-// namespace with two roles, A, which the row ends, and B, whose shim records every signal it gets
-// (TestMicroVMRecorderHelper), and a sentinel, a child of the stage's that records every signal it
-// gets, standing for the launcher's own children (the test database, the deleter). Role A's shim
-// leaves the same four processes in every row (leaveRoleProcesses): a process in a session of its
-// own, which ignores SIGTERM where the row says so, one in a process group of its own, one in a
-// user namespace nested under the shim's, and an orphan, whose parent exited. Each records every
-// SIGTERM it gets. The stage watches the shim and the four by pidfd before the row's event, and
-// every row ends with each of them gone, read by its pidfd, no live process in role A's user
-// namespace or one under it, and B's shim and the sentinel still running with no signal.
-
-// microVMRow is one row of the stop path: what role A's shim does once the stage lets it go, and
-// the event the stage brings.
 type microVMRow struct {
-	// Shim is what role A's shim does once the stage lets it go (leaveRoleState): "stop" waits for
-	// its SIGTERM, saves for 300 ms and exits 0; "exits" exits 0 at once; "signal:<n>" sends
-	// signal n to its own process group, takes it as its stop and exits 0; "orphan" leaves an
-	// orphan, reads its parent, and exits 0 once role-init has reaped it; "hang" catches SIGTERM
-	// and never exits; "kill-init" sends SIGKILL to role-init and then hangs.
-	Shim string
-	// IgnoreTerm has the session process role A leaves stay on its SIGTERM.
+	Shim       string
 	IgnoreTerm bool
-	// Stop is when the stage sends the launcher's stop, SIGTERM to role A's role-init alone:
-	// "running", once it has let A's shim go, or "draining", once role-init's drain has sent the
-	// session process its SIGTERM. "" sends none.
-	Stop string
-	// DrainBound is role-init's drain bound (roleDrainBoundEnv), the product's where zero.
+	Stop       string
 	DrainBound time.Duration
-	// Launcher runs both roles through the launcher's own Run with Config.MicroVM set, the stage
-	// standing for the daemon, and Grace is the grace the stage's stop of A gives, where the row
-	// stops A.
-	Launcher bool
-	Grace    time.Duration
-	// HoldFails, in a launcher row, has the launcher's open of role A's role-init's user namespace
-	// fail (failRoleAHold) once role A's shim has left its processes, so the launcher refuses
-	// role A's start.
-	HoldFails bool
+	Launcher   bool
+	Grace      time.Duration
+	HoldFails  bool
+	LookFails  bool
+	Unreadable bool
 }
 
-// leftoverNames are the four processes role A's shim leaves in every state row
-// (leaveRoleProcesses).
 var leftoverNames = []string{"setsid", "group", "userns", "orphan"}
 
-// The launcher's stop of a running microVM role reaches every process of the role once: the
-// shim and each process it left get one SIGTERM, a session process that ignores it included, the
-// shim saves and exits 0, role-init sends no drain after the stop, and it returns only once the
-// role has no process: each is gone when role-init's exit is read.
 func TestAMicroVMRoleStopSignalsEveryProcessOfTheRoleOnce(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -90,9 +57,6 @@ func TestAMicroVMRoleStopSignalsEveryProcessOfTheRoleOnce(t *testing.T) {
 	}
 }
 
-// A microVM role whose shim exits on its own is drained to empty: role-init reports the shim's
-// status, sends every process of the role one SIGTERM, on which each leaves, and logs that the
-// role emptied before the drain's bound.
 func TestAMicroVMRoleWhoseShimExitsDrainsItsProcessesToEmpty(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -105,9 +69,6 @@ func TestAMicroVMRoleWhoseShimExitsDrainsItsProcessesToEmpty(t *testing.T) {
 	}
 }
 
-// A microVM role whose shim exits on its own and whose session process ignores the drain's
-// SIGTERM is drained to the bound and then killed: role-init logs that the role's processes still
-// ran at its bound, the session process got the one SIGTERM, and nothing of the role is left.
 func TestAMicroVMRoleWhoseShimExitsKillsWhatOutlivesTheDrain(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -120,10 +81,6 @@ func TestAMicroVMRoleWhoseShimExitsKillsWhatOutlivesTheDrain(t *testing.T) {
 	}
 }
 
-// The launcher's stop during a microVM role's drain does not cut it short, as on gVisor
-// (runRoleShim): the stop reaches role-init once its drain has sent the session process, which
-// ignores it, its SIGTERM, and the drain still runs to its bound before the kill, with no second
-// SIGTERM to anything.
 func TestAMicroVMStopDuringTheDrainDoesNotCutItShort(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -140,10 +97,6 @@ func TestAMicroVMStopDuringTheDrainDoesNotCutItShort(t *testing.T) {
 	}
 }
 
-// A signal a process of a microVM role sends to its own process group, role-init's, is
-// dropped by role-init when the Go runtime would end it on it: role-init survives, reports the
-// shim's exit 0 once the shim has taken the signal as its stop, and drains the role to empty, as
-// TestARolesGroupSignalEndsTheShimAndRoleInitReportsAndDrains holds for a gVisor role.
 func TestAMicroVMRolesGroupSignalIsDroppedAndTheRoleDrains(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -166,9 +119,6 @@ func TestAMicroVMRolesGroupSignalIsDroppedAndTheRoleDrains(t *testing.T) {
 	}
 }
 
-// An orphan a microVM role leaves comes to role-init, its child subreaper, which reaps it: the
-// orphan's parent, read while it runs, is role-init's pid, and once it has ended it is gone from
-// /proc, no zombie. How the memory guard reads such an orphan is not this case's.
 func TestAMicroVMRolesOrphanIsReapedByRoleInit(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -183,16 +133,10 @@ func TestAMicroVMRolesOrphanIsReapedByRoleInit(t *testing.T) {
 	}
 }
 
-// A microVM generation the launcher's stop finds still running at the end of its grace — its
-// shim and its session process ignore SIGTERM — is ended by the launcher's sweep of the role's
-// user namespace: role-init and every process of the role are killed, the stop returns within the
-// grace and roleNamespaceDrain, the exit is reported as role-init's kill, though processes of the
-// role held role-init's output, and the role's next start is admitted. The roles run under the
-// launcher's own Run, so manager.command, role-init's microVM mode and manager.wait's sweep run
-// as in a pod.
 func TestAMicroVMGenerationKilledAtTheEndOfTheGraceEndsItsSurvivors(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, Grace: time.Second}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
@@ -208,13 +152,10 @@ func TestAMicroVMGenerationKilledAtTheEndOfTheGraceEndsItsSurvivors(t *testing.T
 	}
 }
 
-// A microVM role-init a process of its own role kills leaves nothing of the role: the
-// launcher's wait returns though the role's processes, which outlive role-init, hold its output
-// (newRoleProcess's WaitDelay), its sweep ends every one of them, the exit is reported as
-// role-init's kill, and the role's next start is admitted.
 func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
@@ -223,12 +164,56 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 	})
 }
 
-// A microVM role-init whose user namespace the launcher cannot hold starts no role, since no sweep
-// could end the role's processes once role-init is gone: the launcher kills role-init and every
-// process role A's shim left by the time of the failed open — one in a session of its own, one in
-// a process group of its own, one in a user namespace nested under the shim's, and an orphan —
-// reaps role-init, and refuses the start with the open's error. Role B and the stage's sentinel
-// are untouched, and the role's next start is admitted.
+func TestAMicroVMRoleInitTheLauncherCanNeitherHoldNorLookUnderIsKeptUntilItCan(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, HoldFails: true, LookFails: true, Grace: time.Second}})
+	if refusal := report["stage start-a"]; !strings.Contains(refusal, "end role-init and the processes it started") {
+		t.Errorf("the launcher answered role A's start %q, want a refusal saying it could not end what role-init started\n%s", refusal, output)
+	}
+	if gone := report["stage early-gone"]; gone == "yes" || gone == "" {
+		t.Errorf("role A's processes are gone: %q, want them still running: the case needs them\n%s", gone, output)
+	}
+	if answer := report["stage stop"]; !strings.Contains(answer, "cannot yet tell") {
+		t.Errorf("the stop was answered %q while role A's processes run, want a refusal\n%s", answer, output)
+	}
+	if answer := report["stage early-start"]; !strings.Contains(answer, "still running") {
+		t.Errorf("role A's next start was answered %q while its earlier processes run, want a refusal\n%s", answer, output)
+	}
+	requireRoleEnded(t, report, output)
+	requireReadings(t, report, output, []reading{{"stage next-start", "admitted", "the role's next generation starts once a look has worked"}})
+}
+
+func TestAMicroVMRoleThatMayStillRunIsNotStoppedAndStartsNoOtherGeneration(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true, Unreadable: true, Grace: time.Second}})
+	if left := report["stage a-left"]; left == "none" || left == "" {
+		t.Errorf("role A left %q, want processes that still run: the case needs them\n%s", left, output)
+	}
+	if answer := report["stage stop"]; !strings.Contains(answer, "cannot yet tell") {
+		t.Errorf("the stop was answered %q while role A's processes run, want a refusal\n%s", answer, output)
+	}
+	if answer := report["stage next-start"]; !strings.Contains(answer, "still running") {
+		t.Errorf("role A's next start was answered %q while its earlier processes run, want a refusal\n%s", answer, output)
+	}
+	requireReadings(t, report, output, []reading{
+		{"stage exit-signal", "killed", "the daemon still learns that the generation exited"},
+		{"stage exit-told-first", "true", "the daemon learns it before the stop's answer, which its release of the claim reads it after"},
+	})
+}
+
+func TestAMicroVMRoleThatItsRoleInitEndedIsStoppedWhereTheLauncherCannotLook(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "stop", Launcher: true, Unreadable: true, Grace: 5 * time.Second}})
+	requireRoleEnded(t, report, output)
+	requireReadings(t, report, output, []reading{
+		{"stage stop", "ok", "role-init found nothing left of the role"},
+		{"stage next-start", "admitted", "the role's next generation starts"},
+	})
+}
+
 func TestAMicroVMRoleInitWhoseNamespaceTheLauncherCannotHoldStartsNoRole(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -248,10 +233,8 @@ func TestAMicroVMRoleInitWhoseNamespaceTheLauncherCannotHoldStartsNoRole(t *test
 	})
 }
 
-// reading is one line a row expects of its stage, with why.
 type reading struct{ key, value, why string }
 
-// requireReadings fails t for each reading the report does not hold as it is.
 func requireReadings(t *testing.T, report map[string]string, output string, readings []reading) {
 	t.Helper()
 	for _, want := range readings {
@@ -261,9 +244,6 @@ func requireReadings(t *testing.T, report map[string]string, output string, read
 	}
 }
 
-// requireRoleEnded holds a state row to its ending: every process role A left is gone, read by its
-// pidfd, no live process is in role A's user namespace or one nested under it, and role B's shim
-// and the stage's sentinel each still run and got no signal.
 func requireRoleEnded(t *testing.T, report map[string]string, output string) {
 	t.Helper()
 	requireReadings(t, report, output, []reading{
@@ -276,7 +256,6 @@ func requireRoleEnded(t *testing.T, report map[string]string, output string) {
 	})
 }
 
-// requireTerms holds each named process role A left to the one SIGTERM it recorded.
 func requireTerms(t *testing.T, report map[string]string, output string, names ...string) {
 	t.Helper()
 	for _, name := range names {
@@ -286,9 +265,6 @@ func requireTerms(t *testing.T, report map[string]string, output string, names .
 	}
 }
 
-// stagedGeneration is a generation the stage started, with the status its role-init reports, read
-// on a goroutine of its own, and ended, closed once that pipe has ended: role-init has reported
-// the shim's status and closed it, or is gone. t is the stage's, whose goroutine finish runs on.
 type stagedGeneration struct {
 	t       *testing.T
 	who     string
@@ -297,26 +273,20 @@ type stagedGeneration struct {
 	ended   chan struct{}
 }
 
-// running reads process's status pipe from now on, whose stage lines are who.
 func running(t *testing.T, who string, process *roleProcess) *stagedGeneration {
 	role := &stagedGeneration{t: t, who: who, process: process, ended: make(chan struct{})}
 	go func() { role.raw, _ = io.ReadAll(process.status); close(role.ended) }()
 	return role
 }
 
-// finish waits for role-init's end and prints its status (finishGeneration).
 func (r *stagedGeneration) finish() {
 	testwait.Receive(r.t, r.who+"'s role-init to report its shim's status", r.ended)
 	_ = r.process.status.Close()
 	finishGeneration(r.t, r.who, r.process, r.raw)
 }
 
-// pidfdWatch is a pidfd on each process a row watches, by its name: the process is gone once its
-// pidfd reads ready, which the kernel raises when it exits, whatever its number names by then.
 type pidfdWatch map[string]int
 
-// watchProcesses opens a pidfd on each of pids. A process already gone is a failure: the row then
-// cannot read that it ended.
 func watchProcesses(pids map[string]int) (pidfdWatch, error) {
 	watch := pidfdWatch{}
 	for name, pid := range pids {
@@ -330,28 +300,31 @@ func watchProcesses(pids map[string]int) (pidfdWatch, error) {
 	return watch, nil
 }
 
-// running names each watched process that has not exited, read in one poll of every pidfd.
 func (w pidfdWatch) running() []string {
 	names := slices.Sorted(maps.Keys(w))
-	fds := make([]unix.PollFd, len(names))
-	for at, name := range names {
-		fds[at] = unix.PollFd{Fd: int32(w[name]), Events: unix.POLLIN}
-	}
+	var ended unix.FdSet
 	for {
-		if _, err := unix.Poll(fds, 0); !errors.Is(err, unix.EINTR) {
+		ended.Zero()
+		for _, fd := range w {
+			ended.Set(fd)
+		}
+		_, err := unix.Select(unix.FD_SETSIZE, &ended, nil, nil, &unix.Timeval{})
+		if err == nil {
 			break
+		}
+		if !errors.Is(err, unix.EINTR) {
+			panic(fmt.Sprintf("whether %s still run cannot be read: %v", strings.Join(names, ", "), err))
 		}
 	}
 	var left []string
-	for at, name := range names {
-		if fds[at].Revents&unix.POLLIN == 0 {
+	for _, name := range names {
+		if !ended.IsSet(w[name]) {
 			left = append(left, name)
 		}
 	}
 	return left
 }
 
-// gone is `yes` when every watched process has exited, and names those still running otherwise.
 func (w pidfdWatch) gone() string {
 	if left := w.running(); len(left) > 0 {
 		return "no: " + strings.Join(left, ", ") + " still running"
@@ -359,7 +332,6 @@ func (w pidfdWatch) gone() string {
 	return "yes"
 }
 
-// alive is `yes` while every watched process runs, and names those that have exited otherwise.
 func (w pidfdWatch) alive() string {
 	left := w.running()
 	if len(left) == len(w) {
@@ -380,8 +352,6 @@ func (w pidfdWatch) close() {
 	}
 }
 
-// writeReady writes pids, a `<name> <pid>` line each, at path whole (controllerLiveWrite), so a
-// reader finds the whole of it or nothing.
 func writeReady(path string, pids map[string]int) error {
 	var body strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(pids)) {
@@ -390,13 +360,10 @@ func writeReady(path string, pids map[string]int) error {
 	return controllerLiveWrite(path, body.String())
 }
 
-// roleTmp is name in role's own /tmp, as the stage sees it under the role-homes directory.
 func (s *microVMStage) roleTmp(role, name string) string {
 	return filepath.Join(s.cover.RolesDir, RoleHomesDir, role, "tmp", name)
 }
 
-// awaitReady waits for the file role's stand-in writes in its own /tmp once it is ready
-// (writeReady), until ended closes, nil for never, or the plan's deadline, and answers its pids.
 func (s *microVMStage) awaitReady(role string, ended <-chan struct{}) (map[string]int, error) {
 	path := s.roleTmp(role, "ready")
 	if !awaitPath(path, ended, s.plan.Deadline) {
@@ -418,7 +385,6 @@ func (s *microVMStage) awaitReady(role string, ended <-chan struct{}) (map[strin
 	return pids, nil
 }
 
-// signalsIn is what a recorder wrote at path, one signal a line: `none` for no signal.
 func signalsIn(path string) string {
 	body, err := os.ReadFile(path)
 	switch {
@@ -430,7 +396,6 @@ func signalsIn(path string) string {
 	return oneLine(string(body))
 }
 
-// termsIn is how many SIGTERMs a process role A left recorded in its own /tmp.
 func (s *microVMStage) termsIn(name string) int {
 	body, err := os.ReadFile(s.roleTmp("a", name+".terms"))
 	if err != nil {
@@ -439,10 +404,6 @@ func (s *microVMStage) termsIn(name string) int {
 	return strings.Count(string(body), "TERM")
 }
 
-// leftInUserNamespace names each live process in the user namespace user holds or one nested
-// under it, but the stage itself, by its pid and its command line, read through the walk of the
-// role namespace cases (processNamespaces.in), which is the tests' own and not the launcher's
-// sweep's: `none` where there is none.
 func leftInUserNamespace(user *os.File) string {
 	hold := roleHold{links: map[string]string{}, user: user}
 	entries, err := os.ReadDir("/proc")
@@ -474,18 +435,11 @@ func leftInUserNamespace(user *os.File) string {
 	return strings.Join(left, "; ")
 }
 
-// microVMRecorder is what a recorder writes: every signal it gets at Record, its pid at Ready once
-// it records, and whether SIGTERM ends it once recorded, as role B's shim's does, so the stage can
-// stop that role at a row's end.
 type microVMRecorder struct {
 	Record, Ready string
 	ExitOnTerm    bool
 }
 
-// TestMicroVMRecorderHelper is the recorder: role B's shim and the stage's sentinel. It records
-// the name of every signal it gets, one a line, but SIGURG, which the Go runtime sends its own
-// threads, and SIGCHLD; SIGKILL, which no process can catch, reads as its end.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRecorderHelper(t *testing.T) {
 	encoded := os.Getenv(microVMRecorderEnv)
@@ -518,7 +472,6 @@ func TestMicroVMRecorderHelper(t *testing.T) {
 	}
 }
 
-// recorderStart is the argv and the environment that run a recorder writing to record and ready.
 func recorderStart(t *testing.T, record, ready string, exitOnTerm bool) (argv, env []string, err error) {
 	body, err := json.Marshal(microVMRecorder{Record: record, Ready: ready, ExitOnTerm: exitOnTerm})
 	if err != nil {
@@ -527,15 +480,12 @@ func recorderStart(t *testing.T, record, ready string, exitOnTerm bool) (argv, e
 	return append([]string{stageSelf}, reentry(t, "TestMicroVMRecorderHelper")...), []string{microVMRecorderEnv + "=" + string(body)}, nil
 }
 
-// microVMSentinel is the stage's sentinel: a child of the stage's, outside every role, that
-// records every signal it gets, watched by its pidfd.
 type microVMSentinel struct {
 	cmd    *exec.Cmd
 	record string
 	watch  pidfdWatch
 }
 
-// startSentinel starts the sentinel and answers once it records.
 func (s *microVMStage) startSentinel() (*microVMSentinel, error) {
 	record, ready := filepath.Join(s.plan.Mount, "sentinel-signals"), filepath.Join(s.plan.Mount, "sentinel-ready")
 	argv, env, err := recorderStart(s.t, record, ready, false)
@@ -557,16 +507,12 @@ func (s *microVMStage) startSentinel() (*microVMSentinel, error) {
 	return &microVMSentinel{cmd: cmd, record: record, watch: watch}, nil
 }
 
-// end kills the sentinel and waits for it; a launcher the row ran may have reaped it first, as
-// PID 1's reaper reaps every child of the stage's it does not leave to a wait (reapOrphans).
 func (sn *microVMSentinel) end() {
 	_ = sn.cmd.Process.Kill()
 	_ = sn.cmd.Wait()
 	sn.watch.close()
 }
 
-// reportUntouched prints whether role B's shim, watched by bWatch, and the sentinel still run, and
-// what signals each recorded.
 func (s *microVMStage) reportUntouched(bWatch pidfdWatch, sentinel *microVMSentinel) {
 	fmt.Printf("stage b-alive=%s\n", bWatch.alive())
 	fmt.Printf("stage b-signals=%s\n", signalsIn(s.roleTmp("b", "signals")))
@@ -574,9 +520,6 @@ func (s *microVMStage) reportUntouched(bWatch pidfdWatch, sentinel *microVMSenti
 	fmt.Printf("stage sentinel-signals=%s\n", signalsIn(sentinel.record))
 }
 
-// reportRoleA prints how role A ended: whether each process it watched is gone (watch), whether
-// any live process is left in its user namespace (user), the SIGTERMs each process A left
-// recorded, and whether its shim saved.
 func (s *microVMStage) reportRoleA(watch pidfdWatch, user *os.File) {
 	fmt.Printf("stage a-gone=%s\n", watch.gone())
 	fmt.Printf("stage a-left=%s\n", leftInUserNamespace(user))
@@ -586,8 +529,6 @@ func (s *microVMStage) reportRoleA(watch pidfdWatch, user *os.File) {
 	fmt.Printf("stage saved=%s\n", presence(s.roleTmp("a", "saved")))
 }
 
-// watchRoleA opens role A's user namespace from the pid of its role-init and a pidfd on its shim
-// and each process the shim left, as ready names them, and then lets the shim go (leaveRoleState).
 func (s *microVMStage) watchRoleA(ready map[string]int, roleInit int) (pidfdWatch, *os.File, error) {
 	user, err := os.Open(fmt.Sprintf("/proc/%d/ns/user", roleInit))
 	if err != nil {
@@ -610,14 +551,10 @@ func (s *microVMStage) watchRoleA(ready map[string]int, roleInit int) (pidfdWatc
 	return watch, user, nil
 }
 
-// state runs the plan's row (microVMRow). In every row but the launcher's the stage stands for the
-// launcher: it starts both roles' role-init in microVM mode itself (newRoleProcess) and sends the
-// row's stop. A failure returns at once: the stage is the init of its PID namespace, so its end
-// ends every process of the row.
 func (s *microVMStage) state() error {
 	row := s.plan.Row
 	if row.DrainBound > 0 {
-		roleInitLaunch = roleInitHelperLaunch(s.t, stageSelf, roleDrainBoundEnv+"="+row.DrainBound.String())
+		s.launch = roleInitHelperLaunch(s.t, stageSelf, roleDrainBoundEnv+"="+row.DrainBound.String())
 	}
 	sentinel, err := s.startSentinel()
 	if err != nil {
@@ -666,11 +603,6 @@ func (s *microVMStage) state() error {
 			return fmt.Errorf("stop role A: %w", err)
 		}
 	case "draining":
-		// The session process records the drain's SIGTERM, which role-init sends once it has
-		// left its loop over the shim and reported the shim's status: from then on no stop can
-		// reach that loop.
-		// The wait is not cut short by a.ended: role-init closes its status pipe once it has
-		// reported the shim's status, which is before its drain begins.
 		if !awaitPath(s.roleTmp("a", "setsid.terms"), nil, s.plan.Deadline) {
 			a.finish()
 			return errors.New("role-init never sent the session process its drain's SIGTERM")
@@ -690,20 +622,8 @@ func (s *microVMStage) state() error {
 	return nil
 }
 
-// launcherState runs a launcher row: both roles through the launcher's own Run, with
-// Config.MicroVM set, the stage standing for the daemon over loopback as newFleetDialedOf has a
-// test do, so manager.command starts role-init in microVM mode, its wait sweeps the role, and the
-// orphan reaper of the container's PID 1, which the stage is, reaps what the sweep kills. Role A's
-// generation ends by the row's event, its exit is read from the role's state, and its next
-// generation is started and stopped. A row whose hold fails (HoldFails) starts no generation of
-// role A: its start's refusal is read in the exit's place.
 func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	row := s.plan.Row
-	roleHome, roleHomeMounts, roleFixedRoot = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot
-	// The launcher is the stage, PID 1 of its PID namespace, so it runs the git lock sweep, which
-	// reads its working directory as a workspace until a start names one (serveGitLockSweep): the
-	// stage stands on its own memory filesystem, so the sweep can never take this machine's own
-	// checkout for the pod's clone.
 	if err := os.Chdir(s.plan.Mount); err != nil {
 		return err
 	}
@@ -720,11 +640,13 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		tokens = append(tokens, token)
 	}
 	listener := listenForLauncher(s.t, tokens...)
-	// A row whose hold fails replaces the launcher's open before Run starts the managers that call it.
 	var held <-chan heldRoleA
-	armHold := func() {}
+	armHold, lookAgain := func() {}, func() error { return nil }
 	if row.HoldFails {
-		held, armHold = s.failRoleAHold()
+		held, armHold, lookAgain = s.failRoleAHold(row.LookFails)
+	}
+	if row.Unreadable {
+		armHold = breakNextHold()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -733,6 +655,8 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 			Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-legion-208", PodUID: "pod-1",
 			RolesDir: s.cover.RolesDir, Roles: []string{"a", "b"}, Stdout: os.Stdout, Stderr: os.Stdout,
 			StopGrace: 5 * time.Second, MicroVM: true,
+			roleHome: s.cover.Home, roleHomeMounts: s.cover.HomeMounts, roleFixedRoot: s.cover.FixedRoot,
+			roleInitLaunch: s.launch,
 		})
 		listener.codeReturned(err)
 		result <- err
@@ -801,6 +725,7 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		}
 		watch, user = taken.watch, taken.user
 	} else {
+		armHold()
 		if got := conns["a"].start(startA); !got.OK {
 			return fmt.Errorf("start role A: %s", got.Error)
 		}
@@ -823,14 +748,26 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		case !ok:
 			fmt.Printf("stage stop=answered %#v\n", answer)
 		case !stopped.OK:
-			fmt.Printf("stage stop=%s\n", stopped.Error)
+			fmt.Printf("stage stop=%s\n", oneLine(stopped.Error))
+			last := conns["a"].latest.LastExit
+			fmt.Printf("stage exit-told-first=%t\n", last != nil && last.Generation == 1)
+		case row.LookFails:
+			return errors.New("the launcher answered role A's stop OK while it could not look for role A's processes")
 		default:
 			fmt.Println("stage stop=ok")
 		}
 		fmt.Printf("stage stop-took=%s\n", took)
 		fmt.Printf("stage stop-bound=%s\n", row.Grace+roleNamespaceDrain)
 	}
-	if !row.HoldFails {
+	if row.LookFails {
+		fmt.Printf("stage early-gone=%s\n", watch.gone())
+		early := conns["a"].start(shimwire.LauncherStart{ID: "start-a-early", Generation: 2, Argv: []string{"/bin/sh", "-c", "exec /bin/sleep 600"}})
+		fmt.Printf("stage early-start=%s\n", early.Error)
+		if err := lookAgain(); err != nil {
+			return err
+		}
+	}
+	if !row.HoldFails || row.LookFails {
 		exit := conns["a"].awaitExit(1)
 		fmt.Printf("stage exit-code=%d\n", exit.Code)
 		fmt.Printf("stage exit-signal=%s\n", exit.Signal)
@@ -848,25 +785,16 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	return nil
 }
 
-// heldRoleA is what the stand-in open of a HoldFails row hands the stage: a pidfd on role A's
-// role-init, its shim and each process the shim left, and role A's user namespace, each taken
-// before the stand-in refused, or the error that kept the stand-in from taking them.
 type heldRoleA struct {
 	watch pidfdWatch
 	user  *os.File
 	err   error
 }
 
-// failRoleAHoldError is the error the stand-in open of a HoldFails row refuses with.
 var failRoleAHoldError = errors.New("the stand-in open refuses role A's user namespace")
 
-// failRoleAHold replaces the launcher's open of a role-init's user namespace (holdRoleNamespace),
-// in this stage's process alone, with a stand-in that opens it as the launcher does, but on its
-// first call after arm: then it waits for role A's stand-in to be ready, so role A's shim has left
-// its four processes, takes a pidfd on role-init, on the shim and on each of the four and opens
-// role A's user namespace (watchRoleA), hands them to the stage on the channel it answers, and
-// refuses with failRoleAHoldError.
-func (s *microVMStage) failRoleAHold() (<-chan heldRoleA, func()) {
+func (s *microVMStage) failRoleAHold(lookFails bool) (<-chan heldRoleA, func(), func() error) {
+	var files syscall.Rlimit
 	open := holdRoleNamespace
 	var armed atomic.Bool
 	held := make(chan heldRoleA, 1)
@@ -874,13 +802,30 @@ func (s *microVMStage) failRoleAHold() (<-chan heldRoleA, func()) {
 		if !armed.CompareAndSwap(true, false) {
 			return open(roleInit)
 		}
-		held <- s.takeRoleA(roleInit)
+		taken := s.takeRoleA(roleInit)
+		if lookFails && taken.err == nil {
+			taken.err = errors.Join(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files),
+				syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}))
+		}
+		held <- taken
 		return nil, failRoleAHoldError
 	}
-	return held, func() { armed.Store(true) }
+	return held, func() { armed.Store(true) }, func() error { return syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files) }
 }
 
-// takeRoleA is what the stand-in open takes of role A once its stand-in is ready (heldRoleA).
+func breakNextHold() func() {
+	open := holdRoleNamespace
+	var armed atomic.Bool
+	holdRoleNamespace = func(roleInit int) (*os.File, error) {
+		file, err := open(roleInit)
+		if err == nil && armed.CompareAndSwap(true, false) {
+			_ = file.Close()
+		}
+		return file, err
+	}
+	return func() { armed.Store(true) }
+}
+
 func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
 	ready, err := s.awaitReady("a", nil)
 	if err != nil {
@@ -900,10 +845,14 @@ func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
 	return heldRoleA{watch: watch, user: user}
 }
 
-// startShim runs one generation of role over the stage's layout through role-init in microVM mode,
-// with argv its shim and env added to the stage's own environment.
 func (s *microVMStage) startShim(role string, generation uint64, argv, env []string) (*roleProcess, error) {
-	process, err := newRoleProcess(RoleInitConfig{RoleCover: s.cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
+	return s.startShimInPod(role, generation, argv, env, "")
+}
+
+func (s *microVMStage) startShimInPod(role string, generation uint64, argv, env []string, adminDir string) (*roleProcess, error) {
+	cover := s.cover
+	cover.AdminDir = adminDir
+	process, err := newRoleProcess(RoleInitConfig{RoleCover: cover, Role: role, Generation: generation, MicroVM: true, Argv: argv, launch: s.launch},
 		append(os.Environ(), env...), os.Stdout, os.Stderr)
 	if err != nil {
 		return nil, err
@@ -914,24 +863,11 @@ func (s *microVMStage) startShim(role string, generation uint64, argv, env []str
 	return process, nil
 }
 
-// leftoverScript is each process role A's shim leaves (leaveRoleProcesses), run as `sh -c
-// leftoverScript sh <name> <stays>`: it records every SIGTERM it gets in its own /tmp and leaves
-// on it, or stays where stays is yes, says its pid once its trap is set, and waits on a sleep of
-// its own, so a trapped signal ends the wait at once. Its loop starts a new sleep whenever its
-// sleep ends, so it leaves on the stop only where its own SIGTERM is pending before its sleep's
-// can end it, the order role-init's stop sends them in (descendantsIn): sent the sleep first, the
-// shell started a sleep the stop never reached, and the drain of a shim that exits on its own ran
-// to its bound.
 const leftoverScript = `name=$1 stays=$2
 trap 'echo TERM >>"/tmp/$name.terms"; [ "$stays" = yes ] || exit 0' TERM
 echo $$ >"/tmp/$name.pid.new" && mv "/tmp/$name.pid.new" "/tmp/$name.pid"
 while :; do /bin/sleep 600 & wait $!; done`
 
-// leaveRoleProcesses starts the four processes role A leaves in every state row, each holding
-// role-init's output as every process of a role does, and answers their pids once each has said it
-// is ready: setsid, in a session of its own, which stays on SIGTERM where the plan says so; group,
-// in a process group of its own; userns, in a user namespace nested under the shim's; and orphan,
-// left by a shell that then exits, so its parent is role-init.
 func leaveRoleProcesses(plan microVMAgentPlan) (map[string]int, error) {
 	stays := "no"
 	if plan.IgnoreTerm {
@@ -980,10 +916,6 @@ func leaveRoleProcesses(plan microVMAgentPlan) (map[string]int, error) {
 	return pids, nil
 }
 
-// leaveRoleState is role A's shim of a state row: it leaves its four processes, says their pids,
-// its own and role-init's (writeReady), waits for the stage to let it go, and then does what the
-// row's shim does (microVMRow.Shim). A shim that catches SIGTERM registers for it first of all, so
-// no stop reaches it unhandled.
 func leaveRoleState(plan microVMAgentPlan, say func(key, value string)) error {
 	terms := make(chan os.Signal, 8)
 	if plan.Shim == "stop" || plan.Shim == "hang" || plan.Shim == "kill-init" {
@@ -1055,8 +987,6 @@ func leaveRoleState(plan microVMAgentPlan, say func(key, value string)) error {
 	if !ok || err != nil {
 		return fmt.Errorf("no shim %q", plan.Shim)
 	}
-	// Whether the shim started with the signal ignored, read before its own Notify installs a
-	// handler over an inherited ignore and hides it (groupShimSignal).
 	sig := syscall.Signal(n)
 	say("ignored", map[bool]string{true: "yes", false: "no"}[signal.Ignored(sig)])
 	got := make(chan os.Signal, 1)
@@ -1071,4 +1001,326 @@ func leaveRoleState(plan microVMAgentPlan, say func(key, value string)) error {
 		return errors.New("the signal sent to the group never reached the shim")
 	}
 	return nil
+}
+
+type leftRole struct {
+	manager *manager
+	active  *child
+	left    pidfdWatch
+	user    *os.File
+}
+
+func roleThatLeavesAProcess(t *testing.T, roleInit string) *leftRole {
+	t.Helper()
+	left := exec.Command("/bin/sleep", "600")
+	left.SysProcAttr = &syscall.SysProcAttr{}
+	enterRoleUserNamespace(os.Getuid())(left.SysProcAttr)
+	if err := left.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = left.Process.Kill(); _ = left.Wait() })
+	watch, err := watchProcesses(map[string]int{"left": left.Process.Pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watch.close)
+	user, err := os.Open(fmt.Sprintf("/proc/%d/ns/user", left.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = user.Close() })
+	unreadable, err := os.Open("/proc/self/ns/user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unreadable.Close()
+
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
+	_, m.stderr = m.log.writers("tester")
+	ready, started, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ready.Close() })
+	cmd := exec.Command("/bin/sh", "-c", roleInit)
+	cmd.Stdout = started
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = started.Close()
+	if _, err := ready.Read(make([]byte, 1)); err != nil {
+		t.Fatalf("read that role-init's stand-in is up: %v", err)
+	}
+	active := &child{generation: 1, pid: cmd.Process.Pid, process: cmd.Process, dir: t.TempDir(), user: unreadable,
+		unproven: make(chan struct{}), done: make(chan struct{})}
+	m.child = active
+	go m.wait(cmd, active)
+	return &leftRole{manager: m, active: active, left: watch, user: user}
+}
+
+func (r *leftRole) stop(grace time.Duration) shimwire.LauncherStopResult {
+	return r.manager.stop(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: int(grace.Milliseconds())})
+}
+
+func TestAStopWhoseLookForWhatTheRoleLeftFailsIsNotAnsweredOK(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	role := roleThatLeavesAProcess(t, "echo up; exec /bin/sleep 600")
+	answer := role.stop(200 * time.Millisecond)
+	if alive := role.left.alive(); alive != "yes" {
+		t.Fatalf("the process the role left is alive: %s, want yes: the case needs one that still runs", alive)
+	}
+	if answer.OK {
+		t.Fatalf("the stop answered %+v while a process of the role still runs", answer)
+	}
+	m := role.manager
+	m.mu.Lock()
+	child, exit := m.child, m.lastExit
+	m.mu.Unlock()
+	if child != role.active || exit == nil || exit.Generation != 1 {
+		t.Fatalf("the launcher reports child %v and exit %+v, want generation 1 as both: it exited, and it may still run", child, exit)
+	}
+
+	role.active.userMu.Lock()
+	role.active.user = role.user
+	role.active.userMu.Unlock()
+	testwait.Receive(t, "the launcher's next look to find the role ended", role.active.done)
+	if gone := role.left.gone(); gone != "yes" {
+		t.Fatalf("the process the role left is gone: %s, want yes once the look works", gone)
+	}
+	m.mu.Lock()
+	child = m.child
+	m.mu.Unlock()
+	if child != nil {
+		t.Fatalf("the launcher still reports child %+v after its role ended", child)
+	}
+	if again := role.stop(200 * time.Millisecond); !again.OK {
+		t.Fatalf("the same stop asked again once the role has ended answered %+v, want OK", again)
+	}
+}
+
+func TestAStopIsAnsweredOKWhereRoleInitEndedItsRoleAndTheLauncherCannotLook(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	role := roleThatLeavesAProcess(t, "trap 'kill $!; exit 0' TERM; /bin/sleep 600 & echo up; wait")
+	if answer := role.stop(waitBound(t)); !answer.OK {
+		t.Fatalf("the stop answered %+v, want OK: role-init exited 0, which it does only once nothing of its role is left", answer)
+	}
+}
+
+const unheldHelperEnv = "LEGION_TEST_UNHELD_ROLE_INIT"
+
+func TestARoleInitThatDiesBeforeTheLauncherHoldsItIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestUnheldRoleInitHelper")...)
+	helper.Env = append(os.Environ(), unheldHelperEnv+"=1")
+	if output, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestUnheldRoleInitHelper(t *testing.T) {
+	if os.Getenv(unheldHelperEnv) == "" {
+		return
+	}
+	started := filepath.Join(t.TempDir(), "started")
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", namespaced: true, private: t.TempDir(), log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{},
+		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Second, roleInitLaunch: func(RoleInitConfig) ([]string, []string, error) {
+			return []string{"/bin/sh", "-c", "/bin/sleep 600 >/dev/null 2>&1 3>&- & echo $! > " + started + ".new; mv " + started + ".new " + started + "; wait"}, nil, nil
+		}}}
+	_, m.stderr = m.log.writers("tester")
+	open := holdRoleNamespace
+	var refuse atomic.Bool
+	refuse.Store(true)
+	var watch pidfdWatch
+	holdRoleNamespace = func(roleInit int) (*os.File, error) {
+		if !refuse.Load() {
+			return open(roleInit)
+		}
+		if watch == nil {
+			if !awaitPath(started, nil, time.Now().Add(waitBound(t))) {
+				t.Error("role-init's stand-in started no process")
+			}
+			raw, _ := os.ReadFile(started)
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+			watch, _ = watchProcesses(map[string]int{"left": pid})
+			_ = syscall.Kill(roleInit, syscall.SIGKILL)
+			testwait.Eventually(t, "role-init's stand-in to be dead and not reaped", func() bool {
+				state, _, _, _ := statStateParentAndGroup("/proc", roleInit)
+				return exitedState(state)
+			})
+		}
+		return nil, syscall.EMFILE
+	}
+	start := func(generation uint64) shimwire.LauncherStartResult {
+		return m.start(context.Background(), shimwire.LauncherStart{ID: fmt.Sprintf("start-%d-%t", generation, refuse.Load()), Generation: generation, Argv: []string{"/bin/true"}}, startMark{received: time.Now()})
+	}
+	if first := start(1); first.OK {
+		t.Fatalf("start 1 = %+v, want it refused: its role-init was never held", first)
+	}
+	defer watch.close()
+	stopped := m.stop(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 200})
+	next := start(2)
+	if alive := watch.alive(); alive != "yes" {
+		t.Fatalf("what the dead role-init started is alive: %s, want yes: the case needs it", alive)
+	}
+	if stopped.OK || !strings.Contains(stopped.Error, "cannot yet tell") || next.OK {
+		t.Fatalf("with what role-init started still running, stop 1 = %+v and start 2 = %+v, want both refused", stopped, next)
+	}
+	m.mu.Lock()
+	kept := m.child
+	m.mu.Unlock()
+	refuse.Store(false)
+	testwait.Receive(t, "the launcher to end what the dead role-init started", kept.done)
+	if gone := watch.gone(); gone != "yes" {
+		t.Fatalf("what the dead role-init started is gone: %s, want yes", gone)
+	}
+	if again := start(2); !again.OK {
+		t.Fatalf("start 2 once nothing of generation 1 is left = %+v, want OK", again)
+	}
+	if stopped := m.stop(shimwire.LauncherStop{ID: "stop-2", Generation: 2, GraceMs: 200}); !stopped.OK {
+		t.Fatalf("stop 2 = %+v, want OK", stopped)
+	}
+	refuse.Store(true)
+	if third := start(3); third.OK {
+		t.Fatalf("start 3 = %+v, want it refused: its role-init was never held", third)
+	}
+	m.mu.Lock()
+	kept = m.child
+	m.mu.Unlock()
+	testwait.Eventually(t, "the role-init of a refused start to be stopped, so that it starts no agent", func() bool {
+		state, _, _, _ := statStateParentAndGroup("/proc", kept.pid)
+		return state == "T"
+	})
+	refuse.Store(false)
+	testwait.Receive(t, "the launcher to end the role-init of the refused start", kept.done)
+}
+
+const roleEndHelperEnv = "LEGION_TEST_ROLE_END"
+
+func TestRoleInitSaysThatItCannotLookForWhatItsRoleLeft(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestRoleEndHelper")...)
+	helper.Env = append(os.Environ(), roleEndHelperEnv+"=1")
+	output, err := helper.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "role end: not known") {
+		t.Fatalf("role-init's end with no descriptor left to read /proc by: %v\n%s", err, output)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestRoleEndHelper(t *testing.T) {
+	if os.Getenv(roleEndHelperEnv) == "" {
+		return
+	}
+	left := exec.Command("/bin/sleep", "600")
+	if err := left.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = left.Process.Kill(); _ = left.Wait() }()
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if in, err := inUserNamespace(left.Process.Pid, unix.Stat_t{}); err == nil {
+		t.Fatalf("a process whose stat cannot be read is in the role's user namespace: %t with no error, want the error: it may be the role's", in)
+	}
+	if err := endRoleProcesses(RoleInitConfig{MicroVM: true, Stderr: os.Stderr}, true); errors.Is(err, ErrRoleLeft) {
+		fmt.Println("role end: not known")
+	} else {
+		fmt.Println("role end:", err)
+	}
+}
+
+const unreadableHelperEnv = "LEGION_TEST_UNREADABLE_PROCESS"
+
+func TestRoleInitDoesNotCountAProcessItCannotReadAsGone(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestUnreadableProcessHelper")...)
+	helper.Env = append(os.Environ(), unreadableHelperEnv+"=1")
+	helper.SysProcAttr = roleStageAttr()
+	helper.SysProcAttr.Cloneflags &^= syscall.CLONE_NEWPID
+	if output, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in namespaces of its own; here it returns at once.
+func TestUnreadableProcessHelper(t *testing.T) {
+	if os.Getenv(unreadableHelperEnv) == "" {
+		return
+	}
+	pids := map[string]int{}
+	for _, name := range []string{"readable", "unreadable"} {
+		process := exec.Command("/bin/sleep", "600")
+		if err := process.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = process.Process.Kill() }()
+		pids[name] = process.Process.Pid
+	}
+	watch, err := watchProcesses(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.close()
+	makeUnreadable := func(pid int) {
+		stat := fmt.Sprintf("/proc/%d/stat", pid)
+		if err := unix.Mount("/proc/self/mem", stat, "", unix.MS_BIND, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.ReadFile(stat); !errors.Is(err, unix.EIO) {
+			t.Fatalf("read %s: %v, want EIO: the case needs a process that cannot be read", stat, err)
+		}
+	}
+	makeUnreadable(pids["unreadable"])
+	if err := signalDescendants(os.Getpid(), syscall.SIGTERM); err == nil {
+		t.Error("the signal to the role's processes reported no error, though one of them cannot be read")
+	}
+	testwait.Eventually(t, "the readable process to end by its SIGTERM", func() bool { return slices.Equal(watch.running(), []string{"unreadable"}) })
+	if err := endRoleProcesses(RoleInitConfig{MicroVM: true, Stderr: os.Stderr}, true); !errors.Is(err, ErrRoleLeft) {
+		t.Errorf("role-init's end while a process it cannot read still runs: %v, want ErrRoleLeft", err)
+	}
+	if left := watch.running(); !slices.Equal(left, []string{"unreadable"}) {
+		t.Errorf("still running: %v, want the process that cannot be read: the case needs it", left)
+	}
+
+	unheld := exec.Command("/bin/sh", "-c", "/bin/sleep 600 & /bin/sleep 600 & wait")
+	if err := unheld.Start(); err != nil {
+		t.Fatal(err)
+	}
+	started := testwait.Until(t, "the unheld role-init to start two processes", func() ([]descendant, bool) {
+		listed, _ := roleDescendants(unheld.Process.Pid)
+		return listed, len(listed) == 2
+	})
+	children, err := watchProcesses(map[string]int{"unreadable": started[0].pid, "readable": started[1].pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer children.close()
+	defer func() { _ = syscall.Kill(started[0].pid, syscall.SIGKILL) }()
+	makeUnreadable(started[0].pid)
+	if err := endUnheldRoleInit(unheld.Process.Pid); err == nil {
+		t.Error("the end of an unheld role-init reported no error, though one of its processes cannot be read")
+	}
+	_ = unheld.Wait()
+	if left := children.running(); !slices.Equal(left, []string{"unreadable"}) {
+		t.Errorf("still running after the end of an unheld role-init: %v, want only the process that cannot be read", left)
+	}
 }

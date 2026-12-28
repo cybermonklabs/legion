@@ -20,20 +20,11 @@ import {
   type Verdict,
 } from "./production-check-runtime.ts";
 
-/** A production check of Dispatch meaning search. Everything it prints is from an
- * allowlist: validated keys, kind names, positions, counts, the validated build commit, the
- * place, match or mismatch, and a fixed failure category. It never prints a URL, the token, a
- * response body, an issue title, a query, the coverage identity or an exception's text, since
- * the repository is public and those carry private hosts and names. */
-
 const WHOLE_SECONDS = /^[0-9]+$/;
 const POSTGRES_URL = /^postgres(?:ql)?:\/\//;
-/** A2 looks for the issue's own row among this many results, and asks search for no more. */
 const A2_DEPTH = 5;
 const COVERAGE_INTERVAL_MS = 5000;
 const DEFAULT_COVERAGE_WAIT_SECONDS = 600;
-/** `search_text`'s pattern and replacement (`migrations/0056_search_text.up.sql`), bound as
- * parameters rather than created as a temporary function. */
 const SEARCH_TEXT_PATTERN = "((?:[A-Za-z0-9.-]+_){16})";
 const SEARCH_TEXT_REPLACEMENT = "\\1 ";
 
@@ -49,7 +40,6 @@ const USAGE = {
 
 const SearchAnswer = z.looseObject({ results: z.array(z.unknown()) });
 
-/** The fields of a search result A2 reads. */
 const SearchHit = z.looseObject({
   kind: z.string(),
   owner: z.looseObject({ kind: z.string(), key: z.unknown() }),
@@ -70,7 +60,6 @@ const CoverageCounts = z
   .refine((counts) => counts.items === counts.current + counts.lacking + counts.failed);
 type CoverageCounts = z.infer<typeof CoverageCounts>;
 
-/** The coverage report, `GET /api/v1/search/coverage`. Its kinds are whatever it lists. */
 const CoverageReport = z.looseObject({
   identity: z.string().nullable(),
   place: z.enum(["bedrock", "azure"]).nullable(),
@@ -81,12 +70,8 @@ const CoverageReport = z.looseObject({
 });
 type CoverageReport = z.infer<typeof CoverageReport>;
 
-/** One row of the lexer's statement, as Bun's `SQL` answers it. */
 const LexemeRows = z.tuple([z.looseObject({ issue: z.array(z.string()), query: z.string() })]);
 
-/** The fixed words this check prints in place of an error's own text: the shared ones, and the
- * two of its own — an answer that shows nothing of meaning search, and a lexeme database it
- * could not read. */
 type Category = SharedCategory | "no-results" | "lexeme-database";
 
 interface Pair {
@@ -101,17 +86,13 @@ interface Options {
   readonly coverage?: { readonly expectModel: string; readonly waitSeconds: number };
 }
 
-/** The reads the checks make of Dispatch, each answering the parsed JSON it received. */
 export interface DispatchReads {
-  /** `GET /healthz`, whose body is read on 200 and on 503. */
   healthz(): Promise<unknown>;
   search(query: string, options?: { readonly limit: number }): Promise<unknown>;
   issue(key: string): Promise<unknown>;
-  /** `GET /api/v1/search/coverage`. */
   coverage(): Promise<unknown>;
 }
 
-/** Postgres's `english` lexemes for an issue's own search row and for a query. */
 interface Lexemes {
   readonly issue: readonly string[];
   readonly query: readonly string[];
@@ -152,7 +133,6 @@ type PairResult =
       readonly key: string;
       readonly verdict: "unavailable";
       readonly category: Category;
-      /** What the pair's search found, or null when the search itself was unavailable. */
       readonly found: PairFound | null;
     }
   | {
@@ -164,7 +144,6 @@ type PairResult =
 interface CoverageJudgement {
   readonly verdict: "pass" | "fail";
   readonly identityMatch: boolean;
-  /** Whether lacking items are all that keeps the snapshot from passing, so a later read may. */
   readonly onlyLacking: boolean;
 }
 
@@ -186,7 +165,6 @@ function parsePair(value: string): Pair {
   return { key, query };
 }
 
-/** The flags as `parseArgs` reads them, before their rules are checked. */
 function readFlags(argv: readonly string[]) {
   try {
     return parseArgs({
@@ -202,7 +180,6 @@ function readFlags(argv: readonly string[]) {
       strict: true,
     }).values;
   } catch {
-    // parseArgs names what it refused, so its message is never repeated.
     throw new UsageError(USAGE.arguments);
   }
 }
@@ -232,11 +209,6 @@ export function parseArguments(argv: readonly string[]): Options {
   };
 }
 
-/**
- * Each lexeme `querytree` quotes, once each, in order. Inside a quoted lexeme Postgres doubles a
- * quote and a backslash. `querytree` answers `T` (or nothing) when no part of the query is
- * indexable, which holds no lexeme.
- */
 function queryTreeLexemes(text: string): string[] {
   const lexemes = new Set<string>();
   for (const match of text.matchAll(/'((?:[^'\\]|''|\\.)*)'/gs)) {
@@ -246,17 +218,11 @@ function queryTreeLexemes(text: string): string[] {
   return [...lexemes];
 }
 
-/** How many distinct query lexemes the issue's own row also holds. */
 function sharedLexemes(lexemes: Lexemes): number {
   const issue = new Set(lexemes.issue);
   return new Set(lexemes.query.filter((lexeme) => issue.has(lexeme))).size;
 }
 
-/**
- * A1 fails when search answered with `degraded`, and passes only on a non-empty answer without it.
- * A query with no indexable word gets an empty answer without `degraded` before Dispatch tries the
- * embedder at all, so an empty answer does not show meaning search ran and is unavailable.
- */
 function judgeA1(response: unknown): A1Judgement {
   const answer = SearchAnswer.parse(response);
   const degraded = Object.hasOwn(answer, "degraded");
@@ -266,10 +232,6 @@ function judgeA1(response: unknown): A1Judgement {
   return { degraded: false, results: 0, verdict: "unavailable", category: "no-results" };
 }
 
-/**
- * The 1-based position, within the first `A2_DEPTH` results, of the issue's own row: kind
- * `issue`, owned by the issue. A document, comment, ask or message the issue owns never counts.
- */
 function searchPosition(response: unknown, key: string): number | null {
   const hits = z.array(SearchHit).parse(SearchAnswer.parse(response).results.slice(0, A2_DEPTH));
   const index = hits.findIndex(
@@ -278,15 +240,10 @@ function searchPosition(response: unknown, key: string): number | null {
   return index < 0 ? null : index + 1;
 }
 
-/** A pair passes when its query shares no lexeme with the issue's own row and finds that row. */
 function judgeA2Pair(shared: number, position: number | null): "pass" | "fail" {
   return shared === 0 && position !== null ? "pass" : "fail";
 }
 
-/**
- * The number of the query's lexemes the issue's own row also holds, or why it is unknown: a
- * failed issue read gives its category; a missing or failed lexer gives `lexeme-database`.
- */
 async function sharedCount(
   pair: Pair,
   dispatch: DispatchReads,
@@ -306,11 +263,6 @@ async function sharedCount(
   }
 }
 
-/**
- * One pair: the lexemes its query shares with the issue's own row (when a lexer is given), and
- * the issue row's position in the query's top five. A failed search makes the pair unavailable
- * with its category; otherwise an unknown shared count does, with the category `sharedCount` gave.
- */
 async function checkPair(
   pair: Pair,
   dispatch: DispatchReads,
@@ -334,14 +286,12 @@ async function checkPair(
   return { key: pair.key, verdict: judgeA2Pair(shared, position), found: { shared, position } };
 }
 
-/** A2 passes when any pair passes; else it is unavailable when any pair is; else it fails. */
 function judgeA2(pairs: readonly Pick<PairResult, "verdict">[]): Verdict {
   if (pairs.some((pair) => pair.verdict === "pass")) return "pass";
   if (pairs.some((pair) => pair.verdict === "unavailable")) return "unavailable";
   return "fail";
 }
 
-/** A snapshot passes when its identity is the expected model and every item is current. */
 function judgeCoverage(report: CoverageReport, expectModel: string): CoverageJudgement {
   const identityMatch = report.identity === expectModel;
   const { items, failed, lacking } = report.total;
@@ -353,12 +303,6 @@ function judgeCoverage(report: CoverageReport, expectModel: string): CoverageJud
   };
 }
 
-/**
- * Reads the coverage report until a snapshot passes. It reads again, `COVERAGE_INTERVAL_MS`
- * later, only while lacking items alone keep a snapshot from passing and the next read still
- * falls inside `waitSeconds`; otherwise the last snapshot fails. Any unavailable read ends it as
- * unavailable.
- */
 async function checkCoverage(
   readCoverage: () => Promise<unknown>,
   expectModel: string,
@@ -473,8 +417,6 @@ async function checkA3(
 
 const realClock: Clock = { now: () => Date.now(), sleep: (ms) => Bun.sleep(ms) };
 
-/** Runs the build read and each check the options ask for, prints their lines, and answers the
- * exit code. */
 export async function runChecks(options: Options, deps: CheckDependencies): Promise<number> {
   const { dispatch, out } = deps;
   const verdicts: Verdict[] = [await checkBuild(dispatch, out)];
@@ -492,14 +434,9 @@ export async function runChecks(options: Options, deps: CheckDependencies): Prom
 }
 
 export function liveDispatch(config: DispatchConfig): DispatchReads {
-  // `dispatchSettings` already trimmed the URL's trailing slashes.
-  // The bearer, or the access token this machine traded its own identity for, with the proof
-  // that goes with it; the coverage read goes around DispatchClient, so it presents it itself.
   const credential = config.credential;
-  // A client's deadline runs from its construction, so each read gets a client of its own.
   const client = () => new DispatchClient(config.url, credential);
   return {
-    // Public: it is sent no token.
     healthz: () =>
       readJson(`${config.url}/healthz`, {}, (status) => status === 200 || status === 503),
     search: (query, options) => client().search(query, options),
@@ -517,19 +454,15 @@ export function liveDispatch(config: DispatchConfig): DispatchReads {
   };
 }
 
-/** The lexer over Bun's `SQL`, connected on first use to a Postgres URL or a socket path. */
 function postgresLexer(target: string): Lexer & { close(): Promise<void> } {
   let sql: SQL | undefined;
   return {
     async lexemes(key, title, query) {
       if (sql === undefined) {
-        // Bun refuses a URL naming a socket directory with `?host=`; the `path` form connects.
         sql = POSTGRES_URL.test(target)
           ? new SQL(target)
           : new SQL({ path: target, username: "postgres", database: "postgres" });
       }
-      // The issue row's vector (`migrations/0088_issues_title_lexemes.up.sql`) and search's
-      // query (`api/search.go`), every value bound.
       const [row] = LexemeRows.parse(
         await sql`
           select

@@ -1,29 +1,9 @@
 #!/usr/bin/env bash
-# Restore the evaluation export in a builds Job as the evaluation account. Only synthetic
-# dumps may be restored from a local directory. The caller owns the data directory and the
-# running server on success; on failure the script stops the server and leaves its data on disk.
-#
-# Usage: corpus-copy.sh --source gs://BUCKET/PREFIX|DIR --pg-data DIR --port PORT
-#        --dispatch-migrate BIN --migrations-dir DIR --report JSONL [options]
-# --source: DIR holds the dump files directly or in YYYY-MM-DD subdirectories.
-# --account EMAIL: required for a bucket; must match the metadata server's account.
-# --night YYYY-MM-DD: require this dated folder instead of choosing the newest whole night.
-# A bucket source with --night lists only that night's prefix.
-# --pg-data DIR: an empty directory (or a path initdb can create).
-# --pg-bin DIR: PostgreSQL 18 binaries (otherwise use PG_BIN, or find pg_config on PATH).
-# --migrations-dir DIR: internal/dispatch/store/migrations from the run's main tree.
-# --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes.
-# --omit-table TABLE: test only; hide a required TABLE from the chosen night's listing and refuse it.
-# --no-textsearch: test only; skip preload so the final extension probe fails without the library.
-# The report is replaced on each run. COPY and unknown migration version refusals name the
-# file and the reason. The last stdout line on success is DATABASE_URL=… .
 set -euo pipefail
 set +x
 umask 077
 
 reporting=false
-# A refusal names a table, a file, a version or an account, never a row's text, so it also goes
-# to the report, which a caller frames: a copy Job's stderr reaches no reader.
 fail() {
   printf 'corpus-copy: %s\n' "$*" >&2
   if $reporting; then jq -cn --arg message "$*" '{kind: "refused", $message}' >> "$report" || true; fi
@@ -31,8 +11,6 @@ fail() {
 }
 usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*" >&2; exit 2; }
 
-# schema_migrations supplies versions, not data. Both callers read the same inventory. A line
-# `TABLE optional` names a table that a night may lack: a night without its file is still whole.
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 table_list="$here/corpus-copy-tables.txt"
 [[ -f $table_list && -r $table_list ]] && mapfile -t lines < "$table_list" &&
@@ -100,7 +78,6 @@ for tool in initdb pg_ctl psql createdb pg_config; do
 done
 [[ $("$pg_bin/pg_config" --version) =~ ^PostgreSQL\ 18([.[:space:]]|$) ]] || fail 'PostgreSQL 18 is required'
 
-# Neither URL has a password: this disposable cluster listens only on the Job's loopback.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 admin_url="postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 database_url="postgresql://postgres@127.0.0.1:$port/dispatch_corpus?sslmode=disable"
@@ -141,7 +118,6 @@ start_postgres() {
     [[ -r $("$pg_bin/pg_config" --pkglibdir)/pg_textsearch.so ]] || fail 'missing PostgreSQL library pg_textsearch'
     preload=' -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off'
   fi
-  # Keep the server's own log on disk: even an error during COPY can quote item text.
   pg_options="-h 127.0.0.1 -p $port -c unix_socket_directories= -c dynamic_shared_memory_type=mmap$preload"
   "$pg_bin/initdb" -D "$pg_data" -U postgres --auth=trust --encoding=UTF8 --no-locale >&2
   "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/postgres.log" -o \
@@ -154,15 +130,12 @@ metadata() { curl -q -fsS --noproxy '*' -H 'Metadata-Flavor: Google' "$metadata_
 storage_get() {
   local token
   token=$(metadata token | jq -er '.access_token | strings | select(test("^[A-Za-z0-9._~+/-]+=*$"))')
-  # A fresh token per request also works when a large download outlasts the previous token.
   curl -q -fsS -H @/dev/fd/3 "$@" 3<<EOF
 Authorization: Bearer $token
 EOF
 }
 uri() { jq -nr --arg value "$1" '$value|@uri'; }
 
-# A day's inventory maps the filename without .sql.gz to a Cloud Storage object or local path.
-# Store names separately from their metadata so that ignored entries are never downloaded.
 remember() {
   local day=$1 name=$2
   days["$day"]=1
@@ -177,8 +150,6 @@ list_bucket() {
   storage_url="https://storage.googleapis.com/storage/v1/b/$bucket/o"
   if [[ -n $night ]]; then list_prefix+="$night/"; fi
   while :; do
-    # The listing's page cursor is no credential, but curl reads it from a file all the same,
-    # so no command line of the pod carries a token-shaped field.
     printf '%s' "$page" > "$work/page-cursor"
     storage_get "$storage_url" --get --data-urlencode "prefix=$list_prefix" --data-urlencode "pageToken@$work/page-cursor" \
       --data-urlencode 'fields=items(name,generation,timeCreated),nextPageToken' > "$work/page.json"
@@ -233,7 +204,6 @@ choose_files() {
   if [[ -n $night ]]; then
     order=("$night")
   else
-    # Prefer dated folders; use the files directly in DIR when there are no dated folders.
     mapfile -t order < <(printf '%s\n' "${!days[@]}" | LC_ALL=C sort -r)
     if ((${#order[@]} > 1)) && [[ ${order[0]} == local ]]; then
       order=("${order[@]:1}")
@@ -285,8 +255,6 @@ choose_files() {
   done
 }
 
-# Read only pg_dump's COPY text and sequence settings, not DDL or psql commands. Only write
-# a complete statement shape outside COPY, where psql would interpret arbitrary SQL or commands.
 filter_dump() {
   local table=$1 mode=$2
   gunzip -c -- "${dumps[$table]}" | LC_ALL=C awk -v table="$table" -v mode="$mode" '
@@ -334,15 +302,22 @@ filter_dump() {
 }
 
 report_copy_refusal() {
-  # Only the filter's own refusal goes in the report, not raw tool diagnostics.
   if [[ -s $work/copy-refusal ]]; then fail "$(<"$work/copy-refusal")"; fi
 }
 
 read_versions() {
+  local version
+  local -a lacking=()
   if ! filter_dump schema_migrations versions > "$work/versions"; then
     report_copy_refusal
     return 1
   fi
+  for version in 20261101182501 20261109120100 20261117100016 20261124011834 20261201082431 \
+    20261203101734 20261204124952 20261205103102 20261206010102 20261206095644; do
+    grep -qx "$version" "$work/versions" || lacking+=("$version")
+  done
+  ((${#lacking[@]} == 0)) ||
+    fail "schema_migrations.sql.gz lacks ${lacking[*]}: a server would create their tables after the copy and fill none of them; use a later night"
 }
 
 apply_migrations() {
@@ -374,8 +349,6 @@ WHERE NOT EXISTS (
 SQL
   )
   [[ -z $missing ]] || fail "migrated schema lacks listed table(s): $missing"
-  # Keep catalog definitions across the separate load connections. None of this schema is used
-  # by Dispatch; it is dropped once the indexes are rebuilt.
   psql_copy --set=tables="$joined" >> "$report" <<'SQL'
 BEGIN;
 CREATE SCHEMA corpus_restore;
@@ -430,9 +403,6 @@ SQL
 load_rows() {
   local table
   for table in "${data_tables[@]}"; do
-    # Commit only if the whole gzip stream and its COPY block passed the filter. A COPY error
-    # can quote a row, so report the file by name and keep psql's original diagnostic off stdout/stderr.
-    # PostgreSQL skips COPY's WAL only if this transaction truncates the table first.
     if ! { printf 'BEGIN; SET LOCAL session_replication_role = replica;\nTRUNCATE public.%s CASCADE;\n' "$table";
        filter_dump "$table" rows && printf 'COMMIT;\n'; } |
        psql_copy > /dev/null 2> "$pg_data/corpus-copy-psql.log"; then
@@ -537,6 +507,27 @@ COMMIT;
 SQL
 }
 
+refuse_unlabelled_vectors() {
+  local unlabelled
+  unlabelled=$(psql_copy <<'SQL'
+SELECT count(*) FROM public.embeddings
+WHERE project_key IS NULL AND public.embeddings_owner_project_key(kind, id) IS NOT NULL;
+SQL
+  )
+  ((unlabelled == 0)) ||
+    fail "$unlabelled row(s) of embeddings lack their owner's project_key: this night is from before the labels were complete"
+}
+
+rebuild_projections() {
+  psql_copy >/dev/null <<'SQL'
+BEGIN;
+SET LOCAL statement_timeout = 0;
+SELECT public.priority_members_recompute(array_agg(key), NULL, false) FROM public.issues;
+SELECT public.issue_resolved_recompute(array_agg(key), false) FROM public.issues;
+COMMIT;
+SQL
+}
+
 reset_backfill() {
   psql_copy >/dev/null <<'SQL'
 BEGIN;
@@ -568,7 +559,6 @@ SQL
 }
 
 rebuild_indexes() {
-  # 2.25M * 1536 float32 values take about 13 GiB before the HNSW graph and its tuples.
   psql_copy >/dev/null <<'SQL'
 SET maintenance_work_mem = '20GB';
 SET max_parallel_maintenance_workers = 7;
@@ -581,7 +571,6 @@ SQL
 restart_postgres() {
   "$pg_bin/pg_ctl" -D "$pg_data" -m fast -w stop
   started=false
-  # Writes made with fsync disabled must reach disk before durability is restored.
   "$pg_bin/initdb" -D "$pg_data" --sync-only
   "$pg_bin/pg_ctl" -D "$pg_data" -l "$pg_data/postgres.log" -o "$pg_options" -w start
   started=true
@@ -609,6 +598,8 @@ run_stage prepare prepare_tables
 run_stage load load_rows
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
+run_stage labels refuse_unlabelled_vectors
+run_stage projections rebuild_projections
 run_stage state reset_backfill
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes

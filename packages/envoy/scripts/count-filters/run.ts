@@ -1,10 +1,16 @@
-/** Runs the HTTP driver on an isolated real Dispatch; the launcher owns readiness and its DB. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { startDispatchStack, testDatabaseServer } from "../../../envoy-client/test/dispatch-stack";
 
+const DEADLINE_MARGIN_MS = 5_000;
+const { LEGION_DEADLINE_END, LEGION_PROOF_DEADLINE_MS } = process.env;
+if (!LEGION_PROOF_DEADLINE_MS && LEGION_DEADLINE_END) {
+  process.env.LEGION_PROOF_DEADLINE_MS = String(
+    Number(LEGION_DEADLINE_END) * 1000 - DEADLINE_MARGIN_MS
+  );
+}
 const work = mkdtempSync(join(tmpdir(), "count-filters-"));
 try {
   const stack = await startDispatchStack({
@@ -13,10 +19,6 @@ try {
     binary: process.env.DISPATCH_COUNT_FILTERS_BINARY,
   });
   try {
-    // The driver writes the private project's access rows, which no HTTP route writes, so it
-    // needs the stack's database. The shared stack gives out no DSN: the stack's database is a
-    // database of its own on the test server this runner was given (`ownDatabase` replaces only
-    // the URL's path), so the runner reads the database's name and puts it on that server's URL.
     const databaseName = await stack.readDatabase(
       async (database) =>
         (await database<{ name: string }[]>`select current_database() as name`)[0]?.name

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// A step record is a PUT on the record's own id under its issue, as the daemon's session of the
-// issue's project, the one session Dispatch's route takes a record from. Dispatch writes each field
-// once and keeps what a write leaves out, so the body names every identity field, an empty type
-// and a place of 0 among them, and leaves out each field the daemon does not know yet.
 func TestPutStepWritesTheRecordUnderTheDaemonSession(t *testing.T) {
 	const id = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 	started := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
@@ -37,11 +33,6 @@ func TestPutStepWritesTheRecordUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-// The rating a retro gave the plan goes to the record's rating route, PUT
-// /api/v1/issues/{key}/steps/{id}/rating, never to the step route: Dispatch ignores a body member
-// it does not declare, so a rating sent to the step route would be answered 200 and dropped. The
-// body is the step write's, with the identity of the retro's run, which makes the record where its
-// start and end have not landed yet, plus the rating and its reason.
 func TestPutStepRatingWritesTheRatingOnTheRatingRoute(t *testing.T) {
 	const id = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 	write := StepWrite{Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
@@ -65,12 +56,6 @@ func TestPutStepRatingWritesTheRatingOnTheRatingRoute(t *testing.T) {
 	}
 }
 
-// A run's commits go to the record's commits route, PUT /api/v1/issues/{key}/steps/{id}/commit-set,
-// never to the step route, which ignores a member it does not declare and would answer 200 and
-// drop them. The body is the run's identity, which makes the record where its start and end have
-// not landed yet, and the commits under the names the route reads, and no other field of the
-// record's write: the start and the end are the step route's. A commit the run does not name is
-// left out, since Dispatch writes each once.
 func TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute(t *testing.T) {
 	t.Parallel()
 	const id = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
@@ -117,13 +102,6 @@ func TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute(t *testing.T) {
 	}
 }
 
-// The experiment and the variant of a record's issue go to the record's experiment route, PUT
-// /api/v1/issues/{key}/steps/{id}/experiment, never to the step route or the rating route:
-// Dispatch ignores a body member a route does not declare, so a pair sent to either would be
-// answered 200 and dropped by a Dispatch from before the experiment route, which answers that
-// route its router's NOT_FOUND instead. The body is the run's identity and the pair alone: the
-// write handed to the client carries the start's session and moment, which are the record's own
-// write's (the outbox sends that one first), and none of them reaches this route.
 func TestPutStepExperimentWritesTheVariantOnItsOwnRoute(t *testing.T) {
 	const id = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 	started := time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
@@ -150,13 +128,6 @@ func TestPutStepExperimentWritesTheVariantOnItsOwnRoute(t *testing.T) {
 	}
 }
 
-// The plan of one run of an issue is a PUT on the plan's own id under its issue, as the daemon's
-// session of the issue's project, the one session Dispatch's route takes a plan from. The body
-// names the run, the source and every task with its steps in order and its needs, [] for a task
-// that needs none; a plan of the source default names no document and no version, which Dispatch
-// refuses on such a plan, so the body leaves both out, and a plan of the source owner names both,
-// under the names Dispatch's route reads. A task whose needs are nil, a row the release before
-// wrote, writes no needs member, which Dispatch reads as needs not recorded.
 func TestPutPlanWritesThePlanUnderTheDaemonSession(t *testing.T) {
 	const id = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 	for _, tc := range []struct {
@@ -209,12 +180,6 @@ func TestPutPlanWritesThePlanUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-// The end of a merge that moved back to the retro names each field it knows under the name
-// Dispatch's route reads, the report of the completion that ended it among them: the route ignores
-// a member it does not declare, so a field under another name would be lost with no refusal. Its
-// returned_to is 0, the retro's place, written as a value, where a write that returns nowhere
-// leaves it out (TestPutStepWritesTheRecordUnderTheDaemonSession), so Dispatch can tell the two
-// apart.
 func TestPutStepWritesAnEndUnderTheNamesTheRouteReads(t *testing.T) {
 	const id = "1c2d3e4f-5a6b-5c7d-8e9f-0a1b2c3d4e5f"
 	ended := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
@@ -233,10 +198,6 @@ func TestPutStepWritesAnEndUnderTheNamesTheRouteReads(t *testing.T) {
 	}
 }
 
-// The end of a step names the model its role was set to and each model that answered, under the
-// names Dispatch's route reads. A write that does not know them leaves both out, so Dispatch keeps
-// what it holds: a null answers would read as a statement. A step with no call states an empty
-// list, which Dispatch keeps as one, apart from not knowing.
 func TestPutStepSendsAnswersOnlyWhereKnown(t *testing.T) {
 	const id = "2d3e4f5a-6b7c-5d8e-9f0a-1b2c3d4e5f6a"
 	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)

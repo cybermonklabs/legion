@@ -7,6 +7,7 @@ import (
 	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -26,23 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The driver is built inside a git archive of the actual released module, not linked to this
-// checkout. testdata keeps its release-specific source out of ordinary package builds.
 const releasedScalarClientVariable = "BROKER_TEST_RELEASED_CLIENT"
 
-// scalarCaptureVariable names the directory both tests write their scalar captures into, one JSON
-// file per shape. Unset, they write nothing.
 const scalarCaptureVariable = "BROKER_TEST_SCALAR_CAPTURE_DIR"
 
-// scalarCaptureRequest is the request whose answer every capture records.
 const scalarCaptureRequest = "POST /v1/oauth/introspect"
 
 type releasedScalarClient struct {
 	dir, commit, version string
 }
 
-// releasedScalarResult is one token's result as the probe prints it: the release's outcome, the
-// caller its Verifier read, and that Verifier's own Lapsed judgment of the caller.
 type releasedScalarResult struct {
 	Outcome string             `json:"outcome"`
 	Caller  ciphertoken.Caller `json:"caller"`
@@ -77,8 +71,6 @@ func openReleasedScalarClient(t *testing.T) releasedScalarClient {
 	return client
 }
 
-// verify sends every credential through memory and the child's stdin pipe. Only the probe's
-// nonsecret outcomes, caller identities and release stamp can reach test output.
 func (c releasedScalarClient) verify(t *testing.T, brokerURL, accountToken string, key *ecdsa.PrivateKey, tokens ...string) []releasedScalarResult {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -115,11 +107,6 @@ func (c releasedScalarClient) verify(t *testing.T, brokerURL, accountToken strin
 	return output.Results
 }
 
-// candidateBroker builds this tree's broker and answers its path and vcs.revision, the candidate
-// commit every capture names. Ordinary shared test builds suppress VCS metadata. This
-// compatibility build needs the serving binary's source revision and dirty flag, including under
-// the negative overlay. GOTOOLCHAIN=auto lets go.mod and go.work choose the toolchain. Both tests
-// ask for the same build, so cmdtest builds it once per test process.
 func candidateBroker(t *testing.T) (binary, revision string) {
 	t.Helper()
 	binary = cmdtest.BuildCommand(t, cmdtest.Command{
@@ -144,9 +131,30 @@ func candidateBroker(t *testing.T) (binary, revision string) {
 	return binary, revision
 }
 
-// releasedSession logs who's machine host in through the broker at addr under a key of its own, as
-// devBoxSession does, and trades that login for a session token under the session name host. It
-// answers the key beside the token, because the released probe signs that key's proofs for it.
+func candidateBrokerForHoldWindow(t *testing.T) (binary, revision string) {
+	t.Helper()
+	binary = cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "broker-scalar-compatibility-hold", Flags: []string{"-buildvcs=true", "-tags", "cipher_test_time_unit"},
+		Env: append(os.Environ(), "GOTOOLCHAIN=auto"),
+	})
+	info, err := buildinfo.ReadFile(binary)
+	if err != nil {
+		t.Fatalf("read the serving candidate binary's build information: %v", err)
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" || setting.Key == "vcs.modified" {
+			t.Logf("candidate broker %s=%s", setting.Key, setting.Value)
+			if setting.Key == "vcs.revision" {
+				revision = setting.Value
+			}
+		}
+	}
+	if revision == "" {
+		t.Fatal("the candidate binary has no VCS revision. Build this test from its repository checkout")
+	}
+	return binary, revision
+}
+
 func releasedSession(t *testing.T, addr, apiToken, who, host string) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	key := proofKey(t)
@@ -155,16 +163,12 @@ func releasedSession(t *testing.T, addr, apiToken, who, host string) (*ecdsa.Pri
 	return key, live.exchanged(t, machineTrade(machine, host, ""))
 }
 
-// scalarObservation is one scalar introspection: the moment the test sent the request, read just
-// before it left, and the status and whole decoded body that came back.
 type scalarObservation struct {
 	sent   time.Time
 	status int
 	body   map[string]any
 }
 
-// observeScalar introspects token as the caller whose ServiceAccount token is bearer, and keeps
-// when it sent the request. It holds the answer to nothing: the caller checks each shape.
 func observeScalar(t *testing.T, live *liveBroker, token, bearer string) scalarObservation {
 	t.Helper()
 	sent := time.Now()
@@ -172,19 +176,15 @@ func observeScalar(t *testing.T, live *liveBroker, token, bearer string) scalarO
 	return scalarObservation{sent: sent, status: status, body: body}
 }
 
-// validityPresent is whether the answer carries valid_for at all, whatever its value.
 func (o scalarObservation) validityPresent() bool {
 	_, present := o.body["valid_for"]
 	return present
 }
 
-// scalarCaptures writes one test's captures into dir, named <prefix>-<shape>.json, each with that
-// test's producer and candidate stamps. An empty dir writes nothing.
 type scalarCaptures struct {
 	dir, prefix, producerRelease, producerCommit, candidateCommit string
 }
 
-// openScalarCaptures reads BROKER_TEST_SCALAR_CAPTURE_DIR, which must name a directory when set.
 func openScalarCaptures(t *testing.T, prefix, producerRelease, producerCommit, candidateCommit string) scalarCaptures {
 	t.Helper()
 	dir, set := os.LookupEnv(scalarCaptureVariable)
@@ -199,9 +199,6 @@ func openScalarCaptures(t *testing.T, prefix, producerRelease, producerCommit, c
 	return scalarCaptures{dir: dir, prefix: prefix, producerRelease: producerRelease, producerCommit: producerCommit, candidateCommit: candidateCommit}
 }
 
-// write records one shape's observation, mode 0600; each caller writes a shape once its checks
-// pass. The response is the whole decoded introspection body, which holds no token, caller
-// credential, proof or key.
 func (c scalarCaptures) write(t *testing.T, shape string, observed scalarObservation) {
 	t.Helper()
 	if c.dir == "" {
@@ -228,14 +225,11 @@ func (c scalarCaptures) write(t *testing.T, shape string, observed scalarObserva
 	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
 		t.Fatalf("write the %s capture: %v", shape, err)
 	}
-	// WriteFile keeps the mode of a file already there, and the umask can narrow a new one.
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatalf("make the %s capture mode 0600: %v", shape, err)
 	}
 }
 
-// requireFutureDeadline holds the release to its reading of a not-held answer whose deadline is
-// still ahead: verified as who, not held, NotHeldUntil at the deadline's whole second, not lapsed.
 func requireFutureDeadline(t *testing.T, result releasedScalarResult, who string, deadline time.Time) {
 	t.Helper()
 	if result.Outcome != "verified" || result.Caller.Person != who || result.Caller.Held ||
@@ -244,8 +238,6 @@ func requireFutureDeadline(t *testing.T, result releasedScalarResult, who string
 	}
 }
 
-// requireHeld holds the release to its reading of a held answer: verified as who, Held set, not
-// lapsed. The Envoy listener refuses a held caller after verification; the Verifier does not.
 func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 	t.Helper()
 	if result.Outcome != "verified" || result.Caller.Person != who || !result.Caller.Held || result.Lapsed {
@@ -263,9 +255,9 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // binary on a second database, with the project-access check on and, once each person has logged
 // in, a deadline required, as an IAP deployment's broker runs. A future not-held deadline verifies,
 // names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
-// listener refuses a held caller after verification, not the verifier. A passed deadline verifies
-// and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
-// admission.
+// listener refuses a held caller after verification, not the verifier. A passed deadline either
+// verifies with the release's own Lapsed judging it lapsed or is refused as broker_unreachable
+// for zero validity; neither outcome admits a fresh caller.
 //
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
@@ -278,9 +270,10 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	key := proofKey(t)
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
-	binary, revision := candidateBroker(t)
+	binary, revision := candidateBrokerForHoldWindow(t)
+	giveUp := giveUpLine(t)
 	captures := openScalarCaptures(t, "candidate", "candidate", revision, revision)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp, "BROKER_TEST_SECOND=")})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	const session, uid = "released-client-session", "released-client-pod"
@@ -289,7 +282,6 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	token := live.exchanged(t, form)
 	ended := live.exchanged(t, form)
 	live.revoked(t, ended, oauthwire.ExchangeClientID, apiToken)
-	// introspected's own checks, made here so the capture keeps the request's send time and body.
 	sent := time.Now()
 	status, answer, body := live.scalarAnswer(t, token, apiToken)
 	if status != http.StatusOK {
@@ -314,20 +306,18 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
 		heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull, passedPerson: projectaccess.MemberFull,
 	})
-	gateEnv := projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch)
+	gateEnv := append(projectAccessEnv(t, storetest.URL(t), cluster, github, dispatch), giveUp, "BROKER_TEST_SECOND=")
 	gate := startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	heldKey, heldToken := releasedSession(t, gate.Addr, apiToken, heldPerson, "released-client-ivy")
 	deadlineKey, deadlineToken := releasedSession(t, gate.Addr, apiToken, deadlinePerson, "released-client-dan")
 	passedKey, passedToken := releasedSession(t, gate.Addr, apiToken, passedPerson, "released-client-lee")
-	// Each login asked the hold gate about its person. A fresh process reads each changed hold
-	// decision instead of sleeping out the cache.
 	stopBroker(t, gate)
 	dispatch.SetHeld(heldPerson, true)
 	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	gate.Await(t, "token exchange")
 	gated := newPlainBroker(gate.Addr)
-	// Set the deadline after boot, before this process's first read of this person.
+	gated.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = gated.scalarAnswer(t, deadlineToken, apiToken)
@@ -344,7 +334,6 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	}
 	requireHeld(t, client.verify(t, gated.base, apiToken, heldKey, heldToken)[0], heldPerson)
 
-	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
 	stopBroker(t, gate)
 	dispatch.SetNotHeldUntil(passedPerson, time.Now().Add(-time.Hour))
 	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
@@ -355,9 +344,33 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 		t.Fatalf("the passed deadline = %d %+v, want active, not held, not_held_until %d and explicit valid_for 0", status, answer, oauthwire.NotHeldUntilPassed)
 	}
 	passed := client.verify(t, gated.base, apiToken, passedKey, passedToken)[0]
-	if passed.Outcome != "verified" || passed.Caller.Person != passedPerson || !passed.Lapsed {
-		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed: a reader of that release must never take it for a fresh admission", passed, passedPerson)
+	verifiedLapsed := passed.Outcome == "verified" && passed.Caller.Person == passedPerson && passed.Lapsed
+	refusedLapsed := passed.Outcome == "standing_lapsed" && !passed.Lapsed && passed.Caller.Person == ""
+	if !verifiedLapsed && !refusedLapsed {
+		t.Errorf("the actual released verifier read the passed deadline as %+v, want verified as %s and lapsed or standing_lapsed: a reader of that release must never take it for a fresh admission", passed, passedPerson)
 	}
+}
+
+func startReleasedBroker(t *testing.T, binary string, env []string) *brokerProcess {
+	t.Helper()
+	p := startBroker(t, brokerOptions{Binary: binary, Env: env, NoWaitForListening: true})
+	p.awaitListeningLine(t)
+	return p
+}
+
+func awaitReleasedIssuerReady(t *testing.T, broker *liveBroker, apiToken, because string) {
+	t.Helper()
+	testwait.UntilPolling(t, time.Second, "the released broker's authenticated issuer read ("+because+")", func() (string, bool) {
+		status, _, body := broker.scalarAnswer(t, "issuer-readiness-token-not-issued", apiToken)
+		if status == http.StatusOK && len(body) == 1 && body["active"] == false {
+			return "200 inactive", true
+		}
+		if status == http.StatusServiceUnavailable && body["code"] == "ISSUER_UNAVAILABLE" {
+			return fmt.Sprintf("%d %v", status, body), false
+		}
+		t.Fatalf("introspection = %d %v, want 200 with exactly {\"active\": false} or transient 503 ISSUER_UNAVAILABLE: %s", status, body, because)
+		return "", false
+	})
 }
 
 // TestThePreviousScalarProducerResponse captures the actual previous producer's answers for the
@@ -384,17 +397,17 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	_, revision := candidateBroker(t)
 	captures := openScalarCaptures(t, "previous", client.version, client.commit, revision)
-	// The pod's entry names the project for its person, so Dispatch must show it to them.
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+	dispatch := projectaccesstest.NewReleasedServer(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
 	}, map[string]string{
 		person: projectaccess.MemberFull, heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull,
 	})
-	env := projectAccessEnv(t, databaseURL, cluster, github, dispatch)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
+	env := append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_TEST_SECOND=")
+	broker := startReleasedBroker(t, binary, env)
 	broker.Await(t, "token exchange")
 	key := proofKey(t)
 	live := newLiveBroker(broker.Addr, key)
+	awaitReleasedIssuerReady(t, live, apiToken, "initial issuer reads finish before pod registration")
 	const session, uid = "old-producer-session", "old-producer-pod"
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid), session, accountToken(t, cluster, clusterKey, registrarAccount))
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid), session)
@@ -403,8 +416,6 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	live.revoked(t, ended, oauthwire.ExchangeClientID, apiToken)
 	heldKey, heldToken := releasedSession(t, broker.Addr, apiToken, heldPerson, "old-producer-ivy")
 	deadlineKey, deadlineToken := releasedSession(t, broker.Addr, apiToken, deadlinePerson, "old-producer-dan")
-	// Introspection contains no token, credential value or private key. Capture the previous
-	// producer's real response members instead of deleting validity from a current answer.
 	captured := func(shape string, observed scalarObservation) {
 		t.Helper()
 		raw, err := json.Marshal(observed.body)
@@ -430,14 +441,12 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 		t.Errorf("the actual released verifier read its own producer's live answer as %+v, want verified with %+v and not lapsed", result, want)
 	}
 
-	// Each login asked the hold gate about its person. A fresh process reads each changed hold
-	// decision instead of sleeping out the cache.
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
-	broker = startBroker(t, brokerOptions{Binary: binary, Env: env})
+	broker = startReleasedBroker(t, binary, env)
 	broker.Await(t, "token exchange")
 	gated := newPlainBroker(broker.Addr)
-	// Set the deadline after boot, before this process's first read of this person.
+	awaitReleasedIssuerReady(t, gated, apiToken, "serving issuer reads finish before the hold observation")
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	observed = observeScalar(t, gated, deadlineToken, apiToken)

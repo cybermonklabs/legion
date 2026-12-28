@@ -10,11 +10,6 @@ import (
 	"time"
 )
 
-// doWaiting sends req, a GET without a body. Where GitHub answers that a rate limit holds the
-// read back, it waits as long as the answer says, at most maxReserveWait, and sends it again: a
-// git-facts backfill can need more reads than one hour's limit allows. The wait goes through the
-// client's rateReserve, the one path every wait for the rate limit takes, so the reserve's next
-// hold does not wait for the same reset again.
 func (g githubClient) doWaiting(ctx context.Context, req *http.Request) (*http.Response, error) {
 	for {
 		resp, err := g.client.Do(req)
@@ -33,8 +28,6 @@ func (g githubClient) doWaiting(ctx context.Context, req *http.Request) (*http.R
 	}
 }
 
-// wait sleeps d through the reserve's sleeper and forgets the count the refused answer gave, as
-// hold does after its own wait: the next answer gives the new one.
 func (r *rateReserve) wait(ctx context.Context, d time.Duration) error {
 	if err := r.sleep(ctx, d); err != nil {
 		return err
@@ -45,10 +38,6 @@ func (r *rateReserve) wait(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-// rateLimitWait answers how long a 403 or 429 answer asks the client to wait before it reads
-// again: Retry-After's seconds (a secondary rate limit), else until X-RateLimit-Reset and a second
-// more where X-RateLimit-Remaining is 0; at most maxReserveWait. limited is false for any other
-// answer.
 func rateLimitWait(resp *http.Response, now time.Time) (d time.Duration, limited bool) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
 		return 0, false
@@ -63,7 +52,6 @@ func rateLimitWait(resp *http.Response, now time.Time) (d time.Duration, limited
 	return min(max(time.Unix(reset, 0).Sub(now), 0)+time.Second, maxReserveWait), true
 }
 
-// githubPull is the part of a GitHub pull request the git-facts backfill reads.
 type githubPull struct {
 	Number    uint64     `json:"number"`
 	State     string     `json:"state"`
@@ -71,7 +59,6 @@ type githubPull struct {
 	CreatedAt time.Time  `json:"created_at"`
 }
 
-// found is the state GitHub gives the pull request: open, closed or merged.
 func (p githubPull) found() string {
 	if p.MergedAt != nil {
 		return "merged"
@@ -79,7 +66,6 @@ func (p githubPull) found() string {
 	return strings.ToLower(p.State)
 }
 
-// githubReview is one of GitHub's reviews of a pull request.
 type githubReview struct {
 	ID   uint64 `json:"id"`
 	User struct {
@@ -90,9 +76,6 @@ type githubReview struct {
 	SubmittedAt *time.Time `json:"submitted_at"`
 }
 
-// pullsCreatedSince reads the repository's pull requests, newest creation first, page by page, and
-// stops after the page whose last pull request was created before since. It answers those created
-// at or after since.
 func (g githubClient) pullsCreatedSince(ctx context.Context, repository string, since time.Time) ([]githubPull, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {
@@ -119,7 +102,6 @@ func (g githubClient) pullsCreatedSince(ctx context.Context, repository string, 
 	return pulls, nil
 }
 
-// openPulls reads every open pull request of the repository.
 func (g githubClient) openPulls(ctx context.Context, repository string) ([]githubPull, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {
@@ -146,7 +128,6 @@ func (g githubClient) pullRequest(ctx context.Context, repository string, number
 	return p, err
 }
 
-// pullReviews reads every review of the pull request.
 func (g githubClient) pullReviews(ctx context.Context, repository string, number uint64) ([]githubReview, error) {
 	path, err := repositoryPath(repository)
 	if err != nil {

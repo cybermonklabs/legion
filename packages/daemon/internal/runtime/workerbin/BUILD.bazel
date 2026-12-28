@@ -14,14 +14,15 @@ go_library(
 
 go_test(
     name = "workerbin_test",
+    size = "medium",
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/workerbin/workerbin_test.tsv",
     data = [
         "//packages/daemon:docker/gh",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":workerbin"],
     tags = ["x86_64"],
     deps = [

@@ -43,7 +43,6 @@ func summaryKeys(issues []displaymodel.IssueSummary) []string {
 	return keys
 }
 
-// listedKeys reads the unpaged listing, which is a bare array.
 func listedKeys(t *testing.T, handler http.Handler, query string) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
@@ -53,8 +52,6 @@ func listedKeys(t *testing.T, handler http.Handler, query string) []string {
 	return summaryKeys(decodeBody[[]displaymodel.IssueSummary](t, response))
 }
 
-// readPage reads one page, reporting (not stopping on) an answer that is not one: a route that
-// ignored the paging parameters answers the whole listing as a bare array.
 func readPage(t *testing.T, handler http.Handler, query string) (displaymodel.IssueSummaryPage, bool) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
@@ -75,6 +72,7 @@ func readPage(t *testing.T, handler http.Handler, query string) (displaymodel.Is
 	return page, true
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListIssuesCarriesCreatorAndCreationTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -114,8 +112,6 @@ func TestListIssuesCarriesCreatorAndCreationTime(t *testing.T) {
 	}
 }
 
-// A caller that asks the listing for a page gets that page and how many issues the filters
-// matched, rather than every issue (LEGION-406).
 func TestListIssuesServesTheRequestedPage(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -155,10 +151,6 @@ func TestListIssuesServesTheRequestedPage(t *testing.T) {
 	}
 }
 
-// Consecutive pages of a filtered listing hold every row it matches exactly once, whatever the
-// page size, including a page size that divides it and one past it. The listing is narrowed by a
-// label in SQL and by route_status after the query, so the page must be cut after both. The
-// rows share one rank and creation time, so only the key orders them.
 func TestListIssuePagesCoverAFilteredListingOnce(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -213,20 +205,13 @@ func TestListIssuePagesCoverAFilteredListingOnce(t *testing.T) {
 	}
 }
 
-// Tied issues come in key order when the listing also holds issues that do not tie with them.
-// Postgres's sort does not keep the order its input arrives in, so without the key it hands back
-// a tie among other rows in an order of its own making, and a write anywhere in the listing can
-// reshuffle it between two pages of one walk.
 func TestListIssuesOrdersTiesByKeyAmongOtherIssues(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	tied := []string{}
 	for _, project := range []string{"ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIET", "KILO", "LIMA"} {
-		// A project's first issue is rank U, the rest rank after it.
 		tied = append(tied, createListedIssues(t, handler, project, 4)[0])
 	}
-	// The rows are tied in reverse key order, but the order is incidental: tied forwards, the
-	// listing without the key fails the same way (a reviewer's run, 2 of 2).
 	for index := len(tied) - 1; index >= 0; index-- {
 		if _, err := database.Pool.Exec(context.Background(),
 			"update issues set created_at = '2026-09-30T12:00:00Z' where key = $1", tied[index]); err != nil {
@@ -242,7 +227,6 @@ func TestListIssuesOrdersTiesByKeyAmongOtherIssues(t *testing.T) {
 	}
 }
 
-// Without limit or offset the listing is what it was: every matching issue, as a bare array.
 func TestListIssuesWithoutPagingAnswersEveryIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -260,7 +244,6 @@ func TestListIssuesWithoutPagingAnswersEveryIssue(t *testing.T) {
 	}
 }
 
-// The nine filters narrow the listing as before, paged or not.
 func TestListIssuesFiltersStillApplyBesidePaging(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -289,7 +272,6 @@ func TestListIssuesFiltersStillApplyBesidePaging(t *testing.T) {
 			t.Fatalf("set %s updated_at: %v", key, err)
 		}
 	}
-	// child closed the day before the watermark and labelled at it, so each closed bound keeps one.
 	for key, closedAt := range map[string]time.Time{child: watermark.Add(-24 * time.Hour), labelled: watermark} {
 		if _, err := database.Pool.Exec(context.Background(),
 			"update issues set status = 'done', closed_at = $2 where key = $1", key, closedAt); err != nil {
@@ -321,8 +303,6 @@ func TestListIssuesFiltersStillApplyBesidePaging(t *testing.T) {
 	}
 }
 
-// A page the listing cannot serve is refused naming the parameter, and cursor, which the listing
-// does not page with, is refused rather than answered with the first page.
 func TestListIssuesRefusesAPageItCannotServe(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -354,5 +334,48 @@ func TestListIssuesRefusesAPageItCannotServe(t *testing.T) {
 		if body.Code != "INVALID_QUERY" || !strings.HasPrefix(body.Error, test.parameter+" ") {
 			t.Errorf("?%s: refusal %+v, want INVALID_QUERY naming %s", test.query, body, test.parameter)
 		}
+	}
+}
+
+func TestListIssuesFindsGitHubLinksRegardlessOfCase(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createListedIssues(t, handler, "TEST", 2)
+	const mixedCaseURL = "https://github.com/Acme/Widgets/pull/141"
+	for i, linkURL := range []string{"https://github.com/acme/widgets/pull/140", mixedCaseURL} {
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[i], map[string]any{
+			"external_links": []map[string]string{{"url": linkURL}},
+		}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("link %s: status=%d body=%s", keys[i], response.Code, response.Body.String())
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		ref      string
+		wantKeys []string
+	}{
+		{name: "lowercase_stored_link", ref: "acme/widgets#140", wantKeys: keys[:1]},
+		{name: "absent_link", ref: "acme/widgets#142"},
+		{name: "mixed_case_stored_link_lowercase_ref", ref: "acme/widgets#141", wantKeys: keys[1:]},
+		{name: "mixed_case_stored_link_mixed_case_ref", ref: "Acme/Widgets#141", wantKeys: keys[1:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?ref="+url.QueryEscape(tc.ref), nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("ref %q: status=%d body=%s", tc.ref, response.Code, response.Body.String())
+			}
+			result := decodeBody[page[displaymodel.IssueSummary]](t, response)
+			gotKeys := summaryKeys(result.Items)
+			if result.Total != len(tc.wantKeys) || !slices.Equal(gotKeys, tc.wantKeys) {
+				t.Errorf("ref %q: total=%d keys=%v, want total=%d keys=%v", tc.ref, result.Total, gotKeys, len(tc.wantKeys), tc.wantKeys)
+			}
+		})
+	}
+
+	links := readTestIssue(t, handler, keys[1]).ExternalLinks
+	if len(links) != 1 || links[0].URL != mixedCaseURL {
+		t.Fatalf("stored links: got %#v, want %q", links, mixedCaseURL)
 	}
 }

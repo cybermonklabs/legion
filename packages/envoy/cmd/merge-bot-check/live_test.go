@@ -51,10 +51,6 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 	}
 }
 
-// stagingLiveHandler serves a staging push run, its latest attempt, jobs and artifacts from a
-// fixture, each bazel-bep artifact as a test leg of ci.yaml uploads its leg directory: the
-// ordinary run's BEP at ordinary/bep.json among files the checker does not read, or empty-part for
-// a leg that ran no test, listed with the run and head that uploaded it.
 func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 	t.Helper()
 	names := make([]string, 0, len(fixture.Caches))
@@ -78,9 +74,9 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 		case "/repos/acme/widgets/actions/runs/101":
 			_ = json.NewEncoder(w).Encode(latest)
 		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(fixture.Jobs), "jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": artifacts})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
 		default:
 			for i, name := range names {
 				if r.URL.Path == fmt.Sprintf("/repos/acme/widgets/actions/artifacts/%d/zip", 601+i) {
@@ -234,9 +230,6 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			w.Header().Set("Content-Length", "1000")
 			_, _ = w.Write(make([]byte, 10))
 		}, 3, "UNKNOWN: GitHub /repos/acme/widgets/actions/artifacts/601/zip: download to a temporary file stopped after 10 bytes: unexpected EOF"},
-		// A chunked body that never ends: 64 MiB, then it stays open until the client goes. Only
-		// the bounded copy stops at the bound; without it the copy waits for more until the
-		// context's deadline.
 		{"endless archive past the disk bound", 1 << 20, func(w http.ResponseWriter, r *http.Request) {
 			w.(http.Flusher).Flush()
 			chunk := make([]byte, 64<<10)
@@ -282,7 +275,9 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "failed.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+	before := filepath.Join("testdata", "required-set", "profile-cutover.json")
+	args := []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}
+	if code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	if _, err := os.Stat(record); err != nil {
@@ -317,13 +312,7 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 	return dir, commits
 }
 
-// The live reading reads the day's journal, walks main's first-parent history down to its first
-// commit that landed before the day and before each row's write, whatever the committer dates on
-// the way, compares a tip that is not GitHub's main with it, reads every page of each listing,
-// reads the ruleset last, and records what it read, so that the replay of its record gives the
-// same verdict.
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
-	// The third commit was committed before the day and merged on it, as the merge queue's were.
 	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
 	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
@@ -338,16 +327,9 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 		{"second-page-unreadable", "unreadable", tip, "", "HTTP 503", 3, false, false},
 		{"github-main-ahead", "failure", sha("e0e0"), "ahead", "PASS", 0, false, false},
 		{"github-main-diverged", "failure", sha("e0e0"), "diverged", "is not on GitHub's main " + sha("e0e0") + ": GitHub compares them as diverged", 3, false, false},
-		// The token goes only to the GitHub API the reading was given.
 		{"activity-link-elsewhere", "failure", tip, "", "leaves " + "http://127.0.0.1", 3, true, false},
-		// The activity log ends above the boundary: nothing below the first commit it cannot date
-		// is read.
 		{"activity-ends-early", "failure", tip, "", "no update of main in its activity log brought " + queued, 3, false, true},
-		// A force push moved main to the tip from an old tip off main; GitHub's compare names the
-		// merge base below which it brought nothing.
 		{"force-push-compare", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
-		// The update that created main came from the all-zero commit: it brought the boundary and
-		// all below it, and GitHub's compare cannot answer it.
 		{"main-created", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -371,7 +353,11 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				reads = append(reads, r.URL.Path)
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				next := func() { w.Header().Set("Link", fmt.Sprintf(`<%s%s?page=2>; rel="next"`, "http://"+r.Host, r.URL.Path)) }
+				next := func() {
+					q := r.URL.Query()
+					q.Set("page", "2")
+					w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+				}
 				page := r.URL.Query().Get("page")
 				if strings.HasSuffix(r.URL.Path, "/check-runs") {
 					if q := r.URL.Query(); q.Get("check_name") != "merge-bot" || q.Get("app_id") != "5341240" || q.Get("filter") != "all" {
@@ -392,8 +378,6 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 							"intended_at": intended, "posted_at": posted, "confirmed_at": confirmed, "refused_at": nil, "failure_posted_at": nil,
 						}
 					}
-					// The route lists a row on the day of each of its times and of each layer's landing,
-					// so the day's answer holds row 6, written the day before.
 					if day := r.URL.Query().Get("day"); day != "2026-12-09" {
 						t.Errorf("journal read for %s, not only for the day", day)
 					}
@@ -468,22 +452,23 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				case path == "/repos/acme/widgets/pulls" && page == "2":
 					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
 				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
 				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "2":
 					if tc.secondPage == "unreadable" {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
 				default:
 					t.Errorf("unexpected read %s", r.URL)
 					http.NotFound(w, r)
@@ -564,7 +549,6 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 	}
 }
 
-// A ref the checkout does not hold, or a ref that git would read as an option, is never a pass.
 func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	dir, _ := writerRepo(t, "2026-12-08T23:00:00Z")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
@@ -588,8 +572,6 @@ func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	}
 }
 
-// git log prints the oldest commit of a shallow clone with no parent, as if it were the
-// repository's root, so a walk that ends there has not reached the day's start.
 func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	dir, commits := writerRepo(t, "2026-12-08T23:00:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -711,9 +693,6 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 	}
 }
 
-// TestStagingLiveSlowArtifactOutlastsTheRequestTimeout serves a leg archive more slowly than the
-// request timeout allows, as a large archive on a slow link comes: half, a pause longer than the
-// timeout, then the rest. The test lowers the timeout so the pause takes seconds, not minutes.
 func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	archive := httptest.NewRecorder()

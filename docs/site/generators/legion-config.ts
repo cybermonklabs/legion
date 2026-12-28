@@ -1,14 +1,4 @@
 #!/usr/bin/env bun
-// Writes Legion's configuration reference, <content dir>/legion/reference/config.md, in two
-// halves. The keys of `legion.yaml`: the loader's key table (packages/daemon/internal/config/
-// keytable.go), read through `legion config reference --json`, which prints it from the binary
-// without reading any file or daemon. The example files: every
-// example the repository tracks under deploy/kubernetes - the daemon's legion.yaml, the
-// operator-side controller.yaml, the operator's model route - rendered whole, comments included,
-// since the comments are the documentation. Only tracked files are read (`git ls-files`), so
-// nothing an operator keeps untracked in a checkout reaches the page, and a deploy/kubernetes
-// holding no example fails the build rather than writing half a page.
-// Contract: scripts/generate.ts.
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fence, inline, writePage } from "./lib/markdown.ts";
@@ -17,10 +7,6 @@ import { capitalized, REQUIRED, readTable } from "./lib/reference.ts";
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const EXAMPLES_DIR = "deploy/kubernetes";
 
-/** One nested key of a top-level key, as `legion config reference --json` prints it: `path` is the
- *  mapping an operator writes it under, with `<KEY>`, `<APP>`, `<POD>` and `<NAME>` for a name the
- *  operator chooses and `[]` for a sequence entry, so `path` and `name` joined with a dot are the
- *  key as it is written. */
 interface NestedKey {
   path: string;
   name: string;
@@ -42,10 +28,6 @@ function written(row: Record<string, unknown>, group: string): string {
   return group === "" ? row.name : `${group}.${row.name}`;
 }
 
-/** Refuses a row the page cannot render honestly, naming the key: a `required` outside the
- *  vocabulary, and a missing name, line of prose or default, each of which would reach the table
- *  as a cell saying nothing. The default alone may be empty, which is a key with nothing in its
- *  place. */
 function checkRow(row: Record<string, unknown>, where: string): void {
   for (const field of ["name", "description"]) {
     if (typeof row[field] !== "string" || row[field] === "") {
@@ -108,8 +90,6 @@ function renderKeys(keys: ConfigKey[]): string {
   return lines.join("\n");
 }
 
-/** Every example the repository tracks under deploy/kubernetes. Git's pathspec `*` matches across
- *  `/`, so each pattern reaches every directory below. */
 function exampleFiles(): string[] {
   const patterns = ["*.example", "*.yml", "*.yaml"].map((pattern) => `${EXAMPLES_DIR}/${pattern}`);
   const run = Bun.spawnSync(["git", "ls-files", "--", ...patterns], {
@@ -139,7 +119,6 @@ function renderExamples(files: string[]): string {
   for (const file of files) {
     const text = readFileSync(join(REPO_ROOT, file), "utf8");
     const ticks = fence(text);
-    // A file whose last line has no newline still closes its fence on a line of its own.
     const contents = text === "" || text.endsWith("\n") ? text : `${text}\n`;
     lines.push(`## \`${file}\``, "", `${ticks}yaml`, `${contents}${ticks}`, "");
   }

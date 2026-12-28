@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// concludedPayload is a settlement of statusesHead whose daemon-go and lint runs GitHub concluded
-// skipped, each with its word, beside build's run, which passed; the listener's record kept an
-// older run of daemon-go that failed and one of lint that was neutral, which concluded holds as
-// the listener writes concluded_runs, or leaves out where it is nil.
 func concludedPayload(concluded any) map[string]any {
 	payload := settlementPayload([]record.AttemptRun{{Name: "build", ID: 11}, {Name: "daemon-go", ID: 20}, {Name: "lint", ID: 21}}, nil, nil)
 	for _, entry := range payload["check_runs"].([]map[string]any) {
@@ -30,17 +26,6 @@ func concludedPayload(concluded any) map[string]any {
 	return payload
 }
 
-// The listener names in concluded_runs, for a check whose latest run GitHub concluded skipped, the
-// newest older run of that name that concluded otherwise, with its word and the group it put that
-// run in. The daemon reads each entry into the fact's Concluded, sorted by name, with the
-// conclusion of its group and its word, and puts no conclusion on a run of check_runs: the skipped
-// runs stay skipped, and the failing and cancelled lists stay as the groups give them. Read
-// without the field, the same settlement decodes to the same fact with no Concluded, which is what
-// a daemon of the release before, whose decoder reads no such field, makes of it: a listener that
-// sends it changes nothing such a daemon decides.
-//
-// Negative control: before rawConcludedRuns the decoder read no concluded_runs, so the fact held
-// no Concluded and the first check fails.
 func TestDecodeChecksReadsTheConcludedRunsBesideTheSkippedOnes(t *testing.T) {
 	t.Parallel()
 	payload := concludedPayload([]map[string]any{
@@ -71,15 +56,6 @@ func TestDecodeChecksReadsTheConcludedRunsBesideTheSkippedOnes(t *testing.T) {
 	}
 }
 
-// The settlement of the shared fixture failed-run-under-skipped-run.json
-// (packages/contracts/fixtures/checks-settlement), which Envoy's listener test publishes from the
-// fixture's check runs, decodes to the concluded runs it names: go-tests and lint, whose failed
-// runs sit under newer skipped runs, failed, and format, whose neutral run sits under a newer
-// skipped run, skipped with its word neutral; each with its id and GitHub's word. The daemon and
-// the listener read the one fixture, so the two cannot drift apart on the field's shape.
-//
-// Negative control: before rawConcludedRuns the decoder read no concluded_runs, so the fact held
-// no Concluded.
 func TestDecodeChecksReadsTheConcludedRunsOfTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	const file = "failed-run-under-skipped-run.json"
@@ -115,11 +91,6 @@ func TestDecodeChecksReadsTheConcludedRunsOfTheSharedFixture(t *testing.T) {
 	}
 }
 
-// Nothing in concluded_runs is a field the daemon orders or judges a settlement by, so nothing in
-// it refuses the settlement: a null list is none, a list that does not parse is none and is named
-// unread, an entry with no name, an id not above 0, a group that is none of the four or a name
-// given twice is left out and named unread, and a word that is not one is dropped from its run
-// alone. The rest of the fact is what the settlement without the field decodes to.
 func TestDecodeChecksKeepsTheSettlementOfAnUnreadableConcludedRun(t *testing.T) {
 	t.Parallel()
 	failed := map[string]any{"name": "daemon-go", "id": 10, "conclusion": "failure", "group": "failed"}

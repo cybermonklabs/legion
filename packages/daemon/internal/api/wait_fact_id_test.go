@@ -6,11 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The fact id of a news report reads back to one claim and one wait id, whatever either holds: two
-// reports whose claim and id join to one string under any one separator, or split at the last
-// slash to one pair, have two fact ids, so the report of one claim never spends another's. A token
-// the daemon mints holds no ":" or "/", but the fact id does not lean on that.
 func TestAWaitNewsFactIDReadsBackToOneClaimAndOneID(t *testing.T) {
+	t.Parallel()
 	for _, pair := range []struct {
 		name        string
 		claimA, idA string

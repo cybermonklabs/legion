@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// The daemon sends each outage write to the dedicated route under the key of the effect that
-// raised it, with the obligation and its last start error for a join and nothing else for an end;
-// a retry of the same effect sends the same key and body, so Dispatch replays or recovers it.
 func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 	t.Parallel()
 	type sent struct {

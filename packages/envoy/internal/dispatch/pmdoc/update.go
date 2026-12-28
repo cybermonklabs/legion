@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Update writes want into frag with the same element and rich-text layout that
-// y-prosemirror's updateYFragment produces. Unchanged Yjs types are retained. It validates want
-// first, and judges it against what frag holds already (refuseUncreatable): it refuses an element
-// this build may not create yet that frag does not hold, and a `minutes` value set or changed to
-// one this build may not write (refuseSetMinutes).
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -29,11 +24,6 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	return writeDocument(txn, frag, want, heldInFragment(frag))
 }
 
-// UpdateHolding is Update for a write whose content the document holds already as held, not as
-// frag does: a rebuild seeds an empty fragment with its latest saved version's own tree, and an
-// element or a `minutes` value that version holds is not written by the seed, so refuseUncreatable
-// judges want against held: it keeps what held holds, and refuses what want adds or changes as
-// it refuses any write's.
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -44,9 +34,6 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 	return writeDocument(txn, frag, want, func() *Node { return held })
 }
 
-// UpdateDocument is UpdateHolding of want, a tree its holder has already validated, without
-// validating it again: it writes want into frag, judged against held, the document the write
-// starts from (refuseUncreatable). The zero ValidDocument is Update's error for a nil document.
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
@@ -64,10 +51,6 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-// writeDocument refuses a write that makes an element this build may not create yet, or sets or
-// changes a `minutes` value to one this build may not write, judged against held, the document the
-// write starts from (refuseUncreatable), and then writes want's children into frag. It is what
-// every writer here does once the tree it writes is validated.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
@@ -76,11 +59,6 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
-// heldInFragment is the document frag holds, read inside the write's transaction: what a write
-// into frag starts from. refuseUncreatable calls it only where the write makes an element this
-// build may not create yet, or holds a `minutes` value of an attribute this build creates outside
-// the bound, and the document is read once at most (sync.OnceValue), so the read costs
-// nothing on every other write.
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	return sync.OnceValue(func() *Node {
 		held, _ := readDocument(frag, readTextInTransaction, false)
@@ -88,9 +66,6 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	})
 }
 
-// writeBuffers holds the attribute entries a write reads for each element it writes. A write
-// consumes an element's entries before it writes the element's children, so one buffer serves the
-// whole write.
 type writeBuffers struct {
 	attrs []attrEntry
 }
@@ -106,8 +81,6 @@ type normalizedChild struct {
 	text    []*Node
 }
 
-// appendPNodeContent appends nodes to out as updateChildren reads them: each element alone, and
-// each run of text nodes as one child.
 func appendPNodeContent(out []normalizedChild, nodes []*Node) []normalizedChild {
 	out = slices.Grow(out, len(nodes))
 	for index := 0; index < len(nodes); {
@@ -190,16 +163,6 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			}
 			right++
 		default:
-			// Neither end matches, so the left child is replaced, and so is every child after it
-			// that could not match either: the right end, which decided nothing here, is the same
-			// for each. The run is deleted and its replacements inserted in one call each, which
-			// writes what replacing them one at a time wrote - each replacement lands before the
-			// run's first deleted child. ygo's Delete and Insert find the child at the index they
-			// are given from the fragment's nearest search marker (crdt/yxml.go leftChildAt and
-			// deleteChildRange, in the pinned fork), which the calls for the run before this one
-			// left there, so each run costs its distance from that run: a document whose replaced
-			// children stand apart, every other block changing type, costs work in proportion to
-			// its blocks.
 			run := 1
 			for left+run < len(ychildren)-right && left+run < len(pchildren)-right && !sameKind(ychildren[left+run], pchildren[left+run]) {
 				run++
@@ -229,8 +192,6 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
 }
 
-// sameKind reports whether updateChildren can keep ychild for pchild: a text for a text, or an
-// element of the node's type.
 func sameKind(ychild any, pchild normalizedChild) bool {
 	switch y := ychild.(type) {
 	case *crdt.YXmlText:
@@ -280,24 +241,8 @@ func sameYjsAttribute(value, current any) bool {
 	return sameCarriedValue(value, current)
 }
 
-// emptyChildren is an empty slice of ygo's unexported node type, which insertPChildren's batch must
-// be to pass to YXmlFragment.Insert. It comes from Children of a detached element, which returns
-// its buffered children, none, without walking any document; Children of the fragment being
-// written would walk every item it holds. The element is never inserted anywhere, so its type name
-// is never read. It is built once, so a batch allocates only its own nodes, and a single child
-// none.
 var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 
-// insertPChildren creates the Yjs type of each of children and inserts them into frag at index in
-// one call. createTypeFromElementNode passes it an element no document holds yet, and such an
-// element copies the children it buffers on every insert, so an insert per child would copy them
-// again for each child. One call finds index once, and writes what one insert per child at
-// consecutive indexes would write: each child's origin is the child before it, and its right origin
-// the child that stood at index. It is how y-prosemirror writes a fragment's new children
-// (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
-// finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
-// call costs its distance from that marker as well as its children. A single child is inserted
-// alone, without a batch.
 func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild, buffers *writeBuffers) error {
 	if len(children) == 0 {
 		return nil
@@ -382,11 +327,6 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 	}
 }
 
-// equalYElementPNode reports whether element already holds what node says, attributes and whole
-// subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs appendPNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree. It compares
-// raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
@@ -469,7 +409,6 @@ func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
 			for i, value := range list {
 				item, ok := value.(string)
 				if !ok {
-					// A malformed list stays in its original form.
 					return sameBlockValue(raw, want)
 				}
 				equal = equal && strings[i] == item
@@ -480,11 +419,6 @@ func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
 	return sameBlockValue(raw, want)
 }
 
-// equalYTextPText reports whether the delta text would hand back is nodes: it is
-// yTextDeltaInTransaction's loop with the same merge rule, comparing each run against the node it
-// must equal as the run grows, so it builds no delta and joins no run's text. A run that ends
-// short of its node's text, a run with no node left to match, an embed and any other content are
-// each a difference, as the delta's own comparison makes them.
 func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 	current := make(crdt.Attributes)
 	var runAttrs crdt.Attributes
@@ -588,16 +522,6 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	return left + right
 }
 
-// updateYText writes want's text and marks into ytext: the characters by one diff of what the Y
-// text holds against what want says, and the marks of every run that differs by one delta of
-// retains, as y-prosemirror's own updateYText writes them.
-//
-// The write reads the delta twice, once before the text edit for the characters it holds and once
-// after for the marks, and walks the second reading once across the runs (textRunMarks). Building
-// the two texts by += copied each of them once per operation, reading the delta once per run
-// walked it from its first operation every time, and a format per run resolved its position in
-// the Y text from an index every time: a write of 20,000 one-character runs, each wanting a mark
-// the text does not hold, cost 72 seconds of that (A7).
 func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
 	operations, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
@@ -642,8 +566,6 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 	if err != nil {
 		return err
 	}
-	// The runs needing no format are retained together, each run needing one with the attributes
-	// a format of that run alone would have carried, so the delta says what the formats said.
 	var format []crdt.Delta
 	retain, offset := 0, 0
 	for _, node := range want {
@@ -673,20 +595,11 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 	return nil
 }
 
-// textRunMarks is one walk over a Y text's delta, across the runs a write wants in the order it
-// writes them. For each run it answers the attributes to clear over the run, whether the marks
-// the text already holds over it are the run's own, and the "Yjs text is shorter than target"
-// error where the delta ends before the run does - but it reads each operation once over all the
-// runs rather than, as the walk it replaced did, once per run from the delta's first operation.
-//
-// The runs are written in ascending order and each one begins where the one before ended, so an
-// operation ending inside one run's span is reached by no later run: the walk stops on the first
-// operation reaching past the run just read, which is the first operation the next run can touch.
 type textRunMarks struct {
 	operations []crdt.Delta
-	index      int // the operation the walk stands on
-	offset     int // the UTF-16 position at which that operation begins
-	end        int // the UTF-16 position at which it ends, counted once as the walk reaches it
+	index      int
+	offset     int
+	end        int
 }
 
 func newTextRunMarks(operations []crdt.Delta) (*textRunMarks, error) {
@@ -712,11 +625,6 @@ func (w *textRunMarks) next() error {
 	return w.measure()
 }
 
-// run is the attributes to clear over the UTF-16 span from to from+length, which are the keys
-// every operation touching the span carries, and whether the marks those operations carry are
-// already marks. It reads the operations the span touches, leaves the walk on the first one
-// reaching past the span, and reports a text ending before the span does as an error, since a
-// write of a run the Y text has no room for is this package's own bug.
 func (w *textRunMarks) run(from, length int, marks []Mark) (crdt.Attributes, bool, error) {
 	to := from + length
 	matches := true
@@ -769,9 +677,6 @@ func marksToAttributes(marks []Mark) crdt.Attributes {
 	return attributes
 }
 
-// TextInTransaction is text's plain characters, format markers left out, read inside the caller's
-// Yjs transaction: the lock-free form of YText.ToString, which takes the document's lock and so
-// cannot run inside Transact.
 func TextInTransaction(text *crdt.YXmlText) string {
 	var plain strings.Builder
 	for item := yTextStart(text); item != nil; item = item.Right {
@@ -782,10 +687,6 @@ func TextInTransaction(text *crdt.YXmlText) string {
 	return plain.String()
 }
 
-// yTextDeltaInTransaction is ToDelta's lock-free body. ygo deliberately
-// exposes ToDelta only outside Transact, while Update's API owns a transaction.
-// The upstream type keeps the item-list head private, so obtain that one field
-// reflectively and otherwise use its exported Item and Content APIs.
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 	current := make(crdt.Attributes)
 	var delta []crdt.Delta
@@ -840,9 +741,6 @@ func cloneYAttributes(attrs crdt.Attributes) crdt.Attributes {
 	return copy
 }
 
-// yTextStart is the head of text's item list, ygo's private YText.abstractType.start, which every
-// walk of a text's items (yTextDeltaInTransaction, readUnsharedText, AuthoredTextRuns) starts
-// from. ygo exports the items but not their head.
 func yTextStart(text *crdt.YXmlText) *crdt.Item {
 	return *yTextStartField(text)
 }
@@ -851,17 +749,12 @@ func yTextStartField(text *crdt.YXmlText) **crdt.Item {
 	return (**crdt.Item)(unsafe.Add(unsafe.Pointer(text), yTextStartOffset()))
 }
 
-// yTextStartOffset is the offset of the item-list head in a crdt.YXmlText, found by name once. A
-// ygo whose YXmlText holds no field start of type *crdt.Item, or holds it behind a pointer, panics
-// at the first read of a text, naming the field, rather than read a wrong pointer.
 var yTextStartOffset = sync.OnceValue(func() uintptr {
 	textType := reflect.TypeFor[crdt.YXmlText]()
 	field, ok := textType.FieldByName("start")
 	if !ok || field.Type != reflect.TypeFor[*crdt.Item]() {
 		panic("pmdoc: ygo's crdt.YXmlText has no field start of type *crdt.Item, the head of a text's item list")
 	}
-	// A field's Offset is within the struct declaring it, here an embedded one: the field's
-	// offset in YXmlText adds the offsets of the structs embedded along its index path.
 	var offset uintptr
 	holder := textType
 	for _, index := range field.Index {
@@ -875,9 +768,6 @@ var yTextStartOffset = sync.OnceValue(func() uintptr {
 	return offset
 })
 
-// simpleDiff is the characters current and want do not share, between their common prefix and
-// suffix: current's from index, remove long, are replaced by insert. index and remove are in UTF-16
-// units, because Yjs counts them.
 func simpleDiff(current, want string) (index, remove int, insert string) {
 	left, right := []rune(current), []rune(want)
 	start := 0
@@ -892,14 +782,7 @@ func simpleDiff(current, want string) (index, remove int, insert string) {
 	return text.RunesUnits16(left[:start]), text.RunesUnits16(left[start:currentEnd]), string(right[start:wantEnd])
 }
 
-// yjsAttributeValue returns the Yjs "Any" encoding of a tree attribute value. The tree keeps
-// a typed block's `string[]` attribute as a Go []string; Yjs encodes arrays only as []any, and
-// ygo panics on any other slice type from inside the transaction (leaving the document mutex
-// held, so the failure surfaced as a hang rather than an error). Every element attribute
-// write goes through here so the two paths (create and update) agree with the reader, which
-// already accepts either shape.
 func yjsAttributeValue(attr attrEntry) any {
-	// lib0 writes small integers as tag 125, but keeps the sign of negative zero.
 	lib0Number := func(n float64) any {
 		if math.Abs(n) <= math.MaxInt32 && n == math.Trunc(n) && !(n == 0 && math.Signbit(n)) {
 			return int(n)

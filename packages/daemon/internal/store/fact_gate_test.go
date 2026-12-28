@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// gateWaiting is how many waiters of the mode pool's fact gate holds now.
 func gateWaiting(pool *Pool, exclusive bool) int {
 	pool.gate.mu.Lock()
 	defer pool.gate.mu.Unlock()
@@ -60,7 +59,7 @@ func TestTheFactGateLetsEightSharedFactsInAndHoldsTheNinth(t *testing.T) {
 		return gateWaiting(pool, false) > 0
 	})
 	releases[0]()
-	releases[0]() // release is idempotent
+	releases[0]()
 	select {
 	case release := <-acquired:
 		release()
@@ -232,10 +231,6 @@ func TestTheRunnerReleasesItsSharedGateBeforeItAsksForTheExclusiveGate(t *testin
 	}
 }
 
-// A hook registered with pg.OnCommitBeforeRelease runs while its transaction still holds the fact
-// gate: inside the hook, the first holder still holds the gate and the next exclusive holder still
-// waits for it. A hook that ran after the release (an ordinary commit hook) finds the gate handed to
-// the second holder and no one waiting, so the check needs no clock.
 func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	t.Parallel()
 	pool := migratedStore(t).Pool()
@@ -296,9 +291,6 @@ func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	}
 }
 
-// A holder that releases the gate and asks for it again at once waits behind a waiter that asked
-// before it: the gate admits in arrival order, as the fact turn it replaced did. A gate that wakes
-// every waiter and lets the first to run in hands the turn back to the holder almost every time.
 func TestAHolderThatAsksAgainAtOnceDoesNotPassAWaiter(t *testing.T) {
 	t.Parallel()
 	pool := newCommitRig(t).pool

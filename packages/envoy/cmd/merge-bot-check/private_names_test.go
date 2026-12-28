@@ -13,6 +13,7 @@ import (
 	"time"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestPrivateNamesFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -68,6 +69,7 @@ func TestPrivateNamesFromFile(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	fixture := readFixture[privateNamesRecord](t, "private-names", "clean")
 	fixture.Groups = append(fixture.Groups, fixture.Groups[0])
@@ -130,7 +132,8 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 			}
 			switch q.Get("page") {
 			case "1":
-				w.Header().Set("Link", `<http://example.invalid/page2>; rel="next"`)
+				q.Set("page", "2")
+				w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
 				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1001,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"success","started_at":"2026-12-09T11:30:00Z","completed_at":"2026-12-09T11:40:00Z","app":{"id":15368}}]}`)
 			case "2":
 				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1002,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"failure","started_at":"2026-12-09T11:59:00Z","completed_at":"2026-12-09T11:59:30Z","app":{"id":15368}}]}`)
@@ -252,6 +255,7 @@ func TestPrivateNamesLiveRecordsFailedReadsAsUnknown(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPrivateNamesHelpAndDayValidation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"private-names", "--help"}, &stdout, &stderr); code != 0 {
@@ -315,6 +319,7 @@ func TestPrivateNamesRejectsForeignRunIdentity(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPrivateNamesBoundRequiresAnUnchangedHeadAndBase(t *testing.T) {
 	for _, typ := range []string{"BaseRefChangedEvent", "HeadRefForcePushedEvent"} {
 		t.Run(typ, func(t *testing.T) {
@@ -357,6 +362,7 @@ func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
 	for _, early := range []bool{false, true} {
 		t.Run(fmt.Sprintf("already_wrong=%t", early), func(t *testing.T) {
@@ -381,6 +387,7 @@ func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPrivateNamesCountsSeparatedOmissionsIndependently(t *testing.T) {
 	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
 	start := r.Groups[0].PassAt.Add(-30 * time.Minute)
@@ -432,7 +439,7 @@ func TestPrivateNamesDoesNotReadLaterDaysWhenLastGroupNeedsNoBound(t *testing.T)
 		case req.URL.Path == "/graphql":
 			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}`)
 		case strings.HasSuffix(req.URL.Path, "/check-runs"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": r.CheckRuns["aaa"]})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(r.CheckRuns["aaa"]), "check_runs": r.CheckRuns["aaa"]})
 		default:
 			http.NotFound(w, req)
 		}

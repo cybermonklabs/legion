@@ -98,8 +98,8 @@ Give the account the two Cloud SQL roles above and no other role.
 
 For the GKE federated-principal setup described here, set `impersonate_service_account` in the same change that turns `cloudsql-iam` on.
 A pod keeps the session flags it was created with for its whole life.
-A role launched again into an issue pod whose update round is still open keeps that pod's flags.
-So until the round replaces the pod, the role signs in as those flags say.
+A role that signs in to the session store from an issue pod goes on doing so as that pod's flags say.
+A launch into an issue pod whose flags differ from the configured ones is refused: the role waits, its wait opens the pod's update round, and the role starts in the new pod.
 The controller's pod has no update round, so the next launch into it replaces it when its flags differ from the configured ones.
 
 A refused impersonation, such as a missing grant or a disabled API, fails the proof dial.
@@ -172,7 +172,7 @@ Turn `writer_audience` on in this order:
 
 2. Set `writer_audience`, and restart the daemon on the file.
    A pod keeps the session flags it was created with, and a writer audience added is a moved session store.
-   So each pod takes the writer token when it is replaced: an issue pod by its update round, and the controller's pod at the next launch into it.
+   So each pod takes the writer token when it is replaced: an issue pod by the update round that the next start of a role in it opens, or when the pod ends, and the controller's pod at the next launch into it.
 
 3. When every pod shows the writer setting, remove the account's grant to the pods' own principals, the controller's account's included where it has one.
    A pod shows it when its launcher container's command carries `--session-writer-audience`, and its proxy's start line ends `with the launcher's writer token`.
@@ -186,7 +186,7 @@ So turn `writer_audience` off on this release first, and roll back below it only
    The grant comes first, because a pod created without the member impersonates the account with the pod's own credentials, and Google refuses them without the grant.
    Keep the writer pool, its provider and the account's grant to the pool's principal until step 2 is done: until its replacement, a pod that carries the fifth flag still exchanges the writer token, and each new generation in it proves a dial with that token.
    This release reads the fifth flag of every pod (`sessionProxyFlagsIn`, `internal/runtime/sandbox/addresses.go`), so each pod that carries it holds a moved session store.
-   An issue pod is replaced by its update round, whose workers can still answer it, since this release names `agentExecutable` in every Oh My Pi start.
+   An issue pod is replaced by the update round that the next start of a role in it opens, whose workers can still answer it, since this release names `agentExecutable` in every Oh My Pi start.
    The controller's pod is replaced at the next launch into it, whatever that launch installs (`movedInPod` in `addresses.go`, and `replace` in `internal/runtime/sandbox/relaunch.go`).
 
 2. When no pod's launcher command carries `--session-writer-audience`, roll back the daemon and the worker image together, with the file that no longer names the member.
@@ -206,6 +206,7 @@ A Claude Code start into such a pod is admitted: the launcher matches no agent's
 - An issue role's claim on Oh My Pi fails the same way, and a failed claim of the role that works the issue's phase holds the issue.
   The pod's update round asks no failed claim, and the replacement of the pod restarts none.
   So each such claim needs a retry once its pod is replaced: `legion claims retry --operator-token-file <file> --claim <token>`, or `--failed` in place of `--claim` for every failed claim.
+  Use the daemon's own release of `legion` for `--failed`: another release can look for another state word, and then prints nothing, exits 0 and retries nothing.
 
 `postgres` holds the whole connection URL, password and all, in one providers-Secret key.
 The daemon never holds the connection string:
@@ -216,11 +217,18 @@ With the store settled, every generation a launcher starts gets two variables in
 `OMP_SESSION_STORAGE=sql` and `OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN`.
 The pod baseline (`internal/podsafety`) keeps them, where it would otherwise set `OMP_SESSION_STORAGE=file`, and the worker shim, seeing the pointer in its environment, never exports the URL file into Oh My Pi's environment.
 Neither variable may be the operator's (`pod.env`) or a provider key's, and neither may `OMP_SESSION_SQL_DSN`, the name the URL file is mounted under (`CheckPod`).
-Oh My Pi creates and migrates its own tables, `omp_session_files`, `omp_session_files_parts`, `omp_session_leases`, `omp_session_files_blobs` and `omp_session_files_refs` with their indexes, in the `public` schema when it starts; Legion manages no schema.
-So the deployment's login needs to create tables there:
-since Postgres 15, `CREATE` on the database is not enough, and the create is refused with `permission denied for schema public`.
-Grant `USAGE, CREATE ON SCHEMA public` to the login (measured on Postgres 16.15:
-`CONNECT, CREATE ON DATABASE` alone is refused, the schema grant creates the table), or make the login the schema's owner.
+
+### Session database privileges
+
+By default, Oh My Pi creates its session tables and indexes in `public` when they are missing.
+That mode needs `USAGE, CREATE ON SCHEMA public`.
+`CREATE` on the database does not grant `CREATE` on the schema.
+
+To run pods without schema `CREATE`, have the database owner create the tables and indexes from the pinned Oh My Pi build's `docs/session.md`.
+Grant the pod login `USAGE ON SCHEMA public` and `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the session tables.
+Set `OMP_SESSION_SQL_CREATE_TABLE: "0"` in `runtime.kubernetes.pod.env` before revoking `CREATE` from the login.
+Oh My Pi and the Claude Code session keeper then refuse a missing table instead of creating it.
+Use the database owner's connection when `legion sessions import` needs to create missing tables.
 
 **One login, every conversation: what that costs.**
 Under `postgres` every Legion pod's launcher container (an issue pod's `roles`, the controller's `controller`) mounts the providers Secret with the session database's URL among its keys, for every role of the pod, and the agent is told where that file is (`OMP_SESSION_SQL_DSN_FILE`, [Session store](session-store.md#the-two-variables)), so every agent in the deployment holds the login the whole table sits behind.
@@ -323,7 +331,7 @@ On a fresh session the launcher writes `<transcript>.legion-saved` beside the tr
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
-This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.
@@ -337,12 +345,12 @@ The variables are a generation's, but the store a pod was created under is the p
 the providers volume's session item under `postgres`, and under `cloudsql-iam` the session-proxy flags the pod's launcher container carries: three, a fourth when `impersonate_service_account` is set, and a fifth when `writer_audience` is set (`sessionStoreInPod`).
 A pod that holds another session store than a pod created now would holds a move (`movedSessionStore`, `internal/runtime/sandbox/addresses.go`)
 — one created before this release, under a deployment whose sessions were still files, one created under the other kind or another key, or, under `cloudsql-iam`, a changed instance, database or login, a service account named, dropped or changed, or a writer audience named, dropped or changed
-— and the pod is replaced: an issue pod by its update round, and the controller's pod at the next launch into it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+— and a launch into an issue pod waits, opens the pod's update round and starts in the pod that replaces it, while the controller's pod is replaced at the next launch into it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 Under `postgres` the image probe's container is told `OMP_SESSION_SQL_DSN_FILE` too, so `legion probe-image`, which reads the providers directory as the shim does, never exports the URL into Oh My Pi's environment;
 under `cloudsql-iam` the probe's pod mounts no session key and is told no pointer at all (`sessionDSNPointer`, `manifest.go`).
 
 A resumed Oh My Pi session runs the model its launch names, not the one it last used.
-Every launch of a pod's Oh My Pi names one with `--model`: the role's own model, the `model` of a role of `roles` or of a role an issue's plan defines, or `@default` where the role names none (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
+Every launch of a pod's Oh My Pi names one with `--model`: the `model` of a role an issue's plan defines, or `@default` where the role names none (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
 The Oh My Pi `.omp-pin` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
 Only such a launch is refused, in `--mode rpc`, when the profile no longer has that model (`Could not restore model <provider>/<model>`, exit 1).
 So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`) that drops a model a session last used fails none of its resumes.
@@ -363,8 +371,9 @@ Read only the authorized session and order each launch by `sequence`.
 Do not combine different launches' prompts when a session resumed.
 If a write fails, the shim reports an evidence failure and stops the opted-in launch.
 It cancels pending evidence writes at the existing stdout drain deadline instead of extending the worker stop budget.
-A kept pod without an exchange identity waits without charging a launch failure until an operator releases or replaces it.
-Enabling evidence alone does not force a pod replacement or bypass the protection for unpushed work.
+A launch into a kept pod without an exchange identity waits, with no launch failure charged, until an update round or an operator replaces or releases the pod.
+Enabling evidence is no difference of a pod, so it opens no round by itself.
+A launch that it makes wait can open one, and a round over a difference that breaks the pod replaces the pod even where its workspace holds unpushed work ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The setting does not grant additional database access or modify the native session tables.
 Workers that hold the shared PostgreSQL login can read or change these records.
 The session ID identifies a managed launch; it does not authenticate the records or restrict access to them.

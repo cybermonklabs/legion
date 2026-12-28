@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The people of the flows: alice wrote every seeded comment, carol makes every flow's write, and
-// bob and dana are the browsers whose edits land before and during a flow.
 var (
 	equivalenceAuthor = model.Actor{Kind: "user", ID: "alice"}
 	flowActor         = model.Actor{Kind: "user", ID: "carol"}
@@ -34,29 +32,20 @@ var (
 	lateEditor        = model.Actor{Kind: "user", ID: "dana"}
 )
 
-// Fixed clocks for every row and record a flow writes, so the two databases hold the same values
-// and every event payload that carries them compares.
 var (
 	seededAt  = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	flowAt    = time.Date(2026, 10, 2, 9, 30, 0, 0, time.UTC)
 	repliedAt = time.Date(2026, 10, 2, 9, 31, 0, 0, time.UTC)
 )
 
-// The client ids of the seed and of the two browsers, the same on both sides so the stored
-// histories match byte for byte. A transaction's own client id is random (livewrite.go), so it
-// differs between the sides and is compared under one name (rowEffect).
 const (
 	seedClient     crdt.ClientID = 7_000_001
 	editClient     crdt.ClientID = 7_000_002
 	lateEditClient crdt.ClientID = 7_000_003
 )
 
-// equivalenceArtifactName is every flow's document's name, which its events carry.
 const equivalenceArtifactName = "spec.md"
 
-// Each document holds anchorCount seeded anchors on unique sentences spread evenly through it, in
-// document order, and one more unique sentence a flow's new comment anchors to (newQuote). The
-// indexes name each anchor's part in the flows and in the browser edits.
 const (
 	anchorCount      = 48
 	replyRoot        = 12
@@ -68,10 +57,7 @@ const (
 )
 
 var (
-	// revisedAnchors have their quoted text changed by the browser edit before each flow, the
-	// reopen target among them, so its reopen refreshes it.
 	revisedAnchors = []int{6, 18, 42, reopenTarget}
-	// deletedAnchors have their quoted text deleted by that edit, which orphans them.
 	deletedAnchors = []int{3, 27}
 )
 
@@ -86,15 +72,12 @@ func equivalenceCommentID(number int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", number)
 }
 
-// equivalenceSource is one document's markdown; private marks a corpus spec, whose content no
-// message may carry.
 type equivalenceSource struct {
 	name     string
 	markdown string
 	private  bool
 }
 
-// corpusSpecs is every *.md in DISPATCH_TEST_SPEC_CORPUS, or none when it is unset.
 func corpusSpecs(t *testing.T) []equivalenceSource {
 	t.Helper()
 	directory := os.Getenv("DISPATCH_TEST_SPEC_CORPUS")
@@ -120,10 +103,6 @@ func corpusSpecs(t *testing.T) []equivalenceSource {
 	return sources
 }
 
-// generatedSpec is a spec of at least size bytes: numbered sections of prose whose sentences are
-// each unique, with headings, tables, lists, ask blocks, code blocks, block quotes, links, inline
-// code, emphasis, emoji and CJK Extension B, the text outside the Basic Multilingual Plane whose
-// UTF-16 length differs from its rune count.
 func generatedSpec(size int) string {
 	subjects := []string{"cache layer", "replica", "queue worker", "settlement pass", "room observer", "upload path", "anchor index", "version writer"}
 	verbs := []string{"drains", "renders", "verifies", "rebuilds", "publishes", "weighs", "refreshes", "compacts"}
@@ -177,23 +156,17 @@ func generatedSpec(size int) string {
 	return b.String()
 }
 
-// equivalenceDocument is one source made ready for the flows: the seed both sides store, the
-// anchors it holds, and the two browser edits.
 type equivalenceDocument struct {
-	name    string
-	private bool
-	// markdown is the seed's rendering, its first version.
+	name     string
+	private  bool
 	markdown string
 	seed     []byte
-	// edit is the browser edit that lands before each flow, from the seed; lateEdit the one that
-	// lands inside the stale flow's transaction, from the seed and edit.
 	edit     []byte
 	lateEdit []byte
 	anchors  []seedAnchor
 	newQuote string
 }
 
-// seedAnchor is one seeded comment or suggestion: its row and its margin record.
 type seedAnchor struct {
 	id         string
 	kind       MarkKind
@@ -204,7 +177,6 @@ type seedAnchor struct {
 	suggestion bool
 }
 
-// record is the anchor's margin record as the seed holds it (commentMarkRecord).
 func (a seedAnchor) record() MarkRecord {
 	record := MarkRecord{
 		Kind:      "comment",
@@ -220,8 +192,6 @@ func (a seedAnchor) record() MarkRecord {
 	return record
 }
 
-// shown is text as a message may carry it: whole for a generated document, its length and sha256
-// for a private one.
 func (d *equivalenceDocument) shown(text string) string {
 	if d.private {
 		return fmt.Sprintf("<%d bytes, sha256 %x>", len(text), sha256.Sum256([]byte(text)))
@@ -229,9 +199,6 @@ func (d *equivalenceDocument) shown(text string) string {
 	return text
 }
 
-// prepareEquivalenceDocument seeds source's tree with its anchors, written in-process as
-// MarkQuote writes them (pmdoc.MarkRange at pmdoc.FindQuote's range, MarkSpec's mark) beside
-// their margin records, and builds the two browser edits from the seed.
 func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equivalenceDocument {
 	t.Helper()
 	document := &equivalenceDocument{name: source.name, private: source.private}
@@ -343,8 +310,6 @@ func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equival
 	return document
 }
 
-// reviseAnchor puts prefix at the start of the text anchor index covers, inside its mark, so its
-// quote changes.
 func (d *equivalenceDocument) reviseAnchor(t *testing.T, tree *pmdoc.Node, index int, prefix string) {
 	t.Helper()
 	anchor := d.anchors[index]
@@ -355,8 +320,6 @@ func (d *equivalenceDocument) reviseAnchor(t *testing.T, tree *pmdoc.Node, index
 	parent.Children[at].Text = prefix + parent.Children[at].Text
 }
 
-// findMarked is the node holding the text kind's mark id covers, and that text's index in it, or
-// nil.
 func findMarked(node *pmdoc.Node, kind MarkKind, id string) (*pmdoc.Node, int) {
 	for index, child := range node.Children {
 		if child.Type == "text" {
@@ -374,9 +337,6 @@ func findMarked(node *pmdoc.Node, kind MarkKind, id string) (*pmdoc.Node, int) {
 	return nil, -1
 }
 
-// browserEdit makes edit in a browser's own document, client, synced from state, and returns the
-// update the browser sends its room and the browser's whole state after it. Both sides' rooms are
-// sent these same bytes.
 func browserEdit(t *testing.T, document *equivalenceDocument, state []byte, client crdt.ClientID, edit func(*pmdoc.Node)) (update, after []byte) {
 	t.Helper()
 	peer := newDocumentCopy(crdt.WithClientID(client))
@@ -401,8 +361,6 @@ type pickedQuote struct {
 	positions pmdoc.Range
 }
 
-// pickQuotes selects sentences that match once, spread through the document in order. Keep the
-// matched positions so seeding the corresponding marks does not walk the document again.
 func pickQuotes(tree *pmdoc.Node, count int) ([]pickedQuote, error) {
 	var candidates []string
 	var visit func(*pmdoc.Node)
@@ -448,7 +406,6 @@ func pickQuotes(tree *pmdoc.Node, count int) ([]pickedQuote, error) {
 	return picked, nil
 }
 
-// sentencesOf is each whole sentence of text between 40 and 240 bytes long.
 func sentencesOf(text string) []string {
 	var sentences []string
 	for _, piece := range strings.SplitAfter(text, ". ") {
@@ -460,7 +417,6 @@ func sentencesOf(text string) []string {
 	return sentences
 }
 
-// flowIDs names one flow's document: the issue it is on and the artifact, the same on both sides.
 type flowIDs struct {
 	number   int
 	issue    string
@@ -471,21 +427,13 @@ func flowIDsFor(number int) flowIDs {
 	return flowIDs{number: number, issue: fmt.Sprintf("EQ-%d", number), artifact: fmt.Sprintf("00000000-0000-4000-a000-%012d", number)}
 }
 
-// equivalenceSide is one service on a database of its own, writing margin records with write.
 type equivalenceSide struct {
-	name     string
-	margin   bool
-	write    marginWriter
-	database *store.Store
-	service  *Service
-	// classes records the class the side's rooms record for each update they apply, installed at
-	// the side's first room load (recordClasses).
-	classes *recordedClasses
-	// refreshes counts the rows every anchor refresh of the side has refreshed
-	// (Service.afterAnchorRefresh); an operation's own refreshes are the rise in it over that
-	// operation. A transaction's events are appended in its write phase, so a flow the record
-	// bound refuses appends none, and this is what says its refresh found rows to write all the
-	// same.
+	name      string
+	margin    bool
+	write     marginWriter
+	database  *store.Store
+	service   *Service
+	classes   *recordedClasses
 	refreshes atomic.Int64
 }
 
@@ -493,13 +441,6 @@ func newEquivalenceSide(t *testing.T, name string, margin bool, write marginWrit
 	t.Helper()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
-	// A flow's room is loaded in its set-up and written in its run, two rounds of parallel
-	// subtests (inParallel), and among the package's parallel tests the run's subtests can wait
-	// minutes for a slot: past roomIdleTimeout ygo's idle sweep evicted the warm room, the write
-	// met a reloaded one, and the side counted no margin-only update (build-cluster runs
-	// legion-race-docshead6-1 and -2, where the subtest waited 826 s around 4 s of work). Rooms
-	// here leave residency only through the flow's own close, so the idle window never ends. ygo
-	// reads it when the first room starts its sweeper, so it is set before any room loads.
 	service.srv.RoomIdleTimeout = time.Hour
 	if _, err := database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('EQ', 'Equivalence', 'alice')`); err != nil {
 		t.Fatalf("create the %s's project: %v", name, err)
@@ -509,14 +450,10 @@ func newEquivalenceSide(t *testing.T, name string, margin bool, write marginWrit
 	return side
 }
 
-// execer is a pool or a transaction.
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// setUp creates the flow's document on the side - its issue, its artifact, its first version and
-// the seed - with the seeded comments' rows, and, but for a flow that starts from a corrupted tree,
-// loads its room and lands the browser edit that moves its anchors.
 func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs) {
 	t.Helper()
 	ctx := context.Background()
@@ -539,7 +476,6 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 	if _, err := NewPgVersioned(side.database).AppendUpdate(ctx, ids.artifact, document.seed); err != nil {
 		t.Fatalf("store the seed: %v", err)
 	}
-	// The first version holds the seed, as a document's first version does (SeedText's caller).
 	if _, err := pool.Exec(ctx, `
 		update artifact_versions set doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
 		where artifact_id = $1 and number = 1
@@ -574,7 +510,6 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 	waitForLandedAppends(t, side.service, ids.artifact)
 }
 
-// insertComment inserts a comment row as the comment routes do, with every clock fixed.
 func insertComment(ctx context.Context, db execer, ids flowIDs, id string, replyTo *string, author model.Actor, body string, anchor *model.Anchor, suggestion *model.Suggestion, resolvedBy *model.Actor, resolvedAt *time.Time, createdAt time.Time) error {
 	encodedAuthor, err := json.Marshal(author)
 	if err != nil {
@@ -603,7 +538,6 @@ func insertComment(ctx context.Context, db execer, ids flowIDs, id string, reply
 	return err
 }
 
-// applyBrowserEdit sends update to the side's room as a browser connected as editor sends it.
 func (side *equivalenceSide) applyBrowserEdit(t *testing.T, artifactID string, update []byte, editor model.Actor) {
 	t.Helper()
 	connection := side.service.nextConnection.Add(1)
@@ -620,7 +554,6 @@ func (side *equivalenceSide) applyBrowserEdit(t *testing.T, artifactID string, u
 	}
 }
 
-// cleanUp closes the flow's room and deletes its comment rows, whose ids the next flow reuses.
 func (side *equivalenceSide) cleanUp(t *testing.T, ids flowIDs) {
 	t.Helper()
 	if err := side.service.Evict(context.Background(), ids.artifact); err != nil {
@@ -631,7 +564,6 @@ func (side *equivalenceSide) cleanUp(t *testing.T, ids flowIDs) {
 	}
 }
 
-// historyRow is one doc_updates row.
 type historyRow struct {
 	version        int64
 	update         []byte
@@ -642,7 +574,6 @@ func (r historyRow) equal(o historyRow) bool {
 	return r.version == o.version && r.contentChanged == o.contentChanged && string(r.update) == string(o.update)
 }
 
-// storedHistory is artifactID's stored history, oldest first.
 func storedHistory(t *testing.T, database *store.Store, artifactID string) []historyRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -661,7 +592,6 @@ func storedHistory(t *testing.T, database *store.Store, artifactID string) []his
 	return history
 }
 
-// copyHistory copies into to, row for row, the rows of from's history past those to holds.
 func copyHistory(t *testing.T, from, to *store.Store, artifactID string) {
 	t.Helper()
 	held := len(storedHistory(t, to, artifactID))

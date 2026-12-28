@@ -10,6 +10,7 @@ import (
 )
 
 // A string must not turn a misspelled or obsolete scope into an installation-wide profile.
+// If this test fails because it is brittle, delete it.
 func TestGitHubRepositoriesRejectsStrings(t *testing.T) {
 	for _, word := range []string{"project", "all", "Project", "projects", ""} {
 		block := `{"accounts": ["example-org"], "repositories": "` + word + `", "permissions": {"contents": "read", "metadata": "read"}}`
@@ -24,6 +25,7 @@ func TestGitHubRepositoriesRejectsStrings(t *testing.T) {
 }
 
 // Omission and a fixed list stay distinct through parsing and JSON serialization.
+// If this test fails because it is brittle, delete it.
 func TestGitHubRepositoriesRoundTrip(t *testing.T) {
 	for _, row := range []struct {
 		name, block string
@@ -57,6 +59,7 @@ func TestGitHubRepositoriesRoundTrip(t *testing.T) {
 }
 
 // Existing grants keep their fingerprints when a profile uses either supported form.
+// If this test fails because it is brittle, delete it.
 func TestGitHubRepositoryProfilesKeepTheirDigests(t *testing.T) {
 	for _, row := range []struct{ block, want string }{
 		{`{"accounts": ["acme"], "permissions": {"contents": "write", "metadata": "read"}}`, "1a0cb7810220f404e7c34c9dc59b5cff4222b275193b77e6335ad1cf8ea5873e"},

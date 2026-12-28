@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Durable comparisons include full rows, not only the fields a successful join changes.
 func sameReadDurable(t *testing.T, rig *waitRig) map[string][]string {
 	t.Helper()
 	got := map[string][]string{}
@@ -60,8 +60,6 @@ func sameReadDuplicateEvent(t *testing.T) {
 	}
 }
 
-// Faults become eligible only after the real write named by after succeeds.
-// Write failures are returned after the real write, so the rollback must undo it too.
 type sameReadFaultStore struct {
 	record.Store
 	after, call string
@@ -186,7 +184,6 @@ func (s *sameReadFaultStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.
 func sameReadFault(t *testing.T, after, call string) {
 	t.Helper()
 	rig := sameReadRig(t, true)
-	// This child is outside the root's TreeIssues, so the read also consults its Issue row.
 	seedIssue(t, rig.pool, record.Issue{Key: sameReadExternalChild, Tree: sameReadExternalChild, Project: "LEGION", Repo: waitRepo,
 		DefaultBranch: "main", GitHubRepo: waitRepo, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V"})
 	beforeIssue, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
@@ -224,7 +221,6 @@ func sameReadFault(t *testing.T, after, call string) {
 	if applied[id] {
 		t.Error("the failed fact is marked applied, so the identical event could not retry")
 	}
-	// Remove the fault, not the event identity or the result, for the successful retry.
 	rig.engine.store = record.NewStore()
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if err != nil {
@@ -277,7 +273,6 @@ func sameReadPostJoinError(t *testing.T) {
 	sameReadFault(t, "join_notice", "OpenDefects")
 }
 
-// The first fact waits before COMMIT, while the second queues on intake's real fact lock.
 type sameReadCommitGate struct {
 	reached chan struct{}
 	release chan struct{}
@@ -310,7 +305,6 @@ func sameReadCompetingEvent(t *testing.T) {
 		err    error
 	}
 	first, second := make(chan outcome, 1), make(chan outcome, 1)
-	// Dedicated fact connections leave the observation pool free even with pool_max_conns=1.
 	connect := func() (*pgxpool.Pool, uint32) {
 		cfg := rig.pool.Config().Copy()
 		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = 1, 0, 0

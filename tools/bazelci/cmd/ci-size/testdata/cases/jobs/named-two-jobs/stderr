@@ -1,1 +1,0 @@
-ci-size: CI_EXEMPT_RIG_JOB names 2 jobs (test-rig test-rig-b); at most one job is exempt

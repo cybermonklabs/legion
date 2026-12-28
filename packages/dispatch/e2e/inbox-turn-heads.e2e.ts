@@ -16,19 +16,6 @@ import { conversationTurn } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
 
-/**
- * What each message of an Inbox thread says it is on: its head reads the author, then "on" and
- * the issue's key - a link to the issue, named by the key and then the issue's title, which
- * shows on hover - or the project document's name, then the time. A session's title can open
- * with another issue's key, so the key beside it is the one the reader goes by. Only the Inbox
- * says it: an ask's reply on the issue page keeps the head it had.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** The head of the message in `messages` that says `body`: its one line naming who wrote it, what
- *  the thread is on and when, read as the line around the link `name` names. */
 function headAround(messages: Locator, body: string, name: string): Locator {
   return messages
     .filter({ hasText: body })
@@ -37,14 +24,12 @@ function headAround(messages: Locator, body: string, name: string): Locator {
 }
 
 // SLOW(>=2s): two issues, a live session and a thread are seeded before one cold load of the
-// Inbox and its reading pane; measured at 2.1 s on one run in an issue pod on one worker.
 test("a thread turn on an issue names that issue's key, titled by the issue, beside an author whose title opens with another key", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const other = await createIssue({ project: "CORE", title: "Mirror snapshot" });
   const issue = await createIssue({ project: "CORE", title: "Replay budget" });
-  // The session works on the other issue and titles itself by it, as an agent does.
   const keyed: FakeSession = {
     ...THREAD_SESSION,
     session_id: sessionIds.reviewer,
@@ -62,7 +47,6 @@ test("a thread turn on an issue names that issue's key, titled by the issue, bes
   const turns = pane.locator("[data-inbox-thread-turn]");
   await expect(turns).toHaveCount(2);
   const reply = turns.filter({ hasText: "One hour, then it gives up." });
-  // The author's own name, which opens with the other issue's key, is on the head.
   await expect(reply).toContainText(keyed.title);
   const named = `${issue.key} ${issue.title}`;
   const key = reply.getByRole("link", { name: named, exact: true });
@@ -111,7 +95,6 @@ test("a thread turn on a project document names the document as a link to it", a
 });
 
 // SLOW(>=2s): two page loads - the Inbox's reading pane over the ask's thread, then the issue's
-// Conversation, which draws the same ask's card.
 test("an ask's reply in the Inbox names the issue it is on, and the issue page's reply head names none", async ({
   page,
 }) => {
@@ -138,7 +121,6 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
     .locator("[data-reply]")
     .filter({ hasText: reply });
   await expect(pageReply).toHaveCount(1);
-  // The head is the reply's last line, under its body.
   await expect(pageReply.locator(":scope > p").last()).toHaveText(
     new RegExp(`^${literal(THREAD_SESSION.title)} · \\S`)
   );

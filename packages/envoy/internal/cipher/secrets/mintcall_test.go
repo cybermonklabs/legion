@@ -8,14 +8,9 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"time"
 )
 
-// TestTransportFailureNamesATimedOutReadInEitherShape holds TransportFailure's timeout rule to
-// both shapes net/http gives one read that timed out, picked by a race between its read and write
-// loops: the read's own error directly under the client's *url.Error, or that error wrapped first
-// by the read loop as "readLoopPeekFailLocked: %w". *url.Error's own Timeout asks only the error
-// it directly wraps, so a rule that stops at it misses the second shape and names it
-// "could not be reached" instead.
 func TestTransportFailureNamesATimedOutReadInEitherShape(t *testing.T) {
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, row := range []struct {
@@ -31,5 +26,16 @@ func TestTransportFailureNamesATimedOutReadInEitherShape(t *testing.T) {
 				t.Fatalf("TransportFailure(%v) = %q, want %q", row.err, got, "did not answer in time")
 			}
 		})
+	}
+}
+
+func TestABoundWithNoWaitArmLiesItsLengthAfterTheCall(t *testing.T) {
+	t.Parallel()
+	const bound = 5 * time.Second
+	began := time.Now()
+	ctx, cancel := WaitArm(nil).within(t.Context(), bound)
+	defer cancel()
+	if end, bounded := ctx.Deadline(); !bounded || end.Before(began.Add(bound)) || end.After(time.Now().Add(bound)) {
+		t.Fatalf("with no arm the bound ends at %v (bounded %t), want %s after its call", end, bounded, bound)
 	}
 }

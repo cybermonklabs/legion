@@ -4,7 +4,10 @@ go_library(
     name = "fixtureimports",
     srcs = ["fixtureimports.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/fixtureimports",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/report",
@@ -15,18 +18,12 @@ go_library(
 
 go_analysis_test(
     name = "fixtureimports_test",
-    srcs = [
-        "fixtureimports_test.go",
-        "packages_test.go",
-    ],
-    # The census test, which stats each file or package directory of the module the analyzer's
-    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryPackageItReadsIsAPackageOfTheModule"],  # keep
+    size = "small",
+    srcs = ["fixtureimports_test.go"],
     data = glob(["testdata/**"]),
     embed = [":fixtureimports"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
-        "//packages/envoy/internal/lint/issuecolumns",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

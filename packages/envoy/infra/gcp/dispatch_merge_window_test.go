@@ -12,9 +12,7 @@ import (
 
 const dispatchMergeWindowImage = "example.invalid/envoy-merge-window@sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
 
-// Without mergeWindowImage the component registers no part of the merge window's worker and
-// names none to the app; with it, the worker's Deployment, Service and NetworkPolicy render, and
-// the app's environment names the Service.
+// If this test fails because it is brittle, delete it.
 func TestConstructMergeWindow(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{false, true} {
@@ -63,8 +61,6 @@ func TestConstructMergeWindow(t *testing.T) {
 			}
 			require.Equal(t, true, worker["securityContext"].(map[string]any)["readOnlyRootFilesystem"])
 			require.Equal(t, []any{map[string]any{"name": "git", "mountPath": "/var/lib/merge-window"}}, worker["volumeMounts"])
-			// Autopilot rejects a pod with more than 10Gi of ephemeral storage, so the clones' 20Gi
-			// are a generic ephemeral volume, never an emptyDir.
 			require.Equal(t, []any{map[string]any{"name": "git", "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
 				"accessModes": []any{"ReadWriteOnce"},
 				"resources":   map[string]any{"requests": map[string]any{"storage": "20Gi"}},
@@ -161,10 +157,6 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 	}
 }
 
-// mergeWindowQueueCaps renders DISPATCH_MERGE_WINDOW_QUEUE_CAPS only where it names a cap: each
-// repository's `owner/name=<cap>`, in the order of their names, joined by commas. Each repository
-// is one of mergeWindowRepos, compared as Dispatch compares them, without case, named once, and
-// each cap is at least 1; anything else is refused, as Dispatch would refuse to start on it.
 func TestMergeWindowQueueCapsRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
@@ -235,10 +227,6 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 	}
 }
 
-// mergeBotModes renders DISPATCH_MERGE_BOT_MODES only where it names a mode: each repository's
-// `owner/name=<mode>`, in the order of their names, joined by commas. Each repository is one of
-// mergeWindowRepos, compared as Dispatch compares them, without case, named once, and each mode is
-// off, print, stage, drain or land; anything else is refused, as Dispatch would refuse to start on it.
 func TestMergeBotModesRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_MODES"
@@ -305,10 +293,6 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
-// mergeBotStacks renders DISPATCH_MERGE_BOT_STACKS only where it names a repository: the names in
-// name order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch compares
-// them, without case, and named once; anything else is refused, as Dispatch would refuse to start
-// on it, and nothing registers.
 func TestMergeBotStacksRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_STACKS"

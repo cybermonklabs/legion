@@ -9,27 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// With proven sessions on, Dispatch accepts only a proven publishing daemon's credential
-// (isIssueDaemon). The stored holder must have that proof before it can grant authority to a
-// session, even if the session proves its own identity. The status rule for a child, the
-// architect exception for a new child under a P0 parent, and result role attribution all
-// read the setting and publication proof together.
-//
-// The two writes are not alike, on purpose. Turning the setting on makes a check stronger, so any
-// credential that may write the project's issues may turn it on: PUT
-// /api/v1/projects/{key}/proven-sessions, and PATCH /api/v2/projects/{key} with proven_sessions
-// true, are scopeProject and declare no OAuth scope, so the project's daemon can turn it on with
-// its own project-scoped token. Turning it off makes a check weaker, so it needs the person scope,
-// as the project's default assignee does: DELETE /api/v1/projects/{key}/proven-sessions declares
-// it (its declaration's OAuthScopes), and PATCH /api/v2/projects/{key} with proven_sessions false
-// needs it by the row's authority rule. Both record the person (actingPerson). No credential the
-// deployment configured holds that scope, so no machine turns the setting off.
-//
-// Turning the setting on does not delete role holders. A publication that proves the daemon's
-// identity makes its holders eligible without changing their roles or their recorded times.
-
-// putProjectProvenSessions answers PUT /api/v1/projects/{key}/proven-sessions: it turns the
-// project's setting on. A bearer names its session in actor; a cookie caller sends no body.
 func (s *server) putProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {
@@ -42,20 +21,14 @@ func (s *server) putProjectProvenSessions(w http.ResponseWriter, r *http.Request
 	s.setProjectProvenSessions(w, r, actor, true)
 }
 
-// deleteProjectProvenSessions answers DELETE /api/v1/projects/{key}/proven-sessions: it turns the
-// project's setting off. The table gives the route the person scope, so the actor is the person
-// the credential acts for.
 func (s *server) deleteProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.settingsWriter(w, r, nil)
 	if !ok {
 		return
 	}
 	s.setProjectProvenSessions(w, r, actor, false)
 }
 
-// setProjectProvenSessions stores the setting and answers the project as the list shows it. The
-// read of the answer runs after the write's transaction has ended, so it holds no lock and no
-// transaction id.
 func (s *server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request, actor model.Actor, on bool) {
 	key := r.PathValue("key")
 	if err := s.storeProjectProvenSessions(r.Context(), key, actor, on); err != nil {
@@ -70,10 +43,6 @@ func (s *server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, project)
 }
 
-// storeProjectProvenSessions writes the setting in a transaction of its own
-// (writeProjectProvenSessions) and publishes the event of a write that changed it. An unknown
-// project is 404 PROJECT_NOT_FOUND, before anything is written, and a write that finds the
-// setting already as asked changes nothing and appends no event.
 func (s *server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -92,24 +61,10 @@ func (s *server) storeProjectProvenSessions(ctx context.Context, key string, act
 	return nil
 }
 
-// writeProjectProvenSessions writes project's setting to on in tx, under the project's owner
-// lock, and appends project.updated with the project row and its writer, answering the event for
-// the caller to publish once tx commits; it sets *project to the row as the write leaves it.
-// project names the project by its Key, and an unknown project is 404 PROJECT_NOT_FOUND
-// (loadProject), before anything is written. A write that finds the setting already as asked
-// changes nothing: the update names `proven_sessions is distinct from $2`, so it touches no row,
-// and it answers no event. The PUT and the DELETE of /api/v1 (storeProjectProvenSessions) and
-// PATCH /api/v2/projects/{key} (patchProjectV2) write the setting through it alike.
 func (s *server) writeProjectProvenSessions(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, on bool) (*model.Event, error) {
-	// The project's owner lock before its row's update, as every projects writer takes them
-	// (writeProjectGatedSteps says why: the other order deadlocks with an issue create). The lock
-	// assigns no transaction id; the update is the first statement that writes.
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
 		return nil, err
 	}
-	// The row is read under the owner lock, which every writer of the row takes first, so the
-	// event carries the row as this write leaves it; the read comes before the update, so it adds
-	// no statement to the window an open transaction id holds (writeProjectGatedSteps).
 	read, err := s.loadProject(ctx, tx, project.Key)
 	if err != nil {
 		return nil, err

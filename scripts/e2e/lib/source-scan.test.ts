@@ -2,9 +2,9 @@
  *  shell reads there, or refuses the command by name. Each row plants scripts in a tree of its own,
  *  laid out as the checkout is, and reads what the scan read and refused.
  *
- *  A plant's text starts on its file's second line, under its `#!` line, so a refusal of the
- *  plant's first line is at `:2`. A plant marked `run` is executable, which the scan reads as a
- *  script that runs; any other is a library, whose caller is whichever script sources it. The scan
+ *  The scan helper prepends one line to each plant, so expected refusal locations include it: `#!`
+ *  for a plant marked `run`, which the scan reads as a script that runs, and a comment for any
+ *  other, which is a library, whose caller is whichever script sources it. The scan
  *  is given only the plants marked `run` or `scanned`, so a library is read only where a source
  *  reaches it: given every plant, a row would count a library as read that no source reached.
  */
@@ -18,17 +18,19 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { controlPlantMark, fetchShfmtIn, type ScanAssumptions, scanSources } from "./source-scan";
+import {
+  buildShelltreeIn,
+  controlPlantMark,
+  type ScanAssumptions,
+  scanSources,
+} from "./source-scan";
 
 rowWaits(libRowBoundMs);
 
 const trees = temporaryDirectories("source-scan");
-// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
-// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
-const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => fetchShfmtIn(shfmtHome));
-afterAll(() => fetchShfmtIn(undefined));
+const shelltreeHome = temporaryDirectory("source-scan-shelltree");
+beforeAll(() => buildShelltreeIn(shelltreeHome));
+afterAll(() => buildShelltreeIn(undefined));
 
 interface Plant {
   readonly path: string;
@@ -53,9 +55,8 @@ function scan(plants: readonly Plant[], assumptions: ScanAssumptions = {}): Scan
   for (const { path, text, run } of plants) {
     const file = join(tree, path);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
-      mode: run === true ? 0o755 : 0o644,
-    });
+    const first = run === true ? "#!/usr/bin/env bash" : "# shellcheck shell=bash";
+    writeFileSync(file, `${first}\n${text}\n${controlPlantMark}\n`, { mode: 0o755 });
   }
   const scripts = plants
     .filter(({ run, scanned }) => run === true || scanned === true)
@@ -177,6 +178,26 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(both.read).toContain("scripts/e2e/demo.sh");
   });
 
+  test("arguments that every branch sets alike are the ones a source after them reads", () => {
+    const scanned = (second: string) =>
+      scan([
+        entry(
+          bindRoot,
+          'set -- "$root/scripts/e2e/lib/before.sh"',
+          `if [ -n "$x" ]; then set -- "$root/scripts/e2e/lib/after.sh"; else set -- "$root/scripts/e2e/lib/${second}.sh"; fi`,
+          '. "$1"'
+        ),
+        ...["before", "after", "other"].map((name) => library(`scripts/e2e/lib/${name}.sh`)),
+      ]);
+    expect(scanned("after")).toMatchObject({
+      read: ["scripts/e2e/entry.sh", "scripts/e2e/lib/after.sh"],
+      refused: [],
+    });
+    expect(scanned("other").refused).toEqual([
+      'scripts/e2e/entry.sh:5: . "$1": $1, an argument here, is not known',
+    ]);
+  });
+
   test("a variable bound in a function is bound once the function runs, and not before", () => {
     const uncalled = scan([
       entry(`set_dir() { ${bindDir}; }`, '. "$dir/demo.sh"'),
@@ -271,6 +292,19 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(told.refused).toEqual([]);
     expect(told.read).toContain("scripts/e2e/lib/demo.sh");
     expect(scan(plants).refusedAt).toEqual(["scripts/e2e/entry.sh:3"]);
+  });
+
+  test("a variable the scan is told is unset gives no alternate value", () => {
+    const plants = [
+      entry(
+        "root=${ROOT_FROM_ENVIRONMENT:+$ROOT_FROM_ENVIRONMENT/tree}",
+        'root=${root:-$(cd "$(dirname "$0")/../.." && pwd)}',
+        '. "$root/scripts/e2e/lib/demo.sh"'
+      ),
+      library("scripts/e2e/lib/demo.sh"),
+    ];
+    expect(scan(plants, { unset: ["ROOT_FROM_ENVIRONMENT"] }).refused).toEqual([]);
+    expect(scan(plants).refused).toHaveLength(1);
   });
 
   // `read`, `for`, `printf -v` and `getopts` give a variable a value no text of the script holds.
@@ -436,6 +470,7 @@ describe("the word the shell reads is the word read", () => {
   test("a script the parser cannot read is refused by name", () => {
     const found = scan([entry('. "$root/scripts/e2e/lib/demo.sh')]);
     expect(found.refusedAt).toEqual(["scripts/e2e/entry.sh"]);
+    expect(found.refused[0]).toContain("reached EOF without closing quote");
   });
 });
 
@@ -628,6 +663,12 @@ describe("every shape that hides a source from a line reader is read or refused"
     ]);
     expect(found.refused).toEqual([]);
     expect(found.read).toContain("scripts/e2e/lib/demo.sh");
+    const afterDashes = scan([
+      entry(bindRoot, `trap -- '. "$root/scripts/e2e/lib/demo.sh"' EXIT`),
+      library("scripts/e2e/lib/demo.sh"),
+    ]);
+    expect(afterDashes.refused).toEqual([]);
+    expect(afterDashes.read).toContain("scripts/e2e/lib/demo.sh");
     const rebound = scan([
       entry(
         bindRoot,
@@ -648,6 +689,49 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(unknownText.refused).toEqual([
       'scripts/e2e/entry.sh:2: trap "$cleanup_text" EXIT: a trap\'s text this scan does not know may source a library; $cleanup_text holds nothing known here',
     ]);
+  });
+
+  test("a trap a shared library sets is walked in each script that sources it", () => {
+    for (const set of [
+      "trap '. \"$dir/demo.sh\"' EXIT",
+      "on_exit() { trap '. \"$dir/demo.sh\"' EXIT; }\non_exit",
+    ]) {
+      const script = (name: string) => ({
+        ...entry(bindRoot, `dir=$root/scripts/e2e/${name}`, '. "$root/scripts/e2e/lib/shared.sh"'),
+        path: `scripts/e2e/${name}.sh`,
+      });
+      const { read, refused } = scan([
+        script("first"),
+        script("second"),
+        { path: "scripts/e2e/lib/shared.sh", text: set },
+        library("scripts/e2e/first/demo.sh"),
+        library("scripts/e2e/second/demo.sh"),
+      ]);
+      expect({ set, refused }).toEqual({ set, refused: [] });
+      expect(read).toContain("scripts/e2e/first/demo.sh");
+      expect(read).toContain("scripts/e2e/second/demo.sh");
+    }
+  });
+
+  test("one trap line whose text each script gives is read with each script's text", () => {
+    const { read, refused } = scan([
+      {
+        ...entry(bindRoot, '. "$root/scripts/e2e/lib/shared.sh"', "on_exit 'rm -f x'"),
+        path: "scripts/e2e/first.sh",
+      },
+      {
+        ...entry(
+          bindRoot,
+          '. "$root/scripts/e2e/lib/shared.sh"',
+          `on_exit '. "$root/scripts/e2e/lib/demo.sh"'`
+        ),
+        path: "scripts/e2e/second.sh",
+      },
+      { path: "scripts/e2e/lib/shared.sh", text: 'on_exit() { trap "$1" EXIT; }' },
+      library("scripts/e2e/lib/demo.sh"),
+    ]);
+    expect(refused).toEqual([]);
+    expect(read).toContain("scripts/e2e/lib/demo.sh");
   });
 
   // A double-quoted trap text is expanded where the trap is set. An expansion that is one shell
@@ -688,6 +772,18 @@ describe("every shape that hides a source from a line reader is read or refused"
     const open = scan([entry(...sweep(false)), library("scripts/e2e/lib/demo.sh")]);
     expect(open.refused).toEqual([
       'scripts/e2e/entry.sh:6: . "$root/scripts/e2e/lib/demo.sh": names no regular file',
+    ]);
+  });
+
+  test("an unset of every variable with one prefix leaves the variables of other names", () => {
+    const refused = (prefix: string) =>
+      scan([
+        entry(bindRoot, `unset "\${!${prefix}@}"`, '. "$root/scripts/e2e/lib/demo.sh"'),
+        library("scripts/e2e/lib/demo.sh"),
+      ]).refused;
+    expect(refused("GIT_")).toEqual([]);
+    expect(refused("ro")).toEqual([
+      'scripts/e2e/entry.sh:4: . "$root/scripts/e2e/lib/demo.sh": names no regular file',
     ]);
   });
 
@@ -890,39 +986,10 @@ describe("known limits, each shown as the scan reads it today", () => {
 });
 
 describe("the parser", () => {
-  // The scan reads shell through shfmt's syntax tree: the one LEGION_TEST_SHFMT names (the shfmt
-  // tool of bazel/tools/defs.bzl, under Bazel), else the one it fetches. Where it has none it must
-  // fail naming why, not pass over every script as one it read. Each row runs the scan in a process
-  // of its own over a manifest whose shfmt row pins other bytes than its release serves, through
-  // the CI_TOOLS_GITHUB_BASE seam, so any fetch it makes fails: the fetch refuses them, as it
-  // refuses any it cannot verify.
-  const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
   function scanWith(declared: (dir: string) => string | undefined, code: string) {
     const dir = trees();
-    const asset = join(dir, "release", "mvdan", "sh", "releases", "download", "v3.14.1", "shfmt");
-    mkdirSync(dirname(asset), { recursive: true });
-    writeFileSync(asset, "#!/bin/sh\necho 'bytes the row does not pin'\n", { mode: 0o755 });
-    const url = "https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt";
-    const manifest = join(dir, "ci-tools.yaml");
-    writeFileSync(
-      manifest,
-      `registry: ghcr.io/cybermonklabs/legion/ci
-tools:
-  - name: ${row}
-    version: 3.14.1
-    digest: ${"0".repeat(64)}
-    digest_of: the stand-in
-    primary_source: github-release
-    primary: ${url}
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ""
-    max_time: 5
-    mirror_from: ${url}
-    mirror_member: ""
-`
-    );
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
     const scan = JSON.stringify(join(import.meta.dir, "source-scan.ts"));
     const run = spawnSync(
       process.execPath,
@@ -930,10 +997,11 @@ tools:
       {
         env: {
           ...process.env,
-          LEGION_TEST_SHFMT: declared(dir),
-          CI_TOOLS_MANIFEST: manifest,
-          CI_TOOLS_AR_GHCR: undefined,
-          CI_TOOLS_GITHUB_BASE: `file://${join(dir, "release")}`,
+          LEGION_TEST_SHELLTREE: declared(dir),
+          FORCE_COLOR: undefined,
+          PATH: bin,
+          TMPDIR: dir,
+          TEST_SRCDIR: dir,
         },
         encoding: "utf8",
       }
@@ -941,48 +1009,114 @@ tools:
     return { dir, run };
   }
 
-  test("a fetch that cannot get shfmt fails the scan, naming the fetch", () => {
+  test("a build that cannot run fails the scan, naming the command", () => {
     const { run } = scanWith(() => undefined, 'scanSources("/", []); console.log("scanned");');
     expect(run.status).not.toBe(0);
     expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain("fetch-ci-tool.sh shfmt ");
-    expect(run.stderr).toContain("the bytes from github-release are not the pinned ones");
     expect(run.stderr).toContain(
-      `shfmt 3.14.1, the ${row} row of .github/ci-tools.yaml, could not be fetched`
+      `go -C ${join(import.meta.dir, "..", "..", "..", "tools")} build -o `
     );
+    expect(run.stderr).toContain("./shelltree");
+    expect(run.stderr).toContain("could not run");
   });
 
-  test("control: the shfmt LEGION_TEST_SHFMT names is the parser the scan runs, and nothing is fetched", () => {
+  test("control: the binary LEGION_TEST_SHELLTREE names is the parser the scan runs, without a build", () => {
     const { dir, run } = scanWith((dir) => {
-      const standIn = join(dir, "bin", "shfmt");
-      mkdirSync(dirname(standIn), { recursive: true });
+      const standIn = join(dir, "bin", "shelltree");
       writeFileSync(
         standIn,
-        `#!/bin/sh\nprintf '%s\\n' "$*" >>"$0.calls"\ncat >/dev/null\necho '{"Type":"File","StandIn":true}'\n`,
+        `#!/bin/sh\nprintf 'called:%s\\n' "$#" >>"$0.calls"\n/bin/cat >/dev/null\nprintf '%s\\n' '{"tree":{"Type":"File","StandIn":true}}'\n`,
         { mode: 0o755 }
       );
-      return standIn;
+      return relative(dir, standIn);
     }, 'scanSources("/", []); console.log(JSON.stringify(parseShellText("declared", "echo hi")));');
-    expect(run.stderr).not.toContain("fetch-ci-tool.sh");
     expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
     expect(JSON.parse(run.stdout)).toEqual({
       tree: { Type: "File", StandIn: true },
       text: "echo hi",
     });
-    expect(readFileSync(join(dir, "bin", "shfmt.calls"), "utf8")).toBe("--to-json -ln bash\n");
+    expect(readFileSync(join(dir, "bin", "shelltree.calls"), "utf8")).toBe("called:0\n");
   });
 
-  test("a LEGION_TEST_SHFMT that names no executable file fails the scan, naming the variable", () => {
-    const { dir, run } = scanWith(
-      (dir) => join(dir, "no-shfmt-here"),
-      'scanSources("/", []); console.log("scanned");'
+  test("control: a bare LEGION_TEST_SHELLTREE is the working directory's file, not a program on PATH", () => {
+    const standIn = (at: string, from: string) =>
+      writeFileSync(
+        at,
+        `#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{"tree":{"Type":"File","From":"${from}"}}'\n`,
+        { mode: 0o755 }
+      );
+    const { run } = scanWith(
+      (dir) => {
+        standIn(join(dir, "shelltree"), "working directory");
+        standIn(join(dir, "bin", "shelltree"), "PATH");
+        return "shelltree";
+      },
+      `delete process.env.TEST_SRCDIR; process.chdir(process.env.TMPDIR);
+       console.log(parseShellText("bare", "echo hi").tree.From);`
     );
+    expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: "" });
+    expect(run.stdout).toBe("working directory\n");
+  });
+
+  test.each([
+    ["none", "", "0 of 1 texts"],
+    ["two", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}\\n', "2 of 1 texts"],
+    [
+      "one cut short",
+      '{"tree":{"Type":"Fi',
+      "0 of 1 texts, and its output ends inside another answer",
+    ],
+    [
+      "one, and another cut short",
+      '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"Fi',
+      "1 of 1 texts, and its output ends inside another answer",
+    ],
+  ])(
+    "a parser that answers one text with %s fails the scan, naming both counts",
+    (_name, answers, counts) => {
+      const { run } = scanWith((dir) => {
+        const standIn = join(dir, "bin", "shelltree");
+        writeFileSync(standIn, `#!/bin/sh\n/bin/cat >/dev/null\nprintf '${answers}'\n`, {
+          mode: 0o755,
+        });
+        return standIn;
+      }, 'parseShellText("counted", "echo hi"); console.log("parsed");');
+      expect(run.status).not.toBe(0);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toMatch(new RegExp(`shelltree answered ${counts}$`, "m"));
+    }
+  );
+
+  test("a parser that answers right and then fails ends the scan with its exit and its words", () => {
+    const { run } = scanWith((dir) => {
+      const standIn = join(dir, "bin", "shelltree");
+      writeFileSync(
+        standIn,
+        `#!/bin/sh\n/bin/cat >/dev/null\necho '{"tree":{"Type":"File"}}'\necho broken >&2\nexit 3\n`,
+        { mode: 0o755 }
+      );
+      return standIn;
+    }, 'parseShellText("failed", "echo hi"); console.log("parsed");');
     expect(run.status).not.toBe(0);
-    expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain(
-      `LEGION_TEST_SHFMT names ${join(dir, "no-shfmt-here")}, which is no executable file`
-    );
-    expect(run.stderr).not.toContain("fetch-ci-tool.sh");
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toMatch(/shelltree answered 1 of 1 texts, and ended with exit 3: broken$/m);
+  });
+
+  test("a LEGION_TEST_SHELLTREE that names no executable file fails the scan, naming the variable", () => {
+    for (const kind of ["missing", "directory", "not-executable"]) {
+      const { dir, run } = scanWith((dir) => {
+        const declared = join(dir, kind);
+        if (kind === "directory") mkdirSync(declared);
+        if (kind === "not-executable") writeFileSync(declared, "#!/bin/sh\n", { mode: 0o644 });
+        return declared;
+      }, 'scanSources("/", []); console.log("scanned");');
+      expect(run.status).not.toBe(0);
+      expect(run.stdout).not.toContain("scanned");
+      expect(run.stderr).toContain(
+        `LEGION_TEST_SHELLTREE names ${join(dir, kind)}, which is no executable file`
+      );
+    }
   });
 });
 
@@ -990,7 +1124,7 @@ tools:
 test("control: a sourced path that is a link to a library is read", () => {
   const tree = trees();
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
-  writeFileSync(join(tree, "scripts/e2e/lib/demo.sh"), "#!/usr/bin/env bash\n: a library\n");
+  writeFileSync(join(tree, "scripts/e2e/lib/demo.sh"), "# shellcheck shell=bash\n: a library\n");
   symlinkSync("demo.sh", join(tree, "scripts/e2e/lib/link.sh"));
   const script = join(tree, "scripts/e2e/entry.sh");
   writeFileSync(script, `#!/usr/bin/env bash\n${bindRoot}\n. "$root/scripts/e2e/lib/link.sh"\n`, {

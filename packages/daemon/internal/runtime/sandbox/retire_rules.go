@@ -23,8 +23,6 @@ const (
 	podSpecPatchPath   = "/spec/podTemplate/spec"
 )
 
-// projectRulesCandidate only selects informer objects worth reading from the API. A volume on
-// its own, or an alternate source, still needs the fresh read and strict shape check.
 func projectRulesCandidate(u *unstructured.Unstructured, target string) bool {
 	value, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "podTemplate", "spec", "volumes")
 	volumes, _ := value.([]any)
@@ -40,8 +38,6 @@ func projectRulesCandidate(u *unstructured.Unstructured, target string) bool {
 	return false
 }
 
-// Run only after the ordinary sweep. The entire optional pass has one short budget, and a
-// refusal or timeout must not turn a successful orphan reconciliation into a boot failure.
 func (r *Runtime) retireProjectRulesTemplates(ctx context.Context, candidates []*unstructured.Unstructured) {
 	maintenance, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -75,7 +71,6 @@ func (r *Runtime) retireProjectRulesTemplates(ctx context.Context, candidates []
 		}
 		u := candidates[index]
 		if preview {
-			// Start after the last attempt next time, even if it used the whole budget.
 			r.rulesPreviewAfter = u.GetName()
 		}
 		patched, err := r.retireProjectRules(maintenance, u)
@@ -87,8 +82,6 @@ func (r *Runtime) retireProjectRulesTemplates(ctx context.Context, candidates []
 			case patched:
 				status = "verified"
 			}
-			// An admission error can include template values. Keep the receipt to fixed
-			// statuses and the identity of the Sandbox we attempted.
 			r.log.Info("sandbox runtime: project rules retirement preview",
 				"sandbox", u.GetName(), "uid", string(u.GetUID()), "status", status)
 		} else if err != nil && ctx.Err() == nil {
@@ -98,8 +91,6 @@ func (r *Runtime) retireProjectRulesTemplates(ctx context.Context, candidates []
 	}
 }
 
-// retireProjectRules reports whether the fenced template patch was applied or verified in preview.
-// It does not patch the Pod that is already using the template.
 func (r *Runtime) retireProjectRules(ctx context.Context, seen *unstructured.Unstructured) (bool, error) {
 	labels := seen.GetLabels()
 	kind, err := podKindOf(labels)
@@ -107,7 +98,6 @@ func (r *Runtime) retireProjectRules(ctx context.Context, seen *unstructured.Uns
 		return false, nil
 	}
 	name := seen.GetName()
-	// A busy launch can finish before the next sweep. Do not hold up other reconciliation.
 	unlock, ok := r.tryLockPod(name)
 	if !ok {
 		return false, nil
@@ -136,8 +126,6 @@ func (r *Runtime) retireProjectRules(ctx context.Context, seen *unstructured.Uns
 	if version == "" {
 		return false, fmt.Errorf("current template has no resourceVersion")
 	}
-	// The launch turn covers this daemon's writes. Testing both UID and resourceVersion
-	// covers a replacement or any other writer changing the array indices.
 	ops = slices.Insert(ops, 0, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: version})
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -182,9 +170,6 @@ func verifyProjectRulesPreview(live *unstructured.Unstructured, body []byte, pro
 	if err := expected.UnmarshalJSON(result); err != nil {
 		return err
 	}
-	// The Sandbox custom resource advances generation once for this spec change even
-	// on dry run. No storage write means the original resourceVersion still applies.
-	// Only the API server's field-ownership bookkeeping can otherwise differ.
 	expected.SetGeneration(live.GetGeneration() + 1)
 	if projected == nil {
 		return fmt.Errorf("preview returned no Sandbox")
@@ -197,8 +182,6 @@ func verifyProjectRulesPreview(live *unstructured.Unstructured, body []byte, pro
 	return nil
 }
 
-// projectRulesRemovals works on the stored arrays directly. A typed PodSpec round-trip would
-// discard unrecognized fields; a whole-array replacement would write nodes we do not own.
 func projectRulesRemovals(u *unstructured.Unstructured, target string) ([]jsonPatchOp, error) {
 	value, found, err := unstructured.NestedFieldNoCopy(u.Object, "spec", "podTemplate", "spec")
 	if err != nil || !found {
@@ -260,7 +243,6 @@ func projectRulesRemovals(u *unstructured.Unstructured, target string) ([]jsonPa
 			if err != nil {
 				return nil, err
 			}
-			// Removing from the end preserves the indices of earlier mounts in this container.
 			for j := len(mounts) - 1; j >= 0; j-- {
 				mount, ok := mounts[j].(map[string]any)
 				if !ok {
@@ -353,7 +335,6 @@ func alternateRulesSource(volume map[string]any, target string) (bool, error) {
 	return false, nil
 }
 
-// An omitted item list projects every key. Explicit lists using only other keys are unrelated.
 func referencesProjectRules(source map[string]any, target string) bool {
 	if source["name"] != target {
 		return false

@@ -16,20 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases of this file are the daemon's own starts of a claim a daemon before this one failed for
-// OpenAI's cyber-policy refusal of its session's content, and held. One rule holds for every model
-// fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): such a claim is a
-// claim failed for a provider error that cannot clear, and every start of the daemon's own retries
-// it, resuming its recorded session, where the daemon before refused each of them. The refused
-// model's cooldown in that session's transcript decides when the session goes back to that model.
-
-// releasedCauses are the two causes such a claim carries here: `cyber_policy`, the word the daemon
-// before held it under, and `provider_error`, the word the claim store reads for it once migration
-// 20261205174728_release_cyber_policy_holds has cleared claims.held_for.
 var releasedCauses = []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError}
 
-// heldForCyberPolicy is the stored claim of a role that daemon failed on OpenAI's cyber-policy
-// refusal, with the sentence it wrote for it and its recorded session, under cause.
 func heldForCyberPolicy(c supervise.Claim, cause supervise.FailureCause) supervise.Claim {
 	c.Generation, c.State, c.Session, c.SessionFile = 1, supervise.StateFailed, "ses-refused", "/tmp/refused.jsonl"
 	c.FailureCause = cause
@@ -38,9 +26,6 @@ func heldForCyberPolicy(c supervise.Claim, cause supervise.FailureCause) supervi
 	return c
 }
 
-// The controller keeper retries a failed controller after a wait that doubles (controllerKeeper),
-// whatever failed it: a controller the daemon before held for a cyber-policy refusal, which its
-// keeper retried no more, is launched again at the keeper's first look.
 func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	token := claim.ControllerToken("legion")
@@ -48,14 +33,13 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 		t.Run(string(cause), func(t *testing.T) {
 			t.Parallel()
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := createPinnedForTest(t, sup, context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause), ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause)); err != nil {
 				t.Fatalf("create the failed controller: %v", err)
 			}
 			k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.DiscardHandler))
 			clock := time.Now()
 			k.now = func() time.Time { return clock }
 			m, _ := sup.Machine(token)
-			// Five looks, each past the longest wait the keeper ever takes.
 			for range 5 {
 				if err := k.keep(); err != nil {
 					t.Fatalf("keep: %v", err)
@@ -73,14 +57,6 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 	}
 }
 
-// A start row the workflow or admission writes for a failed or retired claim retries it (the
-// outbox's start): the next phase start of a role, a child architect's next phase start, a
-// re-admission's start, the sweep's start of a root architect, and a row an older daemon wrote for
-// the held phase's retry, which carries ResendEntry. Each retries a claim the daemon before held
-// for a cyber-policy refusal as any other, resuming its recorded session, and tells the workflow
-// nothing: the row finishes, the claim launches once on ses-refused, and no failure is applied
-// again. The daemon before finished each such row without acting, and for a start of the issue's
-// phase applied the claim's failure again to hold the issue for its architect.
 func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	for _, cause := range releasedCauses {
@@ -92,7 +68,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 			resend bool
 		}{
 			{"a start of a failed worker", claim.RoleTester, supervise.StateFailed, phase.Testing, false},
-			{"a start of a worker an operator stopped after it failed", claim.RoleTester, supervise.StateRetired, phase.Testing, false},
+			{"a start of a worker an operator stopped after it failed", claim.RoleTester, supervise.StateQueued, phase.Testing, false},
 			{"an older daemon's row of the held phase's retry", claim.RoleTester, supervise.StateFailed, phase.Testing, true},
 			{"a start of the root's architect", claim.RoleArchitect, supervise.StateFailed, "", false},
 		} {
@@ -107,14 +83,11 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 				issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: issuePhase, Generation: 1, Status: "testing"}
 				putOutboxIssue(t, pool, records, issue)
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-				// A retired claim's start provisions the issue's workspace before it launches the
-				// agent again; the issue's pod provisions it here, so the start provisions nothing
-				// on this host.
-				rt.InPod = tc.state == supervise.StateRetired
+				rt.InPod = tc.state == supervise.StateQueued
 				token := mustClaimToken(t, issue.Key, tc.role)
 				held := heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role}, cause)
 				held.State = tc.state
-				if _, _, err := createPinnedForTest(t, sup, context.Background(), held, ""); err != nil {
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), held); err != nil {
 					t.Fatalf("create the held %s: %v", tc.role, err)
 				}
 				failures := &claimFailures{}
@@ -146,14 +119,6 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	}
 }
 
-// The release before stored a claim it held for OpenAI's cyber-policy refusal as `provider_error`
-// beside claims.held_for `cyber_policy`, and wrote the held phase's retry, a start someone decided,
-// with the outbox key `decided`. This release's record.SuperviseRequest has no field for that key,
-// and the outbox decodes a row strictly, so the row is refused and kept to run again while it
-// carries the key: the control. Migration 20261205174728_release_cyber_policy_holds clears held_for
-// and takes the key off every supervise row. The daemon booted on the migrated store then reads the
-// claim back failed under `provider_error` with its session, and the start runs at its next attempt
-// and retries the claim, resuming that session.
 func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -163,7 +128,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, issue)
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
-	if err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
+	if _, err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
 		supervise.CauseProviderError)); err != nil {
 		t.Fatalf("store the held tester: %v", err)
 	}
@@ -178,8 +143,6 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	}
 
 	rt := fake.NewRuntime()
-	// boot is a daemon's boot on the store as it stands: its supervisor restores every claim the
-	// store reads back, and its outbox runs the rows due.
 	boot := func() (*supervisor, *outbox) {
 		t.Helper()
 		sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
@@ -210,8 +173,6 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 		testwait.Returns(t, "the tester's machine's decisions in flight to end", m.Wait)
 		return m.Claim()
 	}
-	// starts counts the supervise rows the outbox holds: the store's own writes may queue rows of
-	// other kinds beside them.
 	starts := func() int {
 		t.Helper()
 		var n int
@@ -256,7 +217,6 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	if got := tester(sup); got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError || got.Session != "ses-refused" {
 		t.Fatalf("the boot reads the tester %s under %q recording %q, want it failed under provider_error with ses-refused", got.State, got.FailureCause, got.Session)
 	}
-	// Past the row's backoff.
 	clock = clock.Add(24 * time.Hour)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start again: %v", err)

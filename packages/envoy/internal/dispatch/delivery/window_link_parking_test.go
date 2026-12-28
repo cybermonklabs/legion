@@ -67,8 +67,6 @@ func TestAParkedLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
 			}
 			markLinks(t, ctx, r.pool, r.attributor, parkedLinkURL,
 				"https://github.com/acme/widgets/pull/21", "https://github.com/acme/widgets/pull/22")
-			// #20 has an open head so a missing range bound cannot be hidden by the join.
-			// With fewer than windowHeadReads finite rows it would otherwise fit the batch.
 			if _, err := r.pool.Exec(ctx, `update pull_request_link_reads
 				set due_at = case number when 20 then 'infinity' when 22 then clock_timestamp() + interval '1 hour' else due_at end`); err != nil {
 				t.Fatal(err)
@@ -101,8 +99,6 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
 			}
 			if order != "park locks first" {
-				// Hold the head write after its unpark statement has taken its snapshot,
-				// but before COMMIT. In the late-link case the unpark saw no owed row.
 				pause := &pauseAfterQuery{sql: unparkLinkedRead, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				defer release()
@@ -162,8 +158,6 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 	}
 }
 
-// awaitParkingRace reports whether the backend finished rather than waiting for the other
-// transaction. The result in the database then shows whether either order lost the write.
 func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
 	t.Helper()
 	pid := testwait.Receive(t, "the racing backend", pids)

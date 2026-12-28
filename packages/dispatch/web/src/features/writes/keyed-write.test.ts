@@ -13,7 +13,6 @@ import {
   MAX_BACKOFF_MS,
   OneRequestPerWriteError,
   refusedByDispatch,
-  retriesUnderItsKey,
   retryNote,
   SendExpiredError,
   SendInterruptedError,
@@ -23,7 +22,6 @@ import {
   writeUnderKey,
 } from "./keyed-write";
 
-/** A v7 key minted at `MINTED_AT`, as `newSendKey` mints one (`keyMinted`). */
 const MINTED_AT = 1_700_000_000_000;
 const V7_KEY = keyMinted(MINTED_AT);
 
@@ -32,18 +30,11 @@ test("a key is spent once Dispatch's whole key lifetime has passed since it was 
   expect(keyExpired(V7_KEY, MINTED_AT + IDEMPOTENCY_KEY_TTL_MS - 1)).toBe(false);
 });
 
-// A key minted before this release holds no mint time, and calling it spent would mint a new key
-// for a write Dispatch may already have done.
 test("a key with no mint time is never spent", () => {
   const key = "3f2a8b1c-5d4e-4a7b-9c2d-0e1f2a3b4c5d";
   expect(keyExpired(key, MINTED_AT + 10 * IDEMPOTENCY_KEY_TTL_MS)).toBe(false);
 });
 
-// One question, asked in one place, of what the key has already carried: the method that went
-// out under it, or `null` where nothing did. `refusalFrom` asks it of what the write's record
-// says went out (`KeptWrite.sent`), and the retry loop asks it of what the
-// store says the key carried and of its own attempts, so the two cannot answer the same write
-// differently.
 test("a key is spent for what went out under it, never for a key that carried nothing", () => {
   const spent = keyMinted(MINTED_AT);
   const now = MINTED_AT + IDEMPOTENCY_KEY_TTL_MS;
@@ -52,15 +43,9 @@ test("a key is spent for what went out under it, never for a key that carried no
   expect(keySpent("PUT", spent, now)).toBe(false);
   expect(keySpent("DELETE", spent, now)).toBe(false);
   expect(keySpent("POST", spent, now - 1)).toBe(false);
-  // Nothing went out under it: Dispatch has never seen the key, so there is nothing under it
-  // that a request now would write a second time.
   expect(keySpent(null, spent, now)).toBe(false);
 });
 
-// A key Dispatch has forgotten, which a `POST` already went out under, names nothing there any
-// more: a request under it would be a second write of what the person pressed rather than a
-// repeat of the first. The write makes no attempt at all and ends as a stopped write does, so
-// every surface that branches on that class keeps offering Retry and Discard beside it.
 test("a write whose key is older than the key's lifetime sends no attempt", async () => {
   let attempts = 0;
   const refusal = await writeUnderKey(
@@ -76,10 +61,6 @@ test("a write whose key is older than the key's lifetime sends no attempt", asyn
   expect(refusal).toBeInstanceOf(SendStoppedError);
 });
 
-// A write whose key has carried nothing sent nothing, whatever its age: a page that kept it
-// across a reload without ever sending it, whose Retry comes a day after the press. Dispatch
-// has never seen the key, so the attempt still to come is the first one and it goes out - it is
-// not held back to be refused, and then sent only on a second Retry under a new key.
 test("a write under a key that has carried nothing makes its attempt a day later", async () => {
   let attempts = 0;
   const answer = await writeUnderKey(
@@ -94,9 +75,6 @@ test("a write under a key that has carried nothing makes its attempt a day later
   expect(answer).toEqual({ key: "CORE-1" });
 });
 
-// The key carries from the moment its first request goes out, which the loop is told as it goes:
-// that request may have reached Dispatch even where the attempt ended without an answer, so the
-// attempt after it is the one the spent key stops.
 test("a key spent before the write began carries its first attempt and stops the second", async () => {
   let attempts = 0;
   const refusal = await writeUnderKey(
@@ -112,10 +90,6 @@ test("a key spent before the write began carries its first attempt and stops the
   expect(refusal).toBeInstanceOf(SendExpiredError);
 });
 
-/** Whether the error a write ends with is Dispatch's verdict that it made nothing
- *  (`refusedByDispatch`), where its attempts end with `failures` in order, each after the page's
- *  wait, for a person still signed in, so a second `401` is Dispatch's refusal. `carried` is what
- *  an earlier try of the write sent under its key (`KeyedWriteOptions.carried`). */
 async function verdictAfter(
   failures: readonly Error[],
   carried: WriteMethod | null = null
@@ -145,15 +119,7 @@ async function verdictAfter(
   }
 }
 
-// A refusal says Dispatch made nothing only where no attempt went unanswered before it. An attempt
-// the page had no answer to - the connection failed - or one answered with a 5xx or a 408 may have
-// landed: a 5xx can come after Dispatch committed the write, and a proxy in front of Dispatch can
-// answer 408 after it forwarded the request. A retry Dispatch then refuses says nothing of it: a
-// snooze is a `PUT` and sends no key, so its retry runs Dispatch's handler again, which refuses a
-// moment that has passed or an ask that has gone; and a second `401` refuses any write. That
-// write's event may still come.
 test("a refusal after an attempt the page had no answer to is no verdict that nothing was made", async () => {
-  // Each attempt's error is an object of its own, as each answer is.
   const pastMoment = () =>
     new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is in the past" });
   const lost = () =>
@@ -175,7 +141,6 @@ test("a refusal after an attempt the page had no answer to is no verdict that no
       new ApiError(404, { code: "ASK_NOT_FOUND", error: "no such ask" }),
     ])
   ).toBe(false);
-  // A 429 turns the request away before it runs, so the refusal after it is still a verdict.
   expect(
     await verdictAfter([
       new ApiError(429, { code: "RATE_LIMITED", error: "slow down" }),
@@ -185,10 +150,6 @@ test("a refusal after an attempt the page had no answer to is no verdict that no
   expect(await verdictAfter([lost(), lapsed(), lapsed()])).toBe(false);
 });
 
-// A write can be tried more than once: a lapse stops its try, and the page takes it up in a try
-// of its own once the same person signs in again. An attempt of the earlier try may have landed
-// with its answer lost, so a refusal in the later try says nothing of it either, whether it comes
-// first in that try or as a second `401`.
 test("a refusal in a try after an earlier try sent under the key is no verdict that nothing was made", async () => {
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
   expect(
@@ -200,10 +161,6 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
 });
 
-// A test handoff whose wait for its check states ran out is answered `503 CHECK_STATES_UNSETTLED`,
-// which Dispatch stores under the key as its verdict and would replay to a repeat: the write ends
-// on it at its first attempt, with that refusal. Any other `503` is an outage, which the write
-// asks again after under its key.
 test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and retries an ordinary 503", async () => {
   const unsettled = new ApiError(503, {
     code: CHECK_STATES_UNSETTLED,
@@ -243,8 +200,6 @@ test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and re
   }
 });
 
-/** A save of a comment's body, held to the ETag its editor read, as `commentBodyRequest` builds
- *  it: the request each attempt of one save tells as it goes out. */
 const bodySave = {
   body: { body: "Beta" },
   ifMatch: '"4"',
@@ -252,8 +207,6 @@ const bodySave = {
   path: "/api/v2/comments/comment-1/body",
 } as const;
 
-/** What a write ends with whose attempts each tell `request` as it goes out and end with
- *  `failures` in order, each after the page's wait. */
 async function endingOf(
   failures: readonly Error[],
   request: (attempt: number) => WriteRequest = () => bodySave
@@ -281,12 +234,6 @@ async function endingOf(
   }
 }
 
-// The client asks a route no process serves again until none is left that does
-// (`NO_ROUTE_ROLLING_RELEASE_MESSAGE`), as on a rollback past the release that added the route. No
-// handler ran on that try, which says nothing of an earlier attempt with no answer: that one may
-// have landed on a process that does serve the route - a comment body's PUT held to its If-Match
-// among them - so the write ends not confirmed, in its method's words, never as refused. With no
-// such attempt, the no-route answer is the write's end, as it was given.
 test("a write whose route is gone after an attempt with no answer ends not confirmed, never refused", async () => {
   const noRoute = () =>
     new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
@@ -301,9 +248,6 @@ test("a write whose route is gone after an attempt with no answer ends not confi
   }).toEqual({ afterLost: unkeyedStoppedError().message, first: true, refused: false });
 });
 
-// Every attempt of a write makes the one request it was planned as, its precondition included: an
-// attempt of a body save that names another If-Match than the first did would save over a body
-// its editor never read, so it is refused at once as a page bug, never sent on.
 test("an attempt that names another If-Match than the write's first is refused at once", async () => {
   const down = () => new ApiError(503, { code: "UNAVAILABLE", error: "down" });
   const ended = await endingOf([down(), down()], (attempt) =>
@@ -318,10 +262,6 @@ test("an attempt that names another If-Match than the write's first is refused a
   });
 });
 
-// The key stops only the write that sends it. A `PUT` or a `DELETE` sends none, so Dispatch
-// keeps nothing under one for it and making it again is the same change: a tab that slept past
-// the key's lifetime still makes it. A key a `POST` went out under is the write the guard is
-// for, and the write is refused before any attempt.
 test("a spent key stops a write that sends it and lets one that does not through", async () => {
   const spent = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS);
   let attempts = 0;
@@ -346,20 +286,6 @@ test("a spent key stops a write that sends it and lets one that does not through
   expect(refusal).toBeInstanceOf(SendExpiredError);
 });
 
-// Retry of a write that ended without Dispatch's verdict asks again under its own key, which
-// Dispatch answers with what the first attempt did. Once the key is spent there is nothing to ask
-// again under, so the Retry is a new write under a new key, which the store and the three
-// surfaces that re-press a write (`send-request.ts`, `broadcast-composition.ts`,
-// `useKeyedWrite.ts`) all read from here.
-test("a Retry keeps the write's key after a stop and takes a new one once the key is spent", () => {
-  expect(retriesUnderItsKey(new SendStoppedError())).toBe(true);
-  expect(retriesUnderItsKey(new SendExpiredError())).toBe(false);
-});
-
-// Every surface's case builds its expected sentence with `stoppedWriteNote` and pins what the
-// surface hands it: the write it names, what it does once it lands, and its control. This case
-// pins what each kind of sentence says, written out as the reader reads it, so a sentence that
-// promises a Retry the write does not have fails here, whatever the surfaces' cases compute.
 test("each kind of stopped write's sentence, and each Retry's promise, reads as written here", () => {
   const stopped = new SendStoppedError();
   expect({

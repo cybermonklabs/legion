@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// privateProjectsHub is a server on which the user seed signs for holds what the auth service
-// answers Dispatch with (natsgrant.Dispatch with natsgrant.PrivateProjectsWrite), or Dispatch's
-// static grant alone where write is false, beside the test's own administrator.
 type privateProjectsHub struct {
 	server *testnats.Granted
 	seed   string
@@ -50,8 +47,6 @@ func startPrivateProjectsHub(t *testing.T, write bool) privateProjectsHub {
 	return privateProjectsHub{server: server, seed: seed, public: public, admin: js}
 }
 
-// dispatchGrant is Dispatch's static grant, with the private-projects bucket's writes after it
-// where write is true, in the shape testnats.StartGranted takes.
 func dispatchGrant(write bool) testnats.Grant {
 	grant := natsgrant.Dispatch("example-dispatch")
 	if write {
@@ -63,7 +58,6 @@ func dispatchGrant(write bool) testnats.Grant {
 	}
 }
 
-// environment names the hub's user's seed and nothing else.
 func (h privateProjectsHub) environment(name string) (string, bool) {
 	if name == bus.NkeySeedEnvVar {
 		return h.seed, true
@@ -71,7 +65,6 @@ func (h privateProjectsHub) environment(name string) (string, bool) {
 	return "", false
 }
 
-// writer is a connected envoybus.PrivateProjects of the hub, closed when t ends.
 func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
 	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment)
@@ -81,8 +74,6 @@ func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateP
 	return writer
 }
 
-// keys are the project keys the bucket holds, sorted: every key but the writer's completion marker
-// (bus.PrivateProjectsSyncedKey), which marked reads.
 func (h privateProjectsHub) keys(t *testing.T) []string {
 	t.Helper()
 	kv, err := h.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -97,8 +88,6 @@ func (h privateProjectsHub) keys(t *testing.T) []string {
 	return keys
 }
 
-// marked is the revision of the bucket's completion marker (bus.PrivateProjectsSyncedKey), 0 where
-// the bucket holds none.
 func (h privateProjectsHub) marked(t *testing.T) uint64 {
 	t.Helper()
 	entry, err := h.bucket(t).Get(bus.PrivateProjectsSyncedKey)
@@ -109,15 +98,10 @@ func (h privateProjectsHub) marked(t *testing.T) uint64 {
 	return entry.Revision()
 }
 
-// privateAre answers keys.
 func privateAre(keys ...string) func(context.Context) ([]string, error) {
 	return func(context.Context) ([]string, error) { return keys, nil }
 }
 
-// syncReading runs one Sync of writer whose nth read of the private projects, counting from 1, is
-// read(n), and answers what it did, its error and how many reads it made: one for a Sync that
-// lists nothing, two for one that lists the bucket once, and one more for each list it makes again
-// and for the read after its deletes.
 func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int) ([]string, error)) (envoybus.PrivateProjectsSync, int, error) {
 	t.Helper()
 	reads := 0
@@ -128,12 +112,10 @@ func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int
 	return synced, reads, err
 }
 
-// always answers keys at every read.
 func always(keys ...string) func(int) ([]string, error) {
 	return func(int) ([]string, error) { return keys, nil }
 }
 
-// bucket is the hub's private-projects bucket, as the test's administrator opens it.
 func (h privateProjectsHub) bucket(t *testing.T) nats.KeyValue {
 	t.Helper()
 	kv, err := h.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -141,7 +123,6 @@ func (h privateProjectsHub) bucket(t *testing.T) nats.KeyValue {
 	return kv
 }
 
-// A writer must not create the bucket and must start writing once the provisioner makes it.
 func TestAWriterWaitsForTheProvisionedBucket(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -170,10 +151,6 @@ func TestAWriterWaitsForTheProvisionedBucket(t *testing.T) {
 	require.NotZero(t, hub.marked(t))
 }
 
-// A Sync that finds neither the private projects nor the bucket changed since the last Sync that
-// listed reads the private projects once and lists nothing; a change of either, another client's
-// write of the bucket among them, makes the next Sync list again and read them after its list; and
-// a Sync after one that wrote lists once more and writes nothing.
 func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -197,14 +174,6 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	require.Equal(t, []string{"A", "B"}, hub.keys(t))
 }
 
-// A Sync marks the bucket complete (bus.PrivateProjectsSyncedKey) only after every key it put has
-// landed: the marker of the first pass over a new bucket stands at a revision past every project
-// key's, and a pass that changes nothing leaves it at that revision. A bucket holding the projects
-// but no marker, as an unfinished pass may leave it, is marked by the next
-// pass with no project written. The marker is never a project: a read of the private projects that
-// names it, over a bucket that lacks it, writes no project key for it, so no project's write can
-// put the marker before the pass is done. Control: a pass that deletes a project marks the bucket
-// again.
 func TestASyncMarksTheBucketCompleteAfterItsWrites(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -235,7 +204,6 @@ func TestASyncMarksTheBucketCompleteAfterItsWrites(t *testing.T) {
 	require.Greater(t, hub.marked(t), before, "control: the pass that deleted B did not mark the bucket again")
 }
 
-// A subject purge can remove a key without advancing LastSeq or changing the stream's creation.
 func (h privateProjectsHub) purgeSubject(t *testing.T, key string) {
 	t.Helper()
 	const stream = "KV_envoy_private_projects"
@@ -290,9 +258,6 @@ func TestASyncPutsBackAKeyPurgedBetweenItsListAndRead(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, hub.keys(t))
 }
 
-// A Sync decides by its read of the private projects after its list, not by its read before it: a
-// first read that names no project and a second that names X keep X's key, and a first read that
-// names X and Y and a second that names neither delete X's key and put none for Y.
 func TestASyncUsesThePrivateSetReadAfterItsList(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -320,9 +285,6 @@ func TestASyncUsesThePrivateSetReadAfterItsList(t *testing.T) {
 	require.Equal(t, []string{}, hub.keys(t))
 }
 
-// A Sync whose first or whose second read of the private projects fails answers that error and
-// changes no key, though the bucket holds one that is no longer private and lacks one that now is;
-// the next Sync whose reads answer puts and deletes both.
 func TestASyncWhoseReadOfThePrivateProjectsFailsChangesNoKey(t *testing.T) {
 	t.Parallel()
 	for _, failing := range []int{1, 2} {
@@ -351,11 +313,6 @@ func TestASyncWhoseReadOfThePrivateProjectsFailsChangesNoKey(t *testing.T) {
 	}
 }
 
-// A key another write puts again after a Sync listed it, as a writer that read its project private
-// after this Sync's list does, is listed again before the Sync decides, and its read after that
-// list decides: here it names the key, which stays. The read after the first list is the second
-// call of private, during which the other write lands, and the read after the second list the
-// third.
 func TestASyncListsAgainAKeyWrittenAfterItsList(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -381,11 +338,6 @@ func TestASyncListsAgainAKeyWrittenAfterItsList(t *testing.T) {
 	require.Equal(t, []string{"X"}, hub.keys(t))
 }
 
-// A Sync that keeps a key on the strength of its list keeps one the bucket still holds after its
-// read of the private projects: here another writer, which read X public before X turned private
-// again, deletes X's key after this Sync's list and before its read, which names X. The Sync lists
-// again, finds X missing and puts it. Without the second list it would keep a key that is gone,
-// and X would stay private with no key until the next Sync.
 func TestASyncPutsBackAKeyDeletedBetweenItsListAndItsRead(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -410,9 +362,6 @@ func TestASyncPutsBackAKeyDeletedBetweenItsListAndItsRead(t *testing.T) {
 	require.Equal(t, 3, reads)
 }
 
-// A Sync that deletes a key reads the private projects again after its deletes and puts back the
-// key of a project that turned private since its read after its list: the switch to private that
-// overtook its delete. Without that read X would stay private with no key until the next Sync.
 func TestASyncPutsBackAKeyItDeletedWhoseProjectTurnedPrivate(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -431,10 +380,6 @@ func TestASyncPutsBackAKeyItDeletedWhoseProjectTurnedPrivate(t *testing.T) {
 	require.Equal(t, 3, reads)
 }
 
-// A Sync that deleted a key puts every key its read after its deletes names that the bucket lacks,
-// not only one it deleted: here X is deleted while no project is private, and the last read names
-// Y, which turned private during the Sync. Without that put Y would stay private with no key until
-// the next Sync.
 func TestASyncPutsEveryKeyItsLastReadNamesThatTheBucketLacks(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -453,12 +398,6 @@ func TestASyncPutsEveryKeyItsLastReadNamesThatTheBucketLacks(t *testing.T) {
 	require.Equal(t, 3, reads)
 }
 
-// A Sync whose read of the private projects names its last list's keys reads the bucket's stream
-// after that read before it writes nothing: here another writer, which read X public before X
-// turned private again, deletes X's key while this Sync reads the private projects, which name X.
-// The stream moved, so the Sync lists again, finds X missing and puts it. With the stream read
-// before the private projects, the Sync would take its last list as standing and leave X private
-// with no key.
 func TestAnUnchangedSyncConfirmsTheBucketAfterItsReadOfThePrivateProjects(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -484,11 +423,6 @@ func TestAnUnchangedSyncConfirmsTheBucketAfterItsReadOfThePrivateProjects(t *tes
 	require.Equal(t, envoybus.PrivateProjectsSync{Put: []string{"X"}}, synced)
 }
 
-// Two writers interleaved: writer B lists X and Y and reads X private, so it keeps X and
-// deletes Y. Before B's read after its deletes returns, X turns public, writer A runs a whole Sync
-// that deletes X and reads X public after it, and X turns private again, which B's read then names.
-// B confirms X against the bucket as it stands after that read and puts it back. Taking its first
-// list as standing, B would skip X as kept, and both writers would end with X private and no key.
 func TestASyncPutsBackAKeyItKeptThatAnotherWriterDeleted(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -512,9 +446,6 @@ func TestASyncPutsBackAKeyItKeptThatAnotherWriterDeleted(t *testing.T) {
 	require.Equal(t, envoybus.PrivateProjectsSync{Put: []string{"X"}, Deleted: []string{"Y"}}, synced)
 }
 
-// Two writers that Sync at once, as two Dispatch processes do, each round under a private set that
-// moves, leave the bucket holding the last set once each has synced it, and each then finds
-// nothing to write.
 func TestTwoWritersConverge(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
@@ -548,12 +479,6 @@ func TestTwoWritersConverge(t *testing.T) {
 	require.Equal(t, last, hub.keys(t))
 }
 
-// A writer whose user holds Dispatch's static grant alone is refused the bucket's open
-// (envoybus.ErrRefused) and, until the backoff after that refusal ends, refused again with no
-// request sent; once the hub grants the user the bucket's writes and the backoff has ended, the
-// writer binds the provisioned bucket. The backoff is shortened through the bus's
-// own constructor, whose default of a minute envoybus.ConnectPrivateProjects keeps
-// (TestARefusedWritersBackoffIsAMinute).
 func TestARefusedWriterWritesOnceItsGrantArrives(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, false)
@@ -581,10 +506,6 @@ func TestARefusedWriterWritesOnceItsGrantArrives(t *testing.T) {
 	require.Equal(t, []string{"A"}, hub.keys(t))
 }
 
-// The writer envoybus.ConnectPrivateProjects makes backs off for a minute after a refusal
-// (bus.PrivateProjectsNoGrantBackoff), not the ten minutes of the listener's copied buckets
-// (bus.CopiedBucketNoGrantBackoff): the Sync right after a refused one names the wait left, a
-// minute rounded to the second.
 func TestARefusedWritersBackoffIsAMinute(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, time.Minute, bus.PrivateProjectsNoGrantBackoff)

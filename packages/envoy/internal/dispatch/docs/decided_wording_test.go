@@ -48,8 +48,6 @@ func TestARestorationRefusesAnAskAnsweredSinceItsPlan(t *testing.T) {
 		t.Fatalf("the restoration planned %d asks (%v), want the reworded one", len(restored), restored)
 	}
 
-	// The second pod's answer, written on a connection of its own while the restoration's update
-	// is still queued: the restoration holds no row of the ask, so this commits at once.
 	moved := model.AskAnswer{User: "bob", Selected: []string{"Tuesday"}, At: time.Date(2026, 10, 10, 9, 0, 0, 0, time.UTC)}
 	encoded, err := json.Marshal(moved)
 	if err != nil {
@@ -184,12 +182,6 @@ func TestARestorationTakesNoQuietResolutionForADecision(t *testing.T) {
 	}
 }
 
-// resolveAsTheServer resolves ask, a block ask of document, with kind and reason, as alice, the
-// way the close of the document's issue withdraws an open ask (api's recordWithdrawnAsksTx) and,
-// quiet, the way an earlier build's delete of the document rewrote an ask the close withdrew:
-// through the one writer of an ask's answer state (WriteAskResolution), then one ask.resolved
-// event, marked quiet with thread_logins [] when quiet, and what the resolution states on the
-// ask's node under it.
 func resolveAsTheServer(t *testing.T, service *Service, document string, ask model.Ask, kind, reason string, quiet bool) {
 	t.Helper()
 	ctx := context.Background()

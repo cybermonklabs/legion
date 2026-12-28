@@ -18,23 +18,38 @@ import (
 
 var shared testdb.Template
 
-// Project is the project whose barrier the transactions of a test's pool take (ForProject,
-// CloneStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld), as the
-// daemon's does before its boot names cfg.Project.
 const Project = "TEST"
 
-// Clone returns a separate database carrying the head's schema (Main). Main builds one initial
-// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	return shared.Clone(t, prefix)
 }
 
-// CloneStore opens a clone, closing its pool before the clone is dropped. Its pool's
-// transactions take Project's barrier, and sqlcheck.Process sees its statements.
+// PreparedName prepares this run's immutable template without making a spare clone.
+func PreparedName(t testing.TB) string {
+	t.Helper()
+	return shared.PreparedName(t)
+}
+
+// ClonePrepared clones a prepared daemon database and loads this process's SQL checks from it.
+func ClonePrepared(t testing.TB, prefix, name string) string {
+	t.Helper()
+	dsn := shared.ClonePrepared(t, prefix, name)
+	ctx := t.Context()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the cloned template: %v", err)
+	}
+	defer st.Close()
+	if err := sqlcheck.Load(ctx, st.Pool()); err != nil {
+		t.Fatal(err)
+	}
+	return dsn
+}
+
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), Clone(t, prefix), sqlcheck.Process)
+	st, err := store.OpenGated(context.Background(), Clone(t, prefix), pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -43,8 +58,6 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 	return st
 }
 
-// ClonePool opens a clone with the daemon's pool configuration, including its text rule;
-// sqlcheck.Process sees its statements.
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pg.PoolConfig(Clone(t, prefix))
@@ -60,7 +73,6 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	return pool
 }
 
-// Counted routes a raw fixture pool through the daemon's counted hand-out.
 func Counted(pool store.TxPool) store.TxPool {
 	if raw, ok := pool.(*pgxpool.Pool); ok {
 		return store.NewPool(raw)
@@ -68,13 +80,6 @@ func Counted(pool store.TxPool) store.TxPool {
 	return pool
 }
 
-// ForProject is pool through Counted, naming Project as the project whose barrier its transactions
-// take (store.Pool.UseProject): a pool that names no project refuses every barrier
-// (treelock.ErrNoHeld). It answers one daemon pool for each raw fixture pool, as the daemon runs one
-// pool: the workflow core's runner opens its own transaction inside a fact's (corerun's Apply),
-// which joins the fact's only on the same pool (pg.ErrTransactionOnAnotherPool), and the writes of
-// one database wait in that one pool's fact gate. A daemon pool that names a project already keeps
-// it, and any other pool is answered as it is.
 func ForProject(pool store.TxPool) store.TxPool {
 	if raw, ok := pool.(*pgxpool.Pool); ok {
 		if counted, ok := projectPools.Load(raw); ok {
@@ -91,14 +96,10 @@ func ForProject(pool store.TxPool) store.TxPool {
 	return pool
 }
 
-// projectPools holds the daemon pool ForProject answered for each raw fixture pool.
 var projectPools sync.Map
 
-// OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
-// Project as the project whose barrier its transactions take (ForProject); sqlcheck.Process
-// sees its statements.
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
-	st, err := store.OpenTraced(ctx, dsn, sqlcheck.Process)
+	st, err := store.OpenGated(ctx, dsn, pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		return nil, err
 	}
@@ -106,12 +107,6 @@ func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
 	return st, nil
 }
 
-// TakeExclusive takes the project barrier exclusive in tx, as a write the daemon runs under
-// treelock.Exclusive does, so the writes of the code under test wait for tx: under ctx's held
-// record where tx is a transaction of a pool that names its project, else under a record of
-// Project's own. The test's transaction stands for the runner's (treelock.Held.MarkRunner). Every
-// exclusive holder also takes the one lock every project's exclusive holders share, so a test of a
-// daemon of another project waits for it too.
 func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 	if held := treelock.HeldOf(ctx); held == nil || held.Project() == "" {
 		ctx = treelock.WithHeld(ctx, Project, pgx.ReadCommitted)
@@ -121,10 +116,6 @@ func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
-// Held is ctx carrying a held record of Project, for a test that calls a function taking the
-// barrier (treelifecycle, treelock) on a transaction it began itself rather than through the
-// store, whose transactions carry their own: such a caller states its project, and its transaction
-// stands for the runner's (treelock.Held.MarkRunner). The record ends with the test.
 func Held(t testing.TB, ctx context.Context) context.Context {
 	t.Helper()
 	ctx = treelock.WithHeld(ctx, Project, pgx.ReadCommitted)
@@ -133,16 +124,6 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 	return ctx
 }
 
-// Main encloses the package's tests so their clones and initial schema are dropped before
-// the process exits. The initial schema is the head's: every migration, then the indexes of
-// claims the daemon builds once it serves (store.Store.BuildClaimIndexes). A package with another
-// TestMain wrapper composes them:
-//
-//	func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_intake_test", func() int { return testnats.Main(m) })) }
-//
-// It reads the tables of tree state from the template once it is migrated (sqlcheck.Load), and
-// fails the binary where sqlcheck.Process saw the daemon read tree state project-wide under a tree
-// scope (sqlcheck.Check).
 func Main(prefix string, run func() int) int {
 	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
 		st, err := store.Open(ctx, dsn)

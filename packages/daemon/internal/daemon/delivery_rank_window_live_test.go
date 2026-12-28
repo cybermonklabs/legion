@@ -26,63 +26,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The merge window steps run the window of the step's own Dispatch, built from the branch, over
-// acme/widgets, the default repository of every project of the proof: the window's reconcile
-// reads the repository from a fake GitHub of the step's own (rankWindowGitHub), the window's
-// evaluator asks the conflict worker built from the branch (cmd/merge-window) about commits of a
-// git origin of the step's own, and posts its verdicts, the merge-window check runs, to the same
-// fake, where the step reads them. The listener's CI record of each head is the one the window
-// reads through NATS (the envoy_ci_state bucket on the proof's broker), which the step writes as a
-// listener does. Dispatch's reconcile reads GitHub whole when the window starts and every five
-// minutes after, so a step starts its Dispatch with the window off, sets every pull request up, and
-// then starts its Dispatch again with the window on (rankWindow.on), whose first reconcile reads
-// them all. Nothing of Dispatch is stood in for: its intake, reconcile,
-// attribution of each pull request to its issue, rank read and evaluator are the branch's own.
-
 const (
-	rankWindowOwner    = "acme"
-	rankWindowName     = "widgets"
-	rankWindowRepo     = rankWindowOwner + "/" + rankWindowName
-	rankWindowCheck    = "merge-window"
-	rankWindowRequired = "ci-ok"
-	// rankCIBucket is the listener's CI record bucket (envoy's bus.CIStateBucket).
-	rankCIBucket = "envoy_ci_state"
-	// rankWindowWait bounds a wait for the window's verdicts: a restart of Dispatch, its first
-	// reconcile and an evaluator pass after it.
-	rankWindowWait = 90 * time.Second
-	// rankReconcileLease and rankReconcilePeriod are the merge window reconcile's lease and the
-	// period of its complete passes (delivery's windowReconcileLease and WindowReconcileInterval).
-	// duty records the period each pass served in duty_passes, in the row of the lease's name and
-	// the row duty.passKey names, <name>/<period in nanoseconds>, and duty.readPeriod skips a
-	// period either row records as served.
+	rankWindowOwner     = "acme"
+	rankWindowName      = "widgets"
+	rankWindowRepo      = rankWindowOwner + "/" + rankWindowName
+	rankWindowCheck     = "merge-window"
+	rankWindowRequired  = "ci-ok"
+	rankCIBucket        = "envoy_ci_state"
+	rankWindowWait      = 90 * time.Second
 	rankReconcileLease  = "merge-window-reconcile"
 	rankReconcilePeriod = 5 * time.Minute
 )
 
-// rankWindow is one step's merge window: its git origin, the conflict worker over it, the fake
-// GitHub and the CI records the step writes.
 type rankWindow struct {
 	t      *testing.T
 	board  *rankBoardRig
 	repo   string
 	git    fixturegit.Runner
-	server string // the origin's server root: acme/widgets is server/acme/widgets.git
-	work   string // a clone the step commits in
-	base   string // main's commit
+	server string
+	work   string
+	base   string
 	github *rankWindowGitHub
-	worker string // the conflict worker's URL
+	worker string
 	ci     jetstream.KeyValue
 }
 
-// windowBoard starts the step's Dispatch, its App on the step's fake GitHub, which holds no pull
-// request yet, beside a git origin holding main's one commit and the conflict worker over it. The
-// merge window is off until the step has put its pull requests on the fake GitHub (on).
-func (p *deliveryRankProof) windowBoard() (*rankBoardRig, *rankWindow) {
-	return p.windowBoardOf("", nil)
-}
-
-// windowBoardOf is windowBoard with the step's first Dispatch process the executable binary (""
-// for the branch's own build) and env its settings of the caller's own.
 func (p *deliveryRankProof) windowBoardOf(binary string, env []string) (*rankBoardRig, *rankWindow) {
 	w := p.windowFixture()
 	w.board = p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, github: w.github.url, env: env}))
@@ -90,8 +58,6 @@ func (p *deliveryRankProof) windowBoardOf(binary string, env []string) (*rankBoa
 	return w.board, w
 }
 
-// windowFixture starts the git origin, worker and GitHub before a caller chooses the Dispatch
-// authentication fixture. The window stays off until on starts it over the populated GitHub.
 func (p *deliveryRankProof) windowFixture() *rankWindow {
 	w := &rankWindow{t: p.t, repo: rankWindowRepo}
 	w.origin()
@@ -102,56 +68,21 @@ func (p *deliveryRankProof) windowFixture() *rankWindow {
 	return w
 }
 
-// otherRepository adds another real git origin to the same worker and App before Dispatch
-// starts its window. Each repository keeps its own GitHub pulls, runs and CI record keys.
-func (w *rankWindow) otherRepository(repo string) *rankWindow {
-	other := &rankWindow{t: w.t, board: w.board, repo: repo, server: w.server, worker: w.worker, ci: w.ci}
-	other.origin()
-	other.github = newRankWindowGitHub(w.t, repo, other.base)
-	w.github.mu.Lock()
-	other.github.repoID = len(w.github.others) + 2
-	w.github.others = append(w.github.others, other.github)
-	w.github.mu.Unlock()
-	return other
-}
-
-// on stops the step's Dispatch and starts it again on its database and port with its merge window
-// on over acme/widgets. The window's reconcile reads GitHub whole at its first start and once in
-// each five minutes after, a period it records, so the step turns the window on only once every
-// pull request is on the fake GitHub: that first read then reads them all.
 func (w *rankWindow) on(env ...string) {
 	w.t.Helper()
 	w.turnOn(w.board.server, env...)
 }
 
-// turnOn stops the step's Dispatch process and starts it again on the same database with the
-// window on over its repositories, and env besides, and answers those repositories.
 func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) []string {
 	w.t.Helper()
 	server.stop()
 	repos := []string{w.repo}
-	w.github.mu.Lock()
-	for _, other := range w.github.others {
-		repos = append(repos, other.repo)
-	}
-	w.github.mu.Unlock()
-	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
+	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+w.repo, "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
 	server.start()
 	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
 	return repos
 }
 
-// rollTo ends the roll in branch, a process of the branch beside the step's first Dispatch process,
-// the earlier release's. It stops that process, turns the window on in branch (turnOn), and waits
-// until the branch's first complete read has recorded the review rules of each of the window's
-// repositories (merge_window_repositories.reviews_read). Until then the branch's window judges no
-// pull request (mergewindow.UnreadReviewRules): a repository row written before the migration that
-// adds the review rules holds them unread, and the earlier release's reads never write them. A row
-// that release inserts after the migration counts as read, so only a read begun after the window
-// turned on counts. The reconcile makes a complete pass at its start and once in each period
-// after, and skips a period another process's pass served (rankReconcilePeriod), so the window
-// turns on once no pass has served the period it is in. The earlier process stops first: while it
-// runs, it can serve each period before the branch does.
 func (w *rankWindow) rollTo(branch *scratchDispatch) {
 	w.t.Helper()
 	if !w.board.server.stop() {
@@ -201,9 +132,6 @@ func (w *rankWindow) rollTo(branch *scratchDispatch) {
 	w.board.note("a complete read of the branch's window recorded the review rules: %s", rows)
 }
 
-// origin makes the step's git origin, a bare repository with partial-clone support that answers
-// a fetch of any commit by its SHA, as the conflict worker fetches, and commits main's first
-// commit to it.
 func (w *rankWindow) origin() {
 	t := w.t
 	root := t.TempDir()
@@ -226,8 +154,6 @@ func (w *rankWindow) origin() {
 	w.git.Run(w.work, "git", "push", "--quiet", "origin", w.base+":refs/heads/main")
 }
 
-// commit commits files, each path with its content, on parent ("" for the first commit) in the
-// step's clone, pushes it to the origin under refs/fixture/<sha>, and answers its SHA.
 func (w *rankWindow) commit(parent, message string, files map[string]string) string {
 	if parent != "" {
 		w.git.Run(w.work, "git", "checkout", "--quiet", "--detach", parent)
@@ -248,8 +174,6 @@ func (w *rankWindow) commit(parent, message string, files map[string]string) str
 	return sha
 }
 
-// startWorker starts the conflict worker the branch builds (cmd/merge-window) over the step's
-// origin, and answers its URL once it serves.
 func (w *rankWindow) startWorker() string {
 	t := w.t
 	binary := testbuild.EnvoyBinary(t, "./cmd/merge-window")
@@ -295,8 +219,6 @@ func (w *rankWindow) startWorker() string {
 	return url
 }
 
-// rankCIRecords is the listener's CI record bucket on the proof's broker, made where no step made
-// it yet.
 func rankCIRecords(t *testing.T, broker string) jetstream.KeyValue {
 	t.Helper()
 	js := workflowJetStream(t, broker)
@@ -310,41 +232,23 @@ func rankCIRecords(t *testing.T, broker string) jetstream.KeyValue {
 	return kv
 }
 
-// rankWindowStack is a pull request's GitHub stack: its number and its trunk branch.
-type rankWindowStack struct {
-	Number int
-	Trunk  string
-}
-
-// rankWindowPull is one pull request of the window's repository as the fake GitHub answers it.
-// Body is its description, empty unless a caller claims an issue there.
 type rankWindowPull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
 	Body                          string
-	Stack                         *rankWindowStack
 	ApprovedAt                    time.Time
-	ChangesRequestedAt            time.Time
 }
 
-// open puts pull request number of issue at head on the fake GitHub, its head branch
-// legion/<issue> into baseRef, approved at head by an account that can write to the repository,
-// with its required check passed at head in the listener's CI record. The title names the issue,
-// as a Legion pull request's does, which is how Dispatch's attribution links it; the body claims
-// it on a standalone `Dispatch:` line (statesClaim), which is how the merge bot and its window take
-// a pull request's issue, never from its title.
-func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, stack *rankWindowStack) rankWindowPull {
+func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string) rankWindowPull {
 	w.t.Helper()
 	pull := rankWindowPull{Number: number, Head: head, HeadRef: "legion/" + issue.Key, BaseRef: baseRef,
-		Title: issue.Key + ": the change of " + issue.Key, Body: statesClaim(issue.Key), Stack: stack, ApprovedAt: time.Now().UTC()}
+		Title: issue.Key + ": the change of " + issue.Key, Body: statesClaim(issue.Key), ApprovedAt: time.Now().UTC()}
 	w.github.put(pull)
 	w.passed(number, head)
 	w.board.note("opened #%d of %s at %s, %s into %s, approved and %s passed at its head", number, issue.Key, head[:7], pull.HeadRef, baseRef, rankWindowRequired)
 	return pull
 }
 
-// passed records head of pull request number in the listener's CI record bucket with its one
-// required check completed with success, as the listener writes a check run's webhook.
 func (w *rankWindow) passed(number int, head string) {
 	w.t.Helper()
 	now := time.Now().UTC()
@@ -366,8 +270,6 @@ func (w *rankWindow) passed(number int, head string) {
 	}
 }
 
-// rankVerdict is the merge-window check run the window last posted at a head: its conclusion,
-// title and summary, with each later patch applied.
 type rankVerdict struct {
 	Posted                     bool
 	Conclusion, Title, Summary string
@@ -380,7 +282,6 @@ func (v rankVerdict) String() string {
 	return fmt.Sprintf("%s %q", v.Conclusion, v.Title)
 }
 
-// held says whether v holds its head for exactly the pull requests holders.
 func (v rankVerdict) held(holders ...int) bool {
 	names := make([]string, len(holders))
 	for i, n := range holders {
@@ -389,24 +290,8 @@ func (v rankVerdict) held(holders ...int) bool {
 	return v.Posted && v.Conclusion == "failure" && v.Title == "Held by "+strings.Join(names, ", ")
 }
 
-// free says whether v lets its head land: a success.
 func (v rankVerdict) free() bool { return v.Posted && v.Conclusion == "success" }
 
-// waitsForCap checks the queue-cap verdict and its position among the pull requests that wait.
-func (v rankVerdict) waitsForCap(number, cap, above int) bool {
-	waits := fmt.Sprintf("%d pull requests wait", above)
-	if above == 0 {
-		waits = "no pull request waits"
-	} else if above == 1 {
-		waits = "1 pull request waits"
-	}
-	return v.Posted && v.Conclusion == "failure" &&
-		v.Title == fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", number, cap) &&
-		strings.Contains(v.Summary, fmt.Sprintf(", and %s above it", waits))
-}
-
-// verdicts waits until want holds of the verdicts the window posted at each pull request's head,
-// by number, and fails the step with what it posted when it does not within rankWindowWait.
 func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, pulls ...rankWindowPull) map[int]rankVerdict {
 	w.t.Helper()
 	read := func() map[int]rankVerdict {
@@ -424,62 +309,6 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 	return got
 }
 
-// judgeAgain drains earlier passes under the real evaluator's lease, then clears only its
-// completed-input cache. The next completed judgement must read after this call, even when a
-// numeric-level edit leaves the input fingerprint unchanged. No rank or verdict is written here.
-// It answers the last judgement for the merge bot that the window issued (merge_window_judgements)
-// before it gave the lease back: a pass takes a judgement under the lease, so a judgement above it
-// is one of a pass that began after this call held the lease.
-func (w *rankWindow) judgeAgain() int64 {
-	w.t.Helper()
-	release := w.board.holdWindowLease()
-	var issued int64
-	if err := w.board.pool.QueryRow(w.t.Context(), `select case when is_called then last_value else 0 end
-		from merge_window_judgements`).Scan(&issued); err != nil {
-		w.t.Fatal(err)
-	}
-	tag, err := w.board.pool.Exec(w.t.Context(), `update merge_window_passes
-		set completed = '', pending = '', retry_at = null where repo = $1`, w.repo)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	if tag.RowsAffected() != 1 {
-		w.t.Fatalf("no completed window pass for %s to judge again", w.repo)
-	}
-	release()
-	if _, err := w.board.pool.Exec(w.t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
-		w.t.Fatal(err)
-	}
-	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "a new completed window judgement after the edit", func() bool {
-		var complete bool
-		if err := w.board.pool.QueryRow(w.t.Context(), `select completed <> '' and pending = ''
-			from merge_window_passes where repo = $1`, w.repo).Scan(&complete); err != nil {
-			w.t.Fatal(err)
-		}
-		return complete
-	})
-	w.board.note("the window completed a new judgement after the edit")
-	return issued
-}
-
-// botJudgesAgain is judgeAgain for a repository whose merge bot is on: it also waits until the
-// bot has taken a judgement above the one judgeAgain answers (merge_bot_judgements), which the
-// bot advances whether or not the judgement changes its group. An unchanged group writes no new
-// row, so the newest group alone cannot show that the bot judged the edit.
-func (w *rankWindow) botJudgesAgain() {
-	w.t.Helper()
-	issued := w.judgeAgain()
-	var judged int64
-	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "the merge bot's judgement of a pass after the edit", func() bool {
-		if err := w.board.pool.QueryRow(w.t.Context(), `select coalesce(max(judgement), 0) from merge_bot_judgements
-			where repo = $1`, w.repo).Scan(&judged); err != nil {
-			w.t.Fatal(err)
-		}
-		return judged > issued
-	})
-	w.board.note("the merge bot took judgement %d, above %d, the last the window issued before the edit's pass", judged, issued)
-}
-
 func rankVerdictsText(verdicts map[int]rankVerdict) string {
 	numbers := slices.Sorted(maps.Keys(verdicts))
 	parts := make([]string, len(numbers))
@@ -489,36 +318,30 @@ func rankVerdictsText(verdicts map[int]rankVerdict) string {
 	return strings.Join(parts, "; ")
 }
 
-// rankCheckRun is one merge-window check run the fake GitHub took: its create, with every later
-// patch of its output applied.
 type rankCheckRun struct {
 	ID                               int64
 	Head, Conclusion, Title, Summary string
 	CompletedAt                      time.Time
 }
 
-// rankWindowGitHub is the step's fake GitHub, which answers what the window and Dispatch's App
-// read of acme/widgets: the App, its installation and token mint, the reconcile's merge queue,
-// open pull request list and direct reads (GraphQL), the branch rules, each pull request's REST
-// read that attribution makes, the evaluator's reads of its own check runs, and its creates and
-// patches of them. Every other path is 404, as GitHub answers a path the App cannot see.
 type rankWindowGitHub struct {
-	t        *testing.T
-	url      string
-	mu       sync.Mutex
-	repo     string
-	repoID   int
-	others   []*rankWindowGitHub
-	base     string
-	pulls    map[int]rankWindowPull
-	runs     []rankCheckRun
-	nextRun  int64
-	unserved []string
+	t             *testing.T
+	url           string
+	mu            sync.Mutex
+	repo          string
+	repoID        int
+	others        []*rankWindowGitHub
+	base          string
+	requiredCheck string
+	pulls         map[int]rankWindowPull
+	runs          []rankCheckRun
+	nextRun       int64
+	unserved      []string
 }
 
 func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
 	t.Helper()
-	g := &rankWindowGitHub{t: t, repo: repo, repoID: 1, base: base, pulls: map[int]rankWindowPull{}, nextRun: 1000}
+	g := &rankWindowGitHub{t: t, repo: repo, repoID: 1, base: base, requiredCheck: rankWindowRequired, pulls: map[int]rankWindowPull{}, nextRun: 1000}
 	t.Cleanup(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -535,7 +358,6 @@ func (g *rankWindowGitHub) put(p rankWindowPull) {
 	g.pulls[p.Number] = p
 }
 
-// verdict is the last merge-window run created at head, with its patches.
 func (g *rankWindowGitHub) verdict(head string) rankVerdict {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -547,7 +369,6 @@ func (g *rankWindowGitHub) verdict(head string) rankVerdict {
 	return rankVerdict{}
 }
 
-// created is every run created at head, oldest first.
 func (g *rankWindowGitHub) created(head string) []rankCheckRun {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -560,15 +381,12 @@ func (g *rankWindowGitHub) created(head string) []rankCheckRun {
 	return runs
 }
 
-// count is how many merge-window runs the fake GitHub took so far, of every head: a mark the runs
-// a later moment took are read from (since).
 func (g *rankWindowGitHub) count() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.runs)
 }
 
-// since is every run the fake GitHub took after the first mark of them, oldest first.
 func (g *rankWindowGitHub) since(mark int) []rankCheckRun {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -632,7 +450,7 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == repo+"/rules/branches/main":
 		g.encode(w, http.StatusOK, []any{map[string]any{"type": "required_status_checks",
 			"parameters": map[string]any{"required_status_checks": []any{
-				map[string]any{"context": rankWindowRequired}, map[string]any{"context": rankWindowCheck},
+				map[string]any{"context": g.requiredCheck}, map[string]any{"context": rankWindowCheck},
 			}}}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")
@@ -672,8 +490,6 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// checkRuns answers the evaluator's read of its merge-window runs at head: every run created there,
-// or with filter=latest the newest by completion time, each with its patched output.
 func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, head string) {
 	var runs []rankCheckRun
 	for _, run := range g.runs {
@@ -702,8 +518,6 @@ func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, hea
 	g.encode(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": answer})
 }
 
-// pull answers the REST read of a pull request, and of its commits, that Dispatch's attribution
-// makes: an open pull request of the repository's own branch at its head.
 func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 	number, tail, _ := strings.Cut(rest, "/")
 	n, err := strconv.Atoi(number)
@@ -723,44 +537,18 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 	}
 }
 
-// node is p as the reconcile's GraphQL selection reads a pull request: alice's latest opinion
-// and full review history, with her write access, and GitHub's mergeable answer, MERGEABLE, which
-// GitHub gives where the merge into the base branch adds no conflict, as the commit of each pull
-// request of the proof is made on its base's commit. The merge bot takes a pull request only on
-// that answer (mergebot.Ready); the window reads it only to refuse a CONFLICTING one.
-// ChangesRequestedAt adds her later request for changes to the history and replaces the approval
-// in her latest opinion.
 func (p rankWindowPull) node() map[string]any {
-	var stack any
-	if p.Stack != nil {
-		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
-	}
 	review := map[string]any{"databaseId": 100*p.Number + 1, "state": "APPROVED", "submittedAt": p.ApprovedAt.Format(time.RFC3339Nano),
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}}
 	history := maps.Clone(review)
 	history["authorCanPushToRepository"] = true
-	opinion := review
-	histories := []any{history}
-	updatedAt := p.ApprovedAt
-	reviewDecision := "APPROVED"
-	if !p.ChangesRequestedAt.IsZero() {
-		updatedAt = p.ChangesRequestedAt
-		reviewDecision = "CHANGES_REQUESTED"
-		opinion = maps.Clone(review)
-		opinion["databaseId"] = 100*p.Number + 2
-		opinion["state"] = "CHANGES_REQUESTED"
-		opinion["submittedAt"] = p.ChangesRequestedAt.Format(time.RFC3339Nano)
-		changed := maps.Clone(opinion)
-		changed["authorCanPushToRepository"] = true
-		histories = append(histories, changed)
-	}
-	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": updatedAt.Format(time.RFC3339Nano),
+	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": p.ApprovedAt.Format(time.RFC3339Nano),
 		"headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE",
-		"reviewDecision": reviewDecision, "stack": stack, "title": p.Title,
+		"reviewDecision": "APPROVED", "stack": nil, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
-		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
-		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}
+		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{review}},
+		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{history}}}
 }
 
 type rankWindowQuery struct {
@@ -768,9 +556,6 @@ type rankWindowQuery struct {
 	Variables map[string]any `json:"variables"`
 }
 
-// graphQL answers the reconcile's queries of the repository: its merge queue, which is empty, and
-// its default branch at main's commit; its open pull requests; a search of approved ones; and the
-// direct read of numbered ones.
 func (g *rankWindowGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body rankWindowQuery
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

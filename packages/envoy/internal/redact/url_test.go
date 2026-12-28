@@ -20,12 +20,9 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// secretsIn are the credential-like values the probes below put in a URL; no output may hold
-// one.
 var secretsIn = []string{"tokuser9f3", "hunter2pw", "hunt", "er2pw", "qtok", "frag9z", "AbCtok9f3", "dEfgh", "ij=", "1234", "12/34",
 	"2pwSECRET", "77SECRET", "9zSECRET", "klSECRET", "p@ss", "f@g", "t@k", "cd==", "GRANT_ME", "ada@"}
 
-// cleanURLs are plain http(s) URLs URL prints unchanged.
 var cleanURLs = []string{
 	"https://secrets.internal.example",
 	"https://secrets.internal.example/",
@@ -37,30 +34,22 @@ var cleanURLs = []string{
 	"http://localhost:13380",
 }
 
-// probes are every input the three gate rounds on this redactor printed a credential, a part of
-// one, or a forged line from, and the shapes around them: none is provably a plain http(s) URL,
-// so each prints as NotPrinted.
 var probes = []string{
-	// User info, a query, a fragment, and both.
 	"https://tokuser9f3:hunter2pw@secrets.internal.example/v1/requests",
 	"https://tokuser9f3@secrets.internal.example",
 	"https://secrets.internal.example/v1/requests?token=qtok77",
 	"https://secrets.internal.example#frag9z",
 	"https://secrets.internal.example/?token=qtok77#frag9z",
 	"http://127.0.0.1:1/?token=qtok77",
-	// An '@' in the password, escaped or not, and a bad escape.
 	"https://tokuser9f3:hunt@er2pw@secrets.internal.example",
 	"https://tokuser9f3:hu%40nter2pw@secrets.internal.example",
 	"http://tokuser9f3:hunter2pw%zz@127.0.0.1:1",
 	"http://tokuser9f3:hunter2pw@127.0.0.1:badport",
-	// IPv6 with user info, a zone, a bad port, an unclosed bracket.
 	"http://tokuser9f3:hunter2pw@[::1]:13380/v1/requests",
 	"http://tokuser9f3:hunter2pw@[fe80::1%25eth0]:1",
 	"http://[fe80::1%25eth0]:1",
 	"http://tokuser9f3:hunter2pw@[::1]:x",
 	"http://tokuser9f3:hunter2pw@[::1:1",
-	// Round one: a mistyped separator, a token with '/', '?' or '#', a password that begins with
-	// digits, "://" inside a password, no scheme.
 	"http:/tokuser9f3:hunter2pw@127.0.0.1:1/v1",
 	"https//tokuser9f3:hunter2pw@secrets.example",
 	"http:tokuser9f3:hunter2pw@secrets.example",
@@ -80,7 +69,6 @@ var probes = []string{
 	"tokuser9f3:hunter2pw@secrets.internal.example/?next=https://x",
 	"secrets.internal.example/v1?next=https://tokuser9f3:hunter2pw@x",
 	"https://secrets.internal.example/v1/users/ada@example.com",
-	// Round two: an '@' in a query value or fragment, an escaped '@', a whole URL escaped.
 	"https://secrets.internal.example/?next=ada@example.com",
 	"https://secrets.example/?password=hunter@2pwSECRET",
 	"https://secrets.example/?password=p@ss",
@@ -92,8 +80,6 @@ var probes = []string{
 	"http://tokuser9f3:hunter2pw%40127.0.0.1:1",
 	"https%3A%2F%2Ftokuser9f3%3Ahunter2pw%40secrets.example",
 	"https://secrets.example/?token=qtok77%40x",
-	// Round three: a literal '@' with an escaped one, double escaping, a decoded control byte
-	// that forges a line, a short token head, and bad escapes beside an '@'.
 	"http://ada@corp.example:hunter2pw%40127.0.0.1:1",
 	"http://tokuser9f3:hun@ter2pw%40127.0.0.1:1",
 	"http://tokuser9f3:hunter2pw%2540127.0.0.1:1",
@@ -106,8 +92,6 @@ var probes = []string{
 	"http://tokuser9f3:hunter2pw%%40127.0.0.1:1",
 	"http://tokuser9f3:hunter2pw%4@127.0.0.1:1",
 	"http://tokuser9f3:hunter2pw@127.0.0.1:1%40",
-	// A backslash, whitespace, a host net/url takes that is no DNS name, a bad port, a path
-	// character outside the allow-list.
 	`http://tokuser9f3:hunter2pw\@secrets.example`,
 	"http://secrets.example/ tokuser9f3",
 	"http://secrets.example.com;token=qtok77",
@@ -120,8 +104,6 @@ var probes = []string{
 	"secrets.example:13380",
 }
 
-// TestURLPrintsOnlyAPlainHTTPURL: a provably plain http(s) URL prints unchanged, the empty
-// value prints empty, and every probe prints as NotPrinted, holding none of its secrets.
 func TestURLPrintsOnlyAPlainHTTPURL(t *testing.T) {
 	for _, raw := range cleanURLs {
 		if got := URL(raw); got != raw {
@@ -143,17 +125,12 @@ func TestURLPrintsOnlyAPlainHTTPURL(t *testing.T) {
 	}
 }
 
-// leakyTimeout is a net timeout whose text repeats a credential.
 type leakyTimeout struct{}
 
 func (leakyTimeout) Error() string   { return "dial tokuser9f3:hunter2pw@127.0.0.1:1: i/o timeout" }
 func (leakyTimeout) Timeout() bool   { return true }
 func (leakyTimeout) Temporary() bool { return true }
 
-// TestErrorPrintsOnlyTheClassForAURLItWillNotPrint: for a configured URL URL will not print, the
-// error names its operation, the URL as NotPrinted, and the class of failure, and no text of the
-// error itself; errors.Is and errors.As still find the cause, and a timeout still answers
-// Timeout through the *url.Error.
 func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 	const raw = "http://tokuser9f3:hunter2pw@127.0.0.1:1"
 	parseErr := &url.Error{Op: "parse", URL: raw + "%zz/v1", Err: errors.New(`invalid port ":1%zz" after host`)}
@@ -168,7 +145,7 @@ func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 		name, raw string
 		err       error
 		want      string
-		is        error // a cause errors.Is must still find, nil for none
+		is        error
 	}{
 		{"name resolution", raw, urlErr(dns), want("name resolution failed"), nil},
 		{"a refused connection", raw, urlErr(refusedErr), want("connection refused"), syscall.ECONNREFUSED},
@@ -213,9 +190,6 @@ func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 	}
 }
 
-// TestErrorLeavesACleanURLsErrorAsItIs: for a configured URL URL prints unchanged, a DNS, a
-// refused, a timeout, an http-to-https, an EOF, a reset and a broken-pipe error come back as
-// they are, with their own text.
 func TestErrorLeavesACleanURLsErrorAsItIs(t *testing.T) {
 	const raw = "http://127.0.0.1:1"
 	call := func(cause error) error { return &url.Error{Op: "Get", URL: raw + "/v1/enrollments/self", Err: cause} }
@@ -238,14 +212,11 @@ func TestErrorLeavesACleanURLsErrorAsItIs(t *testing.T) {
 	}
 }
 
-// closingServer is a server that takes each connection and closes it without an answer.
 func closingServer(t *testing.T) string {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
-			// The client reads the close as the connection's end without an answer, which a close
-			// that reports an error has made all the same: the descriptor is released either way.
 			_ = conn.Close()
 		}
 	}))
@@ -253,9 +224,6 @@ func closingServer(t *testing.T) string {
 	return s.URL
 }
 
-// TestErrorKeepsARealPeersCause: against real servers - an http server asked over https, and
-// one that closes the connection - net/http's error for a clean URL comes back as it is, through
-// Error, and its cause through Cause.
 func TestErrorKeepsARealPeersCause(t *testing.T) {
 	plain := httptest.NewServer(http.NotFoundHandler())
 	defer plain.Close()
@@ -276,9 +244,6 @@ func TestErrorKeepsARealPeersCause(t *testing.T) {
 	}
 }
 
-// TestCallPrintsAPlainPathOnACleanBase: a call URL a program built on a clean base prints
-// unchanged when it is that base, its scheme in any case, followed by a plain path, and as
-// NotPrinted otherwise: an escape, a query, another host or path, a base that is not clean.
 func TestCallPrintsAPlainPathOnACleanBase(t *testing.T) {
 	const base = "http://127.0.0.1:1"
 	for _, row := range []struct{ base, call, want string }{
@@ -303,8 +268,6 @@ func TestCallPrintsAPlainPathOnACleanBase(t *testing.T) {
 	}
 }
 
-// redirectingTo is a server that answers every request with a 302 whose Location is location,
-// set as written.
 func redirectingTo(t *testing.T, location string) string {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -315,11 +278,6 @@ func redirectingTo(t *testing.T, location string) string {
 	return s.URL
 }
 
-// TestErrorPrintsOnlyTheClassAfterARedirect: with a clean base, net/http's error for a request
-// that followed a redirect names the redirect's target, on another host or another path, with a
-// query or none; a malformed Location puts the whole target in the wrapped error's text while the
-// *url.Error names the clean call. Each prints the class alone through Error and Cause, and the
-// same call that never redirected keeps its text.
 func TestErrorPrintsOnlyTheClassAfterARedirect(t *testing.T) {
 	for _, row := range []struct {
 		name, location, wantError, wantCause string
@@ -361,13 +319,6 @@ func TestErrorPrintsOnlyTheClassAfterARedirect(t *testing.T) {
 	}
 }
 
-// CauseAt passes the failure of a call to the client's own fixed URL, a route and a query outside
-// the broker's /v1/ appended to a clean endpoint, as Cause passes a broker route: the error the
-// *url.Error wraps, its dial address and all. It prints the class alone for the same failure when
-// the endpoint holds a user name, when net/http names another URL (a redirect's target), and when
-// the URL named does not begin with the endpoint, or only begins with its text: a route that goes
-// on past the endpoint's path without a "/" (`…/model` beside `…/models/…`), or a port that goes
-// on past the endpoint's (`http://h:1` beside `http://h:10/…`).
 func TestCauseAtPassesTheFailureOfTheClientsOwnURL(t *testing.T) {
 	const own = "http://127.0.0.1:1/models/embeddings?api-version=2024-05-01-preview"
 	_, err := http.Post(own, "application/json", nil)
@@ -408,7 +359,6 @@ func TestCauseAtPassesTheFailureOfTheClientsOwnURL(t *testing.T) {
 	}
 }
 
-// hangingServer is a server that answers no request until the request's own end.
 func hangingServer(t *testing.T) string {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
@@ -416,10 +366,6 @@ func hangingServer(t *testing.T) string {
 	return s.URL
 }
 
-// contextEnds are net/http's errors for three calls to a server that never answers, each with a
-// query, as the Envoy listener client's GET /v1/sessions?include=unresponsive has: one its
-// context's cancel ended, one its context's deadline ended, and one the client's Timeout ended
-// before the answer's headers came. Each maps to the exact text its cause prints.
 func contextEnds(t *testing.T) map[string]struct {
 	err  error
 	want string
@@ -447,10 +393,8 @@ func contextEnds(t *testing.T) map[string]struct {
 		want string
 		is   error
 	}{
-		"a canceled context":   {get(canceled, &http.Client{}), "context canceled", context.Canceled},
-		"a context's deadline": {get(deadline, &http.Client{}), "context deadline exceeded", context.DeadlineExceeded},
-		// net/http's own Client.Timeout timer writes this row's text; it runs on the wall clock,
-		// which no clock of the test's reaches.
+		"a canceled context":       {get(canceled, &http.Client{}), "context canceled", context.Canceled},
+		"a context's deadline":     {get(deadline, &http.Client{}), "context deadline exceeded", context.DeadlineExceeded},
 		"the client's own timeout": {get(t.Context(), &http.Client{Timeout: 50 * time.Millisecond}), "context deadline exceeded (Client.Timeout exceeded while awaiting headers)", context.DeadlineExceeded},
 	}
 	for name, end := range ends {
@@ -462,12 +406,6 @@ func contextEnds(t *testing.T) map[string]struct {
 	return ends
 }
 
-// A call a context's end stopped prints that end's exact text through Cause and CauseAt, beside
-// any URL: a clean base whose call carries a query, a base holding a user name and password, and
-// a call URL that holds a query token. It is fixed text from the context package and net/http,
-// which names no part of a URL, so it prints where the URL may not; the error still unwraps to the
-// failure, and errors.Is still finds the context's end. A caller's words around it drop, and words
-// Error already gave the failure stand.
 func TestCausePrintsAContextsEndAsItsFixedText(t *testing.T) {
 	const dirty = "http://tokuser9f3:hunter2pw@127.0.0.1:1"
 	for name, end := range contextEnds(t) {
@@ -501,10 +439,6 @@ func TestCausePrintsAContextsEndAsItsFixedText(t *testing.T) {
 	}
 }
 
-// A context ended with a cause of its own ends net/http's call with that cause. Beside a URL
-// Cause will not print, a cause that wraps context.Canceled or context.DeadlineExceeded prints
-// that one's text, and one that is none of them and wraps none of them prints as its class, the
-// shape of Dispatch's own WithTimeoutCause for a related-issue embedding (api/suggestions.go).
 func TestCausePrintsAContextsOwnCauseByWhatItWraps(t *testing.T) {
 	const dirty = "http://tokuser9f3:hunter2pw@127.0.0.1:1"
 	call := hangingServer(t) + "/v1/sessions?include=unresponsive"
@@ -549,17 +483,11 @@ func TestCausePrintsAContextsOwnCauseByWhatItWraps(t *testing.T) {
 	}
 }
 
-// stoppedLike is a timeout whose text a caller wrote, holding net/http's or the context package's
-// words and more.
 type stoppedLike struct{ text string }
 
 func (s stoppedLike) Error() string { return s.text }
 func (stoppedLike) Timeout() bool   { return true }
 
-// Beside a context's end, Cause prints no part of a URL or its user info: an error that only
-// holds a context's words, or net/http's whole line naming the URL, is no context's end and prints
-// its class alone, as does a timeout whose text holds net/http's words and the URL, a resolver
-// failure naming the host, and a join of a context's end with other text.
 func TestCausePrintsNoPartOfAURLBesideAContextsEnd(t *testing.T) {
 	const dirty = "http://tokuser9f3:hunter2pw@127.0.0.1:1"
 	named := dirty + "/v1/sessions?token=qtok77"
@@ -588,9 +516,6 @@ func TestCausePrintsNoPartOfAURLBesideAContextsEnd(t *testing.T) {
 	}
 }
 
-// oauthAnswer is the error x/oauth2 returns when a token endpoint answers HTTP 400 with
-// contentType and body: an *oauth2.RetrieveError holding the fields the library itself read from
-// that body, so each case below is what a broker's answer really yields.
 func oauthAnswer(t *testing.T, contentType, body string) *oauth2.RetrieveError {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -608,15 +533,6 @@ func oauthAnswer(t *testing.T, contentType, body string) *oauth2.RetrieveError {
 	return answer
 }
 
-// TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords: beside a clean base and a
-// request URL Call prints, an OAuth error answer with an error code and no error_uri prints whole
-// through Error and Cause, alone or inside its *url.Error: the broker's code and description as it
-// wrote them, a colon, a mailbox and a URL in the description included, since that is the reason
-// a person acts on. An answer that carries an error_uri (a URL, which may hold a credential or
-// point anywhere) and one with no error code (whose text x/oauth2 makes of the body it kept, line
-// breaks and all) print as the class alone in the same places, so neither marker reaches the
-// output. Beside a request URL Call will not print, or a base that is not clean, every answer is
-// the class alone. Every result still unwraps to the answer itself.
 func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.T) {
 	const (
 		clean     = "http://127.0.0.1:1"
@@ -626,11 +542,8 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 	)
 	answers := []struct {
 		name, contentType, body string
-		// whole is the answer's own text, which Error and Cause print where its text may print;
-		// "" is an answer whose text never prints.
-		whole string
-		// marker is a part of the answer's own text that must never print.
-		marker string
+		whole                   string
+		marker                  string
 	}{
 		{"the broker's refusal", "application/json",
 			`{"error":"invalid_request","error_description":"the fleet example-fleet is listed with no session of its own, so the request names one"}`,
@@ -645,13 +558,10 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 		{"no error code, a JSON body", "application/json", `{"error_description":"upstream refused demobody3n"}`, "", "demobody3n"},
 	}
 	placements := []struct {
-		name, base string
-		// url is the URL of the *url.Error the answer comes in; "" is the answer alone.
-		url string
-		// errorPrefix is what Error prints before the answer's text or its class.
+		name, base  string
+		url         string
 		errorPrefix string
-		// passes is whether the base and the request URL let any answer's text print.
-		passes bool
+		passes      bool
 	}{
 		{"alone, clean base", clean, "", "", true},
 		{"in a *url.Error, clean base", clean, clean + tokenPath, `Post "` + clean + tokenPath + `": `, true},
@@ -661,7 +571,6 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 	}
 	for _, a := range answers {
 		answer := oauthAnswer(t, a.contentType, a.body)
-		// The premise: the library's own text is the trusted answer whole, or holds the marker.
 		if a.whole != "" && answer.Error() != a.whole || a.marker != "" && !strings.Contains(answer.Error(), a.marker) {
 			t.Fatalf("%s: the fixture's answer reads %q", a.name, answer)
 		}
@@ -701,12 +610,8 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 	}
 }
 
-// grantID is a caller's typed id, the kind of value a caller puts in the words it wraps around a
-// failure, and which must never print through Error or Cause.
 type grantID string
 
-// releaseError is a caller's own error type: its text is the caller's message around the failure
-// it wraps.
 type releaseError struct {
 	grant grantID
 	err   error
@@ -717,14 +622,6 @@ func (e *releaseError) Error() string {
 }
 func (e *releaseError) Unwrap() error { return e.err }
 
-// TestErrorPrintsNoWordsACallerWrappedAroundTheFailure: what Error and Cause print of a failure
-// printable checked is that failure's own text, so a caller that has wrapped words of its own
-// around it - fmt.Errorf with %w, or an error type of the caller's - inside the *url.Error, around
-// it, or with no *url.Error at all, gets none of them printed: Error prints the *url.Error's
-// operation and URL and then the failure's text, and Cause the failure's text alone. The caller's
-// typed id is in neither, and the failure is still the one errors.Is finds. The same failures
-// unwrapped are the error itself (TestErrorLeavesACleanURLsErrorAsItIs, and the broker's own
-// answer in TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords).
 func TestErrorPrintsNoWordsACallerWrappedAroundTheFailure(t *testing.T) {
 	const (
 		raw  = "http://127.0.0.1:1"
@@ -740,8 +637,8 @@ func TestErrorPrintsNoWordsACallerWrappedAroundTheFailure(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		err   error
-		cause error // the failure: its own text is what prints, and errors.Is must still find it
-		call  bool  // whether the failure came in a *url.Error, whose operation and URL Error prints
+		cause error
+		call  bool
 	}{
 		{"a refused dial wrapped with %w inside the call", inCall(wrapped(refused)), refused, true},
 		{"a refused dial in a caller's error type inside the call", inCall(released(refused)), refused, true},
@@ -754,7 +651,6 @@ func TestErrorPrintsNoWordsACallerWrappedAroundTheFailure(t *testing.T) {
 		{"the broker's answer in a caller's error type, no call", released(answer), answer, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// The premise: each error's own text carries the caller's id.
 			if !strings.Contains(row.err.Error(), string(id)) {
 				t.Fatalf("the fixture's error %q does not carry the id", row.err)
 			}
@@ -784,8 +680,6 @@ func TestErrorPrintsNoWordsACallerWrappedAroundTheFailure(t *testing.T) {
 	}
 }
 
-// vouched is a Printable of the test's own: its PrintableText is fixed words and its answer's
-// description, and its Error names a caller's typed id as well, which must never print.
 type vouched struct {
 	grant grantID
 	err   error
@@ -801,14 +695,6 @@ func (v *vouched) PrintableText() string {
 }
 func (v *vouched) Unwrap() error { return v.err }
 
-// TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer: a Printable directly over the
-// broker's trusted answer prints its PrintableText, never its Error, alone, in a call and under a
-// caller's %w, and the id in its Error and in the caller's words prints nowhere. Over an answer
-// that is not trusted (it carries an error_uri) it prints as that answer's class, and over a
-// trusted answer it does not sit directly on it prints as that answer, since what it vouches for
-// is only the answer it unwraps to. A PrintableText that holds a control character - a line
-// break from the answer's description, which would forge a line where it prints - prints as the
-// answer's own text, which x/oauth2 escapes.
 func TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer(t *testing.T) {
 	const (
 		raw  = "http://127.0.0.1:1"
@@ -860,13 +746,6 @@ func TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer(t *testing.T) 
 	}
 }
 
-// TestARedactedErrorRedactedAgainBesideACleanAddressPrintsNoTextTheFirstWithheld: Error and Cause
-// beside an address that carries a credential print the broker's answer as its class, because
-// whoever answers there can repeat the credential. What they return still unwraps to that answer,
-// so a caller that redacts the result again - beside a clean address, as another layer does with
-// an address of its own - must not find the answer under it and print it then. Every second
-// redaction, of each first one alone, under a caller's %w and in a call, prints a class and never
-// the echoed credential.
 func TestARedactedErrorRedactedAgainBesideACleanAddressPrintsNoTextTheFirstWithheld(t *testing.T) {
 	const (
 		dirty  = "http://demouser7q:demopass9z-not-a-secret@127.0.0.1:1"
@@ -888,7 +767,6 @@ func TestARedactedErrorRedactedAgainBesideACleanAddressPrintsNoTextTheFirstWithh
 	}
 	for name, first := range firsts {
 		t.Run(name, func(t *testing.T) {
-			// The premise: the first redaction withheld the answer, and the answer is still under it.
 			var reached *oauth2.RetrieveError
 			if strings.Contains(first.Error(), echoed) || !errors.As(first, &reached) || reached != answer {
 				t.Fatalf("the first redaction is %q; want the class, with the answer under it", first)
@@ -908,9 +786,6 @@ func TestARedactedErrorRedactedAgainBesideACleanAddressPrintsNoTextTheFirstWithh
 	}
 }
 
-// TestOneLineQuotesOnlyTextWithAControlCharacter: OneLine is text as it came where it holds no
-// control character and is valid UTF-8, and Go-quoted otherwise, under the rule a Printable's
-// text is held to (hasControl); its answer is one line and OneLine of it is that answer again.
 func TestOneLineQuotesOnlyTextWithAControlCharacter(t *testing.T) {
 	for _, text := range []string{"", "the grant has ended", "naïve — café: ok", `already "quoted"`} {
 		if got := OneLine(text); got != text {

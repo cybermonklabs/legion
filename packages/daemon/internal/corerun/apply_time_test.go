@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The times a subject's events are applied at never go back, even where the clock steps back an
-// hour between two applies: the second apply runs at the first one's time, through Apply and through
-// ApplyIn alike. A core's step reads its event at that clamped time (Core.At).
-//
-// The fault it catches is an apply at the clock's own reading, which applies the second event an hour
-// before the first.
 func TestASubjectsApplyTimeNeverGoesBack(t *testing.T) {
 	t.Parallel()
 	later := epoch.Add(time.Hour)

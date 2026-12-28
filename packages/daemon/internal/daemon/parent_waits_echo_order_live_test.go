@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A person reopens the child after Dispatch took the daemon's done write, and a controller
-// listing puts that reopen in the mirror before the child's record applies the close echo. Once
-// the close echo and then the reopen reach the record, the reopen holds the parent.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *testing.T) {
 	r := newParentWaitsCloseLive(t)
@@ -59,11 +55,6 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 	}
 }
 
-// A closed child that ran as a tree of its own is moved back to in_progress by a person, and a
-// controller listing puts that move in the mirror before its event. Without the legion label the
-// move re-admits nothing, so the child's own record reads it closed once the event applies: the
-// running parent keeps its work before the event and after it.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *testing.T) {
 	r := newClosedRootChildLive(t)
@@ -101,9 +92,6 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
 }
 
-// newClosedRootChildLive boots the daemon over the parent seed implements, implementing in its
-// slot, with a closed Dispatch child of it that ran as the root of a tree of its own: recorded
-// done under its own key, and done in Dispatch at the first sequence.
 func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent of a closed child that ran as a tree of its own")}
@@ -135,9 +123,6 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	return r
 }
 
-// A completed own-tree child can still show its previously applied todo in Dispatch before the
-// daemon's queued phase and close writes echo. Reading that same sequence is not a new reopen.
-//
 //nolint:paralleltest // this proof owns the stream and daemon log supplied by its runner.
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
 	r := newClosedRootChildLive(t)
@@ -155,8 +140,6 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 		t.Fatal(err)
 	}
 	r.restart(func() {
-		// Seed the closed child's last applied observation as todo, with the legion label still
-		// present. This is a fixture snapshot, not a simulated status-change event or move proof.
 		r.write("the closed own-tree child whose last applied observation is still todo", func(tx pgx.Tx) error {
 			child, err := r.records.Issue(context.Background(), tx, r.child)
 			if err != nil {

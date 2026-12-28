@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The priorities read carries, beside each description, each reference the description cites,
-// as the batched read of references answers it (readPriorityReferences), for the dashboard, which
-// sends `Dispatch-Trees: 1`: the page draws each reference's title from it in the first frame
-// that draws the description, as the description's editor will draw it, and reads none of them
-// itself. Each distinct reference is one member, in the order the description first cites it: an
-// ask's and a comment's address as written, an issue key written bare as `dispatch://<KEY>`, and
-// a key no issue holds answered gone. A reference written in code and a party are left out. A
-// description that cites nothing carries no member, and a caller that sent no such header is
-// given none. Both versions of the listing answer it.
 func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -92,13 +83,6 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 	}
 }
 
-// The references of every description the listing holds are resolved together, in one call of
-// the batched read's resolver (readPriorityReferences), which costs a statement per kind of
-// target: a description that cites three times as many asks, comments and issues costs the
-// listing no statement more. The listing is read once before each count, so a description's
-// display tree, which the first read of a new description stores, is no statement of the count.
-// That the count sees the resolver at all is held by the same listing read with no
-// `Dispatch-Trees` header, which resolves no reference and costs fewer statements.
 func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -156,14 +140,6 @@ func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t
 	}
 }
 
-// A description's references are resolved for the listing's own reader, so a reference to an
-// issue, an ask or a comment of a project the reader does not read is answered exactly as a
-// reference to a target no row holds: gone, carrying nothing but its reference and its kind - no
-// title, status, author or project (referenceTargets, unreadProjectTargets). The private
-// project is alice's (newPrivateDocumentRig); bob, at a browser and by his personal token, reads
-// the description that cites its issue by its bare key, an ask and a comment of it. The control is
-// alice and the person the project's access list names, who are given the issue's title and
-// status, the ask's question and the comment's author. Both versions of the listing answer it.
 func TestThePrioritiesReadAnswersAPrivateProjectsReferencesGoneToAReaderOutsideIt(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -242,11 +218,6 @@ func TestThePrioritiesReadAnswersAPrivateProjectsReferencesGoneToAReaderOutsideI
 	}
 }
 
-// The listing resolves at most one batch of the batched read (referenceTargetsMax) of distinct
-// references, the first its descriptions cite, and leaves every reference past it out of the
-// answer, which the page then reads as it reads a reference the listing does not name
-// (readPriorityReferences): a description citing one key more than the batch carries the batch's
-// members, in the order it cites them, and none for the last key.
 func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -279,12 +250,8 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 		priorityTreesRequest(t, handler, http.MethodGet, "/api/v2/priorities?limit=50", nil, http.StatusOK)).Items)
 }
 
-// failedCommentRead marks the request whose reads of comments failingCommentReads fails.
 type failedCommentRead struct{}
 
-// failingCommentReads is a query tracer that fails every statement reading comments' nodes (the
-// resolver's comment loader, `from comments c`) on a request context that carries
-// failedCommentRead, by handing pgx a cancelled context for it, and counts them.
 type failingCommentReads struct{ failed atomic.Int32 }
 
 func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -299,12 +266,6 @@ func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 
 func (*failingCommentReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A resolver that fails costs the listing its references and nothing else: the listing answers
-// 200 with every description and no description_references, and the page reads each reference
-// itself as it did before the listing named any (readPriorityReferences). The fault is a failed
-// read of the cited comment (failingCommentReads), which the test holds reached the resolver; the
-// control is the same read with no `Dispatch-Trees` header, which resolves nothing and is answered
-// whole under the same fault. Both versions of the listing answer it.
 func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -348,8 +309,6 @@ func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 	}
 }
 
-// createPriorityCitedIssue files an issue in CORE, which createInteractionIssue made, and returns
-// its key.
 func createPriorityCitedIssue(t *testing.T, handler http.Handler, title string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -363,7 +322,6 @@ func createPriorityCitedIssue(t *testing.T, handler http.Handler, title string) 
 	}](t, response).Key
 }
 
-// priorityRowOf is the row of rows whose priority is id, failing where none is.
 func priorityRowOf(t *testing.T, rows []displaymodel.PriorityRow, id string) displaymodel.PriorityRow {
 	t.Helper()
 	for _, row := range rows {

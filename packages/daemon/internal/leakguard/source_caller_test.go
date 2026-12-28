@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
-// The leak check's read is one of the daemon's own calls to GitHub: with no Client of its own it
-// goes through the REST client's transport (githubrest.SetTransport), where the daemon's rate
-// counter counts it, under the caller kind leak_check, and its token's mint is asked under that
-// kind too. Here the counter knows the read's token as installation 77's, and GitHub's answer
-// names the core counter.
-//
 //nolint:paralleltest // githubrest.SetTransport replaces the REST transport of every client in the process, so another test's read would go through this test's counter and add to its count.
 func TestALeakCheckReadCountsUnderTheLeakCheckCallerKind(t *testing.T) {
 	counter := githubrate.NewCounter()

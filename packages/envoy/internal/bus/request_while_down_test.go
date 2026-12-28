@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request made while its client's connection is down is not sent: on a client whose callers
-// hold a lock across their requests (withLossAtOnce), RequestOnConnection answers
-// ErrRequestLostWithConnection at once, without calling send, where nats.go would refuse the
-// publish with the reconnect buffer off. Its retry rule holds: Reconnected waits for the
-// connection, and the request made again once it is back is sent and answered.
-//
-// The negative control is the same request before the cut, which is sent and answered.
 func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -56,15 +49,10 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		t.Fatal("Reconnected reported a retry for a caller whose context had ended")
 	}
 
-	// The restore is armed to land once Reconnected has begun, so the call is likely to wait for the
-	// connection; the delay decides no outcome, since Reconnected reports the connection back
-	// whether the restore lands before or after its call, and the row bounds that wait by ctx alone.
 	time.AfterFunc(200*time.Millisecond, proxy.Restore)
 	if !Reconnected(ctx, err) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
 	}
-	// nats.go's own status, which Reconnected waits for: so the read-again below cannot stand in for
-	// a Reconnected that reported the connection back too early.
 	if !natsReadsConnected(client) {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}

@@ -7,19 +7,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// The load generator's own writes quote a paragraph of each document it drives: `loadgen` replaces
-// "Revision token rN" with the next token on every edit, and reads it back before an upload. A
-// browser peer that types into that paragraph breaks the quote, so every later edit of that
-// document answers 404 TARGET_NOT_FOUND and every upload stops with "revision token found false",
-// and the document gains no version. Measured in the stored-order cluster run
-// lt-20261029t183153-14f8, step 10x-typing: 212 edits and 61 uploads failed that way, and the 20
-// typed documents ended with 0 to 3 versions where the step's plan writes 13 to 17.
-//
-// So a peer must leave a protected paragraph alone. The driver's `-protect TEXT` flag names the
-// text that marks such a paragraph; the value reaches this function, so adding the parameter and
-// changing this call is part of the fix. Weakening what the test asserts is not: after the fix a
-// peer never edits a paragraph whose text holds a protected marker, and it still types into every
-// other paragraph.
 func TestAPeerNeverTypesIntoAProtectedParagraph(t *testing.T) {
 	const protected = "Revision token r0"
 	document := crdt.New()
@@ -54,10 +41,6 @@ func TestAPeerNeverTypesIntoAProtectedParagraph(t *testing.T) {
 	}
 }
 
-// TestAProtectedParagraphIsFoundAnywhereInTheTree pins where the protection must look: the load
-// generator's quoted paragraph can sit inside a list item, a quote or a table cell, and
-// the driver visits every one of them, so a protection that only reads the top level would
-// leave those documents broken in the same way.
 func TestAProtectedParagraphIsFoundAnywhereInTheTree(t *testing.T) {
 	const protected = "Revision token r0"
 	document := crdt.New()

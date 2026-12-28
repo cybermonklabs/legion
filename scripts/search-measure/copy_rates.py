@@ -153,10 +153,10 @@ def _inspect_builds(builds, source, test):
 def _whole_embeddings(builds, sets, source):
     whole = set()
     if source == "copy":
-        # The Job rewrites production's vectors to the identity of each unmarked build of
-        # production's model before it boots (a rewrite, not an embedding), so that build's set
-        # is whole when it boots. Production's text version is the first such build's; a build
-        # with another text version embeds the changed items again, so its set is not whole.
+
+
+
+
         production = [key for build, key in zip(builds, sets)
                       if key is not None and build["production_model"] and not build["mark"]]
         whole.update(key for key in production if key[1] == production[0][1])

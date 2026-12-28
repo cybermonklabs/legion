@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A deployment that names no pane user leaves every directory a boot or a launch makes at the
-// mode its writer has always left it at. The directories that hold a secret or a program — the
-// secret files', the provider keys', a claim's gh bundle and each owner's directory in it, the
-// launcher directory — are brought back to 0700 at every write, as their writers have always
-// brought them, so one an operator widened is owner-only again. Every other one is made by
-// os.MkdirAll alone, as it always was, and one that stands keeps the mode and the owner it has:
-// a directory an operator widened on purpose stays widened, and one another user owns fails no
-// launch. A directory made fresh is 0700 less the umask either way, which the row sets itself.
-//
 //nolint:paralleltest // it sets the process umask, which every file and directory made beside it would take.
 func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T) {
 	previous := syscall.Umask(0o022)
@@ -46,10 +37,9 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 		}
 	}
 	for _, row := range []struct {
-		name string
-		dir  func(stateDir string) string
-		make func(t *testing.T, stateDir string) error
-		// standing is the mode the writer leaves a directory at that stood at 0755 before it ran.
+		name     string
+		dir      func(stateDir string) string
+		make     func(t *testing.T, stateDir string) error
 		standing uint32
 	}{
 		{

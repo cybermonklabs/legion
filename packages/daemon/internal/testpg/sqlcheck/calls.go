@@ -6,14 +6,6 @@ import (
 	"strconv"
 )
 
-// bindArguments is the parameters of held, a body of the function name the call calls at this
-// level: each input argument the call binds (boundValue: a parameter, a column of a keyed relation,
-// a subquery whose one output is a bound value; not `thermo_claims_of(d.key) from dispatch_issues
-// d where d.project = $1`, nor `array(select key from dispatch_issues where project = $1)`) and
-// the body does not write (body.written), by its name, bare and qualified by the function's name,
-// and as $n. An argument passed by name binds the input of that name, and the values a VARIADIC
-// input collects bind it only where each of them is bound. An argument the call leaves to its
-// default binds nothing.
 func (lv *level) bindArguments(name string, call map[string]any, held body) parameters {
 	bound := parameters{positional: true}
 	mark := func(index int) {
@@ -51,12 +43,6 @@ func (lv *level) bindArguments(name string, call map[string]any, held body) para
 	return bound
 }
 
-// levelParameters is params with the rows node, a query level, reads in its FROM (a DELETE's USING)
-// of a function over values of parameters (rowsOfParameters), a set the caller binds: by its alias,
-// bare and as "<alias>.*" (`unnest($1) k`, `unnest(p_repos, p_numbers) pr(repo, number)`), or by the
-// function's name where it has none. A row of a function over anything else (a column, a subquery)
-// is no parameter, and a row a subquery's FROM reads is a parameter only in that subquery and the
-// ones inside it. A node that is no query level answers params.
 func levelParameters(node map[string]any, params parameters, functions map[string]function) parameters {
 	var found []string
 	var walk func(any)
@@ -93,11 +79,6 @@ func levelParameters(node map[string]any, params parameters, functions map[strin
 	return with
 }
 
-// rowsOfParameters is the name a RangeFunction's rows go by (its alias, or the name of its first
-// function) where they are values of parameters: each function it calls is one the database holds
-// no body of (unnest, jsonb_to_recordset) or one whose rows are values of its arguments
-// (function.argumentRows), with every argument a value of parameters (valueOfParameters); "" where
-// they are not.
 func rowsOfParameters(rows map[string]any, params parameters, functions map[string]function) string {
 	calls, _ := rows["functions"].([]any)
 	first := ""
@@ -130,9 +111,6 @@ func rowsOfParameters(rows map[string]any, params parameters, functions map[stri
 	return first
 }
 
-// valueOfParameters is whether node, an expression, is a value of parameters: it reads a parameter
-// (isParameter), and every other column it reads is one params names, with no subquery and no call
-// of one of the database's own functions whose rows are not values of its arguments.
 func valueOfParameters(node any, params parameters, functions map[string]function) bool {
 	reads, other := false, false
 	var walk func(any)
@@ -169,8 +147,6 @@ func valueOfParameters(node any, params parameters, functions map[string]functio
 	return reads && !other
 }
 
-// callsOutsideWhere is whether node, a parse tree, calls one of functions anywhere but in a WHERE:
-// a call there only filters the rows a statement reads, and one elsewhere gives them values.
 func callsOutsideWhere(node any, functions map[string]function) bool {
 	switch typed := node.(type) {
 	case []any:

@@ -10,12 +10,22 @@
     "name": {
       "type": "string"
     },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "scopes": {
       "items": {
         "enum": [
           "person",
           "approve",
           "p0",
+          "settings",
           "issue-create",
           "read"
         ],

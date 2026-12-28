@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// The tree finds each node by its id and the checks that serve a statement, and answers false for
-// an id it does not hold.
 func TestTreeFindsNodes(t *testing.T) {
 	t.Parallel()
 	tree := Tree{
@@ -40,7 +38,6 @@ func TestTreeFindsNodes(t *testing.T) {
 	}
 }
 
-// ids is the id of each node, in order.
 func ids[T any](nodes []T, id func(T) string) []string {
 	var all []string
 	for _, node := range nodes {

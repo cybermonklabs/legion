@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// gitRepo is a repository a test builds with the real git, on the branch main. git runs under an
-// environment of the test's own and none of the process's, so no GIT_DIR, configuration or
-// credential a pod hands its processes reaches it
-// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 type gitRepo struct {
 	t   testing.TB
 	dir string
@@ -23,16 +19,12 @@ type gitRepo struct {
 	env []string
 }
 
-// gitCommit is one first-parent commit and its patch against its first parent, or against the
-// empty tree for the root.
 type gitCommit struct {
 	SHA         string
 	CommittedAt time.Time
 	Patch       []byte
 }
 
-// treeEntry is one entry of `git ls-tree -r`: a blob, a symbolic link (mode 120000) or a submodule
-// (type commit).
 type treeEntry struct {
 	Mode   string
 	Type   string
@@ -133,8 +125,6 @@ func (r *gitRepo) remove(path string) {
 	}
 }
 
-// submodule stages a submodule entry at path that names commit; `git add -A` leaves the empty
-// directory in its place as it is.
 func (r *gitRepo) submodule(path, commit string) {
 	r.t.Helper()
 	if err := os.MkdirAll(r.path(path), 0o755); err != nil {
@@ -171,8 +161,6 @@ func (r *gitRepo) head() string {
 	return strings.TrimSpace(r.gitText("rev-parse", "HEAD"))
 }
 
-// firstParents is the first-parent chain that ends at tip, oldest first, each commit's patch read
-// by one run of command and split at the lines that start \x01, as the job splits it.
 func (r *gitRepo) firstParents(tip string, command []string) []gitCommit {
 	r.t.Helper()
 	var chain []gitCommit
@@ -203,8 +191,6 @@ func (r *gitRepo) firstParents(tip string, command []string) []gitCommit {
 	return chain
 }
 
-// githubDiff is commit's diff against its first parent, or the empty tree for a root, in the shape
-// GitHub's diff media type serves: three lines of context, renames found.
 func (r *gitRepo) githubDiff(commit string) []byte {
 	r.t.Helper()
 	parents := strings.Fields(r.gitText("log", "-1", "--format=%P", commit))

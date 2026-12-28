@@ -35,7 +35,6 @@ function Avatar({
   );
 }
 
-/** The compact row's 36 px lead; the row or its byline supplies the writer's name. */
 export function PersonAvatar({ value }: { readonly value: PersonValue }) {
   const name = value.kind === "unknown" ? undefined : value.name?.trim() || undefined;
   return <Avatar lead name={name} value={value} />;
@@ -76,7 +75,6 @@ export interface PersonProps {
   readonly truncate?: boolean;
 }
 
-/** The writer's avatar, live state, name and attribution. The name itself links to the profile. */
 export function Person({
   value,
   className,

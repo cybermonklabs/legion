@@ -1,8 +1,5 @@
 package supervise
 
-// The invariants the random walk of an end from outside the pod holds after every step
-// (outside_restart_walk_test.go, TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders).
-
 import (
 	"cmp"
 	"fmt"
@@ -12,14 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// diedWords is how a death's cause opens where the runtime read no plain cause of it (endDied).
 const diedWords = "the process died"
 
-// firstJudgement is the cause of the end that a report of the claim's process, observation,
-// judges first, as judge routes it: displaced's for the daemon's own replacement, died's over a
-// death died judged, in that death's words where its record stands, the end from outside the
-// pod's for a report read so or over that end's record, displaced's for one read neither way
-// over displaced's record, and died's otherwise, in this death's words (endDied).
 func firstJudgement(c Claim, observation runtime.Observation) string {
 	e := c.EndedWork
 	switch {
@@ -37,9 +28,6 @@ func firstJudgement(c Claim, observation runtime.Observation) string {
 	return endDied(observation)
 }
 
-// storedJudgement is the cause of the end that judged the launch generation names as the claim c
-// a restart restored holds it, and "" where it holds none: a record of that launch typed by its
-// judgement, or the decision of a death that recorded none.
 func storedJudgement(c Claim, generation uint64) string {
 	e, ours := c.EndedWork, c.EndedWork.Generation == generation
 	switch {
@@ -56,7 +44,6 @@ func storedJudgement(c Claim, generation uint64) string {
 	return ""
 }
 
-// check holds the invariants after a step (TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders).
 func (w *outsideWalk) check() {
 	w.t.Helper()
 	h := w.h
@@ -66,15 +53,10 @@ func (w *outsideWalk) check() {
 		budgets.PromptFailures, storedBudgets.PromptFailures = 0, 0
 	}
 	e, sent := c.EndedWork, len(h.prompts())
-	// A suspension that stops the process, or a launch that replaces it, ends it as a report that
-	// finds it gone does (invariant 9). No launch of the walk replaces a process a running verdict
-	// found running before a step ended it: the relaunch of the death that verdict ended goes with
-	// that death (dropOutlivedRelaunch), and left waiting it lets the live process go for that
-	// death at its turn.
 	if w.alive && !w.closing && c.Generation != w.generation {
 		w.fail("a launch replaced the process a running verdict found running, want no launch to let it go for the death that verdict ended")
 	}
-	if c.State == StateSuspended || c.Generation != w.generation || c.Locator == nil {
+	if c.State == StateQueued || c.Generation != w.generation || c.Locator == nil {
 		w.alive = false
 	}
 	if w.alive || w.closing {
@@ -116,10 +98,6 @@ func (w *outsideWalk) check() {
 		w.fail("the claim's record %+v (%+v stored) tells the death a running verdict ended, want no end told that did not happen",
 			e, stored.EndedWork)
 	}
-	// The earlier launch's record is told where a confirmation told it, and untold again where a
-	// let-go takes that telling back, so a death's record joins it and keeps it (EndedWork.Earlier,
-	// untellInFlight). A death's record that replaces it told keeps it as it stood, told, and a
-	// record of another end that replaced it told leaves it told.
 	switch {
 	case w.earlierCause == "":
 	case e.Cause == w.earlierCause:
@@ -129,9 +107,6 @@ func (w *outsideWalk) check() {
 	}
 	prompts := h.prompts()
 	for _, p := range prompts[min(w.seen, len(prompts)):] {
-		// A prompt may tell the earlier launch's end, which is real, and no other. The task
-		// the death took back goes behind that end's task instruction and the sent-again
-		// sentence. The earlier end in this walk did not interrupt the task.
 		earlier := w.earlierCause != "" && strings.Contains(p.Message, w.earlierCause) && !strings.Contains(p.Message, diedWords)
 		behind := earlier && strings.HasSuffix(p.Message, "Then continue the task.\n\n"+sentAgainTask+owedTask)
 		if w.alive && p.DeliveryID == w.sentAgain && behind {
@@ -166,8 +141,6 @@ func (w *outsideWalk) check() {
 	}
 }
 
-// toldOutlived is the cause of a death a running verdict ended (outsideWalk.outlived) that text
-// tells, and "" where it tells none: that death never came, so nothing may tell it (invariant 9).
 func (w *outsideWalk) toldOutlived(text string) string {
 	for _, cause := range w.outlived {
 		if strings.Contains(text, cause) {
@@ -177,26 +150,16 @@ func (w *outsideWalk) toldOutlived(text string) string {
 	return ""
 }
 
-// tellsEnd is whether a prompt tells its process that it ended, or that a turn of it was cut off:
-// a record's sentence or a take-back's, or the note of a pod that ran out of memory.
 func tellsEnd(message string) bool {
 	return strings.Contains(message, "ended because") || strings.Contains(message, "interrupted") ||
 		strings.Contains(message, outOfMemoryGuidance)
 }
 
-// beyond is b less base, each count apart: what the walk charged beyond the death of an earlier
-// launch the claim stood over (standEarlier).
 func beyond(b, base Budgets) Budgets {
 	return Budgets{LaunchFailures: b.LaunchFailures - base.LaunchFailures, Deaths: b.Deaths - base.Deaths,
 		PromptFailures: b.PromptFailures - base.PromptFailures, PromptRetires: b.PromptRetires - base.PromptRetires}
 }
 
-// deathStands holds invariant 5's second half: once the claim holds a death of the ended launch
-// that died judged (judgedDeath), deathRetyped holds while the claim records that launch, and no
-// step logs a line of an end continued uncharged from outside the pod. The relaunch lets that
-// process go, which ends the watch, a restart starts it again from the claim it restores, and a
-// running verdict, a read's or a sweep's, that finds the process running ends it (readRunning,
-// sweepRunning).
 func (w *outsideWalk) deathStands() string {
 	held, lines := w.death, continuedLines(w.h)
 	logged := lines > w.continued
@@ -206,8 +169,6 @@ func (w *outsideWalk) deathStands() string {
 		w.relaunchedDeath = w.relaunchedDeath || w.death
 		w.death = false
 	case c.Locator == nil:
-		// The claim records no process now, but a restart can restore one whose let-go the
-		// store did not take, and the watch starts again from it.
 		w.death = false
 	case c.judgedDeath():
 		w.death = true
@@ -221,10 +182,6 @@ func (w *outsideWalk) deathStands() string {
 	return deathRetyped(w.h, w.generation)
 }
 
-// displacementStands holds invariant 5's sentence of a displacement: once the claim holds
-// displaced's record of the ended launch (recordedDisplaced), displacementRejudged holds while
-// the claim records that launch. The relaunch lets that process go, which ends the watch, and a
-// restart starts it again from the claim it restores.
 func (w *outsideWalk) displacementStands() string {
 	switch c := w.h.claim(); {
 	case c.Generation != w.generation:
@@ -244,16 +201,6 @@ func (w *outsideWalk) displacementStands() string {
 	return displacementRejudged(w.h, w.generation, w.dying)
 }
 
-// displacementRejudged answers how the claim no longer holds the displacement displaced judged
-// first over the launch generation names as that displacement, and "" where it does or where the
-// claim records another launch. The first judgement of a process stands, and a displacement is
-// one: a later report read neither way goes to displaced as that displacement again (judge,
-// recordedDisplaced), and one read as outside types its record as one from outside the pod and
-// keeps displaced's type (markFromOutside). So no report of the process reaches died (diedLine)
-// after the dying lines it had written before the displacement, and the claim holds displaced's
-// record of that launch, never a death died judged, with its paced wake, where it holds one,
-// waiting in the pacing's second queue (WakeQueue), all read off the view the machine last
-// published (publish). Both walks check it.
 func displacementRejudged(h *harness, generation uint64, dying int) string {
 	v := h.m.view.Load()
 	switch c := v.Claim; {
@@ -269,7 +216,6 @@ func displacementRejudged(h *harness, generation uint64, dying int) string {
 	return ""
 }
 
-// atMostDeaths is whether b charges nothing but deaths and launch failures, n of each at most.
 func atMostDeaths(b Budgets, n int) bool {
 	return b == Budgets{LaunchFailures: b.LaunchFailures, Deaths: b.Deaths} && b.LaunchFailures <= n && b.Deaths <= n
 }

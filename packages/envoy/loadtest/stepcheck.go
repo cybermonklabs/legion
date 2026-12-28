@@ -1,27 +1,5 @@
 package main
 
-// loadgen step-check: one step directory judged against acceptance criterion A3 of
-// dispatch://INFRA-988 - "In each step's result file, every offered rate of R5, the unit starts
-// and the concurrent unit sessions are within 5% of target, no proposal has more than 30 unit
-// sessions at once, and every measurement of R6 and a pass or fail for each criterion of R8 is
-// present."
-//
-// The directory is the one a step leaves (vm/vm.sh run_step): summary.json, meta.json,
-// reset.json, the CPU and heap profiles, cgroup.json merged from the run's cgroup.jsonl and
-// cloudsql-cpu.json. Every clause is read from those files alone, so a step's conformance is read
-// from what the step recorded and never asserted by a person; each clause prints the numbers it
-// read, and the command exits non-zero when one fails, so a role puts the output straight into
-// the check's result.
-//
-// Every target comes from the step's own configuration, never from a rate typed again here: a
-// step is judged against what its run was told to send, so the baseline step, the 1x step and the
-// 2x step are each judged against their own targets, and a two-population step against the
-// portion each population was given as well as the totals.
-//
-// The pass rule is not copied here either. The step is read by readCurveStep under the spec
-// loop's series (curves.go), which holds R8's criteria, and this command asks of each criterion
-// only what A3 asks: that the step's own files give it a pass or a fail rather than nothing.
-
 import (
 	"encoding/json"
 	"errors"
@@ -37,16 +15,8 @@ import (
 	"strings"
 )
 
-// stepCheckTolerance is how far a measured rate may stand from its target: A3's 5%, two-sided,
-// since a step that sends half its reads and one that sends twice them both measure something
-// else than the load the step stands for. The pass rule's own request criterion is one-sided
-// (curves.go, criterion (b)), which is a different question: whether the generator kept up.
 const stepCheckTolerance = 0.05
 
-// The rates of R5, at 1x: production's own traffic, which every step carries as it is whatever
-// its factor, and the loop's own, which a step at factor F carries F times (R5 and R7; vm/vm.sh
-// step_rates sends the same numbers, and a deployment file that changes one of them drives
-// something other than R5's workload, which is what this clause is here to say).
 const (
 	r5BaselineEventsPerS   = 4.0
 	r5BaselineRequestsPerS = 60.0
@@ -55,48 +25,23 @@ const (
 	r5LoopUnitStartsPerS   = 1.75
 )
 
-// The Postgres readings R6 names, which this package's own commands write (pgstats.go): the
-// slowest statements and the lock waits over the step's window, which loadgen pg-statements
-// writes as one file, since one read of Postgres's statistics takes both; the database's size
-// at its start and its end, which the two phases of loadgen pg-size write; and the instance's
-// memory beside the CPU that loadgen cloudsql-cpu writes. The check names the file each is read
-// from, so a step that records them passes the clause and a step that does not is told what it
-// lacks by name rather than passing in silence.
 const (
 	pgStatementsFileName = "pg-statements.json"
 	pgSizeFileName       = "pg-size.json"
 )
 
-// cloudsqlCPUFileName is the step's Cloud SQL reading, which loadgen cloudsql-cpu writes and the
-// pass rule reads (curves.go readCloudSQLCPUFile).
 const cloudsqlCPUFileName = "cloudsql-cpu.json"
 
-// cpuProfileFileName is Dispatch's CPU profile over the window, which R6 names. One process
-// writes it: `loadgen run`, through the step's profiling tunnel (run.go step.profile). The
-// driver fetches no CPU profile of its own, since Go serves one at a time (vm/vm.sh
-// PPROF_CPU_FILE), so a step whose tunnel died under it holds none; the step directory's
-// profiles.txt says, for this file and for each state snapshot, which process wrote it.
 const cpuProfileFileName = "cpu.pprof"
 
-// listenerRoleMark is what a listener's cgroup.json role name holds: the deployment runs
-// Dispatch's listener, the hub's and the load machine's four, each a container of its own named
-// in the deployment file (vm/vm.sh sampler_targets, "containers"). R6 asks for each listener, so
-// the check takes every role whose name carries this mark rather than a list of names of its own
-// that another deployment file would outgrow.
 const listenerRoleMark = "listener"
 
-// The cgroup.json roles of the components R6 names one by one, as the deployment file names its
-// containers.
 const (
 	dispatchRoleName  = "dispatch"
 	authProxyRoleName = "auth-proxy"
 	natsRoleName      = "nats"
 )
 
-// clauseVerdict is one clause's result: n/a is a clause the step's own load leaves nothing to
-// judge (the baseline step drives no unit session), which is no failure, and set aside is the
-// set-aside rule's verdict on a step whose generator broke its schedule, or recorded nothing
-// scheduled of a kind the step was to send, which is neither a pass nor a failure (pacing.go).
 type clauseVerdict string
 
 const (
@@ -106,7 +51,6 @@ const (
 	clauseSetAside clauseVerdict = setAsideWord
 )
 
-// stepClause is one named clause of the check: what it read, and its verdict.
 type stepClause struct {
 	name    string
 	reading string
@@ -123,8 +67,6 @@ func naClause(name, reading string) stepClause {
 	return stepClause{name: name, reading: reading, verdict: clauseNA}
 }
 
-// recordedClause is a measurement clause: ok when the step's files hold a reading of it, FAIL when
-// they hold none, with the reading, or what is missing, printed either way.
 func recordedClause(name string, ok bool, reading string) stepClause {
 	if ok {
 		return okClause(name, reading)
@@ -132,9 +74,6 @@ func recordedClause(name string, ok bool, reading string) stepClause {
 	return failClause(name, reading)
 }
 
-// relDelta is how far a measured number stands from the one it is judged against, as a fraction
-// of it. A target of 0 is met by 0 alone, so a number beside it is infinitely far off rather
-// than a division by zero (loopseed_check.go holds the same rule for a seed's counts).
 func relDelta(want, got float64) float64 {
 	if want == 0 {
 		if got == 0 {
@@ -145,7 +84,6 @@ func relDelta(want, got float64) float64 {
 	return (got - want) / want
 }
 
-// pctDelta is relDelta as a clause prints it.
 func pctDelta(d float64) string {
 	if math.IsInf(d, 0) {
 		return "against nothing"
@@ -153,11 +91,8 @@ func pctDelta(d float64) string {
 	return fmt.Sprintf("%+.2f%%", d*100)
 }
 
-// round2 is x to two decimals, which a factor read back from a rate is printed at: 7.00 ÷ 3.5
-// is 2 and not 2.0000000000000004.
 func round2(x float64) float64 { return math.Round(x*100) / 100 }
 
-// plural is n of thing, with the s a count of one does not take: "1 lock wait", "3 lock waits".
 func plural(n int, thing string) string {
 	if n == 1 {
 		return "1 " + thing
@@ -165,11 +100,6 @@ func plural(n int, thing string) string {
 	return num(float64(n), 0) + " " + thing + "s"
 }
 
-// rateClause judges one measured rate against the target the step's own configuration holds. A
-// part of R5 the step was given no target for is n/a: the baseline step offers no loop write, no
-// loop read and no unit session, and a clause that read 0 against a target of 0 as a failure
-// would fail a step for running exactly what it was told to run. A step that measured load it was
-// given no target for is a failure, since then the rate stands for nothing.
 func rateClause(name, unit string, target, measured float64, note string) stepClause {
 	c := stepClause{name: name}
 	d := relDelta(target, measured)
@@ -191,8 +121,6 @@ func rateClause(name, unit string, target, measured float64, note string) stepCl
 	return c
 }
 
-// statReading is a statistic as a clause prints it, and whether it holds a value: a stat of no
-// samples is the zero stat (mkStat), so its p50 and p99 are not a measured 0 but nothing measured.
 func statReading(s stat, unit string, decimals int) (string, bool) {
 	if s.N == 0 {
 		return "no sample", false
@@ -201,10 +129,6 @@ func statReading(s stat, unit string, decimals int) (string, bool) {
 		num(s.P50, decimals), unit, num(s.P99, decimals), unit, num(s.Max, decimals), unit, num(float64(s.N), 0)), true
 }
 
-// --- the step's own files ---------------------------------------------------------------------
-
-// pgStatement is one of the window's slowest statements: Postgres's own text for it and the time
-// it took, as pg_stat_statements reports them.
 type pgStatement struct {
 	Query   string  `json:"query"`
 	Calls   int64   `json:"calls"`
@@ -212,11 +136,6 @@ type pgStatement struct {
 	TotalMs float64 `json:"total_ms"`
 }
 
-// pgLockWait is one lock wait of the step's window as loadgen pg-statements records it: the
-// lock, what waited for it, what held it, how many samples saw it, and how long it waited where
-// the server times a wait (pg_locks.waitstart, Postgres 14 and after). WaitMsMax and WaitMsMean
-// are null and never 0 on a server that does not time one, so a wait the sampler saw and could
-// not time is a wait all the same: the clause counts every entry and times the ones it can.
 type pgLockWait struct {
 	LockType     string   `json:"lock_type"`
 	Target       string   `json:"target"`
@@ -229,8 +148,6 @@ type pgLockWait struct {
 	WaitMsMean   *float64 `json:"wait_ms_mean"`
 }
 
-// longestLockWait is the longest wait the step timed, nil when it timed none: a server before
-// Postgres 14 has no pg_locks.waitstart, and its waits are counted and not timed.
 func longestLockWait(waits []pgLockWait) *float64 {
 	var longest *float64
 	for _, w := range waits {
@@ -241,38 +158,21 @@ func longestLockWait(waits []pgLockWait) *float64 {
 	return longest
 }
 
-// pgStatementsFile is the step's pg-statements.json: Postgres's slowest statements over the
-// step's window and the lock waits beside them, which R6 names together. Statements and
-// LockWaits are pointers so that a collector that ran and found nothing reads differently from
-// one that never ran: an absent key is no reading, and an empty array is a reading of none,
-// which a step under load may legitimately have of lock waits and never of statements.
 type pgStatementsFile struct {
 	Statements *[]pgStatement `json:"statements"`
 	LockWaits  *[]pgLockWait  `json:"lock_waits"`
 }
 
-// pgSizeFile is the step's pg-size.json: the database's size in bytes when the step started and
-// when it ended, which R6 names. A size of 0 is no reading: the seeded database is never empty,
-// and a step only adds to it, so an end under the start is a read of another database or at
-// another time, not a measurement.
 type pgSizeFile struct {
 	StartBytes int64 `json:"start_bytes"`
 	EndBytes   int64 `json:"end_bytes"`
 }
 
-// cloudsqlMemory is the Cloud SQL instance's memory in cloudsql-cpu.json. R6 asks for the memory
-// of Postgres beside its CPU, and the file loadgen cloudsql-cpu writes holds the CPU alone
-// (cloudsqlcpu.go), so the memory is read here on its own rather than through cloudsqlCPUFile,
-// which the pass rule reads and which judges CPU: a step whose file carries the memory reads as
-// recorded, and one whose file does not is named by its clause.
 type cloudsqlMemory struct {
 	MemoryBytesMean       *float64 `json:"memory_bytes_mean"`
 	MemoryUtilizationMean *float64 `json:"memory_utilization_mean"`
 }
 
-// readStepJSON reads the step directory's file into v; ok is false when the directory holds none.
-// A file that is there and cannot be read is an error and never a silent absence, so a broken
-// read is never taken for a measurement the step did not make (curves.go readCloudSQLCPUFile).
 func readStepJSON(dir, name string, v any) (bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, name))
 	switch {
@@ -287,17 +187,9 @@ func readStepJSON(dir, name string, v any) (bool, error) {
 	return true, nil
 }
 
-// stepCheck is one step directory as the check reads it: the step the pass rule reads
-// (readCurveStep, which carries summary.json, meta.json, cgroup.json, cloudsql-cpu.json, the
-// step's failure and its verdicts), and the Postgres readings R6 names that no other command of
-// this package reads.
 type stepCheck struct {
-	dir  string
-	step *curveStep
-	// mem is cloudsql-cpu.json's memory, statements pg-statements.json and size pg-size.json,
-	// each zero when the step holds no such file or field; hasStatements and hasSize say whether
-	// the directory holds the file at all, so a collector that ran and found nothing is told
-	// apart from one that never ran.
+	dir           string
+	step          *curveStep
 	mem           cloudsqlMemory
 	statements    pgStatementsFile
 	hasStatements bool
@@ -306,9 +198,6 @@ type stepCheck struct {
 	profileB      int64
 }
 
-// readStepCheck reads every file the clauses are judged from. A directory that is unreadable, or
-// whose files are not what they say they are, is an error: it is a step nothing can be read from,
-// which is not the same as a step that measured nothing.
 func readStepCheck(dir string) (*stepCheck, error) {
 	cs, err := readCurveStep(loopSeries, dir)
 	if err != nil {
@@ -332,10 +221,6 @@ func readStepCheck(dir string) (*stepCheck, error) {
 	return sc, nil
 }
 
-// --- the clauses --------------------------------------------------------------------------------
-
-// clauses are every clause of the check, in the order they are printed: the rates and the
-// placement of R5, the measurements of R6, and a pass or a fail for each criterion of R8.
 func (sc *stepCheck) clauses() []stepClause {
 	var out []stepClause
 	out = append(out, sc.rateClauses()...)
@@ -345,11 +230,6 @@ func (sc *stepCheck) clauses() []stepClause {
 	return out
 }
 
-// rateClauses judge the rates of R5: first that the step's own targets are R5's rates for the
-// step it stands for, then that what it offered met those targets. Both halves are needed. A
-// step run at half its read rate is a step whose generator met its target exactly, and only the
-// first half sees that the target was not the step's (A3's negative control); a step whose
-// generator fell behind has R5's target and misses it, which only the second half sees.
 func (sc *stepCheck) rateClauses() []stepClause {
 	s := sc.step.sum
 	mean := s.Config.Schedule.meanFactor()
@@ -367,7 +247,6 @@ func (sc *stepCheck) rateClauses() []stepClause {
 	return append(out, sc.unitStartClause(), sc.concurrentClause())
 }
 
-// population is the step's named population, nil for a step that did not drive it.
 func (sc *stepCheck) population(name string) *populationSummary {
 	for i, p := range sc.step.sum.Populations {
 		if p.Name == name {
@@ -377,8 +256,6 @@ func (sc *stepCheck) population(name string) *populationSummary {
 	return nil
 }
 
-// baselineTargetClause: production's own traffic under the loop, which R5 fixes at 4 writes and
-// 60 requests a second and which every step carries as it is, whatever its factor (R5, R7).
 func (sc *stepCheck) baselineTargetClause() stepClause {
 	const name = "R5 baseline target"
 	p := sc.population(populationBaseline)
@@ -395,11 +272,6 @@ func (sc *stepCheck) baselineTargetClause() stepClause {
 	return okClause(name, reading)
 }
 
-// loopTargetClause: the loop's own rates, which R5 gives at 1x and a step at factor F carries F
-// times. The three rates are read as the factor each one stands for, so a step whose reads were
-// set to half their target reads as one factor for its writes and another for its reads, which
-// is what A3's negative control is; the step's own config.loop_factor is the factor they are
-// judged against when the step carries one.
 func (sc *stepCheck) loopTargetClause() stepClause {
 	const name = "R5 loop target"
 	p := sc.population(populationLoop)
@@ -442,10 +314,6 @@ func (sc *stepCheck) loopTargetClause() stepClause {
 	return okClause(name, reading)
 }
 
-// unitStartClause judges the unit sessions started against -unit-starts. The schedule runs from
-// the step's start to the end of its window (loopsessions.go runUnits), warm-up included, so the
-// rate is the unit sessions the delivery join counted over that whole span and not over the
-// window alone: a start in the warm-up is a start the step made.
 func (sc *stepCheck) unitStartClause() stepClause {
 	const name = "R5 unit starts"
 	lp := sc.step.sum.LoopSessions
@@ -462,11 +330,6 @@ func (sc *stepCheck) unitStartClause() stepClause {
 			num(float64(started), 0), num(span, 0), num(float64(lp.StartErrors), 0)))
 }
 
-// concurrentClause judges the unit sessions live at one time against the step's own target, the
-// start rate times a session's life (R5: 1.75 starts a second of sessions that live 5 minutes, so
-// about 525 at once). The reading is the median of the once-a-second samples, which the ramp of
-// the first -unit-life does not move: a step of an hour samples the plateau for most of its
-// length, and a mean would read the ramp as a shortfall the deployment never had.
 func (sc *stepCheck) concurrentClause() stepClause {
 	const name = "R5 concurrent unit sessions"
 	lp := sc.step.sum.LoopSessions
@@ -481,10 +344,6 @@ func (sc *stepCheck) concurrentClause() stepClause {
 		fmt.Sprintf("%s starts a second of sessions living %s s; %s", num(lp.UnitStartsPerS, 2), num(lp.UnitLifeS, 0), reading))
 }
 
-// capClause judges R5's bound on one proposal: a proposal never holds more than 30 unit sessions
-// at the same time, which the placement keeps by sending a start that would pass it to the next
-// proposal by share (loopsessions.go unitPlacer.take). The spilled starts are printed with it,
-// since they say how often the bound bound.
 func (sc *stepCheck) capClause() stepClause {
 	const name = "R5 unit sessions on one proposal"
 	lp := sc.step.sum.LoopSessions
@@ -499,9 +358,6 @@ func (sc *stepCheck) capClause() stepClause {
 	return okClause(name, reading)
 }
 
-// r6Clauses are the measurements R6 names, each as its own clause with its reading: a clause is
-// ok when the step's files hold the measurement, n/a when the step's own load leaves nothing to
-// measure, and FAIL when the step should hold it and holds none.
 func (sc *stepCheck) r6Clauses() []stepClause {
 	s := sc.step.sum
 	loop := s.LoopSessions != nil
@@ -548,7 +404,6 @@ func (sc *stepCheck) r6Clauses() []stepClause {
 	return out
 }
 
-// loopStat reads one statistic of the loop sessions; the zero stat without them.
 func loopStat(lp *loopSessionsSummary, f func(*loopSessionsSummary) stat) stat {
 	if lp == nil {
 		return stat{}
@@ -556,8 +411,6 @@ func loopStat(lp *loopSessionsSummary, f func(*loopSessionsSummary) stat) stat {
 	return f(lp)
 }
 
-// kindLatencyClause: p50 and p99 for each write kind the step offered (events.by_kind). A kind
-// whose writes all failed has no latency, which is a measurement the step lacks and names.
 func (sc *stepCheck) kindLatencyClause() stepClause {
 	const name = "R6 write latency by kind"
 	byKind := sc.step.sum.Events.ByKind
@@ -580,8 +433,6 @@ func (sc *stepCheck) kindLatencyClause() stepClause {
 	return okClause(name, reading)
 }
 
-// routeLatencyClause: p50 and p99 for each read kind the step sent (requests.routes, one entry
-// per route of the mix, which is how R5's read kinds reach Dispatch).
 func (sc *stepCheck) routeLatencyClause() stepClause {
 	const name = "R6 read latency by route"
 	routes := sc.step.sum.Requests.Routes
@@ -605,9 +456,6 @@ func (sc *stepCheck) routeLatencyClause() stepClause {
 	return okClause(name, reading)
 }
 
-// deliveryLatencyClause is one of the two notification delivery latencies R6 names. A step whose
-// commit rows could not be read measured neither: every count and latency that comes from them is
-// 0 because nothing was read (delivery.go, commits_error).
 func deliveryLatencyClause(name string, st stat, commitsUnread bool) stepClause {
 	if commitsUnread {
 		return failClause(name, "the run's commit rows were not read, so the step measured none")
@@ -616,9 +464,6 @@ func deliveryLatencyClause(name string, st stat, commitsUnread bool) stepClause 
 	return recordedClause(name, ok, reading)
 }
 
-// sessionClassClause: R6 asks for the delivery of the driver and of the unit sessions apart, which
-// the delivery join records per class (events.by_class): each class's sessions, what it was owed,
-// what it got, what it lost and what it took twice.
 func (sc *stepCheck) sessionClassClause() stepClause {
 	const name = "R6 delivery by session class"
 	byClass := sc.step.sum.Events.ByClass
@@ -642,30 +487,20 @@ func (sc *stepCheck) sessionClassClause() stepClause {
 	return okClause(name, strings.Join(read, "; "))
 }
 
-// notificationCountsClause: the notifications expected, received, lost and received more than
-// once. The totals expected and received are the join's own (events), and the loss is the
-// per-class accounting's (events.by_class): each class's lost counts the (write, session) pairs
-// it was owed and no receipt arrived for, which is the figure criterion (g) is judged on.
-// events.missing cannot stand for the loss, since it is expected minus received over the whole
-// step and received counts the receipt of a write that committed on the boundary of a session's
-// life, which no session was owed (delivery.go classify, windowBoundary): on a run of the spec
-// loop it reads below 0 for most steps. It is printed under its own field name, beside the
-// boundary pairs that move it away from the loss, so a reader of summary.json finds it again
-// without reading it as notifications lost.
-//
-// A step with no loop session carries no by_class at all, and its sessions have no window and so
-// no boundary pair: there the shortfall over the step is the loss, and it is printed as 0 rather
-// than as a negative, which would say the step was delivered notifications nobody wrote.
-//
-// The clause judges none of this: a step that lost a notification fails criterion (g) of R8,
-// which reads the same classes, and this line is the measurement R6 asks the step to record.
 func (sc *stepCheck) notificationCountsClause() stepClause {
 	const name = "R6 notifications expected, received, lost and duplicate"
-	e := sc.step.sum.Events
+	e := &sc.step.sum.Events
 	if e.commitsUnread() {
 		return failClause(name, "the run's commit rows were not read, so the step counted none")
 	}
-	lost, boundary, duplicate := 0, 0, 0
+	lost, boundary, duplicate := countStepNotifications(e)
+	return okClause(name, fmt.Sprintf("expected %s, received %s, lost %s, duplicate %s; %s pairs on the boundary of a session's life, events.missing %s",
+		num(float64(e.ExpectedIssueTopicReceipts), 0), num(float64(e.IssueTopicReceipts), 0),
+		num(float64(lost), 0), num(float64(duplicate), 0),
+		num(float64(boundary), 0), num(float64(e.Missing), 0)))
+}
+
+func countStepNotifications(e *eventsSummary) (lost, boundary, duplicate int) {
 	for _, c := range e.ByClass {
 		lost += c.Lost
 		boundary += c.Boundary
@@ -674,15 +509,9 @@ func (sc *stepCheck) notificationCountsClause() stepClause {
 	if len(e.ByClass) == 0 {
 		lost = max(e.Missing, 0)
 	}
-	return okClause(name, fmt.Sprintf("expected %s, received %s, lost %s, duplicate %s; %s pairs on the boundary of a session's life, events.missing %s",
-		num(float64(e.ExpectedIssueTopicReceipts), 0), num(float64(e.IssueTopicReceipts), 0),
-		num(float64(lost), 0), num(float64(duplicate), 0),
-		num(float64(boundary), 0), num(float64(e.Missing), 0)))
+	return lost, boundary, duplicate
 }
 
-// rateReadingsClause: the offered and the committed rate of each part of R5. The rates are judged
-// against their targets by the R5 clauses above; this clause is A3's other half, that the file
-// holds a reading of each of them.
 func (sc *stepCheck) rateReadingsClause() stepClause {
 	const name = "R6 offered and committed rates"
 	s := sc.step.sum
@@ -700,7 +529,6 @@ func (sc *stepCheck) rateReadingsClause() stepClause {
 	return okClause(name, reading)
 }
 
-// concurrentReadingClause: the count of unit sessions at the same time, sampled once a second.
 func (sc *stepCheck) concurrentReadingClause() stepClause {
 	const name = "R6 unit sessions at the same time"
 	lp := sc.step.sum.LoopSessions
@@ -711,8 +539,6 @@ func (sc *stepCheck) concurrentReadingClause() stepClause {
 	return recordedClause(name, ok, reading)
 }
 
-// capRefusedClause: the writes a document cap refused, which the loop's writer counts with the
-// part documents those refusals opened (events.go loopRun).
 func (sc *stepCheck) capRefusedClause() stepClause {
 	const name = "R6 writes a document cap refused"
 	lr := sc.step.sum.Loop
@@ -723,9 +549,6 @@ func (sc *stepCheck) capRefusedClause() stepClause {
 		num(float64(lr.CapExceeded), 0), num(float64(lr.NewParts), 0)))
 }
 
-// componentClause is the CPU and memory of one component R6 names, from its cgroup.json role. A
-// figure the samples could not give is null and never 0 (cgroup.go), so a role with a null
-// cores_mean or a null working set measured nothing and the clause says so.
 func (sc *stepCheck) componentClause(label, role string) stepClause {
 	name := "R6 " + label + " CPU and memory"
 	if sc.step.cgroup == nil {
@@ -735,8 +558,6 @@ func (sc *stepCheck) componentClause(label, role string) stepClause {
 	return recordedClause(name, ok, role+": "+reading)
 }
 
-// cgroupReading is a role's CPU and memory as a clause prints it, and whether cgroup.json gives
-// both.
 func cgroupReading(r *cgroupRole) (string, bool) {
 	if r == nil {
 		return "no role of that name in cgroup.json", false
@@ -751,8 +572,6 @@ func cgroupReading(r *cgroupRole) (string, bool) {
 	return fmt.Sprintf("cores mean %s, working set max %s", cores, ws), r.CoresMean != nil && r.WorkingSetBytesMax != nil
 }
 
-// roleList names every role a cgroup.json holds, in name order, for a clause that must say what
-// the sampler did read where the role it wanted is absent (critReading, criteria (d) and (f)).
 func roleList(cf *cgroupFile) string {
 	if len(cf.Roles) == 0 {
 		return "no role at all"
@@ -760,8 +579,6 @@ func roleList(cf *cgroupFile) string {
 	return strings.Join(slices.Sorted(maps.Keys(cf.Roles)), ", ")
 }
 
-// listenerClause is the CPU and memory of each listener: every cgroup.json role whose name
-// carries listenerRoleMark. A step that sampled none has no listener reading at all.
 func (sc *stepCheck) listenerClause() stepClause {
 	const name = "R6 listener CPU and memory"
 	if sc.step.cgroup == nil {
@@ -792,9 +609,6 @@ func (sc *stepCheck) listenerClause() stepClause {
 	return okClause(name, fmt.Sprintf("%d listeners: %s", len(roles), strings.Join(read, "; ")))
 }
 
-// generatorClause is the load generator's CPU and memory. The machine that sent the load is the
-// step's own config.generator_role, which the pass rule's void rule reads too (curves.go
-// markVoid): only the run that sent the load knows which machine sent it.
 func (sc *stepCheck) generatorClause() stepClause {
 	const name = "R6 the load generator CPU and memory"
 	role := sc.step.sum.Config.GeneratorRole
@@ -808,11 +622,6 @@ func (sc *stepCheck) generatorClause() stepClause {
 	return recordedClause(name, ok, role+": "+reading)
 }
 
-// postgresCPUMemoryClause is Postgres's CPU and memory. The deployment's database is a Cloud SQL
-// instance, whose CPU loadgen cloudsql-cpu reads from Cloud Monitoring into cloudsql-cpu.json;
-// its memory is the same read of the instance's memory metric, which that command does not take
-// today, so a step holds the memory when its cloudsql-cpu.json carries memory_bytes_mean. A
-// memory of 0 bytes is no reading: a running instance always holds some.
 func (sc *stepCheck) postgresCPUMemoryClause() stepClause {
 	const name = "R6 Postgres CPU and memory"
 	cpu := sc.step.cloudsql
@@ -830,8 +639,6 @@ func (sc *stepCheck) postgresCPUMemoryClause() stepClause {
 	return okClause(name, fmt.Sprintf("%s, memory mean %s MiB", cpuReading, num(mib(*sc.mem.MemoryBytesMean), 0)))
 }
 
-// poolWaitersClause: the median and the maximum count of requests waiting for a database
-// connection, which the 5 s sampler reads from Dispatch's pprof port.
 func (sc *stepCheck) poolWaitersClause() stepClause {
 	const name = "R6 requests waiting for a database connection"
 	r := sc.step.sum.Resources
@@ -845,16 +652,6 @@ func (sc *stepCheck) poolWaitersClause() stepClause {
 		num(r.PoolAcquireGoroutines.P50, 0), num(r.PoolAcquireGoroutines.Max, 0), num(float64(r.PoolAcquireGoroutines.N), 0)))
 }
 
-// statementsAndLocksClause: Postgres's slowest statements and its lock waits, which R6 names
-// together and which one read of Postgres's own statistics takes together. loadgen
-// pg-statements writes them as one file over the step's window, so the clause names that file
-// and fails until the step holds it.
-//
-// A collector that never ran and one that ran and found nothing read differently. A step with no
-// file at all measured neither. A step whose file holds no statement found none over an hour
-// under load, which is a failed read of pg_stat_statements and not a quiet database. An empty
-// lock_waits array, on the other hand, is a reading: a step where nothing waited for a lock is
-// the step this test hopes for, so the clause asks only that the array be there.
 func (sc *stepCheck) statementsAndLocksClause() stepClause {
 	const name = "R6 Postgres's slowest statements and lock waits"
 	lock := sc.step.sum.CommitOrderLock
@@ -869,8 +666,6 @@ func (sc *stepCheck) statementsAndLocksClause() stepClause {
 		return failClause(name, pgStatementsFileName+" holds no lock_waits array")
 	}
 	statements, waits := *sc.statements.Statements, *sc.statements.LockWaits
-	// The array is the step's own order, the statement that took the most time first, so the
-	// first entry is the one a reader of the step looks at.
 	top := statements[0]
 	reading := fmt.Sprintf("%s, the first taking %s ms over %s calls (mean %s ms); %s",
 		plural(len(statements), "statement"), num(top.TotalMs, 0), num(float64(top.Calls), 0), num(top.MeanMs, 1),
@@ -885,8 +680,6 @@ func (sc *stepCheck) statementsAndLocksClause() stepClause {
 	return okClause(name, reading)
 }
 
-// profileClause: a CPU profile of Dispatch over the window, which `loadgen run` writes through
-// the step's tunnel (cpuProfileFileName). An empty file is no profile.
 func (sc *stepCheck) profileClause() stepClause {
 	const name = "R6 Dispatch's CPU profile"
 	if sc.profileB == 0 {
@@ -895,12 +688,6 @@ func (sc *stepCheck) profileClause() stepClause {
 	return okClause(name, fmt.Sprintf("%s, %s MiB", cpuProfileFileName, num(mib(float64(sc.profileB)), 2)))
 }
 
-// sizeClause: the database's size at the start of the step and at its end, which the two phases
-// of loadgen pg-size write into one file, so the clause names that file and fails until the
-// step holds it. A step with no file at all and a file whose figures are no measurement read
-// differently: the seeded database is never empty, and a step adds rows and never removes a
-// table, so a size of 0 or an end under the start is a read of another database or at another
-// time rather than a size the step had.
 func (sc *stepCheck) sizeClause() stepClause {
 	const name = "R6 the database's size at the start and the end"
 	start, end := sc.size.StartBytes, sc.size.EndBytes
@@ -918,15 +705,6 @@ func (sc *stepCheck) sizeClause() stepClause {
 		num(mib(float64(start)), 0), num(mib(float64(end)), 0), num(mib(float64(end-start)), 0)))
 }
 
-// r8Clauses: a pass or a fail for each criterion of R8, which is the spec loop's series rule
-// (curves.go loopSeries). A criterion the rule failed is a failed clause, so the verdict line
-// names it, the count holds it and the command exits non-zero: this command and `loadgen curves
-// -series loop` read the same verdicts, and a step the series rule answers "passes no" for is no
-// step the check passes (INFRA-988). A criterion the step's own load makes meaningless - no
-// write offered, no read sent, no loop session - is n/a and no failure; a criterion that is n/a
-// for want of a file the step should hold is a measurement the step lacks, so it fails here even
-// though the curves would draw the step without it. Every clause carries the reading its verdict
-// came from (critReading), so a reader is given the numbers and not the word alone.
 func (sc *stepCheck) r8Clauses() []stepClause {
 	out := make([]stepClause, 0, len(loopSeries.crits)+1)
 	for _, c := range loopSeries.crits {
@@ -948,10 +726,6 @@ func (sc *stepCheck) r8Clauses() []stepClause {
 	return append(out, sc.voidClause(), sc.setAsideClause())
 }
 
-// naByLoad says why a criterion has no verdict because of what the step was told to drive, and
-// false when the step should have given it one. A step that drove no write cannot be judged on
-// its committed writes, and a step with no loop session cannot lose a notification one was owed;
-// a missing cgroup.json or cloudsql-cpu.json is not such a reason.
 func (sc *stepCheck) naByLoad(c int) (string, bool) {
 	s := sc.step.sum
 	switch c {
@@ -967,8 +741,31 @@ func (sc *stepCheck) naByLoad(c int) (string, bool) {
 	return "", false
 }
 
-// critReading is the numbers one criterion was judged on, so a verdict is read with what it came
-// from rather than on its own.
+type stepFileState uint8
+
+const (
+	filesUsable stepFileState = iota
+	filesMarkedFailed
+	filesNoCgroup
+	filesNoRoles
+	filesNoDispatch
+)
+
+func stepFiles(step *curveStep) stepFileState {
+	switch {
+	case step.failed:
+		return filesMarkedFailed
+	case step.cgroup == nil:
+		return filesNoCgroup
+	case len(step.cgroup.Roles) == 0:
+		return filesNoRoles
+	case !step.sampledDispatch():
+		return filesNoDispatch
+	default:
+		return filesUsable
+	}
+}
+
 func (sc *stepCheck) critReading(c int) string {
 	s := sc.step.sum
 	switch c {
@@ -991,9 +788,6 @@ func (sc *stepCheck) critReading(c int) string {
 		return fmt.Sprintf("p99 from arrival %s ms over %s receipts",
 			num(s.Events.DeliveryMsFromArrival.P99, 0), num(float64(s.Events.DeliveryMsFromArrival.N), 0))
 	case critCPULimit:
-		// The reading follows (d)'s own rule (curves.go judge): a file that did not sample
-		// Dispatch's container answers nothing about the containers the step ran, so the clause
-		// says which roles it does hold rather than counting them as containers judged.
 		switch {
 		case sc.step.cgroup == nil:
 			return "the step has no cgroup.json"
@@ -1013,17 +807,12 @@ func (sc *stepCheck) critReading(c int) string {
 		return fmt.Sprintf("pool acquire waiters p50 %s over %s samples",
 			num(r.PoolAcquireGoroutines.P50, 0), num(float64(r.PoolAcquireGoroutines.N), 0))
 	case critFailed:
-		// (f) fails for three different states of the step's files, and the reading says which:
-		// a step-failed.json, no cgroup.json at all, or a cgroup.json that holds no dispatch
-		// role (curves.go judge, sampledDispatch). The last two used to print the ok text, so a
-		// step whose directory holds no cgroup.json read "cgroup.json is there and not failed"
-		// under the word FAIL (dispatch://INFRA-988).
-		switch {
-		case sc.step.failed:
+		switch stepFiles(sc.step) {
+		case filesMarkedFailed:
 			return "the step failed: " + strings.Join(sc.step.failedKinds, ", ")
-		case sc.step.cgroup == nil:
+		case filesNoCgroup:
 			return "the step has no cgroup.json"
-		case !sc.step.sampledDispatch():
+		case filesNoRoles, filesNoDispatch:
 			return fmt.Sprintf("cgroup.json holds no %s role; it holds %s", dispatchRoleName, roleList(sc.step.cgroup))
 		}
 		return fmt.Sprintf("no step-failed.json, and cgroup.json is there, not failed and holds the %s role", dispatchRoleName)
@@ -1045,15 +834,6 @@ func (sc *stepCheck) critReading(c int) string {
 	return ""
 }
 
-// voidClause is R8's void rule, as the series rule applies it (curves.go markVoid): a step whose
-// load generator ran at 0.7 or more of its machine's processors offered what the machine could
-// send and not what the step asked for, so it measures the generator and not Dispatch and runs
-// again with a larger one; and so does a step whose files show nothing of its generator, which
-// cannot say the generator kept up. Both are void there, so both read as one failed clause here
-// and the clause prints the rule's own reason rather than a second rule of its own.
-//
-// A step that is not void therefore has a generator role, a cgroup.json and a share of its
-// machine's processors read from them, which is the reading the ok clause prints.
 func (sc *stepCheck) voidClause() stepClause {
 	const name = "R8 void rule: the load generator under 0.7 of its machine"
 	if sc.step.void {
@@ -1064,11 +844,6 @@ func (sc *stepCheck) voidClause() stepClause {
 	return okClause(name, fmt.Sprintf("%s at %s of its processors", role, num(share, 2)))
 }
 
-// setAsideClause is the set-aside rule (pacing.go): set aside, neither a pass nor a failure, when
-// a second of the window ran more than overScheduleLimit over its schedule, or a kind the step was
-// to send recorded nothing scheduled (summary.json set_aside); FAIL when the step records no
-// pacing at all, since then nothing says its generator kept its schedule, as the void rule holds
-// of a step that records no generator.
 func (sc *stepCheck) setAsideClause() stepClause {
 	name := fmt.Sprintf("R8 set-aside rule: every kind the step was to send recorded, and no second of the window over its schedule by more than %s", percent(overScheduleLimit))
 	s := sc.step.sum
@@ -1082,11 +857,6 @@ func (sc *stepCheck) setAsideClause() stepClause {
 		overCell(s.Pacing.Requests.MaxOver, s.Pacing.Requests.MaxOverSecond), overCell(s.Pacing.Events.MaxOver, s.Pacing.Events.MaxOverSecond)))
 }
 
-// --- the command ----------------------------------------------------------------------------
-
-// printStepCheck writes the step's line, one line per clause and the verdict, and answers how
-// many clauses failed. A set-aside step's verdict line says so first: its clauses describe the
-// test bed, not Dispatch.
 func printStepCheck(w io.Writer, sc *stepCheck, clauses []stepClause) int {
 	s := sc.step.sum
 	fmt.Fprintf(w, "step %s: factor %s, %s s window after a %s s warm-up (%s)\n",
@@ -1116,8 +886,6 @@ func printStepCheck(w io.Writer, sc *stepCheck, clauses []stepClause) int {
 	return failed
 }
 
-// runStepCheck judges one step directory against A3 and exits non-zero when a clause fails, and
-// when the step is set aside: its own files then say neither pass nor fail.
 func runStepCheck(args []string) error {
 	fs := flag.NewFlagSet("step-check", flag.ExitOnError)
 	fs.Usage = func() {

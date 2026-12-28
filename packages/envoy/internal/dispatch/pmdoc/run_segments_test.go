@@ -5,13 +5,8 @@ import (
 	"testing"
 )
 
-// The two halves need incompatible whole-run spellings: flanking references
-// after a paired backslash, and reopened marks around a struck italic tilde.
 const noOneSpelling = "p &#126;\\\\&#97;*&#126;* a*a*~*~*~\n"
 
-// deepestWholeSpelling is how many readers, from the first, the writing of nodes, a paragraph's
-// inline nodes, that reads back under the most of them does: its first writing and each spelling
-// inlineWithEscapes writes a run in, each written whole, finalResorts' only where final says so.
 func deepestWholeSpelling(nodes []*Node, final bool) int {
 	r := &renderer{}
 	context := inlineContext{startsLine: true}
@@ -87,8 +82,6 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The blocks the edit keeps are doc's own, as Splice's caller guarantees: a fresh parse
-		// would give them other block ids, which the block offsets Splice answers carry.
 		next := replaceBlocks(doc, map[int]*Node{edit.block: parsed.Children[edit.block]})
 		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), func(index int) (*Node, error) { return next.Children[index], nil })
 		if !ok {

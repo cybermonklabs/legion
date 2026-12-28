@@ -1,5 +1,3 @@
-// What a run's phases share: state.json, which one phase writes and a later one reads, and the
-// dsession cookies of alice and bob, which each phase that signs them in sets.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Json } from "./http";
 import { options } from "./options";

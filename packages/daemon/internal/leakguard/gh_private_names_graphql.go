@@ -14,21 +14,17 @@ import (
 )
 
 type ghPrivateGraphQL struct {
-	query, operation string
-	variables        map[string]any
-	extraRecords     []Record
-	// gh can expand a typed value from the working directory after we read it.
+	query, operation    string
+	variables           map[string]any
+	extraRecords        []Record
 	unreadableVariables bool
-	// Some gh field shapes can be scanned without being able to prove which variable they set.
-	unprovenVariables bool
+	unprovenVariables   bool
 }
 
 func unreadablePrivateGraphQL() error {
 	return &SetupFailure{What: WhatGhCall, Why: "cannot read the GraphQL request for the Legion private-name scan (redacted). Supply one query and its variables as fields or a JSON request body"}
 }
 
-// privateGraphQLRequest takes the operation and variables only from the POST body.
-// The URL and query parameters still carry text the rules need to check.
 func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string) (ghPrivateGraphQL, bool) {
 	api := sent.API
 	if api == nil {
@@ -102,7 +98,6 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 			extra = append(extra, queryRecords(record)...)
 		}
 		if api.Input != "" {
-			// gh api moves these fields to the URL when --input supplies the body.
 			extra = append(extra, record)
 			continue
 		}
@@ -111,7 +106,6 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 			value = ghPrivateUnexpandedText(text)
 		}
 		if !putPrivateGraphQLField(fields, key, value, valued) {
-			// An odd bracket form can still set the query or the operation name in gh.
 			root := strings.TrimLeft(key, "[]")
 			if at := strings.IndexAny(root, "[]"); at >= 0 {
 				root = root[:at]
@@ -134,7 +128,6 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 	}
 	var variables map[string]any
 	if api.Endpoint == "graphql" && api.Input == "" {
-		// Only the exact endpoint name makes gh put all fields except these two under variables.
 		delete(fields, graphQLQuery)
 		delete(fields, operationName)
 		variables = fields
@@ -143,7 +136,6 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 		case map[string]any:
 			variables = value
 		case string:
-			// A server can decode JSON carried in a variables string. Scan the decoded strings, too.
 			variables, ok = privateGraphQLJSON(value)
 			if !ok {
 				return ghPrivateGraphQL{}, false
@@ -180,14 +172,10 @@ func privateGraphQLScansQuery(path string, sent *GhSent) bool {
 	return false
 }
 
-// The pinned gh API only expands these three names. An unbraced form must end
-// at a word boundary, so :repository is not an expansion of :repo.
 var ghAPIPlaceholder = regexp.MustCompile(`:(owner|repo|branch)\b|\{(owner|repo|branch)\}`)
 
 type ghPrivateUnexpandedText string
 
-// putPrivateGraphQLField builds nested objects and both forms of gh arrays.
-// Reject duplicate scalars and unrecognized bracket forms instead of guessing.
 func putPrivateGraphQLField(fields map[string]any, key string, value any, valued bool) bool {
 	name, tail, nested := strings.Cut(key, "[")
 	if !privateGraphQLName(name) {
@@ -252,8 +240,6 @@ func putPrivateGraphQLField(fields map[string]any, key string, value any, valued
 	return true
 }
 
-// gh's addParamsSlice fills the last object until a scalar property repeats.
-// It then starts the next object. A repeated array property stays in the same object.
 func privateGraphQLArrayObject(fields map[string]any, name, property string) (map[string]any, bool) {
 	items, array := fields[name].([]any)
 	if _, found := fields[name]; found && !array {
@@ -275,8 +261,6 @@ func privateGraphQLArrayObject(fields map[string]any, name, property string) (ma
 
 const privateGraphQLDepth = 128
 
-// privateGraphQLJSON keeps the last value of repeated keys as GitHub's GraphQL endpoint does.
-// The separate text scan still checks every value sent to GitHub.
 func privateGraphQLJSON(text string) (map[string]any, bool) {
 	return decodeGhJSONBody(text, true)
 }
@@ -356,8 +340,6 @@ const privateGraphQLNodeSelection = `  nodes(ids: $ids) {
   }
 `
 
-// privateGraphQLDestinationQuery builds one read without copying any query text
-// from the caller. Destination IDs and names go only in GraphQL variables.
 func privateGraphQLDestinationQuery(targets ghPrivateDestinations) ([]byte, error) {
 	var document strings.Builder
 	document.WriteString("query PrivateNamesRepositories(")

@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// A database that ran an earlier build of 20261222161319_blocker_merge_reads already holds its
-// tables, and blocker_merge_reads still carries the fence triggers that build gave it. The
-// migration then runs again over them: it creates each table only where it is absent, drops the
-// triggers of blocker_merge_reads, which the fence leaves open, and replaces the acceptances'.
-// The control is the migration with a plain `create table` or `create trigger`, which stops on
-// "already exists".
 func TestTheBlockerMergeMigrationRunsAgainOverAnEarlierBuildsTables(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

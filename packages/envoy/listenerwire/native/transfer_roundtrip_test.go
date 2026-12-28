@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Each shared transfer vector, encoded through the Go type, is put under its key in an
-// envoy_transfers bucket on a three-server cluster and read back byte-equal to the vector; the
-// vector test holds those bytes to the vector's record and the key to its subject. A committed,
-// open or activated state's topic keys are put beside it, each holding its followed subject, and
-// read back to the subject its topic names. Each refusal vector, put as its bytes and read back, is
-// refused by the decoder. A value of TransferMaxBytes, the largest legal activated state padded
-// with the white space JSON allows, is stored and read back, and decodes; one byte more is
-// refused.
 func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 	vectors := readTransferVectors(t)
 
@@ -34,8 +26,6 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 	ctx := testnats.Context(t)
 	kv, err := js.KeyValue(ctx, native.TransfersBucket)
 	require.NoError(t, err)
-	// roundTrip puts value under key and returns the entry the bucket holds there once every copy
-	// stores it.
 	roundTrip := func(t *testing.T, key string, value []byte) jetstream.KeyValueEntry {
 		t.Helper()
 		revision, err := kv.Put(ctx, key, value)

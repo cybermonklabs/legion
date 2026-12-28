@@ -47,7 +47,7 @@ func TestStagingCIOKOwnTimeoutKeepsAttributionUnknown(t *testing.T) {
 	t.Parallel()
 	reads := ciOKOwnTimeoutEvidence(t, mergebot.CIOKCheck).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.CIOKCheck || failures.Jobs[0].TargetsFile != nil || failures.Jobs[0].SetupOnly || len(failures.Jobs[1].TargetsFile) == 0 || failures.Cancelled {
+	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.CIOKCheck || failures.Jobs[0].Evidence.Present() || failures.Jobs[0].SetupOnly || failures.Jobs[1].Evidence.File == nil || failures.Cancelled {
 		t.Fatalf("own-timeout ci-ok disappeared or became explained: %+v, %v", failures, err)
 	}
 	cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"a/a.go"}}})
@@ -61,7 +61,7 @@ func TestQueueCIOKOwnTimeoutKeepsItsOrdinaryReaderResult(t *testing.T) {
 	t.Parallel()
 	reads := ciOKOwnTimeoutEvidence(t, mergebot.CIOKCheck)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 1 || len(failures.Jobs[0].TargetsFile) == 0 || !failures.Cancelled {
+	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Evidence.File == nil || !failures.Cancelled {
 		t.Fatalf("ordinary queue reader changed: %+v, %v", failures, err)
 	}
 	cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"a/a.go"}}})
@@ -84,7 +84,7 @@ func TestStagingFailedTargetFilesRequireExactFailureInBothPlaces(t *testing.T) {
 			if run == 42 {
 				wantJobs = 1
 			}
-			if err != nil || len(failures.Jobs) != wantJobs || len(failures.Jobs[0].TargetsFile) == 0 || (run != 42 && failures.Jobs[1].TargetsFile != nil) {
+			if err != nil || len(failures.Jobs) != wantJobs || failures.Jobs[0].Evidence.File == nil || (run != 42 && failures.Jobs[1].Evidence.Present()) {
 				t.Fatalf("staging file explanation diverged: %+v, %v", failures, err)
 			}
 			if run != 42 {

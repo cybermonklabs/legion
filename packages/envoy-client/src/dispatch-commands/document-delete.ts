@@ -1,14 +1,3 @@
-// packages/envoy-client/src/dispatch-commands/document-delete.ts
-//
-// `dispatch artifact-delete` and `dispatch artifact-restore` (`dispatch_artifact_delete` and
-// `dispatch_artifact_restore` in `@legion/contracts`). Dispatch removes an untouched document of an
-// open issue for good and refuses every other delete, and refuses every restore 409
-// RESTORE_NOT_AVAILABLE, which the restore prints as Dispatch's refusal. Both name the document as
-// every document command does, by its id, slug or filename, and find one a database already holds
-// marked deleted by each too (`resolveArtifact` with `deleted`), since a default read of the owner
-// leaves such a document out. Dispatch answers a delete 204 with no body, and the resolve's mark
-// says whether the delete found the document already deleted.
-
 import { actorText } from "../actor-text";
 import { documentLabel } from "../dispatch-owner";
 import {
@@ -20,9 +9,6 @@ import {
 import { resolveArtifact } from "./document-targets";
 import { withWriteRecipients, writeResultDetails } from "./results";
 
-/** The words a result names `resolved`'s document with: its name and slug and its issue, or the
- *  `<project>/<slug>` label of a project document. The owner's issue is its key
- *  (`documentOwner`). */
 function documentNames(resolved: ResolvedArtifact): string {
   const { owner, artifact } = resolved;
   const named = `${artifact.name} (${artifact.slug}) of`;
@@ -31,12 +17,6 @@ function documentNames(resolved: ResolvedArtifact): string {
     : `${named} ${owner.issue}`;
 }
 
-/**
- * `dispatch artifact-delete`: removes an untouched document for good. A document a database
- * already holds marked deleted, found by the resolve with its mark, is answered 204 and changes
- * nothing, so the command says who deleted it and when; any other 204 is the removal. Either way
- * it exits 0.
- */
 export async function artifactDeleteCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, documentOwner } = context;
   const owner = documentOwner();
@@ -63,11 +43,6 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   );
 }
 
-/**
- * `dispatch artifact-restore`: Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE and
- * changes nothing, which the command prints as Dispatch's refusal and exits non-zero on. An answer
- * that is no refusal is printed as the document Dispatch answered, and nothing more is said of it.
- */
 export async function artifactRestoreCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, documentOwner } = context;
   const named = await resolveArtifact(client, documentOwner(), stringArg(args, "artifact"), {

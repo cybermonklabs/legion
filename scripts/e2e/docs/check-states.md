@@ -21,15 +21,18 @@ The driver's `-states.bound` prints the sum of the selected cases' bounds, with 
 A case may be a group of rows, which always runs whole: the list names the group, never a row of it.
 A stack part a case starts checks the host programs it needs when it starts, and a run that starts no such part needs none of them; each case document names its parts' needs.
 
-The driver runs, each as a process of its own over the run's broker: the real Envoy listener, with its GitHub webhook route on and its CI record in the bucket `envoy_ci_state`, serving on a loopback socket the driver holds for the whole run, so a restart serves on the same port;
-and the real `envoy-dispatch`, on a database of its own, with its events on the broker, its delivery intake, its CI record watch, its check states settler and its CI reconcile pass running, and a GitHub App of the run's own, a client id and a key made for the run, whose every call goes to the driver's stand-in of GitHub's REST API.
+The driver runs, each as a process of its own over the run's broker: the real Envoy listener, with its GitHub webhook route on, its CI record in the bucket `envoy_ci_state`, and its copy of each CI delivery on `ENVOY_CI_COPIES` with a receipt of each copy on `ENVOY_CI_RECEIPTS` (`ENVOY_GITHUB_CI_COPIES`; `fixturebuckets -ci-evidence` makes both streams before the listener starts), serving on a loopback socket the driver holds for the whole run, so a restart serves on the same port;
+and the real `envoy-dispatch`, on a database of its own, with its events on the broker, its delivery intake, its CI intake, its check states settler and its delivery reconcile running, and a GitHub App of the run's own, a client id and a key made for the run, whose every call goes to the driver's stand-in of GitHub's REST API.
 It boots the whole daemon through `run` with `dispatch_url` at that Dispatch, which takes Dispatch's events off the broker.
 The daemon runs over the fake runtime, unless a selected case starts the tester pane: a real tester under `legion worker-shim` with a scripted model stand-in.
 The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded in testing on its open pull request, with its spec's design gate opened.
 Each case registers the fixture it needs: the project key its fixtures name, if any, the repository Dispatch files its issues in, and, for a case that starts the tester pane, the issue and pull request whose tester runs there.
 The project's default repository is the first selected case's.
-Each `pull_request` and `check_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
+Each `pull_request`, `check_run`, `check_suite` and `workflow_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
 A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, Dispatch's `check_states`, and what the daemon holds; its case document names what else it reads.
+
+Dispatch runs with `DISPATCH_TEST_HOOKS=1` and three settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start: its delivery reconcile, and so its CI-results repair and its CI repair step, runs at its start and every five seconds (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`), where a deployment runs it every five minutes; and the repair's quiet and graces are two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`), where a deployment's are ten minutes and two.
+A selected case's stack parts add settings of their own; no setting touches the settler or the intakes.
 
 Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`; each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or `FAIL <row> at <assertion>: …`, and every row runs whatever an earlier one did.
 `CHECK_STATES_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), the listener's (`listener.log`) and the driver's output.

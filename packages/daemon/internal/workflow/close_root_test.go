@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A root architect whose human decided no change at the design gate ends its tree while the root
-// is admitted: the daemon queues its own close, done with the architect's reason, whose row posts
-// the reason on the issue (after the close_root route's own done write in Dispatch), and the tree
-// lingers as any close does. The journal follows the tree: the close with its status, the linger
-// armed, and, once it expires, the linger's close. The Dispatch event the daemon's own write
-// brings back changes nothing and logs nothing more.
 func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -62,7 +56,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
 	var reasons []string
-	rows, err := pool.Query(context.Background(), "select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'suspend'")
+	rows, err := pool.Query(context.Background(), "select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'end_session'")
 	if err != nil {
 		t.Fatalf("read the suspends: %v", err)
 	}
@@ -86,11 +80,6 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	}
 }
 
-// A root waiting on a person has started no phase either — it reaches awaiting_person only from
-// admitted — so the answer "close this" ends its tree the same way: the reason posted, done
-// written over the status the record kept, and the tree lingering. Before, close_root refused it
-// as a tree past its first phase, and the only way out was a person's own status write
-// (dispatch://INFRA-545).
 func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -126,9 +115,6 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
 
-// close_root ends a tree only while its root has started no phase, and only a root: past that the
-// tree ends through its workflow or a human, and a child leaves by the status its owning architect
-// writes on it in Dispatch.
 func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -158,12 +144,6 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 	}
 }
 
-// The close_root route writes done in Dispatch before it applies its fact, so the event of that
-// write can reach the record first. It leaves nothing while the record holds the root in the
-// workflow (closeRootWriteAhead), and the fact alone decides: at admitted the close is taken and
-// queues its close row; once the root's first phase started after the route's judgement, the close
-// is refused CLOSE_AFTER_PHASE_STARTED and the tree runs on, for the route to write the status
-// back. The control: the same done written by a person leaves the running tree.
 func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -222,9 +202,6 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	}
 }
 
-// Every phase change is one journal line once its fact commits, naming the issue, tree, phases,
-// trigger and resulting status. Here the design gate is off, so the architect's registration
-// opens it and the admitted root moves to planning.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -235,7 +212,6 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
-	// The gate's opening releases the root; the waiting line starts its first phase.
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -253,12 +229,6 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	}
 }
 
-// The close_root route queues the daemon's set-back of the old status before its Dispatch write
-// (the API's queueSetBack). A close that is taken drops it, with every status row queued for the
-// root before its own close row, so the set-back cannot run after the close and write the old
-// status over it: for in_progress that reopens the root, for todo it re-admits the closed tree. The
-// control, a close refused at a started root, leaves the set-back standing, the undo of a write
-// back that could not be made.
 func TestATakenCloseDropsTheSetBackItsRouteQueued(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

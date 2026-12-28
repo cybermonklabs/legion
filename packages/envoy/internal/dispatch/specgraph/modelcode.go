@@ -9,7 +9,6 @@ import (
 	"strings"
 )
 
-// ModelManifestPath is the path of the models manifest relative to the repository root.
 const ModelManifestPath = "tests/models/manifest.json"
 
 var (
@@ -17,7 +16,6 @@ var (
 	propertyName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-// ParseModelSelector reads a model id and a property name separated by one ASCII space.
 func ParseModelSelector(selector string) (model, property string, err error) {
 	model, property, ok := strings.Cut(selector, " ")
 	if !ok || !modelID.MatchString(model) || !propertyName.MatchString(property) {
@@ -26,7 +24,6 @@ func ParseModelSelector(selector string) (model, property string, err error) {
 	return model, property, nil
 }
 
-// RunnerCode delegates each selector to the CodeTests for its runner.
 type RunnerCode map[string]CodeTests
 
 func (r RunnerCode) Find(t Test) (int, error) {
@@ -37,8 +34,6 @@ func (r RunnerCode) Find(t Test) (int, error) {
 	return code.Find(t)
 }
 
-// ModelCode reads the manifest at Dir, the repository root at one commit. It keeps the first
-// answer for later lookups at the same commit. Like GoCode, it is not safe for concurrent use.
 type ModelCode struct {
 	Dir     string
 	models  []manifestModel
@@ -52,8 +47,6 @@ type manifestModel struct {
 	} `json:"properties"`
 }
 
-// Find returns 1 for a property the manifest names, 0 if it does not name it, and an error if
-// the selector or the manifest cannot be read.
 func (m *ModelCode) Find(t Test) (int, error) {
 	if t.Runner != "models" {
 		return 0, runnerSelectorError(t.Runner)

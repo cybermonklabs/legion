@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { lockCandidates, lockPaths } from "./git-lock";
 
-// Synthetic inputs exercise the path parser separately from filesystem lookup.
 const gitReport = ["Unable to create '", "': File exists"] as const;
 const jjReport = ["The lockfile at '", "' might need manual deletion"] as const;
 

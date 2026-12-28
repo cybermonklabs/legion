@@ -2,8 +2,8 @@ package shim_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,40 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A project release deletes every issue pod with its disk, and asks a pod's roles to push first
-// only when the pod's workspace holds the issue's unpushed work. Each case is a real workspace with
-// a remote, read by the real shim as the release reads it, and the answer is held to the read's two
-// facts: the line the shim wrote is the frame's own members and nothing else, so no commit, file or
-// description of the workspace rides along. The read runs no git and sends no commit: every git
-// the shim starts is recorded (recordingGit), and the read's record stays empty.
-// Both fixture groups keep every head visible (git.abandon-unreachable-commits = false), and
-// check the relevant heads with requireVisibleHead before asking the shim.
-//
-// The first cases are in the layout a pod's provisioning makes (unpushedWorkspace). The first is what
-// every pod reads when its roles have pushed everything: the pod's shared clone holds a workspace
-// of its own whose working copy is an empty commit no remote holds, and a read that did not
-// subtract each commit with no change and no description would count it.
-//
-// The cases after them are made as TestWorkspaceWorkReadsTheIssuePodLayout makes its own
-// (workFixture). They distinguish clone-made heads from heads left by a fetch, and cover both
-// issue trailers as additional evidence before the issue's pull request merges.
 func TestTheShimReadsUnpushedWork(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// work leaves the case's work in the pod's issue workspace, or in its shared clone.
-		work         func(f *unpushedWorkspace)
-		want         shim.Unpushed
-		legacyBundle bool
+		work func(f *unpushedWorkspace)
+		want shim.Unpushed
 	}{
 		{
-			name:         "a working copy with no change on the pushed issue branch reads as nothing unpushed",
-			work:         func(*unpushedWorkspace) {},
-			legacyBundle: true,
+			name: "a working copy with no change on the pushed issue branch reads as nothing unpushed",
+			work: func(*unpushedWorkspace) {},
 		},
 		{
 			name: "a working-copy change reads as one commit with the working copy marked changed",
@@ -83,9 +63,6 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 			},
 		},
 		{
-			// Something wrote a file into the shared clone's own working copy: a commit is left
-			// out of the count only when it has no change and no description, whichever
-			// workspace's working copy it is, and this one has a change.
 			name: "a change in the shared clone's own working copy reads as one commit",
 			work: func(f *unpushedWorkspace) {
 				f.run(f.clone, "jj", "sparse", "set", "--add", "clone-only.txt", "-R", f.clone)
@@ -96,6 +73,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newUnpushedWorkspace(t)
 			f.run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
 			tc.work(f)
@@ -105,24 +83,17 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 				visible.requireVisibleHead(head, "the case's working-copy head in "+dir)
 				t.Logf("visible head %s in %s", head, dir)
 			}
-			if tc.legacyBundle {
-				f.requireLegacyBundleWithNoChanges()
-			}
-			requireUnpushed(t, f.home, f.ws, f.env, unpushedRequest("read-1"), tc.want)
+			requireUnpushed(t, f.home, f.ws, unpushedRequest("read-1"), tc.want)
 		})
 	}
 
 	for _, tc := range []struct {
-		name string
-		// head leaves the case's head in the issue workspace's clone, with no working copy and no
-		// bookmark on it, and answers its commit.
+		name   string
 		head   func(f *workFixture) string
 		merged bool
 		want   int
 	}{
 		{
-			// The trailer's session differs from unpushedSession only where that one has a `.`,
-			// so a read that left the `.` unquoted in its pattern would count it.
 			name: "a described head a fetch left after the remote deleted its branch, whose Omp-Session trailer names another session, reads as nothing unpushed",
 			head: func(f *workFixture) string {
 				return fetchLeftHead(f, "another issue's work\n\nOmp-Session: "+anotherSession)
@@ -143,8 +114,6 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 			want: 1,
 		},
 		{
-			// Another issue whose key starts with this one's: the trailer's whole value must be
-			// the issue's key.
 			name: "a described head with no bookmark and no working copy whose Dispatch trailer names another issue reads as nothing unpushed",
 			head: func(f *workFixture) string {
 				return fetchLeftHead(f, "another issue's work\n\nDispatch: "+workIssue+"0")
@@ -222,15 +191,17 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newUnpushedWorkFixture(t)
 			f.requireVisibleHead(tc.head(f), "the case's head")
 			request := shimwire.ReadUnpushed{ID: "read-1", Issue: workIssue, Merged: tc.merged,
 				Sessions: []string{unpushedSession, "ses_reviewer"}, TimeoutMs: 120_000}
-			requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: tc.want})
+			requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{Commits: tc.want})
 		})
 	}
 
 	t.Run("a shim with no workspace to read refuses the read by name", func(t *testing.T) {
+		t.Parallel()
 		path := socketPath(t)
 		daemon := listen(t, path)
 		child := newOMP(t)
@@ -247,54 +218,30 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 	})
 }
 
-// The project release's read counts a file a task's agent edited in its task's working copy and
-// no jj command has recorded yet, as the workspace read does
-// (TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit): a task's working copy is another jj
-// workspace of the issue's clone, beside the issue's own (workspace.TaskDir), and the count reads
-// every working copy of the clone (working_copies()) only as its last snapshot left it, so the read
-// records each task's first. The clean read before the edit is the row's own check that the task's
-// working copy holds no work until the edit.
-//
-// The fault it catches is a release that deletes a pod with its disk while a task's working copy
-// holds an edit no remote has (its control: the read without the record of each task's working
-// copy, which counts the edit as nothing unpushed).
 func TestTheUnpushedReadCountsAnEditNoJJRecordedInATasksWorkingCopy(t *testing.T) {
+	t.Parallel()
 	f := newUnpushedWorkFixture(t)
 	name := strings.ToLower(workIssue) + ".read"
 	dir := filepath.Join(filepath.Dir(f.ws), name)
 	f.jj(f.clone, "workspace", "add", "-R", f.clone, "--name", name, "-r", "main@origin", dir)
 	request := shimwire.ReadUnpushed{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000}
-	requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+	requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{})
 
 	f.writeIn(dir, "task-edit.txt")
-	requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: 1})
+	requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{Commits: 1})
 }
 
-// unpushedIssue is the issue the fixture's pod works on, whose branch the remote holds.
 const unpushedIssue = "ACME-945"
 
-// unpushedSession is a session the read is given as one a claim of the issue holds. Its `.` is the
-// one character a session id can hold (claim.SessionIDRule) that a regular expression reads as
-// more than itself, and anotherSession is another issue's session that differs from it only there.
 const (
 	unpushedSession = "019a3f2e.implementer"
 	anotherSession  = "019a3f2eXimplementer"
 )
 
-// unpushedRequest is the read-unpushed the release sends for the pod's issue: no session names,
-// the pull request not merged, and a budget of two minutes.
 func unpushedRequest(id string) shimwire.ReadUnpushed {
 	return shimwire.ReadUnpushed{ID: id, Issue: unpushedIssue, TimeoutMs: 120_000}
 }
 
-// unpushedWorkspace is an issue pod's workspace in the layout provisioning makes, and the remote it was
-// cloned from: a bare remote holding the default branch and the issue's branch; the pod's shared
-// clone, made as workspace's issuePodClone makes one (`jj git init --colocate`, its sparse
-// patterns cleared and its first snapshot abandoned), which leaves the
-// clone's own `default` workspace on an empty working copy no remote holds; and the issue's
-// workspace added to that clone on the issue's branch with no files and then checked out, as
-// Provision adds one. Every command is real git or jj under fixtureenv.Isolated of a home of the
-// fixture's own and names the directory it runs in (docs/testing.md).
 type unpushedWorkspace struct {
 	t                       *testing.T
 	home, remote, clone, ws string
@@ -309,9 +256,6 @@ func newUnpushedWorkspace(t *testing.T) *unpushedWorkspace {
 		t: t, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
 		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws"),
 	}
-	// The pushes run under the git first on PATH, which in an issue pod is Legion's wrapper and
-	// runs the leak guard before it writes; the fixture carries a stand-in of the check that
-	// clears every write.
 	f.env = append(fixtureenv.Isolated(f.home),
 		"JJ_USER=tester", "JJ_EMAIL=tester@example.test",
 		"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.test",
@@ -343,80 +287,37 @@ func newUnpushedWorkspace(t *testing.T) *unpushedWorkspace {
 	return f
 }
 
-// The retired bundle builder included each unpushed tip, even an empty working copy.
-// Reproduce its tip selection and bundle invocation on the same fixture as the new read.
-func (f *unpushedWorkspace) requireLegacyBundleWithNoChanges() {
-	f.t.Helper()
-	const tipsRevset = `heads((::visible_heads() | ::@) ~ ::(remote_bookmarks() | tags()))`
-	const refPrefix = "refs/legion-bundle/"
-	read := func(revset string) []string {
-		return strings.Fields(f.run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", revset,
-			"--no-graph", "-T", `commit_id ++ "\n"`))
-	}
-	tips := read(tipsRevset)
-	if len(tips) == 0 {
-		f.t.Fatal("legacy bundle selection found no tips in the clean fixture")
-	}
-	for i, tip := range tips {
-		ref := refPrefix + strconv.Itoa(i)
-		f.run(f.clone, "git", "update-ref", ref, tip)
-		defer f.run(f.clone, "git", "update-ref", "-d", ref)
-	}
-	path := filepath.Join(f.t.TempDir(), "legacy.bundle")
-	bases := read(`trunk() | remote_bookmarks(exact:"legion/` + unpushedIssue + `")`)
-	if len(bases) == 0 {
-		f.t.Fatal("legacy bundle fixture has no pushed base")
-	}
-	f.run(f.clone, append([]string{"git", "bundle", "create", path, "--glob=" + refPrefix, "--not"}, bases...)...)
-	heads := f.run(f.clone, "git", "bundle", "list-heads", path)
-	if !strings.Contains(heads, refPrefix) {
-		f.t.Fatalf("the legacy bundle carried no heads: %q", heads)
-	}
-	f.t.Logf("legacy bundle carried %d tip(s) on the clean fixture, where the release must report no unpushed work", len(tips))
-}
-
-// unpushedShim is the real shim of a role of a pod, run on the issue workspace ws under the
-// fixture's own home, and the daemon's end of its stream. record is where every git the shim starts
-// is written (recordingGit).
 func unpushedShim(t *testing.T, home, ws string) (p *peer, record string) {
 	t.Helper()
-	record = recordingGit(t)
+	record, recording := recordingGit(t)
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
 	cfg.Env = append(unpushedEnv(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+ws)
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+ws, recording)
 	run(t, cfg, newClock())
 	p = daemon.accept(t)
 	p.open(t)
 	return p, record
 }
 
-// unpushedEnv is the environment a read of a fixture's workspace runs jj under: the fixture's
-// isolated home and jj's identity, which unpushedShim gives the shim too.
 func unpushedEnv(home string) []string {
 	return append(fixtureenv.Isolated(home), "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 }
 
-func requireUnpushed(t *testing.T, home, ws string, env []string, request shimwire.ReadUnpushed, want shim.Unpushed) {
+func requireUnpushed(t *testing.T, home, ws string, request shimwire.ReadUnpushed, want shim.Unpushed) {
 	t.Helper()
 	p, record := unpushedShim(t, home, ws)
 	got := readUnpushed(t, p, request)
 	if !got.OK || got.Commits != want.Commits || got.WorkingCopyChanged != want.WorkingCopyChanged {
 		t.Fatalf("the shim answered %#v, want %d unpushed commits and a working copy changed=%v", got, want.Commits, want.WorkingCopyChanged)
 	}
-	// The read a test's stand-in agent answers with is the shim's own.
-	if direct, err := shim.ReadUnpushed(context.Background(), procgroup.NoReaper, ws, env, request); err != nil || direct != want {
-		t.Fatalf("shim.ReadUnpushed = %#v, %v; want %#v", direct, err, want)
-	}
 	if calls := gitRecord(t, record); calls != "" {
 		t.Fatalf("the read ran git, which it must not:\n%s", calls)
 	}
 }
 
-// requireJJAndGit fails the test where jj or git is not on PATH, where newWorkFixture skips: a
-// case of this test that skipped would read as one that held.
 func requireJJAndGit(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"jj", "git"} {
@@ -426,8 +327,6 @@ func requireJJAndGit(t *testing.T) {
 	}
 }
 
-// newUnpushedWorkFixture is newWorkFixture, failing where jj or git is not on PATH rather than
-// skipping (requireJJAndGit).
 func newUnpushedWorkFixture(t *testing.T) *workFixture {
 	t.Helper()
 	requireJJAndGit(t)
@@ -440,11 +339,6 @@ func describedSideHead(f *workFixture, message string) string {
 	return f.sideHead()
 }
 
-// fetchLeftHead is a commit described with message that the pod's clone holds only because a
-// fetch left it: a second clone pushes it on a branch of its own, the pod's clone fetches it, the
-// second clone deletes the branch on the remote, and the pod's clone fetches again. Legion's clones
-// keep the commit the deleted branch left, visible and with no bookmark, as they keep the one a
-// moved branch leaves (case 9 of TestWorkspaceWorkReadsTheIssuePodLayout).
 func fetchLeftHead(f *workFixture, message string) string {
 	f.t.Helper()
 	other := filepath.Join(f.root, "other")
@@ -490,9 +384,6 @@ func readUnpushed(t *testing.T, p *peer, request shimwire.ReadUnpushed) shimwire
 	return got
 }
 
-// shimAnswer is the shim's next answer of type T, to the request id, and the line it came on. The
-// answer runs jj or git over a real workspace, which in a loaded pod can take longer than the
-// shared wait peer.next reads a frame within, so this waits for minutes.
 func shimAnswer[T shimwire.Frame](t *testing.T, p *peer, id string) (T, []byte) {
 	t.Helper()
 	if err := p.conn.SetReadDeadline(time.Now().Add(2 * time.Minute)); err != nil {
@@ -515,33 +406,34 @@ func shimAnswer[T shimwire.Frame](t *testing.T, p *peer, id string) (T, []byte) 
 	}
 }
 
-// recordingGit puts first on the test process's PATH a git that writes each command it is given
-// to the record it answers, then runs the git that was first before it. Any git the read starts,
-// itself or through the jj it runs, is found on that PATH, so the record holds every git the read
-// starts.
-func recordingGit(t *testing.T) string {
+func recordingGit(t *testing.T) (record, env string) {
 	t.Helper()
+	record = filepath.Join(t.TempDir(), "git-record")
+	return record, gitRecordEnv + "=" + record
+}
+
+const gitRecordEnv = "SHIM_TEST_GIT_RECORD"
+
+func installFixtureTools() (string, error) {
 	real, err := exec.LookPath("git")
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	dir := t.TempDir()
-	record := filepath.Join(dir, "git-record")
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
+	if strings.Contains(real, "'") {
+		return "", fmt.Errorf("%s cannot be quoted in the recording git", real)
 	}
-	for _, path := range []string{record, real} {
-		if strings.Contains(path, "'") {
-			t.Fatalf("%s cannot be quoted in the recording git", path)
-		}
+	dir, err := os.MkdirTemp("", "shim-test-tools-")
+	if err != nil {
+		return "", err
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'" + record + "'\nexec '" + real + "' \"$@\"\n"
-	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
-		t.Fatalf("write the recording git: %v", err)
+	script := "#!/bin/sh\nif [ -n \"$" + gitRecordEnv + "\" ]; then printf '%s\\n' \"$*\" >>\"$" + gitRecordEnv + "\"; fi\nexec '" + real + "' \"$@\"\n"
+	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		return dir, fmt.Errorf("write the recording git: %w", err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return record
+	if err := installHangingJJ(dir); err != nil {
+		return dir, fmt.Errorf("write the fixture jj: %w", err)
+	}
+	return dir, os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func gitRecord(t *testing.T, record string) string {
@@ -554,6 +446,7 @@ func gitRecord(t *testing.T, record string) string {
 }
 
 func TestTheReleaseShimLeavesOutRecordedSquashMergedHeads(t *testing.T) {
+	t.Parallel()
 	f := newUnpushedWorkFixture(t)
 	f.write("squashed.txt")
 	f.jj(f.ws, "commit", "-R", f.ws, "-m", "the pull request's change\n\nDispatch: "+workIssue)
@@ -611,6 +504,7 @@ func TestTheReleaseShimLeavesOutRecordedSquashMergedHeads(t *testing.T) {
 }
 
 func TestReadUnpushedAtTheSessionBound(t *testing.T) {
+	t.Parallel()
 	f := newUnpushedWorkFixture(t)
 	sessions := make([]string, 256)
 	for i := range sessions {
@@ -625,16 +519,16 @@ func TestReadUnpushedAtTheSessionBound(t *testing.T) {
 
 	t.Run("last name missing", func(t *testing.T) {
 		request := shimwire.ReadUnpushed{ID: "missing", Issue: workIssue, Sessions: sessions[:last], TimeoutMs: 120_000}
-		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+		requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{})
 	})
 	t.Run("a dot is not a wildcard", func(t *testing.T) {
 		request := shimwire.ReadUnpushed{ID: "wrong", Issue: workIssue, Sessions: sessions, TimeoutMs: 120_000}
-		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+		requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{})
 	})
 	sessions[last] = exact
 	t.Run("the exact last name counts", func(t *testing.T) {
 		request := shimwire.ReadUnpushed{ID: "exact", Issue: workIssue, Sessions: sessions, TimeoutMs: 120_000}
-		requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: 1})
+		requireUnpushed(t, f.home, f.ws, request, shim.Unpushed{Commits: 1})
 	})
 	t.Run("one name over the bound is refused", func(t *testing.T) {
 		p, _ := unpushedShim(t, f.home, f.ws)

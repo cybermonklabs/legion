@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// A wait that names its moment is a wait as any other, and UntilAt reads the moment back from
-// anywhere in the chain; a wait that names none, or a failure, has none.
 func TestUntilIsAWaitThatNamesItsMoment(t *testing.T) {
 	at := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	err := Until(at, "tree LEGION-300 lingers past its deadline; member LEGION-301's production check is open")

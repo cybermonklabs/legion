@@ -55,7 +55,6 @@ test("resolves React props through imported aliases, inheritance, callbacks and 
 
 test("reports imported element props on the held component, not the pending type", async () => {
   const pending = "packages/dispatch/web/src/features/inbox";
-  // The Dispatch census already marks this directory pending.
   const props = fixture("ImportedProps.ts", pending);
   const held = {
     path: `${HELD}/Held.tsx`,

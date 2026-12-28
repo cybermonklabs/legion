@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// LimitKind distinguishes the primary request budget from secondary limits on usage.
 type LimitKind uint8
 
 const (
@@ -26,10 +25,8 @@ const (
 	abuseDetectionPhrase     = "abuse detection mechanism"
 )
 
-// GraphQLRateLimitedType is the exact type GitHub puts in a GraphQL errors entry.
 const GraphQLRateLimitedType = "RATE_LIMITED"
 
-// ClassifyGraphQLError classifies one already-parsed provider errors entry for pacing.
 func ClassifyGraphQLError(errorType, message string) LimitKind {
 	return classifyGraphQLError(errorType, NamesSecondaryLimit([]byte(message)))
 }
@@ -45,9 +42,6 @@ func classifyGraphQLError(errorType string, secondaryWording bool) LimitKind {
 	}
 }
 
-// ClassifyLimit reports which rate limit a GitHub REST answer carries and how long to wait.
-// Explicit secondary-limit wording takes precedence over an exhausted primary budget.
-// Without either, a 429, Retry-After or general rate-limit wording signals a secondary limit.
 func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (LimitKind, time.Duration) {
 	kind := limitWithRefusalWording(status, limitFromHeaders(status, header), body)
 	if kind == NoLimit {
@@ -69,8 +63,6 @@ func limitFromHeaders(status int, header http.Header) LimitKind {
 	}
 }
 
-// quotaLimitFromHeaders ignores malformed and conflicting fields. Legacy pacing
-// is deliberately more conservative and can hold on less evidence.
 func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
 	if remaining := header.Values("X-RateLimit-Remaining"); len(remaining) == 1 && remaining[0] == "0" {
 		return PrimaryLimit
@@ -99,7 +91,6 @@ func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind 
 	return kind
 }
 
-// RefusalClass is the label used in quota metrics and receipts.
 func (kind LimitKind) RefusalClass() string {
 	switch kind {
 	case PrimaryLimit:
@@ -111,9 +102,6 @@ func (kind LimitKind) RefusalClass() string {
 	}
 }
 
-// NamesSecondaryLimit is whether body holds GitHub's wording of a secondary limit, in any case:
-// "secondary rate limit", "secondary rate-limit" or "abuse detection mechanism". ClassifyLimit and
-// Dispatch's GraphQL envelope reader both read that wording through this one check.
 func NamesSecondaryLimit(body []byte) bool {
 	return containsFold(body, secondaryRateLimitPhrase) || containsFold(body, secondaryRateLimitHyphen) ||
 		containsFold(body, abuseDetectionPhrase)
@@ -137,9 +125,6 @@ func hasRefusalPrefix(message, prefix string) bool {
 		(len(message) == len(prefix) || strings.ContainsRune(" .,:;!?\t\r\n", rune(message[len(prefix)])))
 }
 
-// LimitWait reads GitHub's Retry-After, then X-RateLimit-Reset if no requests remain.
-// GitHub asks clients to wait a minute when neither names a wait. Already-passed times
-// need no further wait.
 func LimitWait(header http.Header, now time.Time) time.Duration {
 	const largest = time.Duration(math.MaxInt64)
 	const largestSeconds = uint64(largest / time.Second)
@@ -162,7 +147,6 @@ func LimitWait(header http.Header, now time.Time) time.Duration {
 			if reset <= nowSeconds {
 				return 0
 			}
-			// Subtract epoch seconds before converting to avoid overflowing time.Unix or Duration.
 			seconds := uint64(reset) - uint64(nowSeconds)
 			if seconds > largestSeconds+1 {
 				return largest
@@ -174,7 +158,6 @@ func LimitWait(header http.Header, now time.Time) time.Duration {
 	return time.Minute
 }
 
-// ParseInt saturates on overflow, but can return ErrRange before seeing a malformed suffix.
 func parseLimitSeconds(value string) (int64, bool) {
 	seconds, err := strconv.ParseInt(value, 10, 64)
 	if err == nil {
@@ -195,9 +178,6 @@ func parseLimitSeconds(value string) (int64, bool) {
 	return seconds, true
 }
 
-// containsFold reports whether body holds phrase in any case, without copying the
-// body. Phrase must be lower-case ASCII and start with a letter. Scanning for that
-// first letter in either case took about half the time of copying a 1 MiB answer.
 func containsFold(body []byte, phrase string) bool {
 	first := string([]byte{phrase[0], phrase[0] - 'a' + 'A'})
 	for len(body) >= len(phrase) {

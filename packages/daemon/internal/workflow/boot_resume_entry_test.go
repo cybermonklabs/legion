@@ -11,25 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A claim the daemon suspended by rule that stands behind the entry its run names is started by
-// the boot on the work of that entry, as the ready of such a claim is
-// (TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork, readyWorkerTask): the phase's resume
-// task says to carry the existing phase work on, and the work of an entry this claim was never
-// given is work it does not have. Sent the resume, the worker spends its first turn after the boot
-// on the wrong prompt, and the completion it answers with is refused as behind that entry, so the
-// entry's own task reaches it only on the next admission pass or entry sweep. A claim level with
-// its run is resumed with that entry as the start row's fence; the delivery itself carries no entry.
 func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 	for _, tc := range []struct {
-		name string
-		// given is the entry the suspended claim was last queued a task of
-		// (record.RoleClaim.GivenEntry).
+		name  string
 		given int64
-		// want is the task the boot's start must carry, "" for the phase's resume task
-		// (phaseResumeTask); each start carries the run's entry as its fence.
 		want  string
 		entry int64
 	}{
@@ -51,10 +39,10 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 			}
 			seedEntryRow(t, pool, claim.RoleImplementer, token)
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-				values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 				string(token), project); err != nil {
-				t.Fatalf("seed the implementer the daemon suspended: %v", err)
+				t.Fatalf("seed the implementer whose session an end let go: %v", err)
 			}
 			seedGivenEntry(t, pool, token, tc.given)
 
@@ -65,7 +53,7 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 
 			starts := superviseRowsOf(t, pool, entryIssue, "start")
 			if len(starts) != 1 {
-				t.Fatalf("the boot queued %+v, want the one start it writes for the suspended claim", starts)
+				t.Fatalf("the boot queued %+v, want the one start it writes for the queued claim", starts)
 			}
 			start, want := starts[0], tc.want
 			if want == "" {

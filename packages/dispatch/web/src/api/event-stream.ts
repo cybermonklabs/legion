@@ -1,29 +1,11 @@
-/**
- * The page's one reader of a `text/event-stream` body, as the HTML standard frames one: lines
- * ending in LF, CR or CRLF, each `field: value` (one space after the colon dropped, a line starting
- * `:` a comment), and a blank line dispatching the event the lines before it built. `data:` lines
- * join with a newline; `id:` sets the id every later event carries until another replaces it; an
- * event with no `event:` field is named `message`. The page reads Dispatch's streams through it
- * rather than through `EventSource`, which sends no header of the page's own and cannot be aborted
- * as one request of the client.
- */
-
 import { ApiError, api } from "./client";
 
-/** One event of a stream. */
 export interface StreamEvent {
   readonly id?: string;
   readonly name: string;
   readonly data: string;
 }
 
-/**
- * A decoder fed the stream's text piece by piece, in whatever pieces the network delivers: a
- * line split across two pieces, and an event across many, is dispatched once its blank line
- * arrives. A CR ending one piece is held until the next shows whether an LF follows it, so a CRLF
- * split across two pieces is one line break and not two; `done` says no piece follows, which
- * makes a CR held at the very end the line break it was.
- */
 export function eventStreamDecoder(
   onEvent: (event: StreamEvent) => void
 ): (text: string, done?: boolean) => void {
@@ -64,7 +46,6 @@ export function eventStreamDecoder(
         return;
       }
       if (buffer[breakAt] === "\r" && breakAt === buffer.length - 1 && !done) {
-        // A CR at the very end of what has arrived: the next piece says whether it is a CRLF.
         return;
       }
       const width = buffer.startsWith("\r\n", breakAt) ? 2 : 1;
@@ -74,14 +55,6 @@ export function eventStreamDecoder(
   };
 }
 
-/**
- * Hands each frame to `onEvent` as its blank line arrives, resuming after `lastEventId` if given.
- * A Going answer reports `"end"` at a clean body close (the caller checks for a terminal frame
- * and can reopen). A 404 or a network error while reading its body reports `"gone"`; other
- * refusals and aborts reject. A model draft reports `"end"` only at its explicit `end` frame and
- * `"gone"` for a refusal, a premature body close or failure, or an abort. In either case an
- * `onEvent` throw rejects, and a body left open is cancelled.
- */
 export async function readEventStream(
   path: string,
   onEvent: (event: StreamEvent) => void,

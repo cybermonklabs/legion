@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// subjectProjectFixture is packages/contracts/fixtures/subject-project.json, which the TypeScript
-// readers run too (subject-project.test.ts and subject.test.ts): one table, so a case added for
-// either language is run by both and the two readers of a message name cannot drift apart.
 type subjectProjectFixture struct {
 	Families []string `json:"families"`
 	Builders []struct {
@@ -33,6 +30,25 @@ type subjectProjectFixture struct {
 		Repo    string `json:"repo"`
 		OK      bool   `json:"ok"`
 	} `json:"subjectProject"`
+	PerSessionForm []struct {
+		Subject string             `json:"subject"`
+		Prefix  bool               `json:"prefix"`
+		Kind    PerSessionFormKind `json:"kind"`
+		Session string             `json:"session"`
+	} `json:"perSessionForm"`
+	PerSessionFormBound []struct {
+		Fill    string             `json:"fill"`
+		Repeat  int                `json:"repeat"`
+		Bytes   int                `json:"bytes"`
+		Kind    PerSessionFormKind `json:"kind"`
+		Session string             `json:"session"`
+	} `json:"perSessionFormBound"`
+	PerSessionFormSessionBound []struct {
+		Subject string             `json:"subject"`
+		Fill    string             `json:"fill"`
+		Repeat  int                `json:"repeat"`
+		Kind    PerSessionFormKind `json:"kind"`
+	} `json:"perSessionFormSessionBound"`
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
 		Canonical string `json:"canonical"`
@@ -81,23 +97,56 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	// Each section held at least this many rows when this was written: a read that answers a
-	// handful of them, or none, passes while covering nothing.
 	for section, count := range map[string][2]int{
-		"builders":       {len(fixture.Builders), 7},
-		"issueProject":   {len(fixture.IssueProject), 8},
-		"roleProject":    {len(fixture.RoleProject), 10},
-		"subjectProject": {len(fixture.SubjectProject), 38},
-		"canonicalTopic": {len(fixture.CanonicalTopic), 23},
-		"legacyTwin":     {len(fixture.LegacyTwin), 20},
-		"canonicalRole":  {len(fixture.CanonicalRole), 8},
-		"topicForms":     {len(fixture.TopicForms), 7},
-		"roleClaimKey":   {len(fixture.RoleClaimKey), 9},
-		"issueEventKey":  {len(fixture.IssueEventKey), 13},
-		"claimProject":   {len(fixture.ClaimProject), 12},
+		"builders":                   {len(fixture.Builders), 7},
+		"issueProject":               {len(fixture.IssueProject), 8},
+		"roleProject":                {len(fixture.RoleProject), 10},
+		"subjectProject":             {len(fixture.SubjectProject), 85},
+		"perSessionForm":             {len(fixture.PerSessionForm), 43},
+		"perSessionFormBound":        {len(fixture.PerSessionFormBound), 4},
+		"perSessionFormSessionBound": {len(fixture.PerSessionFormSessionBound), 8},
+		"canonicalTopic":             {len(fixture.CanonicalTopic), 23},
+		"legacyTwin":                 {len(fixture.LegacyTwin), 20},
+		"canonicalRole":              {len(fixture.CanonicalRole), 8},
+		"topicForms":                 {len(fixture.TopicForms), 7},
+		"roleClaimKey":               {len(fixture.RoleClaimKey), 9},
+		"issueEventKey":              {len(fixture.IssueEventKey), 13},
+		"claimProject":               {len(fixture.ClaimProject), 12},
 	} {
 		if count[0] < count[1] {
 			t.Fatalf("the shared cases' %s section holds %d rows, want at least %d", section, count[0], count[1])
+		}
+	}
+	forms := map[string]bool{}
+	for _, row := range fixture.PerSessionForm {
+		switch {
+		case row.Kind != "":
+			forms["of the "+string(row.Kind)+" form"] = true
+		case row.Prefix:
+			forms["under a form's prefix that names no session"] = true
+		default:
+			forms["outside every form's prefix"] = true
+		}
+	}
+	for _, want := range []string{"of the dispatch form", "of the merge_state form", "of the broker_wake form", "of the notice form", "under a form's prefix that names no session", "outside every form's prefix"} {
+		if !forms[want] {
+			t.Fatalf("the shared cases' perSessionForm section holds no row %s", want)
+		}
+	}
+	names := map[bool]bool{}
+	for _, row := range fixture.PerSessionFormBound {
+		names[row.Kind != ""] = true
+	}
+	if !names[true] || !names[false] {
+		t.Fatalf("the shared cases' perSessionFormBound section holds a row that names a session: %t, one that names none: %t; want both", names[true], names[false])
+	}
+	bounded := map[PerSessionFormKind]bool{}
+	for _, row := range fixture.PerSessionFormSessionBound {
+		bounded[row.Kind] = true
+	}
+	for _, kind := range []PerSessionFormKind{PerSessionFormDispatch, PerSessionFormMergeState, PerSessionFormBrokerWake, PerSessionFormNotice, ""} {
+		if !bounded[kind] {
+			t.Fatalf("the shared cases' perSessionFormSessionBound section holds no row of kind %q", kind)
 		}
 	}
 	return fixture
@@ -113,6 +162,7 @@ func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 		"roleSubject":           func(args []string) string { return RoleSubject(args[0], args[1]) },
 		"legionWakeSubject":     func(args []string) string { return LegionWakeSubject(args[0]) },
 		"legionStateSubject":    func(args []string) string { return LegionStateSubject(args[0]) },
+		"legionWorkerSubject":   func(args []string) string { return LegionWorkerSubject(args[0]) },
 		"mergeBotRunSubject":    func(args []string) string { return MergeBotRunSubject(args[0], args[1]) },
 	}
 	for _, row := range readSubjectProjectFixture(t).Builders {
@@ -163,7 +213,6 @@ func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
 		if canonical != row.Canonical || legacy != row.Legacy {
 			t.Errorf("CanonicalTopic(%q) = %q, %v; want %q, %v", row.Topic, canonical, legacy, row.Canonical, row.Legacy)
 		}
-		// An old-form topic and its new form are each other's twins.
 		if row.Legacy {
 			if twin, ok := LegacyTwin(row.Canonical); !ok || twin != row.Topic {
 				t.Errorf("LegacyTwin(%q) = %q, %v; want %q, true", row.Canonical, twin, ok, row.Topic)
@@ -205,10 +254,6 @@ func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
 	}
 }
 
-// A role claim is keyed by its bare name whenever its project is the one the name itself gives
-// (RoleProject), which is every claim a build made before any producer addressed a role under
-// another project, and by its project and name only when the project differs; each key reads back
-// to the pair it was written from.
 func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).RoleClaimKey {
@@ -221,9 +266,6 @@ func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	}
 }
 
-// An issue event's name carries its issue's key in either form, the new one under the key's own
-// project; a name of the family whose key is in neither form, and a name of any other family,
-// carries none.
 func TestAnIssueEventNamesItsKeyInEitherForm(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).IssueEventKey {
@@ -234,12 +276,6 @@ func TestAnIssueEventNamesItsKeyInEitherForm(t *testing.T) {
 	}
 }
 
-// A claim's project, once a claim keys on its project (ClaimProject, which t-c-8 wires into the
-// listener's route; in this slice the route decides with RoleProject and calls nothing here): a
-// Legion role token works for the project its own name gives, whatever a claim requests, and only
-// a free-form role name takes a requested project, which must be a project key or NoProject. A
-// request the rule refuses is an error, never a claim keyed under a project the role does not work
-// for.
 func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).ClaimProject {
@@ -256,9 +292,6 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// The families SubjectProject reads each name the whole family as a pattern, X.>, or as the one
-// literal subject it is (notifications.envoy.authority.pass), which is what the bus census
-// (internal/bus subject_project_coverage_test.go) compares with the stream's own subjects.
 func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
