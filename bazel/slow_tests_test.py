@@ -22,6 +22,16 @@ def go_report(suite_seconds, *cases):
             f'timestamp="2026-12-28T00:00:00Z">{rows}</testsuite></testsuites>')
 
 
+def timed_suites(*suites):
+    """A rules_go test.xml of top-level tests, each (name, its RUN time in seconds after midnight, its
+    suite's seconds, its (case, seconds)), with the millisecond timestamps rules_go writes."""
+    return "<testsuites>" + "".join(
+        f'<testsuite tests="{len(cases)}" time="{took:.3f}" name="example.com/pkg.{name}" '
+        f'timestamp="2026-12-28T00:{int(start // 60):02d}:{start % 60:06.3f}Z">'
+        + "".join(f'<testcase classname="pkg" name="{case}" time="{case_took:.3f}"></testcase>' for case, case_took in cases)
+        + "</testsuite>" for name, start, took, cases in suites) + "</testsuites>"
+
+
 BUN_REPORT = ('<testsuites name="bun test"><testsuite name="a.test.ts" time="61"><testsuite name="group" time="61">'
               '<testcase name="slow" classname="group" time="61.5" /></testsuite></testsuite></testsuites>')
 
@@ -98,10 +108,58 @@ class CaseTimes(unittest.TestCase):
         status, _ = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
         self.assertEqual(status, 0)
 
-    def test_a_missing_log_reads_the_test_as_paused_and_says_so(self):
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))})
-        self.assertEqual(status, 0)
-        self.assertIn("test.log is missing", output)
+    def test_a_missing_log_never_lowers_a_tests_time(self):
+        # ci keeps no test.log of a passing attempt. Without it, and with no timestamp of another suite to
+        # show a pause, a suite over its longest case is timed by its suite time, or by its attempt's time
+        # where that is larger. (Changed for item 1: it was read as paused, at 40 s.)
+        alone = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))  # one suite, with its timestamp: nothing paused it
+        bare = alone.replace(' timestamp="2026-12-28T00:00:00Z"', "")
+        attempt = [result("//pkg:go_test", testAttemptDurationMillis="76000")]
+        for report, rows, bep, expected, line in (
+                (alone, "", None, 1, "TestSlow took 70.0 s, over 60 s"),
+                (bare, "", None, 1, "TestSlow took 70.0 s, over 60 s"),
+                (bare, LISTED, None, 0, "TestSlow took 70.0 s and is listed in bazel/slow-tests.tsv for 75 s"),
+                (bare, LISTED, attempt, 1, "TestSlow took 76.0 s, over the 75 s its row"),
+                (alone, LISTED, attempt, 0, "TestSlow took 70.0 s and is listed in bazel/slow-tests.tsv for 75 s")):
+            with self.subTest(timestamp=report is alone, rows=bool(rows), bep=bool(bep)):
+                status, output = self.judge({"logs/pkg/go_test/test.xml": report}, rows, bep=bep)
+                self.assertEqual(status, expected, output)
+                self.assertIn(line, output)
+                self.assertIn("test.log is missing", output)
+
+    def test_without_a_log_the_suites_timestamps_say_whether_a_test_paused(self):
+        # TestWait called t.Parallel(): TestSerial started while it waited, so its suite counts the wait.
+        for serial_start, expected, line in ((5, 0, "read as paused: the longest case of its suite (40.0 s)"),
+                                             (71, 1, "TestWait took 70.0 s, over 60 s")):
+            with self.subTest(serial_start=serial_start):
+                report = timed_suites(("TestWait", 0, 70, (("TestWait", 0.001), ("TestWait/a", 40))),
+                                      ("TestSerial", serial_start, 20, (("TestSerial", 20),)))
+                status, output = self.judge({"logs/pkg/go_test/test.xml": report})
+                self.assertEqual(status, expected, output)
+                self.assertIn(line, output)
+
+    def test_a_lost_log_of_a_flaky_targets_first_attempt_is_not_read_as_a_pause(self):
+        # ci's collector copied attempt 1's test.xml but lost its test.log. TestSerial ran its subtests
+        # one after the other, and its report gives no timestamp, so its suite and attempt times stand.
+        for seconds, expected in ((61, 1), (59, 0)):
+            with self.subTest(seconds=seconds):
+                report = (f'<testsuites><testsuite name="example.com/pkg" tests="3" time="{seconds}">'
+                          '<testcase name="TestSerial" time="0.01"/><testcase name="TestSerial/a" time="35"/>'
+                          '<testcase name="TestSerial/b" time="35"/></testsuite><testsuite name="example.com/pkg" '
+                          'tests="1" time="0.1"><testcase name="TestBroken" time="0.1"><failure>unrelated</failure>'
+                          '</testcase></testsuite></testsuites>')
+                first = result("//pkg:go_test", status="FAILED", testAttemptDurationMillis=f"{seconds}200")
+                retry = result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="3000",
+                               testActionOutput=[{"name": "test.log"}])
+                status, output = self.judge(
+                    {"failed-tests/pkg/go_test/test.xml": report,
+                     "failed-tests/pkg/go_test/run-1-shard-1-attempt-2/test.log": "PASS\n",
+                     "test-xml-index.json": ci_index("failed-tests/pkg/go_test/test.xml")},
+                    bep=[first, retry, summary("//pkg:go_test", "FLAKY")], dirs=("test-reports", "failed-tests"))
+                self.assertEqual(status, expected, output)
+                self.assertIn("attempt (1, 1, 1) FAILED, failing TestBroken", output)
+                if expected:
+                    self.assertIn(f"TestSerial took {seconds}.2 s, over 60 s", output)
 
     def test_an_unlisted_bun_case_over_60_s_is_refused_by_name(self):
         status, output = self.judge({"logs/pkg/bun_test/shard_1_of_2/test.xml": BUN_REPORT})
@@ -823,12 +881,55 @@ class CaseTimes(unittest.TestCase):
                 self.assertIn("attempt (1, 1, 1) ran and left no test.xml", output)
 
     def test_two_configurations_of_one_attempt_each_need_a_time(self):
-        first, second = result("//pkg:go_test", testAttemptDurationMillis="31000"), result("//pkg:go_test")
-        first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
-        files = {f"logs/pkg/go_test/{digit * 64}/test.xml": "<testsuites></testsuites>" for digit in "ab"}
-        status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "PASSED")])
-        self.assertEqual(status, 2)
-        self.assertIn("gives no time for attempt(s) (1, 1, 1)", output)
+        # ci names each configuration's report of a shared attempt by its configuration's digest, so each
+        # report has one owner, and only a configuration whose own report holds no case needs its attempt's
+        # time. (Changed for item 4: fake digests left each report with no one owner, so the test passed
+        # whether or not reports found their owners.)
+        digest = {config: hashlib.sha256(config.encode()).hexdigest() for config in "ab"}
+        for a_report, a_millis, b_millis, expected, line in (
+                ("<testsuites></testsuites>", "31000", None, 2, "gives no time for attempt(s) (1, 1, 1)"),
+                (go_report(3, ("TestFast", 3)), None, "31000", 0, "holds no case; judged by its attempt time: 31.0 s"),
+                (go_report(3, ("TestFast", 3)), None, "61000", 1, "holds no case): over 60 s")):
+            with self.subTest(a_millis=a_millis, b_millis=b_millis):
+                first, second = (configured(result("//pkg:go_test", **({"testAttemptDurationMillis": millis} if millis else {})),
+                                            config) for config, millis in (("a", a_millis), ("b", b_millis)))
+                files = {f"logs/pkg/go_test/{digest['a']}/test.xml": a_report,
+                         f"logs/pkg/go_test/{digest['b']}/test.xml": "<testsuites></testsuites>"}
+                status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "PASSED")])
+                self.assertEqual(status, expected, output)
+                self.assertIn(line, output)
+
+    def test_raw_reports_of_two_configurations_are_told_apart_by_their_file_uris(self):
+        # Raw bazel-testlogs of two configurations hold reports at the same paths below their directories,
+        # and each result's file:// URI names its own. opt's shard 1 failed, then passed on its retry.
+        fast = '<testsuites><testsuite name="example/p" tests="1" time="3"><testcase name="TestFast" time="3"/></testsuite></testsuites>'
+        failed = fast.replace('time="3"/>', 'time="3"><failure>first failed</failure></testcase>')
+        runs = (("fastbuild", 1, 1, "PASSED", "shard_1_of_2/test.xml"), ("fastbuild", 2, 1, "PASSED", "shard_2_of_2/test.xml"),
+                ("opt", 1, 1, "FAILED", "shard_1_of_2/test_attempts/attempt_1.xml"),
+                ("opt", 1, 2, "PASSED", "shard_1_of_2/test.xml"), ("opt", 2, 1, "PASSED", "shard_2_of_2/test.xml"))
+        for missing, expected in ((None, 0), (("opt", 2, 1), 1)):  # a missing report is still charged its attempt's time
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as top:
+                events = []
+                for config, shard, attempt, status, path in runs:
+                    xml = Path(top, f"raw-{config}/pkg/case_test/{path}")
+                    if (config, shard, attempt) != missing:
+                        xml.parent.mkdir(parents=True, exist_ok=True)
+                        xml.write_text(failed if status == "FAILED" else fast)
+                    events.append(configured(result("//pkg:case_test", shard, attempt, status=status,
+                                                    testAttemptDurationMillis="61000",
+                                                    testActionOutput=[{"name": "test.xml", "uri": xml.as_uri()}]), config))
+                events += [configured(summary("//pkg:case_test", final), config) for config, final in
+                           (("fastbuild", "PASSED"), ("opt", "FLAKY"))]
+                bep = Path(top, "bep.json")
+                bep.write_text("".join(json.dumps(event) + "\n" for event in [*events, LAST_EVENT]))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    status = slow_tests.judge([Path(top, "raw-fastbuild"), Path(top, "raw-opt")], {}, bep)
+                self.assertEqual(status, expected, output.getvalue())
+                self.assertIn("attempt (1, 1, 1) in configuration opt FAILED, failing TestFast", output.getvalue())
+                self.assertNotIn("cannot be told", output.getvalue())
+                if missing:
+                    self.assertIn("attempt (1, 2, 1) wrote a test.xml that the directories do not hold", output.getvalue())
 
     def test_a_huge_attempt_time_is_unreadable_not_a_crash(self):
         with self.assertRaisesRegex(ValueError, "no whole number of milliseconds"):  # main() exits 2 on it
@@ -921,7 +1022,7 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"logs/pkg/go_test/test.xml": report},
                                     bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])
         self.assertEqual(status, 1)
-        self.assertIn("TestTop took 103.0 s", output)
+        self.assertIn("TestTop took 104.0 s", output)  # changed for item 1: no log or timestamp lowers its suite time
         self.assertIn("TestTop/b", output)
 
     def test_a_configuration_without_a_failed_summary_keeps_a_loose_report_judged(self):
@@ -1037,6 +1138,7 @@ class Files:
 
 
 RC = {".bazelrc": "test:ci --test_timeout=70,310,910,4300\n"}  # values of this fixture alone
+SHORT_60 = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}  # a small, short test is no test above 60 s
 
 
 class Limits(unittest.TestCase):
@@ -1252,6 +1354,85 @@ class Limits(unittest.TestCase):
                 problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")], head, base)
                 self.assertEqual(len(problems), 1)
                 self.assertIn("--bazelrc=outer.rc is new or on a changed line, or a file it names changed", problems[0])
+
+    def assert_problem(self, problems, expected):
+        if expected is None:
+            self.assertEqual(problems, [])
+        else:
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(expected, problems[0])
+
+    def test_a_package_move_at_one_path_keeps_the_row_its_test_had(self):
+        # //pkg:sub/second took its limit by an earlier move, so the change base holds its `-` row. This
+        # change moves the test to package //pkg/sub, at the same report path: the same test. (Item 3a.)
+        keep = rule("//control:existing_test", "small", "short")
+        base_rows = LISTED + "//pkg:sub/second\t-\t-\tmoved from //pkg:old_slow\n"
+        respelled = LISTED + "//pkg/sub:second\t-\t-\tmoved from //pkg:old_slow\n"
+        moved, old = rule("//pkg/sub:second", "small", "eternal"), rule("//pkg:sub/second", "small", "eternal")
+        for name, head_rules, base_rules, head_rows, expected in (
+                ("row respelled", [keep, moved], [keep, old], respelled, None),
+                ("row kept", [keep, moved], [keep, old], base_rows, None),
+                ("moved above its old self", [keep, rule("//pkg/sub:second", "medium", "eternal")], [keep, old], respelled,
+                 "//pkg/sub:second (medium, 4300 s) is above //pkg:sub/second (small, 4300 s)"),
+                ("moved into ci's tests", [keep, moved], [keep, rule("//pkg:sub/second", "small", "eternal", tags=["manual"])],
+                 respelled, "//pkg/sub:second: ci's test step now runs it (it is no longer tagged manual)"),
+                ("old label kept beside it", [keep, old, moved], [keep, old], base_rows, "//pkg/sub:second: a new test above 60 s"),
+                ("row removed", [keep, moved], [keep, old], LISTED, "//pkg/sub:second: a new test above 60 s"),
+                ("no test at the path before", [keep, moved], [keep], respelled, "//pkg/sub:second: a new test above 60 s")):
+            with self.subTest(name):
+                self.assert_problem(self.check(head_rules, base_rules, {ROWS_FILE: head_rows}, {ROWS_FILE: base_rows}),
+                                    expected)
+
+    def test_a_kept_case_row_gives_no_limit_to_a_test_it_did_not_cover(self):
+        # cases finds a case's row by its test's label: a row spelled //pkg:sub/second covers no test
+        # //pkg/sub:second, though both name one report path. Respelled, it would raise that test's case
+        # from 60 s to 75 s with no row moved. (Item 3b.)
+        existing, keep = rule("//pkg/sub:second", "small", "short"), rule("//control:existing_test", "small", "short")
+        parked = LISTED + "//pkg:sub/second\tTestX\t75\tmoved from //other:gone_test TestY\n"
+        respelled = LISTED + "//pkg/sub:second\tTestX\t75\tmoved from //other:gone_test TestY\n"
+        raised = LISTED + "//pkg/sub:second\tTestX\t76\tmoved from //other:gone_test TestY\n"
+        for name, head_rules, base_rules, head_rows, base_rows, expected in (
+                ("respelled onto an existing test", [existing], [existing], respelled, parked,
+                 ("//pkg/sub:second TestX: at the change base this row gave //pkg/sub:second no limit (it named "
+                  "//pkg:sub/second there")),
+                ("kept, and claimed by a new test", [keep, rule("//pkg:new_test", "small", "short")], [keep],
+                 LISTED + "//pkg:new_test\tTestX\t75\tslow\n", LISTED + "//pkg:new_test\tTestX\t75\tslow\n",
+                 "//pkg:new_test TestX: at the change base this row gave //pkg:new_test no limit (no test //pkg:new_test"),
+                ("kept, and claimed by a new split part", [keep, rule("//pkg:new_test_shard_1", "small", "short")], [keep],
+                 LISTED + "//pkg:new_test\tTestX\t75\tslow\n", LISTED + "//pkg:new_test\tTestX\t75\tslow\n",
+                 "at the change base this row gave //pkg:new_test no limit"),
+                ("the test moved package with its row", [existing], [rule("//pkg:sub/second", "small", "short")],
+                 respelled, parked, None),
+                ("respelled where no test is", [keep], [keep], respelled, parked, None),
+                ("unchanged", [existing], [existing], respelled, respelled, None),
+                ("a raise is still refused", [existing], [existing], raised, respelled, "its limit rose from 75 s to 76 s")):
+            with self.subTest(name):  # a short test's limit is 60 s here, so no test of these is above it
+                self.assert_problem(self.check(head_rules, base_rules, {**SHORT_60, ROWS_FILE: head_rows},
+                                               {**SHORT_60, ROWS_FILE: base_rows}), expected)
+
+    def test_a_test_above_60_s_that_ci_starts_to_run_is_refused(self):
+        # ci's test step runs `bazel test --test_tag_filters=-manual --test_size_filters=small` on the
+        # targets a change affects (.github/workflows/ci.yaml), so a test that passes those filters only
+        # now is new to it. (Item 6.)
+        def native(size="small", timeout="eternal", tags=("manual", "deadline:3600")):
+            return rule("//pkg:native_test", size, timeout, tags=tags)
+        keep, old_slow = rule("//control:existing_test", "small", "short"), rule("//pkg:old_slow", "small", "eternal")
+        for name, head_rules, base_rules, rows, expected in (
+                ("manual removed", [keep, native(tags=("deadline:3600",))], [keep, native()], "",
+                 ("//pkg:native_test: ci's test step now runs it (it is no longer tagged manual), and it is a test "
+                  "above 60 s (small, eternal, 4300 s)")),
+                ("size lowered to small", [keep, native(timeout="long", tags=())], [keep, native("medium", "long", tags=())],
+                 "", "//pkg:native_test: ci's test step now runs it (its size is small now)"),
+                ("manual kept", [keep, native()], [keep, native()], "", None),
+                ("manual removed from a small, short test", [keep, native(timeout="short", tags=())],
+                 [keep, native(timeout="short")], "", None),
+                ("manual removed from a medium test, which ci does not select", [keep, native("medium", "long", tags=())],
+                 [keep, native("medium", "long")], "", None),
+                ("manual removed, with a limit this change moves to it", [keep, native(tags=("deadline:3600",))],
+                 [keep, native(), old_slow], "//pkg:native_test\t-\t-\tmoved from //pkg:old_slow\n", None)):
+            with self.subTest(name):  # a short test's limit is 60 s here
+                self.assert_problem(self.check(head_rules, base_rules, {**SHORT_60, ROWS_FILE: LISTED + rows}, SHORT_60),
+                                    expected)
 
 
 if __name__ == "__main__":

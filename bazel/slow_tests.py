@@ -19,18 +19,27 @@ failed, an attempt that failed itself is named, not judged. Exit status:
 A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
 so its time is the longest <testcase time> in its suite. A top-level test that calls t.Parallel()
-is so timed by its longest subtest, not by the wall time its parallel subtests take together.
+is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
+keeps no test.log of a passing attempt, and a log can be lost; then the suites' timestamps (each
+top-level test's RUN time, which rules_go writes) say whether another top-level test started or
+ended while it ran, as one does while a test pauses and never while a serial test runs. A missing
+log never lowers a time: where no timestamp tells, the test is timed by its suite time, or by its
+attempt's time from --bep where that is larger.
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
 raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
 of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
---bazelrc; a new test target above 60 s; a row added to the exceptions file; a row that names a
-_shard_<n> part; and a raise of a row's seconds. The one row a change may add is a move: it names,
-in its note, the row or target it replaces, which the same change removes, and each removed row has
-one destination, with no more seconds than the row it replaces.
+--bazelrc; a new test target above 60 s, or one that ci's test step starts to run (its manual tag
+gone, or its size now small); a row added to the exceptions file; a row that names a _shard_<n>
+part; a raise of a row's seconds; and a kept row of a case that now covers a test it did not cover,
+since `cases` finds a case's row by its test's label. The one row a change may add is a move: it
+names, in its note, the row or target it replaces, which the same change removes, and each removed
+row has one destination, with no more seconds than the row it replaces.
 """
 
 import argparse
+import bisect
+import datetime
 import hashlib
 import contextlib
 import json
@@ -42,6 +51,7 @@ import sys
 import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 LIMIT = 60
 EXCEPTIONS = "bazel/slow-tests.tsv"
@@ -54,7 +64,11 @@ MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 LOG = re.compile(r"test\.log|attempt_\d+\.log")  # its path shows the layout too
-MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
+MISSING_LOG = ("test.log is missing and no timestamp of its suites shows whether it paused, so its time is "
+               "not lowered: its suite time, or its attempt's time where that is larger")
+SHARED = ("test.log is missing, and its suites' timestamps show another test start or end while it ran, so it is "
+          "read as paused: the longest case of its suite")
+ALONE = "test.log is missing, and its suites' timestamps show no other test start or end while it ran: its suite time"
 SHARD_PART = r"_shard_\d+$"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 
@@ -117,7 +131,7 @@ def seconds(element):
 
 def go_times(root, log, threshold=LIMIT):
     """(case, seconds, how) for each top-level test of a stock rules_go test.xml."""
-    paused = None
+    paused, read, ran_beside = None, False, None
     for suite in root.iter("testsuite"):
         cases = [case for case in suite.findall("testcase")  # a skipped case with no time did not run
                  if not (case.get("time") is None and case.find("skipped") is not None)]
@@ -140,14 +154,49 @@ def go_times(root, log, threshold=LIMIT):
         whole = longest if whole is None else whole
         how = ""
         if whole > threshold and whole > longest:
-            if paused is None:
-                paused = read_paused(log)
-            if paused is None:
-                how = MISSING_LOG
-                whole = longest
-            elif top in paused:
-                whole = longest
+            if not read:
+                paused, read = read_paused(log), True
+            if paused is not None:
+                whole = longest if top in paused else whole
+            else:  # no log: the timestamps tell, or nothing lowers the suite time
+                ran_beside = ran_beside or others_within(root)
+                shared = ran_beside(suite)
+                how = MISSING_LOG if shared is None else SHARED if shared else ALONE
+                whole = longest if shared else whole
         yield top, whole, how
+
+
+def others_within(root):
+    """A function of one of root's suites: whether another suite's top-level test started or ended while
+    it ran, by each suite's timestamp (rules_go writes its test's RUN time, to the millisecond) and time;
+    None where its own or another suite's timestamp or time cannot be read, so that a test the unread
+    one names cannot be ruled out. In one go test process the top-level tests start one by one: a serial
+    test runs alone from its RUN to its end, and one that pauses lets the tests after it start, and
+    waits beside the parallel tests that end."""
+    spans, points, slack, unread = {}, [], 0.05, False  # slack: the rounding of a time and a timestamp
+    for suite in root.iter("testsuite"):
+        text = suite.get("timestamp") or ""
+        try:
+            moment = datetime.datetime.fromisoformat(text)  # rules_go's ends in Z
+            took = seconds(suite)
+        except ValueError:
+            unread = True
+            continue
+        start = (moment if moment.tzinfo else moment.replace(tzinfo=datetime.UTC)).timestamp()
+        spans[id(suite)] = (start, start + took)
+        points += [start, start + took]
+        fraction = re.search(r"\.(\d+)", text)
+        slack = max(slack, 2 * 10.0 ** -len(fraction.group(1)) if fraction else 2.0)
+    points.sort()
+
+    def within(suite):
+        if id(suite) not in spans:
+            return None
+        start, end = spans[id(suite)]  # its own start and end lie outside the open window below
+        if bisect.bisect_left(points, end - slack) > bisect.bisect_right(points, start + slack):
+            return True
+        return None if unread else False
+    return within
 
 
 def read_paused(log):
@@ -283,7 +332,9 @@ def read_bep(path):
     """({target path: {label, keys, cached, results, final}}, [never started], whether the file holds
     Bazel's last event, whether Bazel ended with exit 4: no test in what the caller selected). keys counts
     the results of each (run, shard, attempt), one per configuration, and cached those from the cache;
-    results holds each result's attempt, configuration, whether it wrote a test.xml, status and time;
+    results holds each result's attempt, configuration, whether it wrote a test.xml, the file its file://
+    URI names (the exact report of that result in raw bazel-testlogs; None for the remote cache's), its
+    status and time;
     final maps each configuration to the target's summary status."""
     attempts, summaries, read, last, no_tests = {}, defaultdict(dict), 0, False, False
     with open(path) as events:
@@ -311,7 +362,8 @@ def read_bep(path):
                 ids = event["id"]["testResult"]
                 label, key = ids["label"], tuple(int(ids.get(field, 0)) for field in ("run", "shard", "attempt"))
                 config = (ids.get("configuration") or {}).get("id", "")
-                wrote = any(output.get("name") == "test.xml" for output in result.get("testActionOutput") or [])
+                outputs = [output for output in result.get("testActionOutput") or [] if output.get("name") == "test.xml"]
+                wrote, xml = bool(outputs), next(filter(None, (local_file(output.get("uri")) for output in outputs)), None)
                 cached = bool(result.get("cachedLocally") or (result.get("executionInfo") or {}).get("cachedRemotely"))
                 millis = result.get("testAttemptDurationMillis")
                 if millis is not None and (isinstance(millis, bool) or not re.fullmatch(r"\d{1,18}", str(millis))):
@@ -323,7 +375,7 @@ def read_bep(path):
             entry["keys"][key] += 1
             entry["cached"][key] += cached
             entry["results"].append({"key": key, "config": config, "wrote": wrote, "status": result.get("status", ""),
-                                     "millis": None if millis is None else int(millis),
+                                     "millis": None if millis is None else int(millis), "xml": xml,
                                      "hash": hashlib.sha256(config.encode()).hexdigest()})  # ci's report path names it
     if not read:
         raise ValueError(f"{path} holds no build event")
@@ -333,6 +385,21 @@ def read_bep(path):
     never = [label + (f" ({'/'.join(given)})" if (given := sorted(set(summaries[label].values()) - NO_STATUS)) else "")
              for label in sorted(set(summaries) - started)]  # FAILED_TO_BUILD, say
     return attempts, never, last, no_tests
+
+
+def local_file(uri):
+    """The real path of the file a file:// URI names, or None for another URI (bytestream://, the remote
+    cache's): ci's collector copies such a report, so the copy's path is no URI's."""
+    parsed = urlsplit(uri if isinstance(uri, str) else "")
+    return os.path.realpath(unquote(parsed.path)) if parsed.scheme == "file" and not parsed.netloc and parsed.path else None
+
+
+def uri_owners(results, paths):
+    """The indices of the results whose file:// URI names one of the paths: in raw bazel-testlogs, the
+    results that wrote that very file. None of ci's collected copies is a file a URI names."""
+    uris = {result["xml"] for result in results if result["xml"]}
+    files = {os.path.realpath(path) for path in paths} if uris else set()
+    return [index for index, result in enumerate(results) if result["xml"] in files]
 
 
 def within(path, target):
@@ -441,17 +508,20 @@ def judge(dirs, rows, bep=None):
             digest = found_digest.group(1) if (found_digest := re.search(r"(?:^|/)([0-9a-f]{64})(?:/|$)", path)) else None
             return attempts_of(path, results, report[1]), digest
 
-        def owner_of(report):
-            """The index of the one result that wrote the report, where its path says; else the indices of the
-            results it may belong to (every result, where its path names no attempt of one); None without --bep."""
+        def owner_of(report, exact=()):
+            """The index of the one result that wrote the report, where exact (uri_owners) holds one index or
+            its path says; else the indices of the results it may belong to (every result, where its path
+            names no attempt of one); None without --bep."""
             if not entry:
                 return None
+            if len(exact) == 1:
+                return exact[0]
             named, digest = key_of(report)
             mine = [index for index, result in enumerate(results) if digest in (None, result["hash"]) and
                     any(key == result["key"] and config in (None, result["config"]) for key, config in named)]
             return mine[0] if len(mine) == 1 else tuple(mine) or tuple(range(len(results)))
 
-        owner = {report: owner_of(report) for report in found}
+        owner = {report: owner_of(report, uri_owners(results, copies)) for report, copies in found.items()}
         loose = [report for report, who in owner.items() if not isinstance(who, int)]
         owned = {who for who in owner.values() if isinstance(who, int)}
         slowest, problems, conflicts = {}, [], {}  # problems: (who: as owner_of gives it, reason)
@@ -484,7 +554,8 @@ def judge(dirs, rows, bep=None):
         for directory, layout in bare.get(target, ()):  # the runner, unless another report of who has its cases
             reason = f"{directory} holds test.log and no test.xml"
             if entry:
-                gaps.append((owner_of((f"{directory}/test.xml", layout)), reason, False))
+                gaps.append((owner_of((f"{directory}/test.xml", layout), uri_owners(results, [Path(directory, "test.xml")])),
+                             reason, False))
             else:
                 problems.append((None, reason))
         failed = defaultdict(list)  # (key, configuration) of each owned attempt that failed itself: its failing cases
@@ -520,6 +591,9 @@ def judge(dirs, rows, bep=None):
                     if took is None:
                         problems.append((who, how))
                         continue
+                    if how == MISSING_LOG and entry:  # no pause can be read: its attempt's time bounds it too
+                        took = max([took] + [result["millis"] / 1000 for result in members(who)
+                                             if result["millis"] is not None])
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
             if own and not usable and entry:  # no case of the runner in this report: the attempt's own time
@@ -628,7 +702,7 @@ def judge(dirs, rows, bep=None):
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
-          f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing); "
+          f"{unknown} unknown (a test whose suite took over {LIMIT} s, with no test.log and no timestamp to show a pause); "
           f"{target_timed} target(s) judged by an attempt's time; {failed_named} failed target(s) named, not judged; "
           f"{cached_targets} target(s) with at least one attempt from the cache")
     return 2 if not complete else 1 if refused else 2 if unreadable else 0  # a cut file leaves the run unknown
@@ -691,6 +765,13 @@ def deadline_limits(graph, labels, problems):
 def above(budget):
     size, timeout, limit = budget
     return size != "small" or timeout != "short" or limit > LIMIT
+
+
+def ci_runs(graph, label, budget):
+    """Whether ci's test step selects the test when a change affects it: `bazel test --test_tag_filters=-manual
+    --test_size_filters=small` (.github/workflows/ci.yaml). Its platform is not read: a runner that cannot
+    build it skips it, and one that can runs it."""
+    return budget[0] == "small" and "manual" not in graph.values(label, "tags")
 
 
 def shard_counts(graph, labels, problems):
@@ -839,8 +920,12 @@ def check(graph, base_graph, head=None, base=None):
     # A row is known by its report path, however its label is spelled (read_rows keeps one spelling per
     # path in a file), and so is the test it names in either graph: //pkg:sub/x and //pkg/sub:x are one.
     base_by_path = {(path_of(label), case): row for (label, case), row in base_rows.items()}
+    base_labels = {(path_of(label), case): label for label, case in base_rows}
     rows_by_path = {(path_of(label), case) for label, case in rows}
     test_now, test_before = ({path_of(label): label for label in tests} for tests in (now, before))
+    # cases finds a case's row by the label of its test (a _shard_<n> part's, without the suffix), so a
+    # row of a case covers the test its own label names, in either graph.
+    named_now, named_before = ({unshard(label) for label in tests.tests()} for tests in (graph, base_graph))
     moved = set()
     for (label, case), (seconds, note) in sorted(rows.items()):
         if (path_of(label), case) in base_by_path:
@@ -848,6 +933,15 @@ def check(graph, base_graph, head=None, base=None):
             if seconds is not None and old is not None and seconds > old:
                 problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
                                 "change may raise a row's limit")
+            elif case != TARGET and label in named_now:
+                old_label = base_labels[path_of(label), case]
+                covered = old_label if old_label in named_before else None
+                if covered != label and not (covered and covered not in named_now and label not in named_before):
+                    reason = f"it named {old_label} there" if old_label != label else f"no test {label} was there"
+                    problems.append(f"{EXCEPTIONS}: {label} {case}: at the change base this row gave {label} no "
+                                    f"limit ({reason}, and a row covers the test its own label names); it now gives "
+                                    f"it {seconds} s, which only a row this change moves may do: cut the case to "
+                                    f"{LIMIT} s")
             continue
         match = MOVED.fullmatch(note)
         source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
@@ -878,12 +972,41 @@ def check(graph, base_graph, head=None, base=None):
         elif base_by_path[origin][0] is None or seconds > base_by_path[origin][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+
+    def lifted(label):  # a row this change moves gives the test at its report path its limit
+        return (path_of(label), TARGET) in rows_by_path and (path_of(label), TARGET) not in base_by_path
+
+    def entering(label, old_graph, old_label):
+        """Why ci's test step runs the test now and did not run the change base's old_label, or ''."""
+        if not ci_runs(graph, label, now[label]) or ci_runs(old_graph, old_label, before[old_label]):
+            return ""
+        why = ["it is no longer tagged manual"] if "manual" in old_graph.values(old_label, "tags") else []
+        return " and ".join(why + (["its size is small now"] if before[old_label][0] != "small" else []))
+
+    def runs_now(label, why):
+        size, timeout, limit = now[label]
+        return (f"{label}: ci's test step now runs it ({why}), and it is a test above {LIMIT} s ({size}, {timeout}, "
+                f'{limit} s): keep it out of ci\'s tests, make it size = "small" with timeout "short", or move a '
+                f"test's limit in {EXCEPTIONS}")
+
+    for label in sorted(now.keys() & before.keys()):  # a test ci starts to run is new to ci
+        if above(now[label]) and not lifted(label) and (why := entering(label, base_graph, label)):
+            problems.append(runs_now(label, why))
     for label in sorted(now.keys() - before.keys()):  # a new test is lifted only by a row this change moves
-        if above(now[label]) and ((path_of(label), TARGET) not in rows_by_path
-                                  or (path_of(label), TARGET) in base_by_path):
-            size, timeout, limit = now[label]
-            problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
-                            f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
+        if not above(now[label]) or lifted(label):
+            continue
+        same = test_before.get(path_of(label))  # the change base's test at its report path, in another package
+        if (path_of(label), TARGET) in rows_by_path and same and same not in now and above(before[same]):
+            old = before[same]  # the same test, which keeps the row the change base gave it
+            if SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]:
+                problems.append(f"{label} ({now[label][0]}, {now[label][2]} s) is above {same} ({old[0]}, {old[2]} s), "
+                                "the test at its report path at the change base, whose row it keeps")
+            elif why := entering(label, base_graph, same):
+                problems.append(runs_now(label, why))
+            continue
+        size, timeout, limit = now[label]
+        problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
+                        f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
     return problems
 
 
