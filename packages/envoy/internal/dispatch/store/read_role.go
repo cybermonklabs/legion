@@ -28,7 +28,8 @@ select coalesce(pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' or
    and a.attrelid = pg_catalog.to_regclass($3::text) and a.attnum > 0 and not a.attisdropped
    and a.attname::text = any ($2::text[])
    and case when r.oid is null then false
-            else not pg_catalog.has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT') end`
+            else not pg_catalog.has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT') end
+   and pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'SELECT WITH GRANT OPTION')`
 
 func (s *Store) grantRunnerTables(ctx context.Context, locking pgmigrate.Locking) error {
 	return locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
