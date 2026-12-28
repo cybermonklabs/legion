@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// SecondLookAfter is how long an owner waits at least before it looks again at an answer for which it was
+// SecondLookAfter is how long an owner waits at least before it looks again at a key for which it was
 // told ActLookAgain: a server that was behind has caught up by then.
 const SecondLookAfter = 5 * time.Second
 
@@ -16,8 +16,8 @@ const SecondLookAfter = 5 * time.Second
 // it found nothing, and the number on which its next write of the key is conditional. Any server can answer
 // a look, so an owner can find an older value, and nothing for a value that the server cannot read.
 type Found struct {
-	Data     []byte
-	Revision uint64
+	Data     []byte `json:"data,omitempty"`
+	Revision uint64 `json:"revision,omitempty"`
 }
 
 func (f Found) equal(other Found) bool {
@@ -38,29 +38,50 @@ const (
 	AgentStarting
 )
 
+var agentStates = map[AgentState]string{
+	AgentRunning:    "running",
+	AgentSuspending: "suspending",
+	AgentSuspended:  "suspended",
+	AgentStarting:   "starting",
+}
+
 func (s AgentState) String() string {
-	switch s {
-	case AgentRunning:
-		return "running"
-	case AgentSuspending:
-		return "suspending"
-	case AgentSuspended:
-		return "suspended"
-	case AgentStarting:
-		return "starting"
-	default:
-		return fmt.Sprintf("AgentState(%d)", int(s))
+	if name, ok := agentStates[s]; ok {
+		return name
 	}
+	return fmt.Sprintf("AgentState(%d)", int(s))
+}
+
+// MarshalText returns the state's word, which is its form in an owner's record.
+func (s AgentState) MarshalText() ([]byte, error) {
+	name, ok := agentStates[s]
+	if !ok {
+		return nil, fmt.Errorf("marks: %s is no state of an agent", s)
+	}
+	return []byte(name), nil
+}
+
+// UnmarshalText reads the state's word, and refuses each other one.
+func (s *AgentState) UnmarshalText(text []byte) error {
+	for state, name := range agentStates {
+		if name == string(text) {
+			*s = state
+			return nil
+		}
+	}
+	return fmt.Errorf("marks: %q is no state of an agent", text)
 }
 
 // Agent is what an owner's record holds of one agent. MarkID is the id of its mark, and IsMarkOver says that
 // the owner has seen this mark ended. An agent that runs with a mark that is not over is owed its end. Mail and
 // Roles are the answers "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
+// The record can hold it as JSON: the zero Agent, of an agent that was never suspended, is {"state":"running"}.
 type Agent struct {
-	State       AgentState
-	MarkID      string
-	IsMarkOver  bool
-	Mail, Roles Found
+	State      AgentState `json:"state"`
+	MarkID     string     `json:"mark_id,omitempty"`
+	IsMarkOver bool       `json:"is_mark_over,omitempty"`
+	Mail       Found      `json:"mail,omitzero"`
+	Roles      Found      `json:"roles,omitzero"`
 }
 
 // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and no mark is owed its end.
@@ -118,7 +139,7 @@ const (
 	// ActStart is a suspended agent started. One that is suspending goes on working, and one that is
 	// starting already is not started again.
 	ActStart
-	// ActOver is IsMarkOver set, and ActStart.
+	// ActOver is IsMarkOver set, and ActStart where the agent does not run.
 	ActOver
 )
 
@@ -144,18 +165,16 @@ func (a Act) String() string {
 }
 
 // JudgeMark judges what the owner found under the key of the agent's mark. The owner has found it before it
-// read the record. refused is what it found in the look before, where the store refused the write that
-// followed, else nil: a key that holds nothing twice and takes no write holds a value that nobody can read,
-// and the owner then does without the mark.
-func (a Agent) JudgeMark(found Found, refused *Found) Act {
+// read the record. before is what it found in an earlier look, else nil. For an agent that runs, that is the
+// look at least SecondLookAfter ago for which it was told ActLookAgain. For each other one, it is the look
+// whose write the store refused: a key that holds nothing twice and takes no write holds a value that nobody
+// can read, and the owner then does without the mark.
+func (a Agent) JudgeMark(found Found, before *Found) Act {
 	mark, err := native.DecodeMark(found.Data)
 	isKnown := found.Data != nil && err == nil
 	switch {
 	case a.State == AgentRunning:
-		if found.Data == nil || isKnown && mark.State == native.MarkStateEnded {
-			return ActNone
-		}
-		return ActEnd
+		return a.judgeOwedEnd(found, isKnown, mark, before)
 	case a.IsMarkOver:
 		return ActNone
 	case isKnown && mark.ID == a.MarkID:
@@ -163,10 +182,24 @@ func (a Agent) JudgeMark(found Found, refused *Found) Act {
 			return ActOver
 		}
 		return ActNone
-	case found.Data == nil && refused != nil && refused.Data == nil:
+	case found.Data == nil && before != nil && before.Data == nil:
 		return ActStart
 	default:
 		return ActMark
+	}
+}
+
+func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
+	isEnded := isKnown && mark.State == native.MarkStateEnded
+	switch {
+	case found.Data != nil && !isEnded:
+		return ActEnd
+	case a.IsAtRest():
+		return ActNone
+	case isEnded && mark.ID == a.MarkID, before != nil && found.equal(*before):
+		return ActOver
+	default:
+		return ActLookAgain
 	}
 }
 

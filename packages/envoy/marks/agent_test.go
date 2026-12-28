@@ -1,6 +1,7 @@
 package marks_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -59,13 +60,22 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 			require.Equal(t, r.want, record.JudgeMark(r.found, nil), "%s agent, %s", record.State, r.name)
 		}
 	}
+	for _, atRest := range []marks.Agent{{}, {MarkID: own, IsMarkOver: true}} {
+		expect(atRest,
+			row{"no mark", nothing, marks.ActNone},
+			row{"its last mark stands", stands, marks.ActEnd},
+			row{"a mark that an old process wrote late", otherStands, marks.ActEnd},
+			row{"a mark that cannot be decoded", later, marks.ActEnd},
+			row{"its last mark is ended", ended, marks.ActNone},
+			row{"an older end", otherEnded, marks.ActNone})
+	}
 	expect(marks.Agent{State: marks.AgentRunning, MarkID: own},
-		row{"no mark", nothing, marks.ActNone},
-		row{"its last mark stands", stands, marks.ActEnd},
+		row{"no mark", nothing, marks.ActLookAgain},
+		row{"its mark stands", stands, marks.ActEnd},
 		row{"a mark that an old process wrote late", otherStands, marks.ActEnd},
 		row{"a mark that cannot be decoded", later, marks.ActEnd},
-		row{"its last mark is ended", ended, marks.ActNone},
-		row{"an older end", otherEnded, marks.ActNone})
+		row{"its mark is ended", ended, marks.ActOver},
+		row{"an older end", otherEnded, marks.ActLookAgain})
 	for _, state := range []marks.AgentState{marks.AgentSuspending, marks.AgentSuspended, marks.AgentStarting} {
 		expect(marks.Agent{State: state, MarkID: own},
 			row{"no mark", nothing, marks.ActMark},
@@ -80,6 +90,50 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 			row{"an older mark that came back", otherStands, marks.ActNone},
 			row{"an older end", otherEnded, marks.ActNone},
 			row{"a mark that cannot be decoded", later, marks.ActNone})
+	}
+}
+
+func TestAnOwedEndIsOverOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
+	stands, otherEnded := markOf(t, native.MarkStateStands, own), markOf(t, native.MarkStateEnded, older)
+	laterEnd := otherEnded
+	laterEnd.Revision++
+	owed := marks.Agent{State: marks.AgentRunning, MarkID: own}
+	require.Equal(t, marks.ActOver, owed.JudgeMark(nothing, &nothing))
+	require.Equal(t, marks.ActOver, owed.JudgeMark(otherEnded, &otherEnded))
+	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(nothing, &otherEnded))
+	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(laterEnd, &otherEnded))
+	require.Equal(t, marks.ActEnd, owed.JudgeMark(stands, &nothing))
+}
+
+func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
+	working := marks.Agent{}
+	require.True(t, working.IsAtRest())
+	suspending := working.Suspend()
+	require.Equal(t, marks.Agent{State: marks.AgentSuspending}, suspending)
+	suspending.MarkID = own
+
+	gaveUp := suspending.Start()
+	require.Equal(t, marks.Agent{State: marks.AgentRunning, MarkID: own}, gaveUp)
+	require.False(t, gaveUp.IsAtRest())
+
+	suspended := suspending
+	suspended.State = marks.AgentSuspended
+	require.Equal(t, suspended, suspended.Suspend(), "one suspend goes on")
+	require.Equal(t, suspended, suspended.ReportBack(), "a call from before the freeze is no start")
+	starting := suspended.Start()
+	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: own}, starting)
+	require.Equal(t, starting, starting.Start())
+	require.Equal(t, starting, starting.Suspend(), "an agent that has not reported back cannot be frozen")
+	back := starting.ReportBack()
+	require.Equal(t, gaveUp, back)
+	require.False(t, back.IsAtRest())
+
+	back.IsMarkOver = true
+	require.True(t, back.IsAtRest())
+	require.Equal(t, marks.Agent{State: marks.AgentSuspending}, back.Suspend(), "the next suspend has no mark yet")
+	for _, agent := range []marks.Agent{suspending, suspended, starting} {
+		agent.IsMarkOver = true
+		require.False(t, agent.IsAtRest(), "%s", agent.State)
 	}
 }
 
@@ -157,4 +211,27 @@ func TestACompleteKeyNamesItsStore(t *testing.T) {
 	require.False(t, marks.IsCompleteIn("identity-b", complete))
 	require.False(t, marks.IsCompleteIn("identity-a", nil))
 	require.False(t, marks.IsCompleteIn("identity-a", []byte(`{"store":7}`)))
+}
+
+func TestARecordKeepsAnAgentAsWords(t *testing.T) {
+	const suspended = `{"state":"suspended","mark_id":"11111111111111111111111111111111",` +
+		`"mail":{"data":"bWFpbA==","revision":7},"roles":{"data":"cm9sZXM=","revision":9}}`
+	records := map[string]marks.Agent{
+		`{"state":"running"}`: {},
+		`{"state":"running","mark_id":"11111111111111111111111111111111","is_mark_over":true}`: {MarkID: own, IsMarkOver: true},
+		suspended: {State: marks.AgentSuspended, MarkID: own,
+			Mail: marks.Found{Data: []byte("mail"), Revision: 7}, Roles: marks.Found{Data: []byte("roles"), Revision: 9}},
+	}
+	for text, agent := range records {
+		written, err := json.Marshal(agent)
+		require.NoError(t, err)
+		require.Equal(t, text, string(written))
+		var read marks.Agent
+		require.NoError(t, json.Unmarshal([]byte(text), &read))
+		require.Equal(t, agent, read)
+	}
+	var read marks.Agent
+	require.ErrorContains(t, json.Unmarshal([]byte(`{"state":"asleep"}`), &read), `"asleep" is no state`)
+	_, err := json.Marshal(marks.Agent{State: 9})
+	require.ErrorContains(t, err, "AgentState(9) is no state")
 }
