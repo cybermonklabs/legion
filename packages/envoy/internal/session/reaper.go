@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -220,46 +221,24 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 		return 0, false
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
-	for _, subject := range bus.SessionOwnSubjects(sessionID) {
-		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
-		count += stored
-		if partial {
+	for _, own := range bus.SessionOwnSubjects(sessionID) {
+		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: stream.LastSeq, readsEnd: readsEnd}
+		complete := walk.countOwn(ctx, own)
+		count += walk.counted
+		if !complete {
 			return count, true
 		}
 	}
 	return count, false
 }
 
-func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
-	walk := &storedWalk{
-		reaper:   reaper,
-		subject:  subject,
-		after:    time.UnixMilli(lastSeen),
-		stream:   stream,
-		readsEnd: readsEnd,
-	}
-	first, outcome := walk.firstAfter(ctx)
-	if outcome != storedFound {
-		return 0, outcome != storedNone
-	}
-	for seq := first; seq <= stream.LastSeq; {
-		stored, outcome := walk.next(ctx, seq)
-		if outcome != storedFound {
-			return count, outcome == storedStopped
-		}
-		count++
-		seq = stored.Sequence + 1
-	}
-	return count, false
-}
-
 type storedWalk struct {
 	reaper   SessionReaper
-	subject  string
 	after    time.Time
-	stream   nats.StreamState
+	last     uint64
 	readsEnd time.Time
 	reads    int
+	counted  int
 }
 
 type storedOutcome uint8
@@ -270,63 +249,73 @@ const (
 	storedStopped
 )
 
-func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
+func (w *storedWalk) countOwn(ctx context.Context, own string) (complete bool) {
+	if !strings.ContainsAny(own, "*>") {
+		return w.count(ctx, own)
+	}
+	if _, outcome := w.newest(ctx, own); outcome != storedFound {
+		return outcome != storedStopped
+	}
+	subjects, outcome := storedRead(ctx, w, func(ctx context.Context) ([]string, error) {
+		subjects, _, err := w.reaper.Client.StoredSubjects(ctx, own)
+		return subjects, err
+	})
+	for _, subject := range subjects {
+		if !w.count(ctx, subject) {
+			return false
+		}
+	}
+	return outcome != storedStopped
+}
+
+func (w *storedWalk) newest(ctx context.Context, own string) (uint64, storedOutcome) {
+	newest, outcome := storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.LastStoredMessage(ctx, own)
+	})
+	if outcome == storedFound && !newest.Time.After(w.after) {
+		return 0, storedNone
+	}
+	return newest.Sequence, outcome
+}
+
+func (w *storedWalk) count(ctx context.Context, subject string) (complete bool) {
+	newest, outcome := w.newest(ctx, subject)
+	if outcome != storedFound {
+		return outcome != storedStopped
+	}
+	end := min(newest, w.last)
+	stored, outcome := storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.FirstStoredMessageSince(ctx, subject, w.after.Add(time.Nanosecond))
+	})
+	for outcome == storedFound && stored.Sequence <= end {
+		w.counted++
+		if stored.Sequence == end {
+			break
+		}
+		next := stored.Sequence + 1
+		stored, outcome = storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+			return w.reaper.Client.NextStoredMessage(ctx, subject, next)
+		})
+	}
+	return outcome != storedStopped
+}
+
+func storedRead[T any](ctx context.Context, w *storedWalk, read func(ctx context.Context) (T, error)) (T, storedOutcome) {
+	var none T
 	if w.reads >= reapStoredMessageCap || w.reaper.clock.Now().After(w.readsEnd) || ctx.Err() != nil {
-		return bus.StoredMessage{}, storedStopped
+		return none, storedStopped
 	}
 	w.reads++
 	readCtx, cancel := w.reaper.clock.WithDeadline(ctx, w.readsEnd)
 	defer cancel()
 	shown, release := envoyclock.WithShownDeadline(readCtx)
 	defer release()
-	stored, err := w.reaper.Client.NextStoredMessage(shown, w.subject, seq)
-	switch {
+	switch answer, err := read(shown); {
 	case errors.Is(err, nats.ErrMsgNotFound):
-		return bus.StoredMessage{}, storedNone
+		return none, storedNone
 	case err != nil:
-		return bus.StoredMessage{}, storedStopped
-	case stored.Sequence > w.stream.LastSeq:
-		return bus.StoredMessage{}, storedNone
+		return none, storedStopped
+	default:
+		return answer, storedFound
 	}
-	return stored, storedFound
-}
-
-func (w *storedWalk) firstAfter(ctx context.Context) (uint64, storedOutcome) {
-	lo, stride := w.stream.FirstSeq, uint64(1)
-	var hi uint64
-	for hi == 0 {
-		if lo > w.stream.LastSeq {
-			return lo, storedFound
-		}
-		seq := w.stream.LastSeq
-		if gap := w.stream.LastSeq - lo; stride-1 < gap {
-			seq = lo + stride - 1
-		}
-		stored, outcome := w.next(ctx, seq)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			if seq == lo {
-				return lo, storedFound
-			}
-			hi = seq
-		default:
-			lo = stored.Sequence + 1
-			stride *= 2
-		}
-	}
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		stored, outcome := w.next(ctx, mid)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			hi = mid
-		default:
-			lo = stored.Sequence + 1
-		}
-	}
-	return lo, storedFound
 }

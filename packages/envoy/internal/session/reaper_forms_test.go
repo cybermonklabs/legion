@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,13 +46,7 @@ func TestAReapedSessionsStoredCountTakesEachOfItsOwnSubjects(t *testing.T) {
 			t.Fatalf("publish %s: %v", eventID, err)
 		}
 	}
-	form := func(subject string, err error) string {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("a per-session form: %v", err)
-		}
-		return subject
-	}
+	form := ownForm(t)
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
 	first, err := client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(sessionID))
 	if err != nil {
@@ -80,7 +75,188 @@ func TestAReapedSessionsStoredCountTakesEachOfItsOwnSubjects(t *testing.T) {
 	requireNoReaperWarning(t, &logs, reaperAgeWarning)
 }
 
-func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
+// TestAReaperReadsASessionsMailFromWhenItWasLastSeen holds a round to the part of the log behind the
+// moment each session was last seen: nats-server holds every write to the stream while it reads on
+// to a match, so the round reads by one subject's full name and from that moment, and lists only a
+// form whose newest message is new.
+func TestAReaperReadsASessionsMailFromWhenItWasLastSeen(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableReads(t, url)
+	client := setupSessionBus(t, reads.URL())
+	const busy, quiet = "ses_new_mail", "ses_old_mail"
+	store := func(subjects ...string) {
+		t.Helper()
+		for _, subject := range subjects {
+			if _, err := client.JS().Publish(subject, []byte("{}"), natsgo.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("store a message on %s: %v", subject, err)
+			}
+		}
+	}
+	agent, project := contracts.LegacyAgentSubject(busy), contracts.AgentSubject("INFRA", busy)
+	dispatch, otherDispatch := ownForm(t)(native.DispatchAgentSubject("INFRA", busy)), ownForm(t)(native.DispatchAgentSubject("OPS", busy))
+	mergeState := ownForm(t)(native.MergeStateSubject("acme", "widgets", "7", busy))
+	store(project, dispatch, dispatch, otherDispatch, mergeState)
+	store(contracts.LegacyAgentSubject(quiet), contracts.AgentSubject("INFRA", quiet),
+		ownForm(t)(native.DispatchAgentSubject("INFRA", quiet)), ownForm(t)(native.MergeStateSubject("acme", "widgets", "7", quiet)), agent)
+	lastOld, _ := stampsAcrossTheCutoff(t, "new mail", client, agent, func() { store(agent) })
+	store(project, project, dispatch, mergeState, ownForm(t)(native.MergeStateSubject("acme", "widgets", "8", busy)))
+
+	lastSeen := time.UnixMilli(lastOld.UnixMilli() + 1)
+	clock := clocktest.New(lastSeen)
+	var logs logtest.Buffer
+	registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	for _, gone := range []string{busy, quiet} {
+		if err := registry.Put(gone, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+			t.Fatalf("register %s: %v", gone, err)
+		}
+	}
+	clock.Advance(3 * time.Minute)
+	watch := testnats.Connect(t, url)
+	lists, err := watch.SubscribeSync("$JS.API.STREAM.INFO." + bus.Stream)
+	if err != nil {
+		t.Fatalf("watch the round's lists: %v", err)
+	}
+	if err := watch.Flush(); err != nil {
+		t.Fatalf("watch the round's lists: %v", err)
+	}
+	before := len(reads.Reads())
+	if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 2 {
+		t.Fatalf("the round reaped %d records, want both past the horizon", reaped)
+	}
+	for gone, want := range map[string]int{busy: 6, quiet: 0} {
+		requireStoredCount(t, &logs, gone, want)
+	}
+	for _, asked := range reads.Reads()[before:] {
+		if asked.Kind == bustest.LastRead {
+			continue
+		}
+		if strings.ContainsAny(asked.Subject, "*>") {
+			t.Errorf("the round read forward by a filter that names no one subject: %+v", asked)
+		}
+		if asked.Subject == otherDispatch {
+			t.Errorf("the round read forward on a subject with nothing new: %+v", asked)
+		}
+		if asked.Kind == bustest.SinceRead {
+			if !asked.Since.After(lastSeen) {
+				t.Errorf("the round read from before the session was last seen at %s: %+v", lastSeen, asked)
+			}
+			continue
+		}
+		from, err := client.NextStoredMessage(testwait.Context(t), ">", asked.Seq)
+		if err != nil {
+			t.Fatalf("read the message that %+v started at: %v", asked, err)
+		}
+		if !from.Time.After(lastSeen) {
+			t.Errorf("the round read from sequence %d, stored %s, before the session was last seen at %s: %+v", asked.Seq, from.Time, lastSeen, asked)
+		}
+	}
+	if err := watch.Flush(); err != nil {
+		t.Fatalf("take the round's lists: %v", err)
+	}
+	pending, _, err := lists.Pending()
+	if err != nil {
+		t.Fatalf("take the round's lists: %v", err)
+	}
+	var listed []string
+	for range pending {
+		var asked struct {
+			Filter string `json:"subjects_filter"`
+			Offset int    `json:"offset"`
+		}
+		msg, err := lists.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("take one of the round's %d lists: %v", pending, err)
+		}
+		if len(msg.Data) != 0 {
+			if err := json.Unmarshal(msg.Data, &asked); err != nil {
+				t.Fatalf("decode a list %q: %v", msg.Data, err)
+			}
+		}
+		if asked.Filter != "" && asked.Offset == 0 {
+			listed = append(listed, asked.Filter)
+		}
+	}
+	want := []string{contracts.AgentTopicPrefix + "*." + busy, native.DispatchAgentPrefix + "*." + busy, native.GithubMergeStatePrefix + busy + ".>"}
+	if !slices.Equal(listed, want) {
+		t.Errorf("the round listed the subjects under %q, want one list of each form with new mail: %q", listed, want)
+	}
+}
+
+// TestAReaperCountsAMessageBehindOneStoredSinceTheRoundBegan holds the count of a subject whose
+// newest message is past the sequence the round began at: the new one before it still counts.
+func TestAReaperCountsAMessageBehindOneStoredSinceTheRoundBegan(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		subject func(t *testing.T, session string) string
+	}{
+		{"the agent subject", func(_ *testing.T, session string) string { return contracts.LegacyAgentSubject(session) }},
+		{"Dispatch's form", func(t *testing.T, session string) string {
+			return ownForm(t)(native.DispatchAgentSubject("INFRA", session))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			client := setupSessionBus(t, reads.URL())
+			writer := setupNATS(t)
+			const sessionID = "ses_mail_since_the_round"
+			subject := row.subject(t, sessionID)
+			store := func() error {
+				_, err := writer.JS().Publish(subject, []byte("{}"), natsgo.Context(testwait.Context(t)))
+				return err
+			}
+			if err := store(); err != nil {
+				t.Fatalf("store the message before the round: %v", err)
+			}
+			stored, err := client.LastStoredMessage(testwait.Context(t), subject)
+			if err != nil {
+				t.Fatalf("read the stamp of the message before the round: %v", err)
+			}
+			clock := clocktest.New(time.UnixMilli(stored.Time.UnixMilli() - 1))
+			var logs logtest.Buffer
+			registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+				t.Fatalf("register %s: %v", sessionID, err)
+			}
+			clock.Advance(3 * time.Minute)
+			var once sync.Once
+			var late error
+			reads.Before(func(bustest.StoredRead) { once.Do(func() { late = store() }) })
+			if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
+				t.Fatalf("the round reaped %d records, want the one past the horizon", reaped)
+			}
+			if late != nil {
+				t.Fatalf("store a message after the round began: %v", late)
+			}
+			if newest, err := client.LastStoredMessage(testwait.Context(t), subject); err != nil || newest.Sequence <= stored.Sequence {
+				t.Fatalf("UNKNOWN: the newest message is %d, %v; want one stored after the round began", newest.Sequence, err)
+			}
+			requireStoredCount(t, &logs, sessionID, 1)
+		})
+	}
+}
+
+func ownForm(t *testing.T) func(subject string, err error) string {
+	return func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("a per-session form: %v", err)
+		}
+		return subject
+	}
+}
+
+func requireStoredCount(t *testing.T, logs *logtest.Buffer, sessionID string, want int) {
+	t.Helper()
+	line := logs.Lines("session_id=" + sessionID + " ")
+	if !strings.Contains(line, fmt.Sprintf("messages_stored_after_last_seen=%d messages_stored_after_last_seen_bounded=false", want)) {
+		t.Errorf("the round logged %q for %s, want the %d messages stored for it since it was last seen, and a complete count", line, sessionID, want)
+	}
+}
+
+func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, writer string
@@ -105,7 +281,6 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			now := &knownClock{at: time.Now().Add(-time.Minute)}
 			registry := reapingRegistry(t, client, time.Now, WithSessionClock(now.Now), WithSessionLogger(logger))
 			const sessionID = "ses_reaper_project"
-			const legacy = "notifications.agent.ses_reaper_project"
 			subject, query := "notifications.agent.PRIV.ses_reaper_project", "notifications.agent.*.ses_reaper_project"
 			if row.form {
 				subject, query = "notifications.dispatch.agent.PRIV.ses_reaper_project", "notifications.dispatch.agent.*.ses_reaper_project"
@@ -124,7 +299,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 				t.Fatalf("read the stored message's timestamp: %v", err)
 			}
 			now.set(stored.Time.Add(3 * time.Minute))
-			reads.Fail(bustest.NextRead, query, row.misses)
+			reads.Fail(bustest.SinceRead, subject, row.misses)
 			if row.unreadEnd {
 				reads.Fail(bustest.LastRead, query, -1)
 			}
@@ -138,45 +313,41 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 				t.Fatalf("the pass reaped %d records; want the one past its gone horizon", reaped)
 			}
 			queried := reads.Reads()[before:]
-			var legacyReads, projectReads, projectMisses, endReads int
+			var newestReads, projectReads, projectMisses, endReads int
 			for _, read := range queried {
 				switch {
-				case read.Kind == bustest.NextRead && read.Subject == legacy:
-					legacyReads++
-					if read.Unread {
-						t.Errorf("the legacy lane was faulted rather than empty: %+v", read)
-					}
-				case read.Kind == bustest.NextRead && read.Subject == query:
+				case read.Kind == bustest.SinceRead && read.Subject == subject:
 					projectReads++
 					if read.Unread {
 						projectMisses++
 					}
-				case read.Kind == bustest.LastRead && read.Subject == query:
-					endReads++
-					if !read.NoHeader {
-						t.Errorf("the project end read asked for a full message: %+v", read)
+				case read.Kind == bustest.LastRead && (read.Subject == query || read.Subject == subject):
+					if read.NoHeader {
+						endReads++
+					} else {
+						newestReads++
 					}
-				case read.Kind == bustest.NextRead && slices.Contains(bus.SessionOwnSubjects(sessionID), read.Subject):
+				case read.Kind == bustest.LastRead && slices.Contains(bus.SessionOwnSubjects(sessionID), read.Subject):
 					if read.Unread {
-						t.Errorf("a per-session form's subject was faulted rather than empty: %+v", read)
+						t.Errorf("another of the session's own subjects was faulted rather than empty: %+v", read)
 					}
 				default:
 					t.Errorf("the reaper queried an unexpected stored filter: %+v", read)
 				}
 			}
-			wantReads, wantMisses, wantEnds := 2, 0, 0
+			wantNewest, wantReads, wantMisses, wantEnds := 2, 1, 0, 0
 			persistent := row.misses < 0
 			switch {
 			case row.unreadEnd:
-				wantReads, wantMisses, wantEnds = 1, 1, 2
+				wantNewest, wantReads, wantMisses, wantEnds = 1, 0, 0, 2
 			case persistent:
 				wantReads, wantMisses, wantEnds = 2, 2, 2
 			case row.misses == 1:
-				wantReads, wantMisses, wantEnds = 3, 1, 1
+				wantReads, wantMisses, wantEnds = 2, 1, 1
 			}
-			if legacyReads != 2 || projectReads != wantReads || projectMisses != wantMisses || endReads != wantEnds {
-				t.Errorf("the reaper's reads were %+v; want two empty legacy nexts, %d project nexts (%d unread), and %d project end reads",
-					queried, wantReads, wantMisses, wantEnds)
+			if newestReads != wantNewest || projectReads != wantReads || projectMisses != wantMisses || endReads != wantEnds {
+				t.Errorf("the reaper's reads were %+v; want %d of the project's newest message, %d from when the session was last seen (%d unread), and %d project end reads",
+					queried, wantNewest, wantReads, wantMisses, wantEnds)
 			}
 			wantCount := int64(1)
 			if persistent {
@@ -223,10 +394,14 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			}
 			if len(lines) == 1 {
 				line := lines[0]
-				if line["level"] != "ERROR" || line["stream"] != bus.Stream || line["subject"] != query ||
+				unread, read := subject, "since"
+				if row.unreadEnd {
+					unread, read = query, "end"
+				}
+				if line["level"] != "ERROR" || line["stream"] != bus.Stream || line["subject"] != unread ||
 					line["kind"] != "agent" || line["session_id"] != sessionID || line["role"] != nil ||
-					line["read"] != "next" || line["from_sequence"] != float64(1) || line["writer"] != writer {
-					t.Errorf("the reaper's project read logged %+v; want one agent ERROR naming its known literal session and queried wildcard", line)
+					line["read"] != read || line["writer"] != writer {
+					t.Errorf("the reaper's project read logged %+v; want one agent ERROR naming its known session, the %s read and %s", line, read, unread)
 				}
 				if row.unreadEnd {
 					if line["newest_sequence"] != nil {
