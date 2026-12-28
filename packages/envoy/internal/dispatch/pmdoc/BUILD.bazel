@@ -329,6 +329,7 @@ go_test(
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/blockwire",
