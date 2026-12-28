@@ -1746,7 +1746,8 @@ reads the two values it knows, which the check still takes.
 A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
 announcer pass that finds the fleet agreeing on the build that served then fails to make the
 cutover and rolls back, and a server restarted on that build reports `fleet_commit` as `null` on
-`/healthz`. Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
+`/healthz` until one of its passes finds the announcer's lock taken and only reads the last
+announcement. Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
 build that serves:
 
 ```sh
