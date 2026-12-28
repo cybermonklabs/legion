@@ -127,7 +127,7 @@ func lists(t *testing.T, hub Hub, pod, name string) bool {
 // harmless, or reads a server that does not answer as clean.
 func TestHoldDiscovery(t *testing.T) {
 	t.Run("declared servers and strangers", func(t *testing.T) {
-		cluster := holdtest.StartClusterConfig(t, 3, "")
+		cluster := holdtest.StartClusterConfig(t, 3, "authorization {\n  timeout: 3\n}\n")
 		hub := hubOf(holdtest.NewKube(t, cluster))
 		ctx := rowContext(t)
 
@@ -139,7 +139,8 @@ func TestHoldDiscovery(t *testing.T) {
 			require.Equal(t, cluster.Name(i), server.Varz.ServerName, "the declared name is the server's own")
 			require.NotEmpty(t, server.Varz.ServerID)
 		}
-		require.Equal(t, defaultAuthTimeout, declared.AuthTimeout())
+		require.Equal(t, 3*time.Second, declared.AuthTimeout(), "the limit the servers' /varz answers")
+		require.Equal(t, natsserver.AUTH_TIMEOUT, Declared{}.AuthTimeout(), "with no answer, nats-server's own default")
 
 		cluster.Servers[1].Stop(t)
 		_, err = Discover(ctx, hub)
