@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onHookClock, spawnWithinAsync } from "./row-clock";
+import { RemovalWorker, removeEvery } from "./remove-trees-client";
 import { frameLocation } from "./timer-record";
 
 export type TemporaryDirectoriesOptions = {
@@ -26,8 +26,6 @@ export type TemporaryDirectoryMaker = (suffix?: string) => string;
 
 const NO_HOOK_LIMIT = Number.POSITIVE_INFINITY;
 
-const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
-
 export function temporaryDirectories(
   prefix: string,
   options: TemporaryDirectoriesOptions = {}
@@ -36,36 +34,41 @@ export function temporaryDirectories(
   const made: Made[] = [];
   const removed: Made[] = [];
   let rowsEnded = 0;
+  const worker = new RemovalWorker();
   afterEach(async () => {
     rowsEnded += 1;
     const removing = made.splice(0);
-    await removeEvery(removing.map(({ directory }) => directory));
+    await worker.remove(removing.map(({ directory }) => directory));
     removed.push(...removing);
   }, NO_HOOK_LIMIT);
   afterAll(async () => {
-    const back = removed.splice(0).filter(({ directory }) => present(directory));
-    const unremoved =
-      rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => present(directory));
-    if (back.length === 0 && unremoved.length === 0) return;
-    const found = [
-      ...back.map((entry) => ({ entry, how: "exists again after its row's afterEach removed it" })),
-      ...unremoved.map((entry) => ({
-        entry,
-        how: "was made after its row's afterEach, so nothing removed it",
-      })),
-    ].map(
-      ({ entry, how }) =>
-        `${entry.directory} ${how}; made at ${entry.madeAt}; ${what(entry.directory)}`
-    );
-    const refused = await removeEvery(
-      [...back, ...unremoved].map(({ directory }) => directory)
-    ).then(
-      () => "",
-      (error: unknown) => `\n${error instanceof Error ? error.message : String(error)}`
-    );
-    throw new Error(
-      `temporaryDirectories("${prefix}") found what a row left behind:\n  ${found.join("\n  ")}${refused}`
-    );
+    try {
+      const back = removed.splice(0).filter(({ directory }) => present(directory));
+      const unremoved =
+        rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => present(directory));
+      if (back.length === 0 && unremoved.length === 0) return;
+      const found = [
+        ...back.map((entry) => ({ entry, how: "exists again after its row's afterEach removed it" })),
+        ...unremoved.map((entry) => ({
+          entry,
+          how: "was made after its row's afterEach, so nothing removed it",
+        })),
+      ].map(
+        ({ entry, how }) =>
+          `${entry.directory} ${how}; made at ${entry.madeAt}; ${what(entry.directory)}`
+      );
+      const refused = await removeEvery(
+        [...back, ...unremoved].map(({ directory }) => directory)
+      ).then(
+        () => "",
+        (error: unknown) => `\n${error instanceof Error ? error.message : String(error)}`
+      );
+      throw new Error(
+        `temporaryDirectories("${prefix}") found what a row left behind:\n  ${found.join("\n  ")}${refused}`
+      );
+    } finally {
+      await worker.close();
+    }
   }, NO_HOOK_LIMIT);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
@@ -159,22 +162,3 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
   return `${stem.slice(0, end)}-`;
 }
 
-async function removeEvery(directories: readonly string[]): Promise<void> {
-  if (directories.length === 0) return;
-  const removal = await onHookClock(() =>
-    spawnWithinAsync(
-      {
-        part: `the removal of ${directories.join(", ")}`,
-        boundMs: Number.POSITIVE_INFINITY,
-      },
-      [process.execPath, REMOVAL_SCRIPT, ...directories],
-      { cwd: import.meta.dir }
-    )
-  );
-  if (removal.exitCode !== 0) {
-    const said = removal.stderr.trim();
-    throw new Error(
-      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
-    );
-  }
-}

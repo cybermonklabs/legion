@@ -143,6 +143,15 @@ export async function spawnWithinAsync(
   throw timedOut(wait, running, timeout, stderr);
 }
 
+export function processDeadline(wait: Wait): {
+  readonly timeout: number;
+  readonly timedOut: (stderr: Uint8Array) => Error;
+} {
+  const running = currentClock();
+  const timeout = timeoutOf(wait, running);
+  return { timeout, timedOut: (stderr) => timedOut(wait, running, timeout, stderr) };
+}
+
 function timeoutOf(wait: Wait, running: Clock | undefined): number {
   const left =
     running === undefined

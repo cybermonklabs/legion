@@ -10,7 +10,11 @@ import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
 
 const bun = hostTool("bun") ?? "bun";
-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const compiled = process.env.LEGION_DISPATCH_RANK_TEST_ENTRY;
+const COMMAND =
+  compiled === undefined
+    ? [bun, resolve(import.meta.dir, "../../bin/dispatch.ts")]
+    : [resolve(import.meta.dir, "../..", compiled)];
 const ROUTE = "/api/v1/projects/CORE/delivery-rank";
 const ACROSS_ROUTE = "/api/v1/delivery-rank";
 const OPERATION = "POST /api/v1/projects/{key}/delivery-rank";
@@ -114,7 +118,7 @@ async function run(
   argv: readonly string[],
   options: { stdin?: string; host?: "omp" | "claude" } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([bun, ENTRY, ...argv], {
+  const child = Bun.spawn([...COMMAND, ...argv], {
     cwd: home,
     env: {
       ...bunCacheOff,

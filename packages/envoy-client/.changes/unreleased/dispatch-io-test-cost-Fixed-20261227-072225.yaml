@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch configuration tests have separate Bazel targets. The delivery-rank and next-issue
+  tests compile the Dispatch entry once per I/O test run, then start a fresh subprocess for
+  each command. The pipe-output tests still run the entry from source.
+time: 2026-12-27T07:22:25Z

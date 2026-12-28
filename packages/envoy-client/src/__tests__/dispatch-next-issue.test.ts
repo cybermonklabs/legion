@@ -12,7 +12,11 @@ import { routeAnswer } from "../../test/route-answers";
 import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
-const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
+const compiled = process.env.LEGION_DISPATCH_RANK_TEST_ENTRY;
+const COMMAND =
+  compiled === undefined
+    ? [bun, resolve(import.meta.dir, "../../bin/dispatch.ts")]
+    : [resolve(import.meta.dir, "../..", compiled)];
 const ROUTE = "/api/v1/delivery-rank";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
@@ -138,7 +142,7 @@ async function run(
   flags: readonly string[] = [],
   options: { host?: "omp" | "claude" } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([bun, ENTRY, "next-issue", ...flags], {
+  const child = Bun.spawn([...COMMAND, "next-issue", ...flags], {
     cwd: home,
     env: {
       ...bunCacheOff,
