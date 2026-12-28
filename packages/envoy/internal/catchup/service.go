@@ -58,6 +58,7 @@ type Service struct {
 	mu           sync.Mutex
 	first        *logins
 	logins       *logins
+	apartUntil   time.Time
 	status       string
 	why          string
 	failure      failure

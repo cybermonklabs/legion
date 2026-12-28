@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -30,7 +31,7 @@ func TestTheServerRefusesWhatEachLoginMayNotDo(t *testing.T) {
 	}{
 		natsgrant.KindCatchupAnswer: {serviceToken,
 			[]string{victim, record, readPresence, "$JS.API.INFO", "_INBOX.x", other + ".roles.x", "_R_.x", heartbeatSubject(t, sessionA)},
-			[]string{"$KV.>", "_INBOX.>", other + ".>", natsgrant.CatchupHeartbeats}},
+			[]string{"$KV.>", "_INBOX.>", other + ".>", native.CatchupPrefix + ">", natsgrant.CatchupHeartbeats + " another-queue"}},
 		natsgrant.KindCatchupStore: {serviceToken,
 			[]string{own + ".x", "_R_.x", readPresence, "$JS.API.DIRECT.GET." + presenceStream + "." + victim, "$JS.API.STREAM.PURGE." + presenceStream, heartbeatSubject(t, sessionA)},
 			[]string{"$KV.>", natsgrant.CatchupHeartbeats, own + ".>"}},
@@ -46,12 +47,14 @@ func TestTheServerRefusesWhatEachLoginMayNotDo(t *testing.T) {
 			require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
 			require.ErrorContains(t, err, `Publish to "`+subject+`"`)
 		}
-		for _, subject := range row.subscribe {
-			_, err := conn.SubscribeSync(subject)
+		for _, entry := range row.subscribe {
+			subject, queue, _ := strings.Cut(entry, " ")
+			_, err := conn.QueueSubscribeSync(subject, queue)
 			require.NoError(t, err)
-			err = testwait.Receive(t, user+"'s subscription to "+subject+" to be refused", errs)
+			err = testwait.Receive(t, user+"'s subscription to "+entry+" to be refused", errs)
 			require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
 			require.ErrorContains(t, err, `Subscription to "`+subject+`"`)
+			require.ErrorContains(t, err, queue)
 		}
 	}
 	require.Empty(t, h.instances(t, sessionA))
