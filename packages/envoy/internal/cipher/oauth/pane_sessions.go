@@ -257,7 +257,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
 	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
-	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) || p.fixedSession(session) {
+	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) {
 		return exchange.Claims{}, refused
 	}
 	bound, person, err := p.store.PaneSessionRegistered(ctx, machine, session)
