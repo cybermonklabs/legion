@@ -1682,7 +1682,7 @@ ARRAY JOIN visits AS v
 WHERE v.session = '' AND notEmpty(v.sessions);
 ```
 
-It is done when none of those issues has a stored row older than the insert, read as above.
+It is done when none of those issues has a stored row older than the insert, read as above. `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` runs this statement and that read as this page writes them, and `TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` the statement above.
 
 `legion_dispatch_reader` reads each view and table; `legion_reader` reads each view through its `_public` view, which keeps the rows of projects marked public.
 

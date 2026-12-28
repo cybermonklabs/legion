@@ -114,12 +114,14 @@ A later `Start` in the same binary, for example under `-test.count` or in a seco
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
-Two tests apply all of them on purpose, because each asks what the newest public views show of a row stored earlier: `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView`.
+Four tests apply all of them on purpose. `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.
+`TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` and `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` each ask what a whole upgrade leaves of the visits stored before it: no migration may change them.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.
 When its whole target takes more than 20 s on a calm machine, move its start forward: give the target a prepared state with a later cutoff, and set `laterMigrationsStart` to that cutoff.
 Then also run the timeline's refresh once after the last migration, over the rows that the older release stored: today the test leaves that out for its time.
 `TestEachLaterMigrationRunsAgainOverWhatItMade` and `TestEachNewestMigrationRunsAgainOverWhatItMade` send each migration from `laterMigrationsStart` on a second time, each in its own target: the first those before `newestMigrationsStart`, the second those from it on.
-When the second takes more than 15 s on the build service, move `newestMigrationsStart` forward together with the cutoff of the prepared state that its target names.
+When the second takes more than 15 s on the build service, move its start forward: give the target a prepared state of its own with a later cutoff, and set `newestMigrationsStart` to that cutoff.
+Leave `state_before_phase_session_end` cut before `20261227063300`: the two tests of the stored visits need the store just before that migration.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
 Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
