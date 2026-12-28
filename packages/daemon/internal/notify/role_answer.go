@@ -20,8 +20,7 @@ type RoleAnswer struct {
 }
 
 // Published is the outcome of a send that the role service answered with a: what a sender does with each answer
-// is what it does with the listener's answer of the same meaning. A refusal hands on the epoch of the holder it names,
-// so that a later answer about an earlier holder counts as one.
+// is what it does with the listener's answer of the same meaning.
 func (a RoleAnswer) Published(topic string) (Published, error) {
 	switch a.Outcome {
 	case "delivered":
@@ -31,7 +30,7 @@ func (a RoleAnswer) Published(topic string) (Published, error) {
 	case "ended":
 		return Published{}, a.failed(topic, &EndedError{Reason: a.Reason})
 	case "refused":
-		return Published{Epoch: a.Epoch}, refusedPublish{a.failed(topic, a.refusal(strings.TrimPrefix(topic, RoleTopicPrefix)))}
+		return Published{}, refusedPublish{a.failed(topic, a.refusal(strings.TrimPrefix(topic, RoleTopicPrefix)))}
 	}
 	return Published{}, &UndecidedError{Role: strings.TrimPrefix(topic, RoleTopicPrefix), Answer: a.Outcome, After: a.RetryAfter,
 		Err: a.failed(topic, errors.New("no session is known to have the message"))}
