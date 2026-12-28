@@ -18,7 +18,6 @@ import {
   type FanoutMarkerInput,
   type FanoutMarkerKind,
   type FrameRefusal,
-  fanoutCopyHeaderMaxBytes,
   fanoutMarkerId,
   formatNatsTimeStamp,
   headerBlockBytes,
@@ -30,7 +29,6 @@ import {
   PROJECT_KEY_MAX_BYTES,
   parseNatsTimeStamp,
   REPUBLISH_HEADER_GROWTH_BYTES,
-  ROLE_COPY_HEADER_MAX_BYTES,
   republishedFrameMaxBytes,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
@@ -136,11 +134,9 @@ const frames = read<{
 
 const budgets = read<{
   fanout_copy_header_base_bytes: number;
-  role_copy_header_max_bytes: number;
   session_contexts_max_ids: number;
   copy_header_bounds: {
     context_cap: number;
-    fanout_copy_header_max_bytes: number;
     copy_header_max_bytes: number;
     service_frame_header_max_bytes: number;
   }[];
@@ -749,7 +745,6 @@ describe("Nats-Time-Stamp", () => {
 describe("the stage budgets", () => {
   test("hold the committed bounds, every header block under JetStream's header limit", () => {
     expect(FANOUT_COPY_HEADER_BASE_BYTES).toBe(budgets.fanout_copy_header_base_bytes);
-    expect(ROLE_COPY_HEADER_MAX_BYTES).toBe(budgets.role_copy_header_max_bytes);
     expect(SESSION_CONTEXTS_MAX_IDS).toBe(budgets.session_contexts_max_ids);
     expect(REPUBLISH_HEADER_GROWTH_BYTES).toBe(budgets.republish_header_growth_bytes);
     expect(SESSION_SERVICE_FRAME_HEADER_BASE_BYTES).toBe(
@@ -761,7 +756,6 @@ describe("the stage budgets", () => {
       SESSION_CONTEXTS_MAX_IDS
     );
     for (const bound of budgets.copy_header_bounds) {
-      expect(fanoutCopyHeaderMaxBytes(bound.context_cap)).toBe(bound.fanout_copy_header_max_bytes);
       expect(copyHeaderMaxBytes(bound.context_cap)).toBe(bound.copy_header_max_bytes);
       expect(serviceFrameHeaderMaxBytes(bound.context_cap)).toBe(
         bound.service_frame_header_max_bytes
@@ -770,10 +764,10 @@ describe("the stage budgets", () => {
         copyHeaderMaxBytes(bound.context_cap) + REPUBLISH_HEADER_GROWTH_BYTES
       ).toBeLessThanOrEqual(JETSTREAM_HEADER_MAX_BYTES);
     }
-    expect(() => fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS + 1)).toThrow(RangeError);
-    expect(() => fanoutCopyHeaderMaxBytes(0)).toThrow(RangeError);
+    expect(() => copyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS + 1)).toThrow(RangeError);
+    expect(() => copyHeaderMaxBytes(0)).toThrow(RangeError);
     expect(
-      fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS) + 65 + REPUBLISH_HEADER_GROWTH_BYTES
+      copyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS) + 65 + REPUBLISH_HEADER_GROWTH_BYTES
     ).toBeGreaterThan(JETSTREAM_HEADER_MAX_BYTES);
   });
 

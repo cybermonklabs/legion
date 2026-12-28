@@ -13,16 +13,14 @@ import {
 } from "./envoy-native-digest";
 import {
   buildFanoutCopyHeader,
-  buildRoleCopyHeader,
   copyHeaderFits,
+  copyHeaderMaxBytes,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
-  fanoutCopyHeaderMaxBytes,
   headerBlockBytes,
   NATS_TTL_HEADER,
   type NativeHeaders,
   parseSessionContextsHeader,
-  ROLE_COPY_HEADER_MAX_BYTES,
   SESSION_CONTEXTS_HEADER,
   sessionContextsHeaderValue,
 } from "./envoy-native-frames";
@@ -39,7 +37,6 @@ type CopyHeaderVectorInput = {
   readonly source_stream_id?: string;
   readonly source_seq?: string;
   readonly source_headers?: [string, string][];
-  readonly origin_subject?: string;
   readonly sender: string;
   readonly publication_id: PublicationIdVector;
   readonly origin_project: string;
@@ -50,7 +47,6 @@ type CopyHeaderVectorInput = {
   readonly fence_partition?: string;
   readonly fence_seq?: string;
   readonly nonce?: string;
-  readonly expected_last_subject_sequence?: string;
 };
 
 const fixture = JSON.parse(
@@ -69,7 +65,6 @@ const fixture = JSON.parse(
   copy_ids: { name: string; digest: string; mailbox_subject: string; copy_id: string }[];
   copy_headers: {
     name: string;
-    writer: "fanout" | "role";
     at_bound?: true;
     input: CopyHeaderVectorInput;
     headers: [string, string][];
@@ -97,7 +92,7 @@ const least = {
   kind_pairs: 1,
   publication_digest_headers: 8,
   copy_ids: 4,
-  copy_headers: 7,
+  copy_headers: 5,
   session_contexts_values: 10,
   session_contexts_headers: 14,
 } as const;
@@ -131,31 +126,20 @@ function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeH
     kind: input.publication_id.kind,
     text: input.publication_id.text,
   };
-  if (vector.writer === "fanout") {
-    return buildFanoutCopyHeader({
-      sourceSubject: input.source_subject as string,
-      sourceStreamId: input.source_stream_id as string,
-      sourceSeq: BigInt(input.source_seq as string),
-      sender: input.sender,
-      publicationId,
-      originProject: input.origin_project,
-      mailboxSubject: input.mailbox_subject,
-      mailboxStreamId: input.mailbox_stream_id,
-      sessionContexts: input.session_contexts ?? [],
-      contextCap: input.context_cap as number,
-      fencePartition: BigInt(input.fence_partition as string),
-      fenceSeq: BigInt(input.fence_seq as string),
-      ...(input.nonce === undefined ? {} : { nonce: input.nonce }),
-    });
-  }
-  return buildRoleCopyHeader({
-    originSubject: input.origin_subject as string,
+  return buildFanoutCopyHeader({
+    sourceSubject: input.source_subject as string,
+    sourceStreamId: input.source_stream_id as string,
+    sourceSeq: BigInt(input.source_seq as string),
     sender: input.sender,
     publicationId,
     originProject: input.origin_project,
     mailboxSubject: input.mailbox_subject,
     mailboxStreamId: input.mailbox_stream_id,
-    expectedLastSubjectSequence: BigInt(input.expected_last_subject_sequence as string),
+    sessionContexts: input.session_contexts ?? [],
+    contextCap: input.context_cap as number,
+    fencePartition: BigInt(input.fence_partition as string),
+    fenceSeq: BigInt(input.fence_seq as string),
+    ...(input.nonce === undefined ? {} : { nonce: input.nonce }),
   });
 }
 
@@ -264,7 +248,7 @@ describe("the copy header", () => {
       const headers = buildCopyHeader(vector);
       expect(headers).toEqual(vector.headers);
       expect(headerBlockBytes(headers)).toBe(vector.bytes);
-      expect(copyHeaderFits(vector.bytes, vector.input.context_cap ?? 1)).toBe(true);
+      expect(copyHeaderFits(vector.bytes, vector.input.context_cap as number)).toBe(true);
       for (const header of vector.input.source_headers ?? []) {
         expect(headers).not.toContainEqual(header);
       }
@@ -275,17 +259,13 @@ describe("the copy header", () => {
     test(`${vector.name} is exactly its writer's stated bound`, () => {
       const headers = buildCopyHeader(vector);
       const size = headerBlockBytes(headers);
-      if (vector.writer === "role") {
-        expect(size).toBe(ROLE_COPY_HEADER_MAX_BYTES);
-        return;
-      }
       const cap = vector.input.context_cap as number;
       expect(headers).toContainEqual([NATS_TTL_HEADER, FANOUT_COPY_TTL]);
       expect(vector.input.session_contexts?.length).toBe(cap);
       const formula =
         FANOUT_COPY_HEADER_BASE_BYTES + SESSION_CONTEXTS_HEADER.length + 2 + (65 * cap - 1) + 2;
       expect(size).toBe(formula);
-      expect(fanoutCopyHeaderMaxBytes(cap)).toBe(formula);
+      expect(copyHeaderMaxBytes(cap)).toBe(formula);
       expect(copyHeaderFits(size, cap)).toBe(true);
       expect(copyHeaderFits(size + 1, cap)).toBe(false);
     });
@@ -293,7 +273,7 @@ describe("the copy header", () => {
 
   test("the largest copy headers are at context caps of 1, 8 and 64", () => {
     const caps = fixture.copy_headers.flatMap((vector) =>
-      vector.at_bound && vector.writer === "fanout" ? [vector.input.context_cap] : []
+      vector.at_bound ? [vector.input.context_cap] : []
     );
     expect(caps).toEqual([1, 8, 64]);
   });

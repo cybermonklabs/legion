@@ -15,11 +15,9 @@ import (
 
 type budgetVectors struct {
 	FanoutCopyHeaderBaseBytes int `json:"fanout_copy_header_base_bytes"`
-	RoleCopyHeaderMaxBytes    int `json:"role_copy_header_max_bytes"`
 	SessionContextsMaxIDs     int `json:"session_contexts_max_ids"`
 	CopyHeaderBounds          []struct {
 		ContextCap                 int `json:"context_cap"`
-		FanoutCopyHeaderMaxBytes   int `json:"fanout_copy_header_max_bytes"`
 		CopyHeaderMaxBytes         int `json:"copy_header_max_bytes"`
 		ServiceFrameHeaderMaxBytes int `json:"service_frame_header_max_bytes"`
 	} `json:"copy_header_bounds"`
@@ -78,33 +76,22 @@ type budgetVectors struct {
 	} `json:"takes"`
 }
 
-func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.Headers, error) {
+func buildCopyHeader(t *testing.T, in copyHeaderInput) (native.Headers, error) {
 	t.Helper()
-	if writer == "fanout" {
-		return native.BuildFanoutCopyHeader(native.FanoutCopy{
-			SourceSubject:   in.SourceSubject,
-			SourceStreamID:  in.SourceStreamID,
-			SourceSeq:       in.SourceSeq,
-			Sender:          in.Sender,
-			PublicationID:   in.PublicationID.asWritten(t),
-			OriginProject:   in.OriginProject,
-			MailboxSubject:  in.MailboxSubject,
-			MailboxStreamID: in.MailboxStreamID,
-			SessionContexts: in.SessionContexts,
-			ContextCap:      in.ContextCap,
-			FencePartition:  in.FencePartition,
-			FenceSeq:        in.FenceSeq,
-			Nonce:           in.Nonce,
-		})
-	}
-	return native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:               in.OriginSubject,
-		Sender:                      in.Sender,
-		PublicationID:               in.PublicationID.asWritten(t),
-		OriginProject:               in.OriginProject,
-		MailboxSubject:              in.MailboxSubject,
-		MailboxStreamID:             in.MailboxStreamID,
-		ExpectedLastSubjectSequence: in.ExpectedLastSubjectSequence,
+	return native.BuildFanoutCopyHeader(native.FanoutCopy{
+		SourceSubject:   in.SourceSubject,
+		SourceStreamID:  in.SourceStreamID,
+		SourceSeq:       in.SourceSeq,
+		Sender:          in.Sender,
+		PublicationID:   in.PublicationID.asWritten(t),
+		OriginProject:   in.OriginProject,
+		MailboxSubject:  in.MailboxSubject,
+		MailboxStreamID: in.MailboxStreamID,
+		SessionContexts: in.SessionContexts,
+		ContextCap:      in.ContextCap,
+		FencePartition:  in.FencePartition,
+		FenceSeq:        in.FenceSeq,
+		Nonce:           in.Nonce,
 	})
 }
 
@@ -138,9 +125,9 @@ func TestCopyHeaderBound(t *testing.T) {
 	readVectors(t, "digest", &digests)
 	var vectors budgetVectors
 	readVectors(t, "budgets", &vectors)
-	atLeast(t, "copy headers", len(digests.CopyHeaders), 7)
+	atLeast(t, "copy headers", len(digests.CopyHeaders), 5)
 	atLeast(t, "copy header bounds", len(vectors.CopyHeaderBounds), 4)
-	atLeast(t, "header blocks", len(vectors.HeaderBlocks), 6)
+	atLeast(t, "header blocks", len(vectors.HeaderBlocks), 5)
 	atLeast(t, "stages", len(vectors.Stages), 5)
 	atLeast(t, "pages", len(vectors.Pages), 3)
 	atLeast(t, "takes", len(vectors.Takes), 5)
@@ -149,14 +136,14 @@ func TestCopyHeaderBound(t *testing.T) {
 	var largestCaps []int
 	for _, vector := range digests.CopyHeaders {
 		t.Run(vector.Name, func(t *testing.T) {
-			headers, err := buildCopyHeader(t, vector.Writer, vector.Input)
+			headers, err := buildCopyHeader(t, vector.Input)
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
 			if got := pairsOf(headers); !slices.Equal(got, vector.Headers) {
 				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
 			}
-			contextCap := max(vector.Input.ContextCap, 1)
+			contextCap := vector.Input.ContextCap
 			size := encodedSize(t, headers)
 			if size != vector.Bytes || !native.CopyHeaderFits(size, contextCap) {
 				t.Fatalf("encoded %d bytes (fits %v under a cap of %d), want %d", size, native.CopyHeaderFits(size, contextCap), contextCap, vector.Bytes)
@@ -169,12 +156,6 @@ func TestCopyHeaderBound(t *testing.T) {
 			if !vector.AtBound {
 				return
 			}
-			if vector.Writer == "role" {
-				if size != native.RoleCopyHeaderMaxBytes {
-					t.Fatalf("the largest role copy header is %d bytes, want RoleCopyHeaderMaxBytes = %d", size, native.RoleCopyHeaderMaxBytes)
-				}
-				return
-			}
 			largestCaps = append(largestCaps, contextCap)
 			if !slices.Contains(headers, native.HeaderField{Name: native.HeaderNatsTTL, Value: native.FanoutCopyTTL}) {
 				t.Errorf("the largest copy header carries no %s: %s", native.HeaderNatsTTL, native.FanoutCopyTTL)
@@ -183,7 +164,7 @@ func TestCopyHeaderBound(t *testing.T) {
 				t.Errorf("the largest copy header names %d contexts, want its cap %d", len(vector.Input.SessionContexts), contextCap)
 			}
 			formula := native.FanoutCopyHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*contextCap - 1 + len("\r\n")
-			bound, err := native.FanoutCopyHeaderMaxBytes(contextCap)
+			bound, err := native.CopyHeaderMaxBytes(contextCap)
 			if err != nil || size != formula || bound != formula {
 				t.Fatalf("the largest copy header at a cap of %d is %d bytes, its bound %d (%v); want both %d", contextCap, size, bound, err, formula)
 			}
@@ -198,7 +179,6 @@ func TestCopyHeaderBound(t *testing.T) {
 
 	for name, pair := range map[string][2]int{
 		"fan-out copy header base":   {native.FanoutCopyHeaderBaseBytes, vectors.FanoutCopyHeaderBaseBytes},
-		"role copy header":           {native.RoleCopyHeaderMaxBytes, vectors.RoleCopyHeaderMaxBytes},
 		"most context ids":           {native.SessionContextsMaxIDs, vectors.SessionContextsMaxIDs},
 		"republish growth":           {native.RepublishHeaderGrowthBytes, vectors.RepublishHeaderGrowthBytes},
 		"session service frame base": {native.SessionServiceFrameHeaderBaseBytes, vectors.SessionServiceFrameHeaderBaseBytes},
@@ -210,12 +190,11 @@ func TestCopyHeaderBound(t *testing.T) {
 		}
 	}
 	for _, bound := range vectors.CopyHeaderBounds {
-		fanout, err1 := native.FanoutCopyHeaderMaxBytes(bound.ContextCap)
-		copyBound, err2 := native.CopyHeaderMaxBytes(bound.ContextCap)
-		service, err3 := native.ServiceFrameHeaderMaxBytes(bound.ContextCap)
-		got := []int{fanout, copyBound, service}
-		want := []int{bound.FanoutCopyHeaderMaxBytes, bound.CopyHeaderMaxBytes, bound.ServiceFrameHeaderMaxBytes}
-		if err := errors.Join(err1, err2, err3); err != nil || !slices.Equal(got, want) {
+		copyBound, err1 := native.CopyHeaderMaxBytes(bound.ContextCap)
+		service, err2 := native.ServiceFrameHeaderMaxBytes(bound.ContextCap)
+		got := []int{copyBound, service}
+		want := []int{bound.CopyHeaderMaxBytes, bound.ServiceFrameHeaderMaxBytes}
+		if err := errors.Join(err1, err2); err != nil || !slices.Equal(got, want) {
 			t.Errorf("context cap %d: bounds %v (%v), want %v", bound.ContextCap, got, err, want)
 		}
 		if copyBound+native.RepublishHeaderGrowthBytes > native.JetStreamHeaderMaxBytes || service > native.JetStreamHeaderMaxBytes {

@@ -80,9 +80,6 @@ import {
   PROJECT_KEY_MAX_BYTES,
   REPUBLISH_HEADER_GROWTH_BYTES,
   RESTORED_THROUGH_FIELD,
-  ROLE_COPY_HEADER_MAX_BYTES,
-  ROLE_COPY_MSG_ID_PREFIX,
-  ROLE_COPY_TTL,
   ROLE_PREDECESSOR_HEADER,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
@@ -206,11 +203,9 @@ ${constBlock(
     ["HeaderSessionContexts", SESSION_CONTEXTS_HEADER],
   ]
 )}
-${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
+${constBlock("// The age and the Nats-Msg-Id prefix of a fan-out copy.", [
   ["FanoutCopyTTL", FANOUT_COPY_TTL],
-  ["RoleCopyTTL", ROLE_COPY_TTL],
   ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
-  ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
 ])}
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
@@ -236,7 +231,7 @@ ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 82,589 bytes under its 4,608-byte header block, its subject not counted.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (CopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 82,589 bytes under its 4,608-byte header block, its subject not counted.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
     ["NatsMaxControlLineBytes", NATS_MAX_CONTROL_LINE_BYTES],
@@ -247,7 +242,6 @@ ${constBlock(
     ["JetStreamHeaderMaxBytes", JETSTREAM_HEADER_MAX_BYTES],
     ["JSONSequenceMax", JSON_SEQUENCE_MAX],
     ["FanoutCopyHeaderBaseBytes", FANOUT_COPY_HEADER_BASE_BYTES],
-    ["RoleCopyHeaderMaxBytes", ROLE_COPY_HEADER_MAX_BYTES],
     ["SessionContextsMaxIDs", SESSION_CONTEXTS_MAX_IDS],
     ["RepublishHeaderGrowthBytes", REPUBLISH_HEADER_GROWTH_BYTES],
     ["SessionServiceFrameHeaderBaseBytes", SESSION_SERVICE_FRAME_HEADER_BASE_BYTES],

@@ -13,7 +13,6 @@ import {
 import {
   ENVOY_MAILBOX_FENCE_PREFIX,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
   isSubjectToken,
@@ -68,9 +67,7 @@ export const GAP_LOSS_HEADER = "Envoy-Gap-Loss";
 export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
 
 export const FANOUT_COPY_TTL = "72h";
-export const ROLE_COPY_TTL = "never";
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
-export const ROLE_COPY_MSG_ID_PREFIX = "role-copy:";
 
 export const FRAME_KINDS = ["republished", "catchup"] as const;
 export type FrameKind = (typeof FRAME_KINDS)[number];
@@ -145,14 +142,6 @@ export function isOriginSubject(value: string): boolean {
   return (
     value !== "" && utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
   );
-}
-
-function isRoleMailboxSubject(subject: string): boolean {
-  if (!subject.startsWith(ENVOY_ROLE_MAILBOX_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
-    return false;
-  }
-  const tokens = subject.slice(ENVOY_ROLE_MAILBOX_PREFIX.length).split(".");
-  return tokens.length === 2 && tokens.every(isSubjectToken);
 }
 
 export function formatSequence(seq: bigint): string {
@@ -260,17 +249,6 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
   SESSION_COPY_ENVOY_BYTES +
   LINE_END.length;
 
-export const ROLE_COPY_HEADER_MAX_BYTES =
-  HEADER_PREAMBLE.length +
-  headerLineBytes(NATS_TTL_HEADER, ROLE_COPY_TTL.length) +
-  headerLineBytes(NATS_MSG_ID_HEADER, ROLE_COPY_MSG_ID_PREFIX.length + DIGEST_HEX_LENGTH) +
-  headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
-  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
-  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
-  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
-  LINE_END.length;
-
 function republishLinesBytes(subjectBytes: number): number {
   return (
     headerLineBytes(NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM.length) +
@@ -329,13 +307,9 @@ function checkContextCap(contextCap: number): void {
   }
 }
 
-export function fanoutCopyHeaderMaxBytes(contextCap: number): number {
+export function copyHeaderMaxBytes(contextCap: number): number {
   checkContextCap(contextCap);
   return FANOUT_COPY_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
-}
-
-export function copyHeaderMaxBytes(contextCap: number): number {
-  return Math.max(fanoutCopyHeaderMaxBytes(contextCap), ROLE_COPY_HEADER_MAX_BYTES);
 }
 
 export function copyHeaderFits(bytes: number, contextCap: number): boolean {
@@ -433,24 +407,6 @@ export interface FanoutCopyInput {
   readonly nonce?: string;
 }
 
-export interface RoleCopyInput {
-  readonly originSubject: string;
-  readonly sender: string;
-  readonly publicationId: PublicationId;
-  readonly originProject: string;
-  readonly mailboxSubject: string;
-  readonly mailboxStreamId: string;
-  readonly expectedLastSubjectSequence: bigint;
-}
-
-function checkCopyCommon(originSubject: string, originProject: string, mailboxStreamId: string) {
-  if (!isOriginSubject(originSubject)) throw new TypeError("the origin subject is no subject");
-  if (!isOriginProject(originProject)) {
-    throw new TypeError("the origin project is neither empty nor a project key");
-  }
-  if (!isStreamId(mailboxStreamId)) throw new TypeError("the mailbox stream id is no stream id");
-}
-
 function fanoutWriterHeaders(
   id: string,
   nonce: string | undefined,
@@ -472,7 +428,15 @@ function fanoutWriterHeaders(
 }
 
 export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
-  checkCopyCommon(input.sourceSubject, input.originProject, input.mailboxStreamId);
+  if (!isOriginSubject(input.sourceSubject)) {
+    throw new TypeError("the origin subject is no subject");
+  }
+  if (!isOriginProject(input.originProject)) {
+    throw new TypeError("the origin project is neither empty nor a project key");
+  }
+  if (!isStreamId(input.mailboxStreamId)) {
+    throw new TypeError("the mailbox stream id is no stream id");
+  }
   const mailbox = parseSessionMailboxSubject(input.mailboxSubject);
   if (mailbox === undefined) throw new TypeError("a fan-out copy goes to a session mailbox");
   if (!isStreamId(input.sourceStreamId))
@@ -647,23 +611,6 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
     }
   }
   return headers;
-}
-
-export function buildRoleCopyHeader(input: RoleCopyInput): NativeHeaders {
-  checkCopyCommon(input.originSubject, input.originProject, input.mailboxStreamId);
-  if (!isRoleMailboxSubject(input.mailboxSubject)) {
-    throw new TypeError("a role copy goes to a role mailbox");
-  }
-  const digest = publicationDigest(input.sender, input.publicationId, input.originSubject);
-  return [
-    [NATS_TTL_HEADER, ROLE_COPY_TTL],
-    [NATS_MSG_ID_HEADER, `${ROLE_COPY_MSG_ID_PREFIX}${digest}`],
-    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(input.expectedLastSubjectSequence)],
-    [PUBLICATION_DIGEST_HEADER, digest],
-    [ORIGIN_SUBJECT_HEADER, input.originSubject],
-    [ORIGIN_PROJECT_HEADER, input.originProject],
-    [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
-  ];
 }
 
 export interface FrameCopy {

@@ -70,7 +70,6 @@ type digestVectors struct {
 	} `json:"copy_ids"`
 	CopyHeaders []struct {
 		Name    string          `json:"name"`
-		Writer  string          `json:"writer"`
 		AtBound bool            `json:"at_bound"`
 		Input   copyHeaderInput `json:"input"`
 		Headers [][2]string     `json:"headers"`
@@ -93,22 +92,20 @@ type digestVectors struct {
 }
 
 type copyHeaderInput struct {
-	SourceSubject               string              `json:"source_subject"`
-	SourceStreamID              string              `json:"source_stream_id"`
-	SourceSeq                   uint64              `json:"source_seq,string"`
-	SourceHeaders               [][2]string         `json:"source_headers"`
-	OriginSubject               string              `json:"origin_subject"`
-	Sender                      string              `json:"sender"`
-	PublicationID               publicationIDVector `json:"publication_id"`
-	OriginProject               string              `json:"origin_project"`
-	MailboxSubject              string              `json:"mailbox_subject"`
-	MailboxStreamID             string              `json:"mailbox_stream_id"`
-	SessionContexts             []string            `json:"session_contexts"`
-	ContextCap                  int                 `json:"context_cap"`
-	FencePartition              uint64              `json:"fence_partition,string"`
-	FenceSeq                    uint64              `json:"fence_seq,string"`
-	Nonce                       string              `json:"nonce"`
-	ExpectedLastSubjectSequence uint64              `json:"expected_last_subject_sequence,string"`
+	SourceSubject   string              `json:"source_subject"`
+	SourceStreamID  string              `json:"source_stream_id"`
+	SourceSeq       uint64              `json:"source_seq,string"`
+	SourceHeaders   [][2]string         `json:"source_headers"`
+	Sender          string              `json:"sender"`
+	PublicationID   publicationIDVector `json:"publication_id"`
+	OriginProject   string              `json:"origin_project"`
+	MailboxSubject  string              `json:"mailbox_subject"`
+	MailboxStreamID string              `json:"mailbox_stream_id"`
+	SessionContexts []string            `json:"session_contexts"`
+	ContextCap      int                 `json:"context_cap"`
+	FencePartition  uint64              `json:"fence_partition,string"`
+	FenceSeq        uint64              `json:"fence_seq,string"`
+	Nonce           string              `json:"nonce"`
 }
 
 func TestPublicationDigestVectors(t *testing.T) {

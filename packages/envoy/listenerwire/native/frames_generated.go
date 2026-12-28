@@ -75,12 +75,10 @@ const (
 	HeaderSessionContexts                        = "Envoy-Session-Contexts"
 )
 
-// The age and the Nats-Msg-Id prefix of each writer's copies.
+// The age and the Nats-Msg-Id prefix of a fan-out copy.
 const (
-	FanoutCopyTTL       = "72h"
-	RoleCopyTTL         = "never"
-	FanoutMsgIDPrefix   = "envoy-fanout:"
-	RoleCopyMsgIDPrefix = "role-copy:"
+	FanoutCopyTTL     = "72h"
+	FanoutMsgIDPrefix = "envoy-fanout:"
 )
 
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
@@ -128,7 +126,7 @@ var (
 // and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of
 // NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header
 // and the largest service frame of a session copy are functions of the context cap
-// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
+// (CopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
 // 82,589 bytes under its 4,608-byte header block, its subject not counted.
@@ -142,7 +140,6 @@ const (
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
 	FanoutCopyHeaderBaseBytes          = 4715
-	RoleCopyHeaderMaxBytes             = 4450
 	SessionContextsMaxIDs              = 870
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742

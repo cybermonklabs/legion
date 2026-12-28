@@ -26,18 +26,6 @@ func NewContextAuthority(scope string, readOnly bool, projects []string, owner s
 	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, onBehalfOf: onBehalfOf, made: true}
 }
 
-func (a ContextAuthority) Scope() string { return a.scope }
-
-func (a ContextAuthority) ReadOnly() bool { return a.readOnly }
-
-func (a ContextAuthority) Projects() []string { return slices.Clone(a.projects) }
-
-func (a ContextAuthority) Owner() string { return a.owner }
-
-func (a ContextAuthority) BindingGeneration() uint64 { return a.bindingGeneration }
-
-func (a ContextAuthority) OnBehalfOf() string { return a.onBehalfOf }
-
 func ValidContextOwner(owner string) bool {
 	return contextOwnerPattern.MatchString(owner)
 }

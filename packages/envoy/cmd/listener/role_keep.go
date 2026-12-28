@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1423,11 +1421,6 @@ func (d keptRoleDrop) explanation() string {
 	return text
 }
 
-func keyedEventID(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:16])
-}
-
 const (
 	deadLetterKeyPrefix = "envoy.dead-letter."
 	receiptKeyPrefix    = "envoy.receipt."
@@ -1446,7 +1439,7 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		"The key of the message is " + senderKey + ". " + deadLetterNewKey,
 	}, "\n")
 	letter := contracts.Envelope{
-		EventID:        keyedEventID(key),
+		EventID:        id.Keyed(key),
 		Source:         "envoy",
 		SourceEventID:  item.EventID,
 		Topic:          contracts.LegacyAgentSubject(item.SourceSession),
@@ -1502,7 +1495,7 @@ func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder strin
 		"The key of the message is " + owed.Key + ".",
 	}, "\n")
 	return contracts.Envelope{
-		EventID:         keyedEventID(owed.ID),
+		EventID:         id.Keyed(owed.ID),
 		Source:          "envoy",
 		SourceEventID:   item.EventID,
 		SourceDedupeKey: owed.Key,
