@@ -1,4 +1,5 @@
 //go:build testhooks
+//go:build testhooks
 
 package api
 
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -495,3 +495,5 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	awaitBackgroundWrites(t, tour.served)
 	return answer.SearchID, answer.Items[0]
 }
+
+const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
