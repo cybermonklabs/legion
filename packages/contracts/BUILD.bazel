@@ -241,6 +241,7 @@ filegroup(
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
+        "fixtures/subscribe-full-path-fields.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -579,6 +580,7 @@ exports_files(
         "fixtures/envoy-session-no-interests.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
+        "fixtures/subscribe-full-path-fields.json",
         "fixtures/takeover-host-frames.json",
     ],
     visibility = [

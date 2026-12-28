@@ -10,6 +10,7 @@ import {
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
+  legacyTwin,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
@@ -459,6 +460,11 @@ export function expandSubscriptionTopics(
   return [...expanded];
 }
 
+function interestOf(topic: string): string {
+  const wire = normalizeSubscriptionTopic(topic);
+  return legacyTwin(wire) ?? wire;
+}
+
 function subscribeBody(input: SubscribeInput, order: number) {
   return {
     session_id: input.sessionID,
@@ -487,7 +493,7 @@ type SubscribeField =
   | Exclude<keyof ReturnType<typeof subscribeBody>, "delivery" | "interest_order">
   | `delivery.${keyof DeliveryRequest}`;
 
-const SUBSCRIBE_FIELD_TAKES_FULL_PATH = {
+export const SUBSCRIBE_FIELD_TAKES_FULL_PATH = {
   session_id: false,
   dir: true,
   registration_proof: false,
@@ -1062,38 +1068,31 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     );
 
   const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
-  const newestSubscribe = new Map<
-    string,
-    { readonly order: number; readonly topics: ReadonlySet<string> }
-  >();
+  let calls = 0;
+  const accepted = new Map<string, { readonly call: number; readonly topics: readonly string[] }>();
+  const subscribed = new Map<string, Set<string>>();
 
-  const ordered = async <T>(
+  const restartedAbove = (
     call: "subscribe" | "unsubscribe" | "handBack",
-    sessionID: string,
-    first: number,
-    send: (order: number) => Promise<T>
-  ): Promise<T> => {
-    try {
-      return await send(first);
-    } catch (error) {
-      const stored = isInterestOrderSuperseded(error) ? error.storedOrder : undefined;
-      if (stored === undefined || stored <= issuedInterestOrder) {
-        if (isInterestOrderSuperseded(error)) lastSubscribe.delete(sessionID);
-        throw error;
-      }
-      issuedInterestOrder = stored;
-      const resent = nextInterestOrder();
-      config.warn?.(
-        `${call} was refused at interest order ${first}, below the ${stored} the listener stores for this session, which this process never issued, as after a restart on a host whose clock is behind; it is sent once more at interest order ${resent}`
-      );
-      return await send(resent);
-    }
+    sent: number,
+    error: unknown
+  ): number | undefined => {
+    const stored = isInterestOrderSuperseded(error) ? error.storedOrder : undefined;
+    if (stored === undefined || stored <= issuedInterestOrder) return undefined;
+    issuedInterestOrder = stored;
+    const resent = nextInterestOrder();
+    config.warn?.(
+      `${call} was refused at interest order ${sent}, below the ${stored} the listener stores for this session, which this process never issued, as after a restart on a host whose clock is behind; it is sent once more at interest order ${resent}`
+    );
+    return resent;
   };
 
   const removeTopics = async (
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
+    calls += 1;
+    const made = calls;
     const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
     let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
     if (topics.length === 0 && shortKeys?.size === 0) return;
@@ -1106,16 +1105,16 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    let lastOrder = 0;
-    const remove = (named: readonly string[]) => (order: number) => {
-      lastOrder = order;
+    const named = shortKeys === undefined ? topics : [...topics, ...shortKeys];
+    const took = named.length > 0 ? named : [...(subscribed.get(input.sessionID) ?? [])];
+    const remove = (removing: readonly string[], order: number) => {
       lastSubscribe.delete(input.sessionID);
       return post(
         call,
         "/v1/interests/unsubscribe",
         {
           session_id: input.sessionID,
-          topics: named,
+          topics: removing,
           ...(input.clientInstanceID === undefined
             ? {}
             : { client_instance_id: input.clientInstanceID }),
@@ -1124,49 +1123,67 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         { actingSession: input.sessionID, busUnansweredStands: true }
       );
     };
-    const named = shortKeys === undefined ? topics : [...topics, ...shortKeys];
+    const first = nextInterestOrder();
     try {
-      await ordered(call, input.sessionID, nextInterestOrder(), remove(named));
+      await remove(named, first);
     } catch (error) {
       if (!isInterestOrderSuperseded(error)) throw error;
-      const newer = newestSubscribe.get(input.sessionID);
-      const followed =
-        newer !== undefined && newer.order > lastOrder ? newer.topics : new Set<string>();
-      const unfollowed = named.filter((topic) => !followed.has(normalizeSubscriptionTopic(topic)));
-      if (unfollowed.length > 0) {
-        await ordered(call, input.sessionID, nextInterestOrder(), remove(unfollowed));
+      const restarted = restartedAbove(call, first, error);
+      if (restarted !== undefined) {
+        await remove(named, restarted);
+        return;
       }
+      const newer = accepted.get(input.sessionID);
+      const followed = new Set(
+        newer !== undefined && newer.call > made ? newer.topics.map(interestOf) : []
+      );
+      const unfollowed = took.filter((topic) => !followed.has(interestOf(topic)));
+      if (unfollowed.length > 0) await remove(unfollowed, nextInterestOrder());
     }
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
+      calls += 1;
+      const made = calls;
       const fullPath = subscribeFullPath(input);
       const last = lastSubscribe.get(input.sessionID);
       const first = last?.fullPath === fullPath ? last.order : nextInterestOrder();
-      const body = answerJson(
-        await ordered("subscribe", input.sessionID, first, (order) => {
-          const sent = subscribeBody(input, order);
-          lastSubscribe.set(input.sessionID, { fullPath, order });
-          if ((newestSubscribe.get(input.sessionID)?.order ?? 0) < order) {
-            newestSubscribe.set(input.sessionID, {
-              order,
-              topics: new Set(sent.topics.map(normalizeSubscriptionTopic)),
-            });
-          }
-          return post("subscribe", "/v1/interests/subscribe", sent, {
-            actingSession: input.sessionID,
-            busUnansweredStands: true,
-            ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
-            ...(input.registrationProof !== undefined && {
-              registrationProof: input.registrationProof,
-            }),
-          });
-        }),
-        "POST",
-        "/v1/interests/subscribe",
-        true
-      );
+      let topics: readonly string[] = [];
+      const send = (order: number) => {
+        const sent = subscribeBody(input, order);
+        topics = sent.topics;
+        lastSubscribe.set(input.sessionID, { fullPath, order });
+        let ever = subscribed.get(input.sessionID);
+        if (ever === undefined) {
+          ever = new Set();
+          subscribed.set(input.sessionID, ever);
+        }
+        for (const topic of sent.topics) ever.add(topic);
+        return post("subscribe", "/v1/interests/subscribe", sent, {
+          actingSession: input.sessionID,
+          busUnansweredStands: true,
+          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.registrationProof !== undefined && {
+            registrationProof: input.registrationProof,
+          }),
+        });
+      };
+      let answer: string;
+      try {
+        answer = await send(first);
+      } catch (error) {
+        const restarted = restartedAbove("subscribe", first, error);
+        if (restarted === undefined) {
+          if (isInterestOrderSuperseded(error)) lastSubscribe.delete(input.sessionID);
+          throw error;
+        }
+        answer = await send(restarted);
+      }
+      if ((accepted.get(input.sessionID)?.call ?? 0) < made) {
+        accepted.set(input.sessionID, { call: made, topics });
+      }
+      const body = answerJson(answer, "POST", "/v1/interests/subscribe", true);
       try {
         return parseSubscribeAnswer(body);
       } catch (error) {

@@ -6,17 +6,24 @@ body: |-
   since that call, a field that makes the listener take its full path changed (`dir`, `topics`,
   `title`, `capabilities`, `client_instance_id`, `delivery.consumer` or `delivery.epoch`), or an
   `unsubscribe` or hand-back of that session was sent; then it draws a new number, which the
-  listener stores. So a heartbeat whose resume point or `registration_proof` alone changed is one
-  the listener applies without a write. Every attempt of one call sends the same number. A `409
-  interest_order_superseded` whose `stored_order` is above every number this process issued is
-  sent once more above it, with a warning through the new `warn` option of `createEnvoyClient`
-  naming both numbers. One at or below means a newer call of the session landed first: a
-  `subscribe` throws it, and the session's next `subscribe` draws a new number; an `unsubscribe`
-  or hand-back sends its removal once more, under a new number, for each topic that this
-  process's newer `subscribe` does not name, sends nothing more where that `subscribe` named every
-  topic again, and throws a refusal of the removal it sent again. `EnvoyApiError.storedOrder`
-  names the stored number. `registerWithRelay` drops no topic and tells no outage for a
-  registration refused that way.
+  listener stores. So a heartbeat whose resume point or `registration_proof` alone changed takes
+  the listener's unchanged path, with no interest-row write. `SUBSCRIBE_FIELD_TAKES_FULL_PATH` is
+  exported, and a test fails when the fields it marks differ from the listener's list in
+  `packages/contracts/fixtures/subscribe-full-path-fields.json`. Every attempt of one call sends
+  the same number. A `409 interest_order_superseded` whose `stored_order` is above every number
+  this process issued is sent once more above it, with a warning through the new `warn` option of
+  `createEnvoyClient` naming both numbers. One at or below means a newer call of the session
+  landed first: a `subscribe` throws it, and the session's next `subscribe` draws a new number; an
+  `unsubscribe` or hand-back sends its removal once more, under a new number, for each topic it
+  took that this process does not follow now: each topic it names, or, for an `unsubscribe` of
+  every topic, each topic a `subscribe` of the session in this process named before it. This
+  process follows a topic when the newest `subscribe` of the session that the listener accepted
+  was called after the removal and names that topic or its legacy twin. A `subscribe` sent again
+  above a stored number is as old as its first send, and one refused, unanswered or never sent (as
+  at a stop) follows nothing. The removal sends nothing more where that `subscribe` named every
+  such topic again. A removal is sent at most twice, and the refusal of its second send is thrown.
+  `EnvoyApiError.storedOrder` names the stored number. `registerWithRelay` drops no topic and tells
+  no outage for a registration refused that way.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

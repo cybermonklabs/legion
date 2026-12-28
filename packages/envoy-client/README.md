@@ -696,8 +696,10 @@ The client's one list of them is `SUBSCRIBE_FIELD_TAKES_FULL_PATH` in `transport
 which classes every field the client sends, so a field added to the body does not compile until it is classed there.
 So a heartbeat that changes only its resume point (`delivery.resume`), its `registration_proof`,
 or a field such as `host`, `port`, `tmux_place` or `plugin_version`,
-sends the same number, which leaves the listener free to take its unchanged path and write no row,
+sends the same number, which leaves the listener free to take its unchanged path, with no interest-row write,
 and a number above the stored one takes the listener's full path, which stores it.
+`packages/contracts/fixtures/subscribe-full-path-fields.json` holds the listener's list,
+and a test on each side (`src/__tests__/transport-full-path-fields.test.ts` here, one in `packages/envoy/cmd/listener`) fails when its own list differs from it.
 Every attempt of one call sends the same body, and so the same number.
 The listener stores the newest number its session's interest row applied,
 and refuses a call below it `409` with reason `interest_order_superseded` and `stored_order`,
@@ -711,12 +713,20 @@ Any other such `409` means a newer call of the session reached the listener firs
 and the next `subscribe` of the session draws a new number.
 A `subscribe` throws that `409`.
 An `unsubscribe` and a hand-back (`stopHandBack`) send their removal once more instead, under a new number and with no WARN,
-for each of their topics that this process does not follow now, and each short key they carry whose topic this process does not follow.
-This process follows a topic when its newest `subscribe` of the session was sent after the refused removal and names that topic,
-after the client's own wildcard expansion,
-so the removal leaves out each topic that a newer `subscribe` named again.
-Where that `subscribe` named every topic again, the call sends nothing more and returns.
-The removal sent once more is the last: a `409` it gets that is not the restart case is thrown, as is any other error.
+for each topic the removal took that this process does not follow now:
+each topic it names and each short key it carries,
+or, for an `unsubscribe` that names no topic and so takes every topic of the session,
+each topic that a `subscribe` of the session in this process named before it.
+This process follows a topic now when the newest `subscribe` of the session that the listener accepted was called after the removal and names that topic,
+after the client's own wildcard expansion.
+Newer means called later in this process, whatever number each call went out under:
+a `subscribe` sent again above a `stored_order` this process never issued stays older than a removal called after it.
+A `subscribe` that the listener refused, that got no answer, or that was never sent (as one a stop refuses) follows nothing.
+Topics compare as the listener's store compares them (`oneInterest` in `packages/envoy/internal/store/interest.go`):
+a topic and its legacy twin (`legacyTwin` in `@legion/contracts`) are one topic, since the store removes both,
+so the removal leaves out a topic that a newer `subscribe` named in either form.
+Where that `subscribe` named every such topic again, the call sends nothing more and returns.
+A removal is sent at most twice: the `409` its second send gets is thrown whatever its `stored_order`, as is any other error.
 `registerWithRelay` throws a registration refused that way with no topic dropped and no outage told.
 The ordering holds while a new process's host clock lags the old one's
 by less than the time between the old process's last call and the new one's first.

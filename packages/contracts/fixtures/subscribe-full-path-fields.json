@@ -1,0 +1,11 @@
+{
+  "full_path_fields": [
+    "capabilities",
+    "client_instance_id",
+    "delivery.consumer",
+    "delivery.epoch",
+    "dir",
+    "title",
+    "topics"
+  ]
+}

@@ -454,9 +454,10 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 // RemoveOrdered is Remove for an unsubscribe that carries an interest order
 // (listenerwire.UnsubscribeRequest.InterestOrder; 0 for none). A request below the order the
 // session's row stores is refused with an *InterestOrderSuperseded and removes nothing: it is
-// judged on a read of the row from the bucket before any role claim is released, so a refused
-// request frees no claim and marks none handed back, and again in each compare-and-swap of the
-// removal, which stores the larger of the two orders. A newer write that lands between the two
+// judged on a read of the row from the bucket stream's leader (bus.KeyValue.ReadFromLeader), which
+// no copy one write behind answers as it can a direct get, before any role claim is released, so a
+// refused request frees no claim and marks none handed back, and again in each compare-and-swap of
+// the removal, which stores the larger of the two orders. A newer write that lands between the two
 // gets the refusal after the release ran, which the process the request states and its holder
 // epochs fence on their own (RoleReleaseAuthority). A read that fails ends the request with its
 // error before any release, as a refusal does, while a key that holds no row and a row this build
@@ -467,8 +468,12 @@ func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics [
 	}
 	var record Interest
 	if len(topics) == 0 || order > 0 {
+		read := readBucket
+		if order > 0 {
+			read = readLeader
+		}
 		var err error
-		record, _, err = r.getWithRevision(ctx, sessionID, readBucket)
+		record, _, err = r.getWithRevision(ctx, sessionID, read)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 			return InterestRemoval{}, err
 		}
