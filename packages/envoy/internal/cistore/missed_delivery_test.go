@@ -143,6 +143,7 @@ func missedHead(n int) head {
 }
 
 func TestSettlementsPreserveContradictorySameNamedWorkflowRuns(t *testing.T) {
+	t.Parallel()
 	for _, conclusion := range []string{"failure", "cancelled"} {
 		for _, reverse := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/reverse=%t", conclusion, reverse), func(t *testing.T) {

@@ -118,6 +118,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 }
 
 func TestATerminalIncompleteRunCensusAsksDispatchOnTheHeldReadBackoff(t *testing.T) {
+	t.Parallel()
 	for _, emitted := range []bool{false, true} {
 		t.Run("emitted="+strconv.FormatBool(emitted), func(t *testing.T) {
 			r, fake := newHeldRigOnFake(t)
@@ -209,6 +210,7 @@ func TestATerminalIncompleteRunCensusAsksDispatchOnTheHeldReadBackoff(t *testing
 }
 
 func TestIncompleteRunCensusReadsPreserveWebhookOverflowAndStopGuards(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name      string
 		webhook   bool
@@ -532,6 +534,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 }
 
 func TestACommitThatLacksASuitesFactIsMendedByOneRead(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	first := actionsRun(h, "test", 100, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
 	passed, failed := actionsRun(h, "test", 200, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"), actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:06:00Z")
@@ -600,6 +603,7 @@ func TestACommitThatLacksASuitesFactIsMendedByOneRead(t *testing.T) {
 }
 
 func TestASuitesEndWithoutACountMakesItsRunCountUnknown(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	runs := []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), actionsRun(h, "lint", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")}
 	ended, uncounted := completedSuite(h, "501", 2, "2026-11-19T15:36:00Z"), completedSuite(h, "501", 0, "2026-11-19T15:36:01Z")
@@ -671,6 +675,7 @@ func TestASuitesEndWithoutACountMakesItsRunCountUnknown(t *testing.T) {
 }
 
 func TestAWorkflowWithNoJobYetHoldsTheCommitUntilItEnds(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed := actionsRun(h, "lint", 201, "502", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z")
 	failed.Conclusion = "failure"
@@ -751,6 +756,7 @@ func TestAWorkflowWithNoJobYetHoldsTheCommitUntilItEnds(t *testing.T) {
 }
 
 func TestASuitesLateLastRunAsksForNoRead(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
 	r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 2, "2026-11-19T15:37:00Z"))
@@ -767,6 +773,7 @@ func TestASuitesLateLastRunAsksForNoRead(t *testing.T) {
 }
 
 func TestAHeldRecordThatNoWebhookMarkedAsksForARead(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	other := head{strings.ToUpper(h.owner), h.repo, h.number, h.sha}
 	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
@@ -864,6 +871,7 @@ func TestAHeldRecordThatNoWebhookMarkedAsksForARead(t *testing.T) {
 }
 
 func TestAHeadHeldForASuitesMembershipAsksForItOnTheHeldReadBackoff(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		edit func(*State)

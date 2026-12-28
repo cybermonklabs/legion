@@ -524,6 +524,7 @@ func publishSharedRounds(t *testing.T, name string) []*natsgo.Msg {
 }
 
 func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testing.T) {
+	t.Parallel()
 	msg := publishSharedRounds(t, "distinct-workflow-runs.json")[0]
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
@@ -545,9 +546,11 @@ func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testi
 }
 
 func TestTheListenerPublishesAReplacedRunWithNoEndAsTheSharedFixtureSays(t *testing.T) {
+	t.Parallel()
 	publishSharedRounds(t, "replaced-run-with-no-end.json")
 }
 
 func TestTheListenerPublishesARerunOfFailedJobsAsTheSharedFixtureSays(t *testing.T) {
+	t.Parallel()
 	publishSharedRounds(t, "rerun-of-failed-jobs.json")
 }

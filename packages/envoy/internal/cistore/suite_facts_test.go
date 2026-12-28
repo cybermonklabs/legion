@@ -222,6 +222,7 @@ func TestAListingOfWorkflowRunsHoldsEachSuiteItDidNotGiveAsListed(t *testing.T) 
 }
 
 func TestWorkflowNamesSurviveOmissionAndStateMergeWithoutRearm(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(99)
 	recordWorkflowDelivery(t, r, h, "501", "experiment-tests", 701, 1)
 	r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"),

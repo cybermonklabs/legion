@@ -91,6 +91,7 @@ func reportingIDs(t *testing.T, st State) (current, unresolved []uint64) {
 }
 
 func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		runs                []Check
@@ -134,6 +135,7 @@ func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
 }
 
 func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
 		oldStarts, newStarts []string
@@ -181,6 +183,7 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 }
 
 func TestARunTheVerdictRuleLeavesOutStopsNoReplacement(t *testing.T) {
+	t.Parallel()
 	for _, suite := range []string{"501", "601"} {
 		t.Run("in suite "+suite, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(99)
@@ -210,6 +213,7 @@ func TestARunTheVerdictRuleLeavesOutStopsNoReplacement(t *testing.T) {
 }
 
 func TestARunOfNoAppLeavesTheGroupsOfItsNameUnresolved(t *testing.T) {
+	t.Parallel()
 	unnamed := reportingCheck(90, "", "failure", "2026-12-18T20:00:00Z", 0)
 	unnamed.AppID = ""
 	st := reportingState(reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 1), reportingCheck(201, "502", "success", "2026-12-18T23:00:16Z", 1))
@@ -223,6 +227,7 @@ func TestARunOfNoAppLeavesTheGroupsOfItsNameUnresolved(t *testing.T) {
 }
 
 func TestMissingActionsFactsAreUnresolvedUntilKnown(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []string{"path", "event", "attempt"} {
 		t.Run(missing, func(t *testing.T) {
 			suite := "502"
@@ -258,6 +263,7 @@ func TestMissingActionsFactsAreUnresolvedUntilKnown(t *testing.T) {
 }
 
 func TestOtherAppsReportTheirNewestRunIndependently(t *testing.T) {
+	t.Parallel()
 	first := reportingCheck(101, "501", "failure", "", 0)
 	first.AppID = "57789"
 	second := reportingCheck(102, "502", "success", "", 0)
@@ -281,6 +287,7 @@ func TestOtherAppsReportTheirNewestRunIndependently(t *testing.T) {
 }
 
 func TestRunSummaryRequiresReadableNonemptyDetails(t *testing.T) {
+	t.Parallel()
 	empty := SummaryOf(State{Checks: map[string]Check{"test": {Status: "completed", Conclusion: "success"}}})
 	if empty.Passed.Count != 1 || len(empty.CheckRunDetails) != 0 || empty.RunCounts != nil || !strings.Contains(settledPayloadSummary(empty), "unknown") {
 		t.Fatalf("green legacy observation without run identities became complete evidence: %+v", empty)
@@ -336,6 +343,7 @@ func TestRunSummaryRequiresReadableNonemptyDetails(t *testing.T) {
 }
 
 func TestReportingSnapshotPreservesUnaffectedHashes(t *testing.T) {
+	t.Parallel()
 	st := reportingState(reportingCheck(101, "501", "success", "", 1))
 	baseline := st.Hash()
 	facts := st.SuiteFacts["501"]
@@ -388,6 +396,7 @@ const (
 )
 
 func TestASettlementTheEarlierBuildVerifiedStandsUntilItsRecordChanges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, record, settledHash string }{
 		{"two workflows share a check name", `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890","runs_whole":true,"webhook":true,"settled_emitted":true,
 		"checks":{"test":{"name":"test","check_run_id":102,"app_id":"15368","suite_id":"502","status":"completed","conclusion":"success","started_at":"2026-12-18T22:00:00Z"}},
@@ -434,6 +443,7 @@ func TestASettlementTheEarlierBuildVerifiedStandsUntilItsRecordChanges(t *testin
 }
 
 func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.T) {
+	t.Parallel()
 	t.Run("run 700 rerun fails after run 701 passed and holds while queued", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(90)
 		recordWorkflowDelivery(t, r, h, "501", "ci", 700, 1)
@@ -576,6 +586,7 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 }
 
 func TestDistinctRunReportingSurvivesStoreReopen(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(94)
 	first := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
 	first.Conclusion = "failure"
@@ -617,6 +628,7 @@ func TestDistinctRunReportingSurvivesStoreReopen(t *testing.T) {
 }
 
 func TestDistinctRunOverflowRefusesRatherThanTruncates(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(95)
 	name := strings.Repeat(`"`, 2048)
 	var refused error
@@ -645,6 +657,7 @@ func TestDistinctRunOverflowRefusesRatherThanTruncates(t *testing.T) {
 }
 
 func TestHiddenRunningRunsHoldUntilTheirOwnCompletion(t *testing.T) {
+	t.Parallel()
 	for _, app := range []string{contracts.GithubActionsAppID, "57789"} {
 		for _, status := range []string{"queued", "in_progress"} {
 			t.Run(app+"/"+status, func(t *testing.T) {
@@ -682,6 +695,7 @@ func TestHiddenRunningRunsHoldUntilTheirOwnCompletion(t *testing.T) {
 }
 
 func TestSupersededExecutionNewsDoesNotRearm(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(97)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -709,6 +723,7 @@ func TestSupersededExecutionNewsDoesNotRearm(t *testing.T) {
 }
 
 func TestMissingWorkflowSourceAndAttemptFactsRepublishWhenResolved(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []string{"path", "event", "attempt"} {
 		t.Run(missing, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(98)
@@ -779,6 +794,7 @@ func TestMissingWorkflowSourceAndAttemptFactsRepublishWhenResolved(t *testing.T)
 }
 
 func TestASupersededPrimaryRefreshesItsNameLevelResultOnce(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(100)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 301, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -826,6 +842,7 @@ func requireLegacyRefresh(t *testing.T, r *missedRig, h head, before State, supe
 }
 
 func TestASupersededRunsChangeIsVerifiedAgainAfterAnUpgrade(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -864,6 +881,7 @@ func TestASupersededRunsChangeIsVerifiedAgainAfterAnUpgrade(t *testing.T) {
 }
 
 func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
+	t.Parallel()
 	settledSecondAttempt := func(t *testing.T, sha int) (*missedRig, head) {
 		t.Helper()
 		r, h := newMissedRig(t), missedHead(sha)
@@ -917,6 +935,7 @@ func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
 }
 
 func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
+	t.Parallel()
 	name := strings.Repeat(`"`, 2048)
 	runs := make([]Check, 300)
 	for i := range runs {
@@ -942,6 +961,7 @@ func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
 }
 
 func TestAPublishedSettlementListsTheFailureAfterEveryPass(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(99)
 	const passed = 101
 	for i := range passed {
@@ -961,6 +981,7 @@ func TestAPublishedSettlementListsTheFailureAfterEveryPass(t *testing.T) {
 }
 
 func TestASupersededConcludedRunRefreshesItsNameLevelResultOnce(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(101)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -991,6 +1012,7 @@ func TestASupersededConcludedRunRefreshesItsNameLevelResultOnce(t *testing.T) {
 }
 
 func TestASupersededAppRowRefreshesItsNameLevelResultOnce(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(102)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 251, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -1026,6 +1048,7 @@ func TestASupersededAppRowRefreshesItsNameLevelResultOnce(t *testing.T) {
 }
 
 func TestUnknownAppsPreserveSameNamedRunEvidence(t *testing.T) {
+	t.Parallel()
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(103)
@@ -1081,6 +1104,7 @@ func requireIncompleteReport(t *testing.T, sum Summary, observed []contracts.CIO
 }
 
 func TestAnIncompleteRunCensusPublishesUnresolvedRunsUntilHeadRecovery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		hidden    bool
@@ -1250,6 +1274,7 @@ func TestAnIncompleteRunCensusPublishesUnresolvedRunsUntilHeadRecovery(t *testin
 }
 
 func TestRunCensusCompletenessFencesObsoleteClaims(t *testing.T) {
+	t.Parallel()
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	passed := actionsRun(h, "test", 102, "", "", "")
@@ -1318,6 +1343,7 @@ func TestRunCensusCompletenessFencesObsoleteClaims(t *testing.T) {
 }
 
 func TestAnIncompleteRunCensusStaysIncompleteAfterAMerge(t *testing.T) {
+	t.Parallel()
 	whole := reportingState(reportingCheck(101, "501", "failure", "", 1), reportingCheck(102, "501", "success", "", 1))
 	incomplete := whole
 	incomplete.RunsWhole = false
@@ -1336,6 +1362,7 @@ func TestAnIncompleteRunCensusStaysIncompleteAfterAMerge(t *testing.T) {
 }
 
 func TestACensusAnEarlierWriterErasedSettlesAsIncompleteUntilHeadRecovery(t *testing.T) {
+	t.Parallel()
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
@@ -1405,6 +1432,7 @@ func TestACensusAnEarlierWriterErasedSettlesAsIncompleteUntilHeadRecovery(t *tes
 }
 
 func TestAnIncompleteCensusWaitsForAndReportsARunOnlyAnAppRowHolds(t *testing.T) {
+	t.Parallel()
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	hidden := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
@@ -1435,6 +1463,7 @@ func TestAnIncompleteCensusWaitsForAndReportsARunOnlyAnAppRowHolds(t *testing.T)
 }
 
 func TestAFirstAttemptSettlesOnceTheMembershipOfItsSuiteIsKnown(t *testing.T) {
+	t.Parallel()
 	const at = "2026-11-19T15:37:00Z"
 	none := func(o contracts.CIObservation) contracts.CIObservation { o.SuiteNoRuns = true; return o }
 	for _, tc := range []struct {
@@ -1482,6 +1511,7 @@ func TestAFirstAttemptSettlesOnceTheMembershipOfItsSuiteIsKnown(t *testing.T) {
 }
 
 func TestASuiteOfNoRunsHoldsNoOtherResult(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		counted  bool
 		attempts int
@@ -1513,6 +1543,7 @@ func TestASuiteOfNoRunsHoldsNoOtherResult(t *testing.T) {
 }
 
 func TestASourceThatArrivesLateNamesTheRunItShowsReplaced(t *testing.T) {
+	t.Parallel()
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -1536,6 +1567,7 @@ func TestASourceThatArrivesLateNamesTheRunItShowsReplaced(t *testing.T) {
 }
 
 func TestALateRunOfTheMergeAppsThatWasReplacedIsNoNewsWithoutItsMark(t *testing.T) {
+	t.Parallel()
 	const own = "5341305"
 	for _, name := range []string{"merge-window", "merge-bot"} {
 		t.Run(name, func(t *testing.T) {
@@ -1565,6 +1597,7 @@ func TestALateRunOfTheMergeAppsThatWasReplacedIsNoNewsWithoutItsMark(t *testing.
 }
 
 func TestALateRunThatWasReplacedIsNamedInOneMoreSettlement(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(98)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 2)
@@ -1591,6 +1624,7 @@ func TestALateRunThatWasReplacedIsNamedInOneMoreSettlement(t *testing.T) {
 }
 
 func TestAnIncompleteCensusReportsTheFailureASkippedRunHides(t *testing.T) {
+	t.Parallel()
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
@@ -1615,6 +1649,7 @@ func TestAnIncompleteCensusReportsTheFailureASkippedRunHides(t *testing.T) {
 }
 
 func TestAnIncompleteCensusReportsTheRunTheCIOKEvidenceEndLeftBelowItsCheck(t *testing.T) {
+	t.Parallel()
 	sum := SummaryOf(State{Checks: map[string]Check{"ci-ok": {Name: "ci-ok", CheckRunID: 95, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success",
 		BeforeCIOKEnd: CIOKRun{ConcludedRun: ConcludedRun{CheckRunID: 90, Conclusion: "failure", URL: "https://example-host/runs/90"}, StartedAt: "2026-11-19T15:30:00Z"}}}})
 	if len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].ID != 90 || sum.CheckRunDetails[0].Conclusion != "failure" ||
@@ -1707,6 +1742,7 @@ type earlierSuiteFacts struct {
 }
 
 func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsVerifyAnswer(t *testing.T) {
+	t.Parallel()
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	empty := completedSuite(h, "502", 0, "2026-11-19T15:37:00Z")
@@ -1747,6 +1783,7 @@ func listedRuns(sum Summary) map[uint64]CheckRunDetail {
 }
 
 func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed := appRun(h, "test", 101, "failure")
 	failed.AppID, failed.SuiteID = "57789", "501"
@@ -1819,6 +1856,7 @@ func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) 
 }
 
 func TestAKeptRunKeepsItsLinkAndApp(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed, skipped := appRun(h, "test", 101, "failure"), appRun(h, "test", 102, "skipped")
 	failed.AppID, failed.URL = "57789", "https://example-host/runs/101"
@@ -1853,6 +1891,7 @@ func TestAKeptRunKeepsItsLinkAndApp(t *testing.T) {
 }
 
 func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
+	t.Parallel()
 	for _, higher := range []bool{false, true} {
 		t.Run(fmt.Sprintf("beside higher runs of two other Apps %t", higher), func(t *testing.T) {
 			r, h := newMissedRig(t, WithMergeWindowApp("5341305")), missedHead(93)
@@ -1888,6 +1927,7 @@ func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
 }
 
 func TestARepeatedDeliveryAfterAnEarlierBuildsWriteIsNoNews(t *testing.T) {
+	t.Parallel()
 	const window = "5341305"
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	of := func(name string, id uint64, app, conclusion, ended string) contracts.CIObservation {
@@ -1937,6 +1977,7 @@ func TestARepeatedDeliveryAfterAnEarlierBuildsWriteIsNoNews(t *testing.T) {
 }
 
 func TestNoWriteDropsARunThatOnlyARowHolds(t *testing.T) {
+	t.Parallel()
 	const window, other, third = "5341305", "271000", "57789"
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	of := func(id uint64, app, status, conclusion, at string) contracts.CIObservation {
@@ -1982,6 +2023,7 @@ func TestNoWriteDropsARunThatOnlyARowHolds(t *testing.T) {
 }
 
 func TestAMarkOnAStoredRunIsNoNews(t *testing.T) {
+	t.Parallel()
 	const own = "5341305"
 	for _, name := range []string{"merge-window", "merge-bot"} {
 		for _, whole := range []bool{true, false} {
@@ -2034,6 +2076,7 @@ func TestAMarkOnAStoredRunIsNoNews(t *testing.T) {
 }
 
 func TestARenamedRunCountsUnderItsNewestNameAlone(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	of := func(name string, id uint64, conclusion, at string) contracts.CIObservation {
 		run := appRun(h, name, id, conclusion)
@@ -2163,6 +2206,7 @@ func appRunAt(h head, name string, id uint64, app, conclusion, at string) contra
 }
 
 func TestAnErasedRecordOfARenameGivesOneAnswer(t *testing.T) {
+	t.Parallel()
 	const app, foreign = "57789", "271000"
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	s := &Store{clock: clock.Real()}
@@ -2264,6 +2308,7 @@ func TestAnErasedRecordOfARenameGivesOneAnswer(t *testing.T) {
 }
 
 func TestALateOlderRunOfAnotherAppIsNewsUnderAnyName(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	for _, name := range []string{"test", "merge-window", "merge-bot"} {
 		for _, erased := range []bool{false, true} {
@@ -2289,6 +2334,7 @@ func TestALateOlderRunOfAnotherAppIsNewsUnderAnyName(t *testing.T) {
 }
 
 func TestALateFailureOfAnOrdinaryJobNamedAsTheWindowsOrTheBotsRunIsNews(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"merge-window", "merge-bot"} {
 		for _, whole := range []bool{true, false} {
 			for _, higher := range []bool{false, true} {
@@ -2324,6 +2370,7 @@ func TestALateFailureOfAnOrdinaryJobNamedAsTheWindowsOrTheBotsRunIsNews(t *testi
 }
 
 func TestALateRunHoldsOnlyWhereNothingReplacedIt(t *testing.T) {
+	t.Parallel()
 	const appA, appB = "57789", "271000"
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	inRow, own := appRun(h, "test", 102, "failure"), appRun(h, "test", 103, "success")
@@ -2361,6 +2408,7 @@ func TestALateRunHoldsOnlyWhereNothingReplacedIt(t *testing.T) {
 }
 
 func TestAnEventPastItsBoundIsRefusedWhereNoWriteMeasuredIt(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(97)
 	r.record(appRun(h, "seed", 100, "success"))
 	awaitRowAtStored(t, r.store, h)
@@ -2396,6 +2444,7 @@ func (p *refusingPublisher) Publish(env contracts.Envelope) error {
 }
 
 func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
+	t.Parallel()
 	for _, changes := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the record changes meanwhile %t", changes), func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(94)
@@ -2425,6 +2474,7 @@ func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
 type nameGroups struct{ failed, cancelled, passed, skipped []string }
 
 func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
+	t.Parallel()
 	belowFailure := func(r *missedRig, h head) {
 		r.attempt(h, "502", 1, "2026-11-19T15:28:00Z")
 		failed := actionsRun(h, "test", 102, "502", "2026-11-19T15:28:30Z", "2026-11-19T15:33:00Z")
@@ -2521,6 +2571,7 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 }
 
 func TestAnUnresolvedPassBelowAnUnfinishedRunIsNoPassInTheNameLevelFields(t *testing.T) {
+	t.Parallel()
 	r, h := newMissedRig(t), missedHead(974)
 	r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
 	r.record(actionsRun(h, "test", 102, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), actionsRun(h, "test", 110, "501", "2026-11-19T15:31:00Z", ""))

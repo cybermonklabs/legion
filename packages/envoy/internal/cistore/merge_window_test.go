@@ -556,6 +556,7 @@ func (h *windowHead) requireClaimStands(t *testing.T, claimed State, request uin
 }
 
 func TestAMarkAloneTakesNoClaimAndSettlesOnce(t *testing.T) {
+	t.Parallel()
 	key := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	mine := windowRun(301, "success", "2026-11-22T00:03:00Z", windowApp)
 	for _, when := range []string{"while the claim waits on its answer", "during the publication", "after the settlement"} {

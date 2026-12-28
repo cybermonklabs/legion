@@ -527,6 +527,7 @@ func (p orderPublishers) Publish(env contracts.Envelope) error {
 }
 
 func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	const erase, reads = 5, 8
 	failed, other := appRunAt(h, "test", 101, reportedApp, "failure", "15:10"), appRunAt(h, "test", 103, "271000", "success", "15:25")
@@ -584,11 +585,13 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 }
 
 func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
+	t.Parallel()
 	_, actions := orderStarts()
 	everyOrderSettles(t, actions)
 }
 
 func TestEveryOrderOfStepsReportsEachStoredRunOfAnotherAppAndSettles(t *testing.T) {
+	t.Parallel()
 	otherApps, _ := orderStarts()
 	everyOrderSettles(t, otherApps)
 }
@@ -664,6 +667,7 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 }
 
 func TestARecordSettlesFromItsOwnContentWhateverAnotherSpellingHolds(t *testing.T) {
+	t.Parallel()
 	stillRunning := func(st *State) {
 		run := st.Checks["test"]
 		run.Status, run.Conclusion = "in_progress", ""
