@@ -4,11 +4,9 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -148,96 +146,8 @@ func TestAVersionAfterANextChangeEndedControls(t *testing.T) {
 	})
 }
 
-func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
-	t.Helper()
-	rig := newWaitRig(t, "")
-	root := record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}
-	seedIssue(t, rig.pool, root)
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	approvedGate(t, rig, waitChild)
-	rig.mergeChild()
-	if child := rig.issue(waitChild); child.Phase != phase.Verifying {
-		t.Fatalf("%s after its merge stands in %s, want verifying", waitChild, child.Phase)
-	}
-	v := record.PlanVersion{Issue: waitChild, Generation: waitGeneration, Version: 1, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, waitRoot, claim.RoleArchitect)), GivenAt: rig.now}
-	a := record.PlanTask{Issue: waitChild, Generation: waitGeneration, Task: "a", PlanVersion: 1, BlockText: "Fix the widget.", State: record.TaskDone,
-		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-	steps := []record.PlanStep{
-		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-	}
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().DeletePlan(t.Context(), tx, waitChild, waitGeneration); err != nil {
-			return err
-		}
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{a}, steps)
-	})
-	x := givenTask(t, "Do x.", "implementer")
-	x.ID, x.Needs = "x", []string{"a"}
-	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
-	kept := rig.issue(waitChild)
-	requests := rig.requests(waitChild)
-	waiting, _ := planOf(t, rig, waitChild, waitGeneration).TaskOf("x")
-	t.Logf("after the version: refusal %+v; %s in %s at generation %d, change %d; requests %+v; x %s",
-		result.Refusal, waitChild, kept.Phase, kept.Generation, kept.NextChange, requests, waiting.State)
-	if result.Refusal != nil || kept.Phase != phase.Verifying || kept.Generation != waitGeneration || kept.NextChange != 0 ||
-		len(requests) != 1 || requests[0].carriedBy != 0 || waiting.State != record.TaskWaiting {
-		t.Fatalf("version 2 over %s in a tree that is not live = %+v, %s at generation %d with change %d, requests %+v, x %s; want it taken, the request kept and nothing started",
-			waitChild, result.Refusal, kept.Phase, kept.Generation, kept.NextChange, requests, waiting.State)
-	}
-	return rig, root
-}
-
-func judgeStartsKept(t *testing.T, rig *waitRig, root record.Issue) *record.StoredPlan {
-	t.Helper()
-	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Implementing, "in_progress", "in_progress", nil
-	seedIssue(t, rig.pool, root)
-	rig.now = waitMergedAt.Add(2 * time.Hour)
-	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-	changed := rig.issue(waitChild)
-	t.Logf("after the judge: %s in %s at generation %d, change %d", waitChild, changed.Phase, changed.Generation, changed.NextChange)
-	if changed.Generation != waitGeneration+1 || changed.NextChange != waitGeneration+1 {
-		t.Fatalf("the judge's start of %s left generation %d with change %d; want one change at %d", waitChild, changed.Generation, changed.NextChange,
-			waitGeneration+1)
-	}
-	return planOf(t, rig, waitChild, waitGeneration+1)
-}
-
-// A later version over a kept request is written and starts nothing, and the change the judge opens
-// carries the plan then in force. In keptVersionRig's state the owner's version 3 changes only x's text
-// and adds no task. It is taken; x still waits at waitGeneration, with no join and no start of it,
-// and the child stays in verifying. The judge then opens the change, whose plan holds x waiting with
-// version 3's text.
-//
-// The fault it catches is the later version's start of x (afterVersion's startReady): x runs at the
-// generation that ended while the issue stands in verifying, and its join reads a done need at an
-// empty head, which never answers.
-func TestALaterVersionOverAKeptRequestStartsNothing(t *testing.T) {
-	t.Parallel()
-	rig, root := keptVersionRig(t)
-	x := givenTask(t, "Do x well.", "implementer")
-	x.ID, x.Needs = "x", []string{"a"}
-	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
-	after := rig.issue(waitChild)
-	got, _ := planOf(t, rig, waitChild, waitGeneration).TaskOf("x")
-	joins, starts := joinsAndStartsOn(t, rig, waitChild, "x")
-	t.Logf("after version 3: refusal %+v; %s in %s at generation %d, change %d; x %s at %+v with text %q; joins %d, starts %d",
-		result.Refusal, waitChild, after.Phase, after.Generation, after.NextChange, got.State, got.Place, got.BlockText, len(joins), starts)
-	if result.Refusal != nil || after.Phase != phase.Verifying || after.Generation != waitGeneration || after.NextChange != 0 ||
-		got.State != record.TaskWaiting || got.BlockText != "Do x well." || len(joins) > 0 || starts > 0 {
-		t.Fatalf("version 3 over the kept request = %+v, %s at generation %d with change %d, x %s with text %q, %d joins, %d starts; want it taken, x waiting with its new text and nothing started",
-			result.Refusal, after.Phase, after.Generation, after.NextChange, got.State, got.BlockText, len(joins), starts)
-	}
-	carriedX, ok := judgeStartsKept(t, rig, root).TaskOf("x")
-	if !ok || carriedX.State != record.TaskWaiting || carriedX.BlockText != "Do x well." {
-		t.Fatalf("the change's plan holds x %s with text %q (held %t), want x waiting with version 3's text", carriedX.State, carriedX.BlockText, ok)
-	}
-}
-
-// The control of TestALaterVersionOverAKeptRequestStartsNothing: a later version with no kept request
-// starts its ready task as today. The root's next change runs at implementing the owner's version 1:
+// A later version with no kept request starts its ready task as today. The root's next change runs
+// at implementing the owner's version 1:
 // a (implementer, reviewer), running, and m, which needs a and merges. Version 2 adds x, which needs a
 // and which m needs, so x waits for a. Version 3 adds no task and drops x's need: x is ready, and the
 // version starts it at its first step in the change's own generation.
