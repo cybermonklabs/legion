@@ -205,7 +205,12 @@ func withItsListShown(t *testing.T, sql string) string {
 	if shown == sql {
 		t.Fatalf("the statement shows the planner its list already:\n%s", sql)
 	}
-	return shown
+	// The probes for a reader whom a project is hidden from cost so much that they alone keep the planner from a whole
+	// table. Without them the shown list is the one difference that the control tests.
+	if !strings.Contains(shown, noProjectHidden) {
+		t.Fatalf("the statement does not ask whether a project is hidden, so the control cannot leave its probes out:\n%s", sql)
+	}
+	return strings.ReplaceAll(shown, noProjectHidden, "true")
 }
 
 func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
@@ -259,6 +264,11 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			tb.Helper()
 			var faults []string
 			for _, read := range explaintest.ScanReads(t, plan) {
+				// The plan also holds the probes for a reader whom a project is hidden from and for a reply's parent. Where they
+				// never run, they read nothing.
+				if read.Relation == "graph_nodes" && read.Node.Loops == 0 {
+					continue
+				}
 				if read.Relation == "graph_nodes" && !slices.Contains(ownRowRuleAliases, planAlias(read.Node)) && (read.Node.Loops > 1 || read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
 					faults = append(faults, fmt.Sprintf("  %s ran %.0f times through %q", read.Node, read.Node.Loops, read.Node.Index))
 				}

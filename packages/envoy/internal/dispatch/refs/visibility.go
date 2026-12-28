@@ -398,7 +398,8 @@ func storedNode(kind, address string) (join, columns string) {
 // (itemBlockNodes) and the loader of a message's blocks (loadMessageBlockNodes). It answers the
 // lateral join over that row the loader adds to its from list, after every relation address
 // names; the two columns that answer storedNode's state and visibility from it (StoredRowOf),
-// null where the store holds no row; and the predicate over it, VisibleKind's test of the same row
+// null where the store holds no row; and the predicate over it, VisibleKind's test of the same row,
+// or visibleAbsentRow's where the join read none.
 //
 // The join ends in `offset 0`, which keeps it a probe of the primary key per row, as VisibleKind's
 // scalar sub-plan is (visibleWhere): a lateral subquery Postgres may pull up is a join it may hash
@@ -415,7 +416,14 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 			join graph_nodes ` + row + ` on ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = stored_visible_key.id
 			offset 0
 		) ` + alias + ` on true`
-	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, ` + VisibleKind(kind, address, param) + `)`
+	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, ` + visibleAbsentRow(kind, address, param) + `)`
+}
+
+// visibleAbsentRow is the predicate of a node of which a statement read no row: the store holds none, or the row policy
+// hides it. Only VisibleKind tells the two apart, and it reads the store for each node, so a statement that no project is
+// hidden from does not ask it.
+func visibleAbsentRow(kind, address, param string) string {
+	return `case when ` + noProjectHidden + ` then true else ` + VisibleKind(kind, address, param) + ` end`
 }
 
 // storedRowsAlias names the read of a list's stored rows that visibleStoredRows adds to a statement.
@@ -444,9 +452,9 @@ func storedRowListed(address string) string {
 }
 
 // visibleListedRow is the predicate of a node whose id is among the ids of the statement's visibleStoredRows. That read
-// leaves out the row of a live, project-visible node.
+// also leaves out the row of a live, project-visible node, for which visibleAbsentRow is true as well.
 func visibleListedRow(kind, address, param string) string {
-	return `coalesce((` + storedRowListed(address) + ` ->> 2)::boolean, true)`
+	return `coalesce((` + storedRowListed(address) + ` ->> 2)::boolean, ` + visibleAbsentRow(kind, address, param) + `)`
 }
 
 func unlikeAbsentRow(kind, alias string) string {

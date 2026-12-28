@@ -166,6 +166,7 @@ go_test(
         "kept_counts_test.go",
         "kept_counts_worker_test.go",
         "linked_source_counts_test.go",
+        "loader_hidden_nodes_test.go",
         "loader_read_cost_test.go",
         "loaders_main_c38ec898_test.go",
         "lock_waits_test.go",
