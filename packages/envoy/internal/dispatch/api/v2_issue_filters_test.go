@@ -3698,6 +3698,10 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("a dense page of 1,000 readable changes reads at most 51 index entries", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
+		// The change at the cursor is the ref= issue's (referenced), which the writes below do not
+		// repeat. A read that also answered the change at the cursor answers that issue first and fails,
+		// as it did when this subtest ran after "ref= alone behind 1,500 unrelated changes".
+		fixture.change(fixture.referenced)
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
 		for _, row := range []struct{ target, index string }{
@@ -3781,6 +3785,10 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("route_status=live whose one match comes after the first 1,000 changes", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
+		// The change at the cursor is P05-1's (parentOf99), which the writes below do not repeat. A read
+		// that also examined the change at the cursor counts it among its 1,000 and answers a
+		// changed_through one change short, as it did when this subtest ran after "key= of a parent of 99".
+		fixture.change(fixture.parentOf99)
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
 		fixture.change(fixture.live)
