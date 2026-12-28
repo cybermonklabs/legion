@@ -231,6 +231,7 @@ So before the first serve in a deployment, and before any release that deletes t
    While CI deliveries arrive, keep Dispatch's CI reader from reading for more than 12 hours and well under the 72 hours that `ENVOY_CI_RECEIPTS` keeps each delivery's receipt, so the hub expires copies that Dispatch never read while their receipts remain, then let it read again.
    Wherever it runs, the run uses the release builds of the listener and `envoy-dispatch`, the deployed stream topology, and the deployed NATS grants.
    The measured `envoy-dispatch` uses a database of its own, never production's, so production's first `serve` still waits for both proofs.
+   It also uses a NATS broker of its own, with production's streams, accounts and grants: Recovery's `ci-lane activate` publishes to the notification stream its NATS configuration names, so the test activation and the backfill must never reach production's broker.
    Before the outage, on that database, record an activation and run a full CI backfill, as steps 1 to 4 of [Recovery](#recovery) say.
    Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
    Then run `envoy-dispatch ci-lane serve --generation <N>` on that database, which must print `ci-lane: serving stored CI evidence from activation <N>`, and restart the measured process.
@@ -239,12 +240,13 @@ So before the first serve in a deployment, and before any release that deletes t
 
    - `select serving from ci_lane_serving` on its `DATABASE_URL` reads `t`;
 
-   - `GET /healthz` reads `off` in `github.ci_reconcile.state`, the entry that covers both loops, and its log holds no `dispatch: read CI serving mode` or `dispatch: open legacy CI polling` line, either of which also leaves that state `off`; any other state, or a `github` of `null`, fails;
+   - `GET /healthz` reads `off` in `github.ci_reconcile.state`, the entry that covers both loops, and the log since that start holds no `dispatch: read CI serving mode` or `dispatch: open legacy CI polling` line: at a start, either error leaves that state `off` before any loop runs, but a later `dispatch: read CI serving mode` error only retries, and a loop already running stays on; any other state, or a `github` of `null`, fails;
 
    - one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, writes a `dispatch: request` log line that holds `ci_heads_whole`, `ci_heads_not_whole`, `ci_heads_unknown` and `ci_heads_failed`, the counts that only the event-backed reader writes (`accesslog.NoteCIHeads`), never the legacy results reader, which lists the head's check runs on GitHub instead.
      The `envoy_dispatch_github_requests_total` sample with `caller="results"` on `GET /metrics` cannot show which reader served: it also counts the results routes' reads of a repository and of its default branch, which both readers make, and it leaves out each `304` answer;
 
-   - `GET /metrics` shows no `envoy_dispatch_github_requests_total` sample above 0 with `caller="ci_reconcile"` or `caller="ci_verify"`, which count the loops' requests that GitHub answered with anything but `304`.
+   - `GET /metrics` shows no `envoy_dispatch_github_requests_total` sample above 0 with `caller="ci_reconcile"` or `caller="ci_verify"`.
+     That counter counts each request of the caller, a transport error included, but not a `304` answer or a `GET /rate_limit` read, so the count of each request as it leaves Dispatch (below) still covers those;
 
    Also check, without stopping production's CI reader, that the live path works with the deployed identities: a production delivery's receipt reaches production Dispatch through `dispatch-ci-receipts`, and each GitHub App installation the drain test (below) replays can read an object; read both streams' `MaxAge` from the live hub.
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
@@ -263,7 +265,7 @@ So before the first serve in a deployment, and before any release that deletes t
 
    - window: no window inside the receipts' 72 hours is reported incomplete;
 
-   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before the broker stored its answer is read at most twice;
+   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before the broker stored its answer is read exactly twice;
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
@@ -288,10 +290,11 @@ In the first, the receipts of known missed objects age out before Dispatch reads
 In the second, the outage is longer than the drain test's: 48 hours, starting with the reader 1 hour behind, so 37 hours of copies have expired and the oldest receipt has about 23 hours left when Dispatch resumes.
 Its setup check is that at least one receipt present when Dispatch resumes expires during the drain before Dispatch repairs its object; that receipt must make its window read incomplete and name that object, and no head that object belongs to may read whole.
 In the third, Dispatch is killed after a repair's GitHub read went out and before its answer reached the broker, and the run checks that the request was sent and no answer was stored.
-The repair claimed the object before the read went out, and the claim holds the object for 30 minutes (`CIRepairClaimLease`).
+The release under proof must claim the object before the read goes out, and must release a claim that has held the object for 30 minutes with no stored answer, so a crash never leaves an object unread for good.
 Until 30 minutes after the claim, Dispatch, restarted, does not read that object again, its receipt stays unanswered, and its window reads incomplete.
 The first repair pass after that reads the object once more, Dispatch applies the answer and settles the receipt, and the window reads whole.
 The object gets exactly two GitHub reads in both counts: a third read, or a second read sooner than 30 minutes after the claim, fails.
+A release whose claim never lapses leaves the object unread and its window incomplete, and fails this run.
 In the fourth, Dispatch is killed after the broker stored a repair's answer and before Dispatch applied it: after the restart, Dispatch applies the stored answer and settles the receipt with no second GitHub read.
 
 Proof 2 also passes only when a drain test shows that the repair applies the missed objects of the outage this gate covers before their receipts expire.
@@ -304,8 +307,10 @@ It runs with the deployed repair limits, the pass interval and pass deadline pro
 It passes when each object's repair is applied before its own receipt expires.
 The run records, at each repair request, the installation's `used` in that request's window, as the newest GitHub answer's `X-RateLimit-Used` header names it, and the repair's own requests that no answer has counted yet.
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
+Both bars are this proof's own: they hold whatever send guard the release's code sets.
+Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests: the commit-status reader sends a GraphQL query, and the metrics count its cost in points.
 The same test with a limit of 100 reads a pass for all installations together must fail, and name an object still owed at its receipt's deadline.
-Record that test's outage, lag, object count for each installation, limits, pass interval, drain time (from the start of the first repair pass to the last repair applied), the least time any receipt had left when its repair was applied, the most `used` plus the repair's uncounted requests at any repair request, and each window's total at its reset.
+Record that test's outage, lag, object count for each installation, limits, pass interval, drain time (from the start of the first repair pass to the last repair applied), the least time any receipt had left when its repair was applied, the most `used` plus the repair's uncounted requests at any repair request, and each window's total at its reset, for the REST core window in requests and for the GraphQL window in points.
 
 An off-production end-to-end test of proof 2's outage, which runs a hub, the listener and `envoy-dispatch` against a fake GitHub with both streams' ages shortened, tests the repair before proof 2 runs.
 After that test passes, ask the deployment's owner whether it meets proof 2.
