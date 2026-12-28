@@ -91,8 +91,9 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 
 // Sync compares the bucket's project keys with what read answers, writes each key a switch in the
 // database explains and deletes each key a cancelled one ends, and answers the projects neither
-// explains, also where a write failed. It never deletes the key of one of those, and writes the
-// completion marker only where there is none.
+// explains, also where a write failed. It never deletes the key of one of those. The completion
+// marker waits for each private project to have its key and not for an explanation: a listener that
+// has read no marker since it started takes every project for public.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -144,14 +145,15 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		return pass, err
 	}
 	compared := standing.compared()
+	complete := true
 	for _, project := range compared {
 		if key, says := standing.keys[project], standing.projects[project]; key.act(says) == leaveKey {
 			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{
 				Project: project, Revision: key.revision, State: key.state, Read: says,
 			})
+			complete = complete && key.at != 0
 		}
 	}
-	overtaken := false
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
 		var err error
@@ -166,14 +168,14 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			}
 		}
 		if IsCASConflict(err) {
-			overtaken = true
+			complete = false
 			continue
 		}
 		if err != nil {
 			return pass, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err)
 		}
 	}
-	if overtaken || len(pass.Unexplained) > 0 {
+	if !complete {
 		return pass, nil
 	}
 	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
@@ -181,7 +183,9 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
 	}
-	p.listed = &privateProjectsListed{named: standing.named(), projects: standing.projects, state: standing.state}
+	if len(pass.Unexplained) == 0 {
+		p.listed = &privateProjectsListed{named: standing.named(), projects: standing.projects, state: standing.state}
+	}
 	return pass, nil
 }
 

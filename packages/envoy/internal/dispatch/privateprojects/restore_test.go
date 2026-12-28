@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -94,8 +93,10 @@ func (r *rig) commitPreparation(t *testing.T, key string) {
 
 func (r *rig) restarted(t *testing.T) *Writer {
 	t.Helper()
-	r.logs = &logtest.Buffer{}
-	return r.process(t, r.logs)
+	logs := &logtest.Buffer{}
+	t.Cleanup(func() { t.Log("the pass logged:\n" + logs.String()) })
+	r.logs = logs
+	return r.process(t, logs)
 }
 
 func (r *rig) process(t *testing.T, logs *logtest.Buffer) *Writer {
@@ -346,21 +347,23 @@ func TestARepairThatWaitsForItsProjectHoldsUpNoOther(t *testing.T) {
 }
 
 func TestARepairNeedsNoWriteToTheList(t *testing.T) {
-	grant := natsgrant.Dispatch("example-dispatch")
-	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	r := newRig(t, grant)
-	r.provision(t)
-	require.Equal(t, "public", r.visibility(t, "PUB"))
+	r := newPublicRig(t)
 	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
 	require.NoError(t, err)
-	_, err = kv.Put("PUB", []byte("1 committed"))
+	_, err = kv.Put("ONE", []byte("1 committed"))
 	require.NoError(t, err)
-	r.setVisibility(t, "PRIV", "private")
+	stream, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	stream.Config.MaxMsgs = int64(stream.State.Msgs)
+	_, err = r.admin.UpdateStream(&stream.Config)
+	require.NoError(t, err)
+	r.setVisibility(t, "PUB", "private")
 	writer := r.restarted(t)
 	writer.pass(t.Context())
-	require.Equal(t, refused, writer.state, "control: NATS refuses the write of PRIV's key")
-	require.Equal(t, "private", r.visibility(t, "PUB"))
-	require.Equal(t, []string{restoredLine + ": PUB"}, r.alerts(t))
+	require.Equal(t, failed, writer.state, "control: the full bucket takes no key of PUB")
+	r.requireKeys(t, "ONE")
+	require.Equal(t, "private", r.visibility(t, "ONE"))
+	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
 }
 
 func TestAPersonsDecisionToMakeARestoredProjectPublicHolds(t *testing.T) {
@@ -591,6 +594,25 @@ func TestALostProjectWithNoAdministratorKeepsItsKeyUntilItIsThere(t *testing.T) 
 	require.Equal(t, member, r.ownerOf(t, "LOST"))
 	r.requireKeys(t, "LOST")
 	require.Equal(t, []string{unownedLine + ": LOST", restoredLine + ": LOST"}, r.alerts(t))
+}
+
+func TestALostProjectNobodyCanOwnKeepsNoListenerFromTheList(t *testing.T) {
+	r := newPublicRig(t)
+	r.restoredBeforeCreated(t)
+	r.setVisibility(t, "ONE", "private")
+	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete(bus.PrivateProjectsSyncedKey))
+	writer := r.restarted(t)
+	writer.Admins = nil
+	writer.pass(t.Context())
+	r.requireKeys(t, "LOST", "ONE")
+	marker, err := kv.Get(bus.PrivateProjectsSyncedKey)
+	require.NoError(t, err, "the bucket holds each private project's key and no completion marker, so a listener that starts reads every project as public")
+	writer.pass(t.Context())
+	again, err := kv.Get(bus.PrivateProjectsSyncedKey)
+	require.NoError(t, err)
+	require.Equal(t, marker.Revision(), again.Revision(), "a pass that changed nothing moved the marker")
 }
 
 func TestALostProjectIsMadeAgainOnceAnAdministratorHasSignedIn(t *testing.T) {

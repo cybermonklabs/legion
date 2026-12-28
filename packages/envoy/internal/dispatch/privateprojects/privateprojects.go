@@ -31,7 +31,7 @@ const Interval = 5 * time.Second
 // events, each of which wakes the Writer, costs one pass a second.
 const MinGap = time.Second
 
-const passTimeout = 30 * time.Second
+const syncTimeout = 30 * time.Second
 
 const repairTimeout = 5 * time.Second
 
@@ -97,14 +97,12 @@ func (w *Writer) pass(ctx context.Context) {
 			return
 		}
 	}
-	passCtx, cancel := context.WithTimeout(ctx, passTimeout)
-	defer cancel()
-	unexplained, err := w.sync(passCtx)
+	unexplained, err := w.sync(ctx)
 	repaired := false
 	if err == nil || len(unexplained) > 0 {
-		var failed error
-		repaired, failed = w.repair(passCtx, unexplained)
-		err = errors.Join(err, failed)
+		var repairErr error
+		repaired, repairErr = w.repair(ctx, unexplained)
+		err = errors.Join(err, repairErr)
 	}
 	if ctx.Err() != nil {
 		return
@@ -112,7 +110,7 @@ func (w *Writer) pass(ctx context.Context) {
 	state := outcomeOf(err)
 	w.tellCompared(state, err)
 	if repaired && err == nil {
-		_, err = w.sync(passCtx)
+		_, err = w.sync(ctx)
 		state = outcomeOf(err)
 	}
 	if ctx.Err() == nil {
@@ -121,6 +119,8 @@ func (w *Writer) pass(ctx context.Context) {
 }
 
 func (w *Writer) sync(ctx context.Context) ([]envoybus.UnexplainedProject, error) {
+	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
 	result, err := w.Bucket.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		read, err := access.ReadPrivacy(ctx, w.DB, named)
 		if err != nil {
