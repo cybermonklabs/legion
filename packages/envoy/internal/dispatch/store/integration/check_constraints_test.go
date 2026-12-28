@@ -1,4 +1,4 @@
-package store_test
+package integration_test
 
 import (
 	"crypto/sha256"
@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/checkwords"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -143,7 +144,7 @@ var checkKinds = map[string]checkClass{
 	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
-	"search_items.search_items_kind_check":                                     searchItemKindsCheck,
+	"search_items.search_items_kind_check":                                     {kind: enumeration, reason: "store's search item sources (searchItemSources)", internalTest: "store.TestEveryEnumerationCheckMatchesItsGoSet"},
 	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
 	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
@@ -222,11 +223,11 @@ var checkKinds = map[string]checkClass{
 	},
 	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalIssuerRows),
 	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalSubjectRows),
-	"github_connections.github_connections_access_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("access_token")),
+	"github_connections.github_connections_access_token_check": testedIn("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", "store.TestEveryPredicateCheckAgreesWithItsGoCode"),
 	"github_connections.github_connections_check1": testedBy(
 		"auth.Principal.Valid: a connection's issuer and subject are the verified browser principal the link routes take (routes/github_link.go's browserPrincipal), which a sign-in binds, and an IAP assertion names, only when Valid",
 		principalRows),
-	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
+	"github_connections.github_connections_refresh_token_check": testedIn("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", "store.TestEveryPredicateCheckAgreesWithItsGoCode"),
 
 	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
 	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
@@ -493,11 +494,6 @@ var (
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 )
 
-// searchItemKindsCheck holds message reserved: a base build's fill and worker write rows of kind
-// message while it serves beside this one, which reads none of them.
-var searchItemKindsCheck = reserving(words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
-	"a base build's fill and worker write rows of kind message while it serves beside this one", "message")
-
 func onlySQL(reason string) checkClass {
 	return checkClass{kind: unmirrored, reason: reason}
 }
@@ -720,13 +716,6 @@ func principalRows() []storetest.CheckRow {
 	return rows
 }
 
-func sealedTokenRows(column string) func() []storetest.CheckRow {
-	return func() []storetest.CheckRow {
-		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
-			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
-	}
-}
-
 func causeLengthRows() []storetest.CheckRow {
 	values := []string{"", strings.Repeat("a", 1024), strings.Repeat("a", 1025), strings.Repeat("é", 512), strings.Repeat("é", 513)}
 	rows := make([]storetest.CheckRow, 0, len(values))
@@ -765,7 +754,7 @@ func readChecks(t *testing.T, db *store.Store) map[string]string {
 
 func TestEveryCheckConstraintHasAKind(t *testing.T) {
 	t.Parallel()
-	checks := readChecks(t, store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest()))
+	checks := readChecks(t, storetest.Open(t))
 	counts := make(map[checkKind]int)
 	for _, id := range slices.Sorted(maps.Keys(checks)) {
 		class, ok := checkKinds[id]
@@ -775,8 +764,8 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 		}
 		switch class.kind {
 		case enumeration:
-			if class.values == nil {
-				t.Errorf("%s names no Go set", id)
+			if (class.values == nil) == (class.internalTest == "") {
+				t.Errorf("%s must name a Go set or one internal test", id)
 			}
 		case predicate:
 			if (class.rows == nil) == (class.internalTest == "") {
@@ -816,7 +805,7 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 
 func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 	t.Parallel()
-	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	db := storetest.Open(t)
 	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
 	storetest.HoldCheckRows(t, db, "session_moves_check", []storetest.CheckRow{
 		{Name: "pending reservation", Values: map[string]any{"generation": nil, "consumed_at": nil}, Go: true},
@@ -834,100 +823,26 @@ func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	t.Parallel()
-	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
-	checks := readChecks(t, db)
+	db := storetest.Open(t)
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
 		class := checkKinds[id]
-		if class.kind != enumeration {
+		if class.kind != enumeration || class.internalTest != "" {
 			continue
 		}
 		t.Run(id, func(t *testing.T) {
-			column, parsed, ok := parseCheckWords(checks[id], class.unmirroredClause != "")
-			if !ok {
-				t.Fatalf("%s: cannot parse enumeration definition %q", id, checks[id])
-			}
-			table, _, _ := strings.Cut(id, ".")
-			var nullable bool
-			if err := db.Pool.QueryRow(t.Context(), `
-				select not attnotnull from pg_attribute
-				where attrelid = ('public.' || quote_ident($1))::regclass and attname = $2
-			`, table, column).Scan(&nullable); err != nil {
-				t.Fatalf("%s: read nullability of %s: %v", id, column, err)
-			}
-			if nullable != class.allowsNull {
-				t.Errorf("%s: allows NULL: postgres=%t go=%t", id, nullable, class.allowsNull)
-			}
 			if class.values == nil {
 				t.Fatal("no Go set")
 			}
-			want := make(map[string]bool)
-			for _, value := range class.values() {
-				want[value] = true
-			}
-			for _, value := range class.reserved {
-				if want[value] {
-					t.Errorf("%s: reserved value %q is now in Go", id, value)
-				}
-				want[value] = true
-			}
-			for _, value := range slices.Sorted(maps.Keys(want)) {
-				if !slices.Contains(parsed, value) {
-					t.Errorf("%s: Go or reserved value %q is missing from Postgres", id, value)
-				}
-			}
-			for _, value := range parsed {
-				if !want[value] {
-					t.Errorf("%s: Postgres value %q is missing from Go and reserved values", id, value)
-				}
-			}
+			checkwords.Hold(t, db.Pool, id, checkwords.Words{
+				Go: class.values(), Reserved: class.reserved, AllowsNull: class.allowsNull, HasClause: class.unmirroredClause != "",
+			})
 		})
 	}
 }
 
-var (
-	checkWord = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
-	wordCheck = regexp.MustCompile(`^\(([a-z_][a-z_0-9]*) (?:= ANY \(ARRAY\[(.*)\]\)|<@ ARRAY\[(.*)\]|= ('.*'::text))\)$`)
-	nullCheck = regexp.MustCompile(`^\(\(([a-z_][a-z_0-9]*) IS NULL\) OR (.*)\)$`)
-)
-
-func parseCheckWords(definition string, hasClause bool) (column string, values []string, ok bool) {
-	definition = strings.TrimSuffix(definition, " NOT VALID")
-	if !strings.HasPrefix(definition, "CHECK (") || !strings.HasSuffix(definition, ")") {
-		return "", nil, false
-	}
-	expr := definition[len("CHECK (") : len(definition)-1]
-	var nullColumn string
-	if match := nullCheck.FindStringSubmatch(expr); match != nil {
-		nullColumn, expr = match[1], match[2]
-	}
-	if hasClause {
-		if !strings.HasPrefix(expr, "(") || !strings.HasSuffix(expr, ")") {
-			return "", nil, false
-		}
-		first, _, found := strings.Cut(expr[1:len(expr)-1], ") AND ")
-		if !found {
-			return "", nil, false
-		}
-		expr = first + ")"
-	}
-	match := wordCheck.FindStringSubmatch(expr)
-	if match == nil || nullColumn != "" && match[1] != nullColumn {
-		return "", nil, false
-	}
-	list := match[2] + match[3] + match[4]
-	for _, literal := range strings.Split(list, ", ") {
-		word := checkWord.FindStringSubmatch(literal)
-		if word == nil {
-			return "", nil, false
-		}
-		values = append(values, strings.ReplaceAll(word[1], "''", "'"))
-	}
-	return match[1], values, true
-}
-
 func TestEveryPredicateCheckAgreesWithItsGoCode(t *testing.T) {
 	t.Parallel()
-	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	db := storetest.Open(t)
 	checks := readChecks(t, db)
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
 		class := checkKinds[id]
