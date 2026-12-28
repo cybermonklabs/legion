@@ -2196,7 +2196,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			}
 			switch placement {
 			case ownerStepNoHolder:
-				return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.ErrNoHolder)
+				return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.Published{}, notify.ErrNoHolder)
 			case ownerStepWaitsForCheckout:
 				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
 					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
