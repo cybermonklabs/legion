@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"reflect"
 	"testing"
 
@@ -20,12 +21,21 @@ func init() {
 			}
 		},
 		states: func(*testing.T) []State {
-			return []State{{Issues: map[string]Issue{
-				"LEGION-403": {Key: "LEGION-403", Tree: "LEGION-403", Generation: 1,
-					Phase: phase.Reviewing, Status: "in_progress", Tasks: []TaskView{{
-						ID: "join", State: "running", Wait: "retained-input-base", Needs: []string{"input"},
-					}}},
-			}}}
+			issue := retainedInputReviewIssue("LEGION-403")
+			return []State{{Issues: map[string]Issue{issue.Key: issue}}}
+		},
+		carry: func(state State) State {
+			issue := retainedInputReviewIssue("LEGION-404")
+			state.Issues = maps.Clone(state.Issues)
+			state.Issues[issue.Key] = issue
+			return state
 		},
 	})
+}
+
+func retainedInputReviewIssue(key string) Issue {
+	return Issue{Key: key, Tree: key, Generation: 1,
+		Phase: phase.Reviewing, Status: "in_progress", Tasks: []TaskView{{
+			ID: "join", State: "running", Wait: "retained-input-base", Needs: []string{"input"},
+		}}}
 }
