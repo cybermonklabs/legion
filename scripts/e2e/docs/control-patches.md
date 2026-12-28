@@ -54,4 +54,3 @@ Only their drivers apply these patches when they run:
 | `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
 | `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
 | `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
-| `daemon-go-job.sh` | `daemon-go-job-planted.patch`, which adds two test files: only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files |

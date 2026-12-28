@@ -84,15 +84,21 @@ func replayTrace(t *testing.T, db *database, trace modelreplay.Trace) (done []st
 				t.Fatalf("state 0 is %s, want init", st.Action)
 			}
 		} else if err := r.step(st, prev, next); err != nil {
+			r.endedByTime(st, err)
 			t.Fatalf("state %d (%s %v): %v\nmodel log before: %v\nmodel log after:  %v", st.Index, st.Action, picksOf(st), err, prev.Log, next.Log)
 		}
-		if u, ok := r.answeredEarly(); ok {
-			t.Fatalf("state %d (%s %v): the client's submit of %s was answered before the model acknowledged it", st.Index, st.Action, picksOf(st), u)
+		r.endedByTime(st, nil)
+		if u, answer, ok := r.answeredEarly(); ok {
+			r.endedByTime(st, answer.err)
+			t.Fatalf("state %d (%s %v): the client's submit of %s was answered before the model acknowledged it: result %+v, error %v",
+				st.Index, st.Action, picksOf(st), u, answer.res, answer.err)
 		}
 		if err := r.compare(next); err != nil {
+			r.endedByTime(st, err)
 			t.Fatalf("state %d (%s %v): the harness's state is not the model's: %v", st.Index, st.Action, picksOf(st), err)
 		}
 		if err := r.probe(next); err != nil {
+			r.endedByTime(st, err)
 			t.Fatalf("state %d (%s %v): the harness takes a step the model refuses: %v", st.Index, st.Action, picksOf(st), err)
 		}
 		if i > 0 {
@@ -264,8 +270,12 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			if runErr == nil {
 				return fmt.Errorf("Run of %s under epoch %d ended well without its fenced write", cmd.Call, cmd.Epoch)
 			}
-			if stale := cmd.Epoch < prev.Newest; stale != errors.Is(runErr, executor.ErrStale) {
+			stale := cmd.Epoch < prev.Newest
+			if stale != errors.Is(runErr, executor.ErrStale) {
 				return fmt.Errorf("Run under epoch %d, the model's newest %d, answered %v", cmd.Epoch, prev.Newest, runErr)
+			}
+			if !stale {
+				return fmt.Errorf("Run of %s under epoch %d ended with %v before its fenced write", cmd.Call, cmd.Epoch, runErr)
 			}
 			return nil
 		}
@@ -486,17 +496,26 @@ func (r *replayRun) orphan(run *heldRun) {
 	r.orphans[run.call] = run
 }
 
-func (r *replayRun) answeredEarly() (string, bool) {
+func (r *replayRun) endedByTime(st modelreplay.State, atHand error) {
+	r.t.Helper()
+	if r.ctx.Err() == nil {
+		return
+	}
+	r.t.Fatalf("state %d (%s %v): the replay ran out of time at testwait's deadline (%v); the error at hand: %v",
+		st.Index, st.Action, picksOf(st), context.Cause(r.ctx), atHand)
+}
+
+func (r *replayRun) answeredEarly() (string, submitted, bool) {
 	for _, chs := range []map[string][]<-chan submitted{r.atCommit, r.atAck} {
 		for u, list := range chs {
 			for _, ch := range list {
 				if len(ch) > 0 {
-					return u, true
+					return u, <-ch, true
 				}
 			}
 		}
 	}
-	return "", false
+	return "", submitted{}, false
 }
 
 const stepBound = 20 * time.Second

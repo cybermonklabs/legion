@@ -53,6 +53,19 @@ The three share one module, which pins their dependency versions, and one image;
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
+- Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
+  A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
+  The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
+  A viewer that sees every row omits project and conversation predicates, but every source must still exist.
+
+- The reads of the reference graph rest on five things that Dispatch's writes hold, and guard no state that breaks one of them.
+  A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
+  A document of an issue is made in the issue's project, and a document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
+  Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
+  Nothing that every reader may see stands under a node its author reserved.
+  A file of an agent's conversation takes no comment and no ask.
+  A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.
