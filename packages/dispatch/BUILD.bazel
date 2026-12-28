@@ -633,7 +633,7 @@ filegroup(
         "web/tsconfig.test.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
-        "//packages/design:contrast_inputs",
+        "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/proof-editor:srcs",
