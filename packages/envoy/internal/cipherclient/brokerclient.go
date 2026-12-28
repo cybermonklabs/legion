@@ -40,8 +40,23 @@ const (
 	maxRetryAfter         = time.Minute
 	callBound             = 2 * time.Minute
 	issuerUnavailable     = "ISSUER_UNAVAILABLE"
+
+	formPaths     = "envoy_paths"
+	formReplaces  = "envoy_replaces"
+	replacedNamed = 16
 )
 
+// PathTryAgain is the Token.PathProblem of an answer that could not tell the session's mail path.
+// The hub refuses such a token for good, so a Client asks for another one every PathAskEvery.
+const PathTryAgain = "try_again"
+
+// PathAskEvery is how far apart a client asks for a new token because the hub refuses the one it
+// has.
+const PathAskEvery = 30 * time.Second
+
+// Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
+// its program gets no mail with this token, each as the broker words it and "" where it said none:
+// with a problem and no path the path is unknown, and with neither the broker told nothing of it.
 type Token struct {
 	AccessToken         string
 	TokenType           string
@@ -50,6 +65,8 @@ type Token struct {
 	CredentialExpiresAt time.Time
 	Scope               string
 	ApproveRequest      *ApproveRequest
+	Path                string
+	PathProblem         string
 	renewsAt            time.Time
 }
 
@@ -138,6 +155,10 @@ type outageGate struct {
 	outage *UnavailableError
 }
 
+// Config is what a Client trades and for whom. Paths are the mail paths that the session's program
+// can run. Replaces are the sessions that this one replaces, the newest first: each trade names the
+// first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of
+// either where it is empty.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -149,6 +170,8 @@ type Config struct {
 	Scope                string
 	AsOf                 string
 	ApproveRequest       bool
+	Paths                []string
+	Replaces             []string
 	HTTP                 *http.Client
 	UserAgent            string
 	Log                  *slog.Logger
@@ -168,6 +191,9 @@ type Client struct {
 	scope                string
 	asOf                 string
 	approveRequest       bool
+	paths                string
+	replaces             string
+	admitted             atomic.Bool
 	http                 *http.Client
 	userAgent            string
 	log                  *slog.Logger
@@ -207,6 +233,8 @@ func New(cfg Config) (*Client, error) {
 		scope:                cfg.Scope,
 		asOf:                 cfg.AsOf,
 		approveRequest:       cfg.ApproveRequest,
+		paths:                strings.Join(cfg.Paths, " "),
+		replaces:             strings.Join(cfg.Replaces[:min(len(cfg.Replaces), replacedNamed)], " "),
 		http:                 cfg.HTTP,
 		userAgent:            cfg.UserAgent,
 		log:                  cfg.Log,
@@ -338,18 +366,24 @@ func (c *Client) Drop(token *Token) {
 	}
 }
 
+// Admitted tells the client that the hub admitted a connection of its session: no later trade names
+// the sessions that this one replaces. natscred.Session tells it of each admission, and a host that
+// presents the client's tokens to the hub in another way tells it itself.
+func (c *Client) Admitted() { c.admitted.Store(true) }
+
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
 	if c.file != nil {
 		return errTokenFileTrade
 	}
 	wait := defaultRetryWait
 	var since, logged time.Time
+	var last *Token
 	for {
 		if !c.waitOutage(ctx) {
 			return nil
 		}
 		c.mu.Lock()
-		token, err := c.tradeHeld(ctx)
+		token, err := c.tradeAfter(ctx, last)
 		held := c.held.Load()
 		c.mu.Unlock()
 		switch {
@@ -360,6 +394,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 			}
 			wait = defaultRetryWait
 			since, logged = time.Time{}, time.Time{}
+			last = token
 			if err := onToken(ctx, token); err != nil {
 				return err
 			}
@@ -399,6 +434,15 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	}
 }
 
+func (c *Client) tradeAfter(ctx context.Context, last *Token) (*Token, error) {
+	if last != nil && last.PathProblem == PathTryAgain {
+		if held := c.held.Load(); held != nil && c.now().Before(held.renewsAt) {
+			return held, nil
+		}
+	}
+	return c.tradeHeld(ctx)
+}
+
 func (c *Client) RenewalAt(token *Token) time.Time {
 	if token.renewsAt.IsZero() {
 		return c.renewalAt(token, c.now())
@@ -436,6 +480,9 @@ func credentialDueAt(token *Token) (due time.Time, named bool) {
 
 func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
 	at := halfLeft(token.Expiry, now)
+	if again := now.Add(PathAskEvery); token.PathProblem == PathTryAgain && again.Before(at) {
+		at = again
+	}
 	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
 		if credential := renewalBy(due, token.CredentialExpiresAt, now); credential.Before(at) {
 			at = credential
@@ -463,6 +510,9 @@ func renewalBy(due, end, now time.Time) time.Time {
 
 func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
 	if held != nil && now.Before(held.Expiry) {
+		if held.PathProblem == PathTryAgain {
+			return max(held.renewsAt.Sub(now), outage)
+		}
 		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
 	}
 	return max(wait, outage)
@@ -507,6 +557,12 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 		c.held.Store(token)
 	case IsFinalRefusal(err):
 		c.held.Store(nil)
+	case ctx.Err() == nil:
+		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+			later := *held
+			later.renewsAt = c.now().Add(PathAskEvery)
+			c.held.Store(&later)
+		}
 	}
 	return token, err
 }
@@ -536,6 +592,12 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.approveRequest {
 		form.Set(oauthwire.FormApprove, "true")
+	}
+	if c.paths != "" {
+		form.Set(formPaths, c.paths)
+	}
+	if c.replaces != "" && !c.admitted.Load() {
+		form.Set(formReplaces, c.replaces)
 	}
 	if c.noLauncherCredential {
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
@@ -575,6 +637,8 @@ type tokenAnswer struct {
 		ExpiresAt       json.RawMessage `json:"expires_at"`
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
+	Path             string `json:"envoy_path"`
+	PathProblem      string `json:"envoy_path_problem"`
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
 	Code             string `json:"code"`
@@ -813,6 +877,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
+		Path:         answer.Path,
+		PathProblem:  answer.PathProblem,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
