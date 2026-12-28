@@ -54,28 +54,33 @@ func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 	return err
 }
 
-// ParkPlan accepts a worker's waiting result only when there is a waiting plan.
-func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	var waiting bool
-	if err := tx.QueryRow(ctx, `select coalesce((select state = 'waiting' from going_plans
+// ParkPlan accepts a worker's waiting result only when there is a waiting plan. confirm, where a
+// caller gives one, runs under the lease row's lock: the authority it checks is then held from
+// that check to the commit, so a grant that ends beside this call either precedes the check or
+// follows the park.
+func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, confirm func(context.Context, pgx.Tx) error) error {
+	return WithLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+		if confirm != nil {
+			if err := confirm(ctx, tx); err != nil {
+				return err
+			}
+		}
+		var waiting bool
+		if err := tx.QueryRow(ctx, `select coalesce((select state = 'waiting' from going_plans
 		where run_id = $1::uuid order by plan desc limit 1), false)`, id).Scan(&waiting); err != nil {
-		return err
-	}
-	if !waiting {
-		return fmt.Errorf("the run has no waiting plan")
-	}
-	if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+			return err
+		}
+		if !waiting {
+			return fmt.Errorf("the run has no waiting plan")
+		}
+		if err := lockLease(ctx, tx, id, token); err != nil {
+			return err
+		}
+		if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // FinishPlanReview finishes a rejected or empty approved plan under the run lock.

@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "conversation": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "conversation",
+    "words",
+    "state",
+    "created_at"
+  ],
+  "type": "object"
+}

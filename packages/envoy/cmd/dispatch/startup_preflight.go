@@ -23,8 +23,8 @@ import (
 func prepareStartup() *startupState {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
-	if len(os.Args) > 1 {
-		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
+	if code, done := startProcess(os.Args[1:], env, os.Stdout, os.Stderr); done {
+		os.Exit(code)
 	}
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -108,6 +108,14 @@ func prepareStartup() *startupState {
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
 	}
+}
+
+func startProcess(args []string, env settingValues, stdout, stderr io.Writer) (int, bool) {
+	if len(args) > 0 {
+		return runSubcommand(context.Background(), args, env, stdout, stderr), true
+	}
+	applyGoLimit(serverGoLimit)
+	return 0, false
 }
 
 func defaultDataDir() (string, error) {

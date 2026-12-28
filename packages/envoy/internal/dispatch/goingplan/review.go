@@ -31,8 +31,18 @@ func SameValue(a, b json.RawMessage) bool {
 }
 
 func SameBefore(a, b Observation) bool {
-	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
-		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
+	if a.Item != b.Item || a.Issue != b.Issue || b.Deleted || !reflect.DeepEqual(a.Claim, b.Claim) {
+		return false
+	}
+	if len(a.Fields) == 1 && a.Fields[0] == string(goingtools.DocumentEdit) && reflect.DeepEqual(a.Fields, b.Fields) {
+		// The version can advance when already-reviewed live text settles.
+		var left, right struct {
+			Token string `json:"token"`
+		}
+		return json.Unmarshal(a.Before, &left) == nil && json.Unmarshal(b.Before, &right) == nil &&
+			left.Token != "" && left.Token == right.Token
+	}
+	return SameValue(a.Before, b.Before)
 }
 
 func (r Row) Change() agentwire.PlanChange {
@@ -87,7 +97,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 				return Plan{}, false, changeError(i, row.Tool, err)
 			}
 		}
-		edited.State, edited.Observation = "approved", shown
+		edited.State, edited.Observation, edited.Automatic = "approved", shown, false
 		next.Rows[i] = edited
 	}
 	if changed {

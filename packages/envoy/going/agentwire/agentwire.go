@@ -14,6 +14,7 @@ const SecretSize = 32
 const (
 	CallHello  = "hello"
 	CallClaim  = "claim"
+	CallChat   = "chat"
 	CallRenew  = "renew"
 	CallStep   = "step"
 	CallFrames = "frames"
@@ -28,14 +29,22 @@ const (
 )
 
 const (
-	KindRoute    = "route"
-	KindGitHub   = "github"
-	KindWeb      = "web"
-	KindPlan     = "plan"
-	KindReview   = "review"
-	KindBlock    = "block"
-	KindLine     = "line"
-	KindDecision = "decision"
+	KindRoute = "route"
+	// KindReadType describes an installed type, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; an unknown type returns only the installed type names.
+	KindReadType = "read_type"
+	// KindIssueCandidates reads a current issue or its children with dispatch_read, or its primary document with dispatch_doc_read.
+	// KindPeopleCandidates reads directory matches with {"query":"…","limit":50}.
+	// Both are private worker calls made under the run's live person grant.
+	KindIssueCandidates  = "issue_candidates"
+	KindPeopleCandidates = "people_candidates"
+	KindGitHub           = "github"
+	KindWeb              = "web"
+	KindPlan             = "plan"
+	KindReview           = "review"
+	KindBlock            = "block"
+	KindLine             = "line"
+	KindDecision         = "decision"
 )
 
 const (
@@ -139,7 +148,7 @@ const MaxRequestLimit = stepRequestLimit
 
 func RequestLimit(call string) int {
 	switch call {
-	case CallHello:
+	case CallHello, CallChat:
 		return helloRequestLimit
 	case CallClaim:
 		return claimRequestLimit
@@ -233,6 +242,11 @@ type HelloAnswer struct {
 	Freed int `json:"freed"`
 }
 
+// ChatAnswer contains only the worker's scoped gateway credential.
+type ChatAnswer struct {
+	Token string `json:"token"`
+}
+
 type ClaimRequest struct {
 	Instance string `json:"instance"`
 }
@@ -256,19 +270,23 @@ type ClaimedRun struct {
 	Continues    string          `json:"continues,omitempty"`
 	Words        string          `json:"words"`
 	Context      json.RawMessage `json:"context,omitempty"`
-	Kind         string          `json:"kind,omitempty"`
-	Line         string          `json:"line,omitempty"`
-	Decider      bool            `json:"decider,omitempty"`
-	Level        string          `json:"level"`
-	Mode         string          `json:"mode"`
-	Shape        int             `json:"shape"`
-	BudgetUsed   Budget          `json:"budget_used"`
-	CallLimit    int             `json:"call_limit,omitempty"`
-	LeaseToken   string          `json:"lease_token"`
-	LeaseEndsAt  time.Time       `json:"lease_ends_at"`
-	History      []SavedStep     `json:"history"`
-	Rows         []PlanRun       `json:"rows,omitempty"`
-	Turns        []Turn          `json:"turns"`
+	// ActingLogin is present only on private Do claims of a live signed-in person.
+	ActingLogin string      `json:"acting_login,omitempty"`
+	Kind        string      `json:"kind,omitempty"`
+	Line        string      `json:"line,omitempty"`
+	Decider     bool        `json:"decider,omitempty"`
+	Level       string      `json:"level"`
+	Mode        string      `json:"mode"`
+	Shape       int         `json:"shape"`
+	BudgetUsed  Budget      `json:"budget_used"`
+	CallLimit   int         `json:"call_limit,omitempty"`
+	LeaseToken  string      `json:"lease_token"`
+	LeaseEndsAt time.Time   `json:"lease_ends_at"`
+	History     []SavedStep `json:"history"`
+	Rows        []PlanRun   `json:"rows,omitempty"`
+	// HasPlan keeps a recovered Do run on its existing review or execution path.
+	HasPlan bool   `json:"has_plan,omitempty"`
+	Turns   []Turn `json:"turns"`
 }
 
 const EarlierTurns = 8
@@ -281,6 +299,7 @@ type Turn struct {
 	Run   string   `json:"run"`
 	Words string   `json:"words"`
 	Notes []string `json:"notes"`
+	Issue string   `json:"issue,omitempty"`
 }
 
 type SavedStep struct {
@@ -367,15 +386,18 @@ type FramesAnswer struct {
 }
 
 type CallRequest struct {
-	Run        string           `json:"run"`
-	LeaseToken string           `json:"lease_token"`
-	Step       int              `json:"step"`
-	Call       int              `json:"call"`
-	Kind       string           `json:"kind"`
-	Tool       string           `json:"tool,omitempty"`
-	Arguments  json.RawMessage  `json:"arguments,omitempty"`
-	Row        *PlanRow         `json:"row,omitempty"`
-	Proposal   *PlanProposal    `json:"proposal,omitempty"`
+	Run        string          `json:"run"`
+	LeaseToken string          `json:"lease_token"`
+	Step       int             `json:"step"`
+	Call       int             `json:"call"`
+	Kind       string          `json:"kind"`
+	Tool       string          `json:"tool,omitempty"`
+	Arguments  json.RawMessage `json:"arguments,omitempty"`
+	Row        *PlanRow        `json:"row,omitempty"`
+	Proposal   *PlanProposal   `json:"proposal,omitempty"`
+	// ParkPlan, when present on a private Do plan call, parks the new waiting
+	// plan in the same transaction. It carries only the worker's own usage.
+	ParkPlan   *Budget          `json:"park_plan,omitempty"`
 	Asked      []int            `json:"asked,omitempty"`
 	Repository string           `json:"repository,omitempty"`
 	Path       string           `json:"path,omitempty"`
@@ -403,6 +425,9 @@ type CallAnswer struct {
 	ETag        string          `json:"etag,omitempty"`
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
+	// CompleteChildren is attested only by a successful direct-children read
+	// that did not cut the result or redact any child.
+	CompleteChildren bool `json:"complete_children,omitempty"`
 }
 
 type EndRequest struct {
