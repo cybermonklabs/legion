@@ -417,8 +417,9 @@ func TestMergeStateOnePassListsAnInstallationOnce(t *testing.T) {
 }
 
 // TestMergeStateUnauthorizedPostEventTokenIsMintedAgain: a query GitHub answers 401 with the token
-// minted after an unsuspend drops that token, and the next try mints again and reads: a refused
-// token costs one more mint, bounded by the retry budget.
+// minted after an unsuspend makes the next try mint a new token, in place of its query, and the try
+// after reads with it: a refused token costs one more mint and one more try, bounded by the retry
+// budget, and each try sends one request.
 func TestMergeStateUnauthorizedPostEventTokenIsMintedAgain(t *testing.T) {
 	t.Parallel()
 	app, base := newMergeStateApp(t, "site")
@@ -432,10 +433,10 @@ func TestMergeStateUnauthorizedPostEventTokenIsMintedAgain(t *testing.T) {
 		a.unauthorized[fmt.Sprintf("ghs_%d", a.minted+1)] = true
 	})
 	rig.observe("installation", installationEvent("unsuspend"))
-	rig.passes(time.Minute)
+	rig.passes(90 * time.Second)
 	delta := app.since(before)
 	if delta[appMints] != 2 || delta[appQueries] != 2 || rig.record(p).Owed {
-		t.Fatalf("within a minute of the unsuspend, with its first token refused: mints %d, queries %d, owed %t; want 2, 2 and the read applied", delta[appMints], delta[appQueries], rig.record(p).Owed)
+		t.Fatalf("within 90 seconds of the unsuspend, with its first token refused: mints %d, queries %d, owed %t; want 2, 2 and the read applied", delta[appMints], delta[appQueries], rig.record(p).Owed)
 	}
 }
 

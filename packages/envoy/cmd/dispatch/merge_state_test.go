@@ -500,8 +500,8 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 // TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal: a 5xx from the query or the token
 // mint, and a query error GitHub does not type NOT_FOUND, make no installation lookup of their own,
 // so a lasting one costs the retry its own calls alone; a 403 that repeats on a repository the
-// lookup found installed looks the installation up at the first refusal and again after each four
-// more, not at every retry; and a query GitHub
+// lookup found installed looks the installation up at the try after the first refusal and again at
+// the try after the fifth, in place of that try's query, not at every retry; and a query GitHub
 // answers 401 with a stale token, such as one minted before a suspension and refused after the
 // unsuspend, mints a new token at the next retry with no installation lookup.
 func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
@@ -629,8 +629,8 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 						}
 					}
 					return n
-				}(); queries != retries || lookups != 2 || all != queries+lookups {
-					t.Fatalf("%d retries of a query answered 403 on an installed repository sent %d queries, %d installation lookups and %d requests in all, want one query for each and the installation looked up twice: at the first refusal and after four more", retries, queries, lookups, all)
+				}(); queries+lookups != retries || lookups != 2 || all != retries {
+					t.Fatalf("%d retries of a query answered 403 on an installed repository sent %d queries, %d installation lookups and %d requests in all, want one request for each retry and the installation looked up twice: at the retry after the first refusal and at the retry after the fifth", retries, queries, lookups, all)
 				}
 			case "mint":
 				if mints := delta("POST /app/installations/7/access_tokens"); lookups > mints {
@@ -750,11 +750,11 @@ func TestMergeStateRefusalsSendOneRequestATryAsMainDoes(t *testing.T) {
 	}
 }
 
-// TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries: a 403 whose lookup
-// finds the installation live starts the lookup's quiet window. When the installation is suspended,
-// or the repository removed from it, a moment later, the refusals inside the window look the
-// installation up again after a few retries, so the record waits for an installation event rather
-// than reading every 30 seconds for the rest of the window.
+// TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries: a 403 makes the next
+// try look the installation up, and a lookup that finds it live starts the lookup's quiet window.
+// When the installation is suspended, or the repository removed from it, a moment later, the
+// refusals inside the window look the installation up again after a few retries, so the record
+// waits for an installation event rather than reading every 30 seconds for the rest of the window.
 func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -769,7 +769,7 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 			ctx := t.Context()
 			var mu sync.Mutex
 			gone := false
-			queries := 0
+			queries, lookups := 0, 0
 			suspendedAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 			base := githubtest.Server(t, githubtest.Spec{
 				Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -777,6 +777,9 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 					defer mu.Unlock()
 					switch r.Method + " " + r.URL.Path {
 					case "GET /repos/acme/widgets/installation", "GET /app/installations/7":
+						if r.URL.Path == "/repos/acme/widgets/installation" {
+							lookups++
+						}
 						if gone && row.removed && r.URL.Path == "/repos/acme/widgets/installation" {
 							w.WriteHeader(http.StatusNotFound)
 							fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -809,10 +812,10 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 					}
 				},
 			})
-			counted := func() int {
+			counted := func() (int, int) {
 				mu.Lock()
 				defer mu.Unlock()
-				return queries
+				return queries, lookups
 			}
 			_, pem := githubtest.Key(t)
 			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
@@ -830,14 +833,27 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 				t.Fatal(err)
 			}
 			reader.Pass(ctx)
-			if read := counted(); read != 1 {
-				t.Fatalf("UNKNOWN: the first pass sent %d queries, want 1 answered 403", read)
+			now = now.Add(mergestate.LadderWait)
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			reader.Pass(ctx)
+			warm, _, err := bucket.Get(mergestate.Key(p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var warmed mergestate.Record
+			if err := json.Unmarshal(warm, &warmed); err != nil {
+				t.Fatal(err)
+			}
+			if read, looked := counted(); read != 1 || looked != 1 || warmed.AwaitsEvent != "" {
+				t.Fatalf("UNKNOWN: the first two passes sent %d queries and %d installation lookups and left the record waiting for %q, want 1 query answered 403, then 1 lookup that finds the installation live, and no wait", read, looked, warmed.AwaitsEvent)
 			}
 			now = now.Add(mergestate.LadderWait)
 			mu.Lock()
 			gone = true
 			mu.Unlock()
-			before := counted()
+			before, _ := counted()
 			const ladderSteps = 18 // nine minutes, inside the lookup's ten-minute quiet window
 			for range ladderSteps {
 				if err := listener.Scan(); err != nil {
@@ -846,7 +862,7 @@ func TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries(
 				reader.Pass(ctx)
 				now = now.Add(mergestate.LadderWait)
 			}
-			after := counted()
+			after, _ := counted()
 			value, _, err := bucket.Get(mergestate.Key(p))
 			if err != nil {
 				t.Fatal(err)
