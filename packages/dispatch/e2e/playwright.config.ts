@@ -470,6 +470,13 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  ...(/^full-shard-(2057|2058|2059|2076|2092)$/.test(process.env.DISPATCH_E2E_LEG_NAME ?? "")
+    ? {
+        grep: /the frame draws an icon rail|pressing Dashboard from Spec sends|keep the focused Collaborators control|then Shift: the focused Collaborators control|wherever the reader is in Details|Threads is the control after Decisions/,
+        repeatEach: 3,
+        retries: 0,
+      }
+    : {}),
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
