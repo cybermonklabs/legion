@@ -101,28 +101,33 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 // The runner records when it applied each version: every version a run applies holds an applied_at
 // from the run, never the epoch a column with no default reads (1970-01-01), which is what a
 // version table made with no default held. The target's store holds the versions older than its
-// cutoff (clickhouse_before_public_views_prewhere), which Bazel applied with the same runner, so the
-// run applies the rest, and the table then holds the versions the store held and those the run
-// applied.
+// cutoff (clickhouse_before_stage_visits_check_steps_bounded), which Bazel applied with the same
+// runner, so the run applies the rest: the table then holds one row for each version the run
+// applied, and the rows of the versions the store held as they were before the run.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	held := 0
+	const rows = "SELECT version, applied_at FROM events.legion_schema_versions FINAL"
+	held := ""
 	if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == 1 {
-		held = count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL")
+		held = store.Query(t, telemetrytest.Admin, rows+" ORDER BY version")
 	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	applied := store.Migrate(t)
 	if len(applied) == 0 {
 		t.Fatal("the run applied no version, so there is no applied_at to read")
 	}
-	if recorded := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL"); recorded != held+len(applied) {
-		t.Fatalf("events.legion_schema_versions holds %d versions, want the %d the store held and the %d the run applied", recorded, held, len(applied))
-	}
 	versions := make([]string, len(applied))
 	for index, version := range applied {
 		versions[index] = strconv.Itoa(version)
 	}
-	ran := "SELECT %s FROM events.legion_schema_versions FINAL WHERE version IN (" + strings.Join(versions, ", ") + ")"
+	list := strings.Join(versions, ", ")
+	ran := "SELECT %s FROM events.legion_schema_versions FINAL WHERE version IN (" + list + ")"
+	if recorded := count(t, store, fmt.Sprintf(ran, "count()")); recorded != len(applied) {
+		t.Fatalf("events.legion_schema_versions holds %d of the %d versions the run applied", recorded, len(applied))
+	}
+	if kept := store.Query(t, telemetrytest.Admin, rows+" WHERE version NOT IN ("+list+") ORDER BY version"); kept != held {
+		t.Fatalf("the run changed the rows of the versions the store held before it:\nbefore:\n%s\nafter:\n%s", held, kept)
+	}
 	before := store.Query(t, telemetrytest.Admin, fmt.Sprintf(ran, "min(applied_at)"))
 	if early := count(t, store, fmt.Sprintf(ran, "count()")+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
 		t.Errorf("%d of the %d versions the run applied record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
@@ -132,9 +137,9 @@ func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 // ciReadDeadline bounds the wait for the reader to read a CI stream that appeared after it started.
 // The reader's CI input fails its connect while the durable clickhouse-ci does not exist, and tries
 // again at a pause that doubles from 100 ms to at most 1 s (reader/redpanda-connect.yaml's header:
-// benthos v4.86.0 internal/component/input/async_reader.go lines 50-53), so three minutes is a
-// reader that does not try again.
-const ciReadDeadline = 3 * time.Minute
+// benthos v4.86.0 internal/component/input/async_reader.go lines 50-53), so 30 s is a reader that
+// does not try again, and that failure, with the reader's log, comes inside the case's 60 s limit.
+const ciReadDeadline = 30 * time.Second
 
 // readerConnectFailure is the line Redpanda Connect logs at each failed connect of an input
 // (async_reader.go line 139).
@@ -240,13 +245,15 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // (system.query_log). The count is of inserts, not of rows, since a Replicated table keeps one of
 // two inserts identical byte for byte and a merge keeps one row of two for a version. So the test
 // ends with two identical inserts of one version, which must count as two and leave one row: a count
-// of rows would miss a version applied twice.
+// of rows would miss a version applied twice. The target's store holds the versions older than its
+// cutoff, so the runners race over the newer ones, at least two, so that a runner that holds the key
+// for its first version only and applies the next without it shows too.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
 	versions := runTwo(t, store.Client(telemetrytest.Schema))
-	if versions == 0 {
-		t.Fatal("the store held every version, so the two runners applied none and there is no insert to count")
+	if versions < 2 {
+		t.Fatalf("the two runners applied %d versions, want two or more, so that a key held for one version alone shows: give the target a store with an earlier cutoff", versions)
 	}
 	if inserts := versionInserts(t, store, since); inserts != versions {
 		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)

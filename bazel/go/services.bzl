@@ -215,12 +215,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_before_public_views_prewhere": struct(
-        label = "//bazel/clickhouse:server_before_public_views_prewhere",
+    "clickhouse_before_stage_visits_check_steps_bounded": struct(
+        label = "//bazel/clickhouse:server_before_stage_visits_check_steps_bounded",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_prewhere.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227173000",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_prewhere.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063100",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.http}",
         },
         data = [],
     ),
