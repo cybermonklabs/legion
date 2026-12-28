@@ -227,6 +227,7 @@ type connectCallbacks struct {
 	closed       func(*nats.Conn, <-chan struct{})
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
+	notConnected func(error)
 }
 
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
@@ -390,6 +391,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return connected.conn, nil
 			}
 			lastErr = connected.err
+			if callbacks.notConnected != nil {
+				callbacks.notConnected(lastErr)
+			}
 		case <-ctx.Done():
 			go func() {
 				connected := <-result

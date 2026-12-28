@@ -3,7 +3,7 @@
 # must fail: TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -195,6 +195,13 @@
+@@ -285,6 +285,13 @@
  }
  
  func (s Store) lockAndTakeTheTime(ctx context.Context, tx pgx.Tx, session string) (time.Time, error) {
@@ -17,17 +17,17 @@
  	for {
  		tag, err := tx.Exec(ctx, `select 1 from `+s.table("session_paths")+` where session = $1 for update`, session)
  		if err != nil {
-@@ -208,13 +215,6 @@
+@@ -297,13 +304,6 @@
+ 			values ($1, 'legacy', '', '-infinity', '-infinity') on conflict (session) do nothing`, session); err != nil {
  			return time.Time{}, fmt.Errorf("sessionpath: lock the session: %w", err)
  		}
- 	}
+-	}
 -	if _, err := tx.Exec(ctx, `lock table `+s.table("session_path_changes")+` in row exclusive mode`); err != nil {
 -		return time.Time{}, fmt.Errorf("sessionpath: lock the changes: %w", err)
 -	}
 -	var now time.Time
 -	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 -		return time.Time{}, fmt.Errorf("sessionpath: take the change's time: %w", err)
--	}
+ 	}
  	return now, nil
  }
- 

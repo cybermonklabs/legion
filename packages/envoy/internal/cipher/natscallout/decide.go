@@ -387,11 +387,14 @@ func openDirectionReason(direction string) string {
 
 const sessionNamePrefix = "session/"
 
-var sessionLifeBuild = "10m"
+var sessionLifeBuild string
 
 var sessionLife = parseSessionLife(sessionLifeBuild)
 
 func parseSessionLife(value string) time.Duration {
+	if value == "" {
+		return sessionpath.LoginLasts
+	}
 	life, err := time.ParseDuration(value)
 	if err != nil || life <= 0 {
 		panic(fmt.Sprintf("natscallout: sessionLifeBuild %q is not a positive duration; a test build sets it with -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=<d>", value))

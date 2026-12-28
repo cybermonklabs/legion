@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // SessionPathStore is the store of each session's mail path as the routes ask it, sessionpath.Store
@@ -119,18 +118,7 @@ type pathRefusal struct {
 
 // recordedPathChange is one change that GET /v1/nats/sessions/{session}/path lists.
 type recordedPathChange struct {
-	// The change's number among the session's changes, from 1.
-	Place int64 `json:"place"`
-	// The random id of the path that this change stored, 64 lower-case hex characters.
-	Link string `json:"link"`
-	// When the change was made by the database's clock, RFC 3339 in UTC.
-	At string `json:"at"`
-	// The id of the move that asked for it.
-	Transfer string `json:"transfer"`
-	// The path before the change: legacy or native.
-	From string `json:"from"`
-	// The path that the change stored: legacy or native.
-	To string `json:"to"`
+	pathChange
 	// From when on no login that was judged by from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
 	// Whether that time is over, by the database's clock.
@@ -174,15 +162,17 @@ type changedSessions struct {
 
 func pathTime(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 
+func answeredChange(c sessionpath.Change) pathChange {
+	return pathChange{Place: c.Place, Link: c.Link, At: pathTime(c.At), Transfer: c.Transfer, From: string(c.From), To: string(c.To)}
+}
+
 // pathChangeOf is state's change with its two times, and nothing where state holds none.
 func pathChangeOf(state sessionpath.Changed) (change *pathChange, ends string, ended *bool) {
-	c := state.Change
-	if c == nil {
+	if state.Change == nil {
 		return nil, "", nil
 	}
-	return &pathChange{
-		Place: c.Place, Link: c.Link, At: pathTime(c.At), Transfer: c.Transfer, From: string(c.From), To: string(c.To),
-	}, pathTime(c.FromPathEnds), &state.FromPathEnded
+	answered := answeredChange(*state.Change)
+	return &answered, pathTime(state.Change.FromPathEnds), &state.FromPathEnded
 }
 
 func writePathRefusal(w http.ResponseWriter, status int, code, message string, state sessionpath.Changed) {
@@ -236,37 +226,9 @@ type sessionPathBody struct {
 	From string `json:"from"`
 	// The path that the caller wants: legacy or native; legacy alone with from none.
 	To string `json:"to"`
-	// With from any and a transfer, the place that the change gets, at least 1; absent otherwise.
+	// With from any and a transfer, the place that the change gets, from 1 to 9007199254740991; absent
+	// otherwise.
 	Place *int64 `json:"place,omitempty"`
-}
-
-// fault is why b is a request that no change was ever made by, "" for any other. What a setting
-// refuses is no fault of b: the store looks for the change that b repeats before it judges that.
-func (b sessionPathBody) fault() string {
-	move, placed := b.Transfer != nil, b.Place != nil
-	switch {
-	case !sessionpath.Path(b.To).Known():
-		return `"to" is legacy or native`
-	case move && !native.ValidTransferID(*b.Transfer):
-		return `"transfer" is 32 lower-case hex characters`
-	}
-	switch b.From {
-	case string(sessionpath.Legacy), string(sessionpath.Native):
-		if !move || placed || b.From == b.To {
-			return `"from": "legacy" or "native" takes a "transfer" and the other path in "to", and no "place"`
-		}
-	case sessionpath.FromNone:
-		if move || placed || b.To != string(sessionpath.Legacy) {
-			return `"from": "none" takes "to": "legacy", and no "transfer" and no "place"`
-		}
-	case sessionpath.FromAny:
-		if move != placed || (placed && *b.Place < 1) {
-			return `"from": "any" takes a "transfer" with a "place" of at least 1, or neither`
-		}
-	default:
-		return `"from" is legacy, native, none or any`
-	}
-	return ""
 }
 
 func (b sessionPathBody) request(session string, who pathCaller) sessionpath.ChangeRequest {
@@ -303,15 +265,11 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	if !readPathBody(w, r, &body) {
 		return
 	}
+	if body.Transfer != nil && *body.Transfer == "" || body.Place != nil && *body.Place == 0 {
+		refusePathRequest(w, `"transfer" and "place" are left out where they have no value`)
+		return
+	}
 	paths := s.deps.SessionPaths
-	if fault := body.fault(); fault != "" {
-		refusePathRequest(w, fault)
-		return
-	}
-	if body.From == sessionpath.FromAny && !who.operator && paths.Rules.Offer != sessionpath.Restoring {
-		writeChangeRefused(w, sessionpath.ChangeRefused{Code: sessionpath.RefusedInvalid})
-		return
-	}
 	changed, refused, err := paths.Store.Change(r.Context(), paths.Rules, body.request(session, who))
 	switch {
 	case err != nil:
@@ -336,9 +294,9 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 	case sessionpath.RefusedTryAgain:
 		refusePathForNow(w, pathsRestoring)
 	case sessionpath.RefusedInvalid:
-		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, `"from": "any" is taken only while the stack's setting says that a restore is not finished, and to "legacy" without a "transfer" only where the session's newest change is not to native`, refused.Changed)
+		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, refused.Why, refused.Changed)
 	case sessionpath.RefusedNotOperator:
-		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, "the caller is none that may change a session's path", refused.Changed)
+		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" is the operator's alone`, refused.Changed)
 	case sessionpath.RefusedNoPath:
 		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:
@@ -376,8 +334,7 @@ func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, who pat
 	}
 	for _, c := range state.Changes {
 		answer.Changes = append(answer.Changes, recordedPathChange{
-			Place: c.Place, Link: c.Link, At: pathTime(c.At), Transfer: c.Transfer, From: string(c.From), To: string(c.To),
-			FromPathEnds: pathTime(c.FromPathEnds), FromPathEnded: c.FromPathEnded,
+			pathChange: answeredChange(c.Change), FromPathEnds: pathTime(c.FromPathEnds), FromPathEnded: c.FromPathEnded,
 		})
 	}
 	writeJSON(w, http.StatusOK, answer)

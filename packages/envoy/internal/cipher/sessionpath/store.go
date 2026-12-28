@@ -114,17 +114,19 @@ func knownOf(programs []Path) []Path {
 	return slices.DeleteFunc(slices.Clone(programs), func(p Path) bool { return !p.Known() })
 }
 
-// Stored answers the path of session as it is now: a Path's word, StoredNone without one, and
-// StoredUnknown while rules say Restoring or, with the error, where the store cannot tell it.
-func (s Store) Stored(ctx context.Context, rules Rules, session string) (string, error) {
+// Stored answers the path of l's session as it is now, whatever l was told, and what Admit would do
+// with l. The path is StoredUnknown while rules say Restoring and, with the error, where the store
+// cannot tell it.
+func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, error) {
+	unknown := Standing{Path: StoredUnknown, Problem: TryAgain}
 	if rules.Offer == Restoring {
-		return StoredUnknown, nil
+		return unknown, nil
 	}
-	path, err := s.pathNow(ctx, s.Pool, session)
+	path, err := s.pathNow(ctx, s.Pool, l.Session)
 	if err != nil {
-		return StoredUnknown, err
+		return unknown, err
 	}
-	return word(path), nil
+	return Standing{Path: word(path), Problem: rules.judge(l, path).problem}, nil
 }
 
 // Tell answers the path that a token names. It stores what the request says of its program and its
@@ -258,14 +260,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	if rules.Offer == Restoring {
 		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
 	}
-	if l.Told.Path == "" && l.Told.Problem != "" || l.Told.Path != "" && !l.Told.Path.Known() {
-		return Admission{}, &Refused{Code: RefusedGetNewToken}, nil
-	}
-	programs := knownOf(l.Programs)
-	if !l.Actor && (l.Told.Path == "" || programs == nil) {
-		programs = []Path{Legacy}
-	}
-	able := l.Actor || slices.Contains(programs, Native)
+	programs := l.programs()
 	for {
 		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, " for share")
 		if err != nil {
@@ -279,8 +274,9 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			}
 			path, link = withoutARow(newest)
 		}
-		if code := refusedLogin(l, path, able, rules.Offers(l.Session)); code != "" {
-			return Admission{}, &Refused{Code: code}, nil
+		judged := rules.judge(l, path)
+		if judged.refused != "" {
+			return Admission{}, &Refused{Code: judged.refused}, nil
 		}
 		var kept bool
 		if found {
@@ -298,28 +294,9 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			return Admission{}, &Refused{Code: RefusedTryAgain}, err
 		}
 		if kept {
-			return Admission{Path: path, Link: link, TwoSubscribes: path == Native && !able}, nil, nil
+			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
 		}
 	}
-}
-
-func refusedLogin(l Login, path Path, able, offers bool) string {
-	told := l.Told.Path
-	switch {
-	case l.Actor && told == "" && (offers || path == Native):
-		return RefusedGetNewToken
-	case l.Actor && offers && path == Legacy && told == Native:
-		return RefusedNotMoved
-	case l.Actor && offers && path != Native && told == Legacy:
-		return RefusedGetNewToken
-	case told == "":
-		return ""
-	case path == "" && told == Native && !able:
-		return RefusedGetNewToken
-	case path != "" && path != told:
-		return RefusedGetNewToken
-	}
-	return ""
 }
 
 func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {

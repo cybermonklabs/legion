@@ -5,7 +5,6 @@ import { z } from "zod";
 import { importDpopKey } from "../../packages/cipher-client/src/dpop";
 import { projectedToken } from "../../packages/cipher-client/src/projected-token";
 import { type BrokerToken, BrokerTokenClient } from "../../packages/cipher-client/src/token-client";
-import { PATH_TRY_AGAIN } from "../../packages/cipher-client/src/wire";
 import {
   brokerRedialDelays,
   connectNats,
@@ -14,10 +13,10 @@ import {
 } from "../../packages/envoy-client/src/nats-connection";
 import {
   type BrokerNatsCredential,
-  brokerTokenRefusals,
+  brokerNatsCredential,
   keepNatsCredential,
-  type NatsAdmissions,
-  TRADE_DEADLINE_MS,
+  type NatsToken,
+  type NatsTokenFunctions,
 } from "../../packages/envoy-client/src/nats-credential";
 
 const configSchema = z.object({
@@ -41,70 +40,6 @@ const NO_TOKEN: Presented = { path: "", trade: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
-}
-
-function hostCredential(
-  client: BrokerTokenClient,
-  options: { readonly session: string; readonly keepsRefusedToken: boolean }
-): BrokerNatsCredential & { presented(): Presented } {
-  let held: BrokerToken | undefined;
-  let trade = 0;
-  let accessToken: string | undefined;
-  let presented = NO_TOKEN;
-  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
-  const renew = async (signal?: AbortSignal, waitForReady = false): Promise<void> => {
-    const token = await client.token(signal, { waitForReady });
-    if (held?.accessToken !== token.accessToken) trade += 1;
-    held = token;
-  };
-  const counted = {
-    expiresAt: () => held?.expiresAt ?? new Date(0),
-    needsReconnect: () =>
-      accessToken !== undefined && held !== undefined && accessToken !== held.accessToken,
-    drop: () => {
-      if (options.keepsRefusedToken) return;
-      const dropped = held;
-      held = undefined;
-      client.drop(dropped?.accessToken);
-    },
-    tokenGeneration: () => trade,
-    tokenSession: () => (held === undefined ? undefined : options.session),
-    asksAgain: () => held?.pathProblem === PATH_TRY_AGAIN,
-  };
-  const refusals = brokerTokenRefusals(counted);
-  return {
-    ...counted,
-    renew,
-    ready: (ready = {}) =>
-      renew(
-        ready.life ?? AbortSignal.timeout(ready.boundMs ?? TRADE_DEADLINE_MS),
-        ready.waitForReady
-      ),
-    renewsAt: () => {
-      const at = held === undefined ? undefined : client.renewalOf(held);
-      return at === undefined ? undefined : new Date(at);
-    },
-    authenticator: (nonce) => {
-      if (nonce === undefined || nonce === "") throw new Error("the hub sent no nonce to sign");
-      if (held === undefined || held.expiresAt.getTime() <= Date.now()) {
-        presented = NO_TOKEN;
-        void renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
-        return undefined;
-      }
-      accessToken = held.accessToken;
-      presented = { path: held.path, trade };
-      const proof = client.key.connectionProof({ accessToken, nonce });
-      return { auth_token: accessToken, sig: Buffer.from(proof, "utf8").toString("base64url") };
-    },
-    refused: refusals.refused,
-    admitted: (dialedAt) => {
-      client.admitted();
-      admissions = { count: admissions.count + 1, dialedAt };
-      refusals.reset();
-    },
-    admissions: () => admissions,
-    presented: () => presented,
-  };
 }
 
 async function publishes(connection: NatsConnection, subject: string): Promise<boolean> {
@@ -132,7 +67,43 @@ const client = new BrokerTokenClient({
   session: config.session,
   paths: ["legacy", "native"],
 });
-const broker = hostCredential(client, config);
+const trades = new Map<string, Presented>();
+const given = (token: BrokerToken): NatsToken => {
+  if (!trades.has(token.accessToken)) {
+    trades.set(token.accessToken, { path: token.path, trade: trades.size + 1 });
+  }
+  return {
+    token,
+    key: client.key,
+    session: config.session,
+    renewsAt: client.renewalOf(token),
+  };
+};
+const tokens: NatsTokenFunctions = {
+  trade: async (signal, waitForReady) => given(await client.token(signal, { waitForReady })),
+  held: () => {
+    const token = client.inHand();
+    return token === undefined ? undefined : given(token);
+  },
+  drop: ({ token }) => {
+    if (!config.keepsRefusedToken) client.drop(token.accessToken);
+  },
+};
+const shipped = brokerNatsCredential({}, config.session, undefined, undefined, tokens);
+let presented = NO_TOKEN;
+const broker: BrokerNatsCredential = {
+  ...shipped,
+  authenticator: (nonce) => {
+    const auth = shipped.authenticator(nonce);
+    const token = typeof auth === "object" && "auth_token" in auth ? auth.auth_token : "";
+    presented = trades.get(token) ?? NO_TOKEN;
+    return auth;
+  },
+  admitted: (dialedAt) => {
+    client.admitted();
+    shipped.admitted(dialedAt);
+  },
+};
 await broker.ready({ waitForReady: true });
 const credential = { kind: "broker", broker } as const;
 const connection = await connectNats(
@@ -146,16 +117,16 @@ const connection = await connectNats(
     credential,
     onRetry: (error) => {
       if (error instanceof NatsError && error.code === ErrorCode.AuthorizationViolation) {
-        tell("refused", broker.presented());
+        tell("refused", presented);
       }
     },
   }
 );
 
 async function admission(): Promise<Presented & { readonly publishesNative: boolean | null }> {
-  const presented = broker.presented();
+  const admitted = presented;
   const publishesNative = await publishes(connection, config.nativeSubject).catch(() => null);
-  return { ...presented, publishesNative };
+  return { ...admitted, publishesNative };
 }
 
 const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
@@ -169,7 +140,7 @@ tell("connected", await admission());
 for await (const status of statuses) {
   if (status.type === Events.Reconnect) tell("reconnected", await admission());
   if (status.type === Events.Error && status.data === ErrorCode.AuthorizationViolation) {
-    tell("refused", broker.presented());
+    tell("refused", presented);
   }
 }
 await closed;

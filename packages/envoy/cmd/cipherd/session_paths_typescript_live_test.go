@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -20,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// pathHostBundle names the directory that holds the host program's bundle under Bazel. Where it is
-// not set, a test runs the program's source with the checkout's own install.
 const pathHostBundle = "CIPHERD_SESSION_PATH_HOST"
 
 func pathHostProgram(t *testing.T) string {
@@ -32,14 +31,10 @@ func pathHostProgram(t *testing.T) string {
 	return filepath.Join(testcheckout.RepositoryRoot(t), "scripts", "e2e", "session-path-host.ts")
 }
 
-// pathHost is one process of scripts/e2e/session-path-host.ts, which keeps one session's connection
-// with the TypeScript client and tells each event of it on a line of its own.
 type pathHost struct {
 	*cmdtest.Process
 }
 
-// pathHostEvent is one line of a pathHost. Trade counts the tokens that the host was given, and
-// PublishesNative is null where the connection ended before the hub answered.
 type pathHostEvent struct {
 	Event           string `json:"event"`
 	Path            string `json:"path"`
@@ -49,8 +44,6 @@ type pathHostEvent struct {
 
 func (e pathHostEvent) admitted() bool { return e.Event == "connected" || e.Event == "reconnected" }
 
-// startHost starts a host for the session that asks broker for its tokens. One that keepsRefusedToken
-// presents its first token for as long as that lives, whatever the hub answers.
 func (p pathSession) startHost(t *testing.T, broker *brokerProcess, keepsRefusedToken bool) *pathHost {
 	t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -100,8 +93,6 @@ func pathHostEvents(t *testing.T, log string) []pathHostEvent {
 	return events
 }
 
-// await waits until find answers the index of one of the host's events, and answers that index with
-// the events so far. It fails the test at once where the host ends before.
 func (h *pathHost) await(t *testing.T, what string, find func([]pathHostEvent) int) (int, []pathHostEvent) {
 	t.Helper()
 	var at int
@@ -124,8 +115,6 @@ func (h *pathHost) await(t *testing.T, what string, find func([]pathHostEvent) i
 	return at, events
 }
 
-// admittedOn waits for the host's first connection on path after its event number after, requires that
-// the connection may publish on a subject of the native grant on native alone, and answers its number.
 func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []pathHostEvent) {
 	t.Helper()
 	at, events := h.await(t, "the host's connection on "+path, func(events []pathHostEvent) int {
@@ -142,18 +131,18 @@ func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []path
 	return at, events
 }
 
-// backOn requires that the host, whose connection number from had the path before a change, is refused
-// with that connection's token and is then back on path by itself.
-func (h *pathHost) backOn(t *testing.T, path string, from int) int {
+func (h *pathHost) backOn(t *testing.T, path string, from int, asked time.Time) int {
 	t.Helper()
 	at, events := h.admittedOn(t, path, from)
+	if took := time.Since(asked); took > time.Minute {
+		t.Errorf("the host was back on %s %s after the change, want one minute at most", path, took)
+	}
 	if !slices.ContainsFunc(events[from:at], func(e pathHostEvent) bool { return e.Event == "refused" && e.Trade == events[from].Trade }) {
 		t.Errorf("the host came back on %s and was never refused with its token from before the change: %+v", path, events[from:at+1])
 	}
 	return at
 }
 
-// end stops a host that has kept its connection until now.
 func (h *pathHost) end(t *testing.T) {
 	t.Helper()
 	if slices.ContainsFunc(pathHostEvents(t, h.Output.String()), func(e pathHostEvent) bool { return e.Event == "closed" }) {
@@ -184,10 +173,12 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 	if status != http.StatusOK || answer["path"] != "native" {
 		t.Fatalf("the move of %s = %d %v, want 200 with native", keeping.name, status, answer)
 	}
+	asked := time.Now()
 	s.moved(t, session.name, pathAsked{Transfer: moveID(2), From: "legacy", To: "native"})
-	there := host.backOn(t, "native", first)
+	there := host.backOn(t, "native", first, asked)
+	asked = time.Now()
 	s.moved(t, session.name, pathAsked{Transfer: moveID(3), From: "native", To: "legacy"})
-	host.backOn(t, "legacy", there)
+	host.backOn(t, "legacy", there, asked)
 
 	control.await(t, "a third refusal of the token that its host keeps", func(events []pathHostEvent) int {
 		refusals := 0
