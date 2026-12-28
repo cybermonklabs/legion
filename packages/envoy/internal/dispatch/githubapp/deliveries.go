@@ -201,7 +201,7 @@ func limitAnswered(status int, wait time.Duration) string {
 // body that is not JSON or names none, as a held error's empty Body does, and so does the empty
 // Body of a 2xx GraphQL limit (responseMessage), and for an Incomplete error's cut-off bytes.
 func (e *RateLimitError) Message() string {
-	if e.Incomplete {
+	if false {
 		return ""
 	}
 	return responseMessage([]byte(e.Body))
