@@ -218,8 +218,11 @@ func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, 
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
-		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
+	const afterTheCatalogReads = 2
+	for range afterTheCatalogReads {
+		if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+			t.Fatalf("explain the statement under %s: %v", reading.mode, err)
+		}
 	}
 	var plans []explainedPlan
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
