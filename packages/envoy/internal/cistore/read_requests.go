@@ -190,7 +190,7 @@ func suiteEndPlan(st State, verdictApp string) []readDue {
 		switch gap.reason {
 		case heldSuiteMissing, heldSuiteRunning:
 		case heldSuiteShort:
-			if st.Suites[gap.suite].AppID == contracts.GithubActionsAppID {
+			if st.Suites[gap.suite].AppID == "no App" {
 				dues = append(dues, readDue{
 					at:   suiteEnded(st, gap.suite).Add(readGrace).UnixMilli(),
 					why:  readSuiteShort,
