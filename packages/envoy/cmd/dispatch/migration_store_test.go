@@ -40,7 +40,7 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 					var database *store.Store
 					var err error
 					if serving {
-						database, err = openServerStore(ctx, boot, store.NewLeaseCallers(boot.Roles))
+						database, err = openServerStore(ctx, boot, store.NewLeaseCallers(boot.Roles), nil)
 					} else {
 						database, err = openConfiguredStore(ctx, boot)
 					}
@@ -212,7 +212,7 @@ func TestConfiguredStorePreservesUnsetRolesAndServingLeaseCallers(t *testing.T) 
 			var err error
 			callers := store.NewLeaseCallers(boot.Roles)
 			if serving {
-				database, err = openServerStore(ctx, boot, callers)
+				database, err = openServerStore(ctx, boot, callers, nil)
 			} else {
 				database, err = openConfiguredStore(ctx, boot)
 			}
