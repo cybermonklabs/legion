@@ -1,0 +1,15 @@
+For the head 550e12db2a5890e72cad3802b81809693c1c57f5, against Verification v50 and spec v38, 2026-12-28. It merges main f18c28cb (#13272's squash) into 99443bc7, where this check passed. Its tree a211b188 equals the clean merge of 746e7a20, the squash's parent, with 99443bc7: no line was settled by hand. So what is new is main's own part, 49 commits from fd17fb18 to 746e7a20. Its #7004 rewrites internal/dispatch/store/pool.go, and every read, take and record of the outbox goes through that pool. So this test ran again at this head. It failed once, and then passed 25 of 25 in a comparison whose rule the architect set before any number was known.
+
+PASSED: TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond, the tester's own run on the deployment's remote route, real Postgres and NATS behind a proxy with a 10 ms round trip, at this head and at 99443bc7 (before the new pool) in turn on one machine. The limits are 1 s for T(200) and 750 ms for T(200)-T(50).
+- Alone, 20 rounds a side. This head: T(1) median 29 ms (max 57), T(50) 75 ms (max 642), T(200) 221 ms (max 307). 99443bc7: 29 ms (max 114), 73 ms (max 208), 226 ms (max 295).
+- In the group of the outbox's 78 named cases, with the database template built anew before each, 5 rounds a side. This head: T(200) median 220 ms (max 298). 99443bc7: 210 ms (max 254).
+- No round failed on either side. The greatest T(200)-T(50) at this head was 221 ms. The commits of 50 and of 200 went as fast batches, with every event stored once and in order.
+- The rule: this change is clear if its median and spread are like the older head's and it fails no more often. The one round that lost more than 300 ms, T(50) = 642 ms at this head, fell on a disk sync that took 537 ms.
+gs://theorem-build-io/out/legion/20261228T061144Z-550e12db2a58-1065/artifacts.tar.gz, sha256 1a69060e796088346238ad87d3781e9efdb6ceedf029d090ab1e5914c0156687.
+
+THE FAILED RUN before it (result 1be03714): T(1) = 956 ms, T(50) = 68 ms, T(200) = 1.316 s, T(200)-T(50) = 1.249 s, over both limits. Its cause is a stall outside the database pool, most likely of the machine's disk. That is inferred:
+- Half a second after T(200) ended, another test's line "took the publisher hold" came out 860 ms after the program had written it, against 0.1 ms for a usual line. No database work lies between the two moments, and the program had gone on to its next step 40 ms after it wrote the line. The fail record called that stall work of the database alone, which was wrong.
+- The outbox's 78 cases took 31.1 s, and 31.5 s at 2fd67368, so nothing was slower in general.
+- The comparison above shows the same median times with and without the new pool. Its probes noted 47 pauses over 100 ms: all were disk syncs, and none was a pause of the whole machine.
+Not measured: that run had no probes, so what held its two slow sizes is not known for certain. 25 rounds without a failure do not rule out a rare stall.
+gs://theorem-build-io/out/legion/20261228T060317Z-550e12db2a58-ff7b/artifacts.tar.gz, sha256 5f8b98ec547182250431836f13da82e54f65294677c349d730518ccd0f2e607a.

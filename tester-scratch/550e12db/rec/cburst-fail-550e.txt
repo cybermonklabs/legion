@@ -1,0 +1,9 @@
+FAILED at 550e12db2a5890e72cad3802b81809693c1c57f5, against Verification v50, 2026-12-28. The cause is not known yet.
+Tester's own run on the deployment's remote route, real Postgres and NATS behind a proxy with a 10 ms round trip, TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond, in the group of the outbox's 78 named cases with -race:
+T(1)=955.658045ms T(50)=67.527994ms T(200)=1.316357169s T(200)-T(50)=1.248829175s
+lane_window_test.go:78: T(200) = 1.316357169s, want at most 1s
+lane_window_test.go:81: T(200)-T(50) = 1.248829175s, want less than 750ms
+The commits of 50 and of 200 went as fast batches, and every event was stored once and in order. At 2fd67368 the same run gave T(1) = 28 ms, T(50) = 76 ms, T(200) = 220 ms.
+What the output shows: about a second was lost in T(1) and again in the first batch of T(200), none in T(50) between them. Another case lost 861 ms between one outbox's release of the publisher hold and the other's take of it (TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce), which is work of the database alone. The other 77 cases passed.
+Main's #7004, new at this head, rewrites the database pool that the outbox reads and records through. A run of this test at this head and at 99443bc7 in turn on one machine is under way, to tell that change from a stall of the machine.
+gs://theorem-build-io/out/legion/20261228T060317Z-550e12db2a58-ff7b/artifacts.tar.gz, sha256 5f8b98ec547182250431836f13da82e54f65294677c349d730518ccd0f2e607a.

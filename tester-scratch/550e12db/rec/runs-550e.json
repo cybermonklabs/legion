@@ -1,0 +1,11 @@
+{
+ "ARC_OUTBOX": "gs://theorem-build-io/out/legion/20261228T060317Z-550e12db2a58-ff7b/artifacts.tar.gz, sha256 5f8b98ec547182250431836f13da82e54f65294677c349d730518ccd0f2e607a",
+ "ARC_CMD": "gs://theorem-build-io/out/legion/20261228T060407Z-550e12db2a58-5aba/artifacts.tar.gz, sha256 ae0d03ad6725144a94474480caa1e952fb49941b05690396d98f1a75ce96a227",
+ "ARC_ROLL": "gs://theorem-build-io/out/legion/20261228T060444Z-550e12db2a58-e593/artifacts.tar.gz, sha256 bac80bf69daeadfe6f1d38f53571535274528f275aaec77dfdd82834019c920d",
+ "ARC_LABEL": "gs://theorem-build-io/out/legion/20261228T060527Z-550e12db2a58-eed3/artifacts.tar.gz, sha256 6d6da98a5ae92a974658f95f708580d08d10dd1c56dd8b3bc6e342a6890b582a",
+ "ROLL": "passed: an event that one build sent and did not mark is stored once after the other takes the hold. main's own roll of deliveries, TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce, passed too.",
+ "LABEL": "passed (TestAnOldServerGetsNoFastBatchOnA210Server, uncached).",
+ "NAMED": "188 of 188 passed, none skipped: outbox 77, duty 90 (both with -race, no data race), cmd/dispatch 20, and TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox with two real processes",
+ "MAIN": "345 of 345 passed, none skipped; with the 45 of main's 390 that the outbox's 78 above hold, that is every one. main's seven outbox cases with two Dispatch processes on one database passed three times each, 21 of 21: one publisher at a time, a killed, a frozen and a cut-off publisher replaced, a lost stream reported, each event once and in order. A whole process with each pool at its floor, and main's kill test of a pending delivery, passed too.",
+ "ARC_MAIN": "gs://theorem-build-io/out/legion/20261228T062633Z-550e12db2a58-1eab/artifacts.tar.gz, sha256 1a04463b9cde7e4563ed87092dc2cd956a8e10ac200f4fa47992bb5098a6b520"
+}

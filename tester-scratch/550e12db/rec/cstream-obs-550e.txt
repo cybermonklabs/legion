@@ -1,0 +1,24 @@
+For the head 550e12db2a5890e72cad3802b81809693c1c57f5, against Verification v50 and spec v38, 2026-12-28. It merges main f18c28cb (#13272's squash) into 99443bc7, where this check passed. Its tree a211b188 equals the clean merge of 746e7a20, the squash's parent, with 99443bc7: no line was settled by hand. So what is new is main's own part, 49 commits from fd17fb18 to 746e7a20. Main's part changes no file of internal/bus, natsgrant, internal/dispatch/outbox, internal/dispatch/duty or internal/textcheck, and no version of nats-server, nats.go or orbit.go. It changes no product file of cmd/listener, and the new database pool is not in the bus's tests. An independent reader (Carry550e) challenged what is carried. It named two Bazel targets to run, since main also changed the test settings in .bazelrc and the build rules; both ran.
+
+AT THIS HEAD, on the deployment's remote route, uncached: bazel test --config=ci of //packages/envoy/internal/bus/legacycap:legacycap_test, with nats-server 2.10.29: PASSED (TestTheListenerServesTheStreamOnA210ServerAsAtTheBase, TestOwningStreamHandlesTheLegacyConsumerCap). gs://theorem-build-io/out/legion/20261228T061246Z-550e12db2a58-4175/artifacts.tar.gz, sha256 a2f015eb9259e202c765f8bf53bb6db38dd32d871cca726dd23a93a47479e5d3.
+Generations: this head's streamConfigGeneration is 10; main's is 9 at f18c28cb, the main that this head merges.
+
+CARRIED: the rest, which ran at 2fd67368, by the tester.
+With the real listener binaries, issue pod: main fd17fb18's listener made the stream (generation 9, limits retention) and allow_batched was set on. The setting stayed on after 2fd67368's listener took over (generation 10), after its restart and after a restart of natsd; the listener's /readyz was 200 after each. This is the second drive: in the first the tester's script overwrote main's listener while it ran, and the stack died before the head's listener started.
+
+In process, on a real NATS (nats-server 2.15.4), go test -race by name in internal/bus, each PASS, none skipped:
+- TestAKeeperOfALowerGenerationLeavesTheStreamAlone
+- TestAReconnectsEnsureKeepsAllowBatched
+- TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt
+- TestAStreamOfTheGenerationBeforeKeepsAllowBatched
+- TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait
+- TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds
+- TestAnUpdateOfTheStreamKeepsAllowBatched
+- TestTheKeeperKeepsAllowBatched
+- TestTheListenerSetsNoAllowBatchedOfItsOwn
+- TestTheSwitchOfRetentionKeepsAllowBatched
+They cover: the setting kept after the head listener's start, after its update, after its keeper's pass and after a reconnect; kept through the switch of retention; a stream of generation 9 on limits and on interest retention; a keeper of a lower generation leaves the stream alone; no allow_batched of the listener's own; a server below 2.14 leaves the stream as found and the listener running.
+Archive: gs://theorem-build-io/out/legion/20261228T035853Z-2fd673682508-b0ac/artifacts.tar.gz, sha256 53da53156390f52bc82f9bef4a3cd60897ca8d071e8d2c617860d263d0f1fce1.
+
+On nats-server 2.10.29, through its Bazel label with --config=ci (the route of decision 30b5198d): //packages/envoy/internal/bus/legacycap:legacycap_test PASSED, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase PASS.
+Archive: gs://theorem-build-io/out/legion/20261228T040246Z-2fd673682508-8117/artifacts.tar.gz, sha256 db562d759b5c36aff2d809aa9a18bd5210df7bb276e4f297d223e88c5ecf4cb6.

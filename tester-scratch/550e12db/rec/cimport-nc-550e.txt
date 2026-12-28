@@ -1,0 +1,5 @@
+Carried from 2fd67368. Main changed no file of internal/textcheck since. At 2fd67368: the same label, run once for each of three files that import github.com/synadia-io/orbit.go/jetstreamext, each removed afterwards. Each run failed (bazel exit 3), and TestOnlyTheBusImportsOrbit named the file:
+- packages/envoy/internal/dispatch/outbox/zz_tester_import_control.go (the outbox package)
+- packages/envoy/internal/dispatch/zz-tester/zz_tester_import_control.go (a directory with no BUILD file)
+- packages/envoy/internal/bus/zzsub/zz_tester_import_control.go (a package under the bus's directory)
+Archive: gs://theorem-build-io/out/legion/20261228T040246Z-2fd673682508-8117/artifacts.tar.gz, sha256 db562d759b5c36aff2d809aa9a18bd5210df7bb276e4f297d223e88c5ecf4cb6.
