@@ -1,0 +1,27 @@
+[package]
+name = "explore"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/model.rs"
+name = "model"
+
+[[bin]]
+name = "plug"
+path = "src/plug.rs"
+
+[[bin]]
+name = "prop"
+path = "src/prop.rs"
+[[bin]]
+name = "hosted"
+path = "src/host.rs"
+
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[workspace]
