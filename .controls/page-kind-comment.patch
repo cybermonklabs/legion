@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1819,3 +1819,3 @@
+ 
+-var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)).withCountTest(referencedByItemTest(ItemComment)))
++var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(everyReader).withCountTest(referencedByItemTest(ItemComment)))
+ 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -361,7 +361,7 @@
+ 	return `select kind, from_kind, from_id, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
+ 		union all
+ 		`) + `) as c (kind, from_kind, from_id, created_at, ref_key)
+-		order by created_at desc, kind, from_kind, from_id`
++		order by created_at desc, kind desc, from_kind, from_id`
+ }
+ 
+ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []string {

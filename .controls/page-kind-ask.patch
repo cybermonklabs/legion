@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1729,3 +1729,3 @@
+ 
+-var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(itemSourceReadable(ItemAsk)).withCountTest(referencedByItemTest(ItemAsk)))
++var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(everyReader).withCountTest(referencedByItemTest(ItemAsk)))
+ 
