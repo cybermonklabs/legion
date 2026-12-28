@@ -39,10 +39,18 @@ import {
   DocumentNotFoundError,
   dispatchAnswered,
   refuseMissingOfRef,
+  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
 import { planViewRead } from "./plan-view";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -72,6 +80,7 @@ import {
   optionText,
   postHistorySummary,
 } from "./render-item";
+import { ownerOfComment } from "./results";
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -119,6 +128,37 @@ export async function readCommand(
       details: {
         message: thread.message.id,
         ...(issueKey === null ? {} : { issue: issueKey }),
+      },
+      ...showImages(pictures),
+    };
+  }
+  const comment = optionalString(args, "comment");
+  if (comment !== undefined) {
+    const id = normalizeUUID(comment) as string;
+    const thread = await client
+      .getComment(id, cut, undefined, sessionId || undefined)
+      .catch((error: unknown) => {
+        throw refuseMissingPost(error, { kind: "comment", id });
+      });
+    const owner = await ownerOfComment(client, thread.comment, cut);
+    const ownerRef =
+      owner.kind === "issue"
+        ? dispatchIssueRef(owner.issue)
+        : owner.kind === "document"
+          ? dispatchDocumentRef(owner.artifact.project, owner.artifact.slug)
+          : undefined;
+    const [pictures, graph] = await Promise.all([
+      picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
+      ownerRef === undefined
+        ? []
+        : graphSections(client, dispatchChildRef(ownerRef, "comment", id), cut),
+    ]);
+    return {
+      text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
+      details: {
+        comment: id,
+        ...(owner.kind === "issue" ? { issue: owner.issue } : {}),
+        ...(owner.kind === "document" ? { project: owner.artifact.project } : {}),
       },
       ...showImages(pictures),
     };

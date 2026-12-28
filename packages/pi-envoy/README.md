@@ -236,6 +236,9 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
+When a direct post reached the session as a comment and Dispatch stored no try of a side question's
+answer or of a command's outcome in it, the session gets a notice with its text and the command that
+sends it again; the notice starts no turn. For a direct message only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
@@ -292,7 +295,8 @@ without a second accept.
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
 not returned at the deadline and Pi is still running, the original session replies that the
-command did not run. A later return neither runs it nor posts another reply.
+command did not run. A later return does not run it. It posts that reply only if Dispatch did not
+store it before, so a reply that waits for the return brings the session no notice.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
 that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`

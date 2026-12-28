@@ -520,6 +520,8 @@ and does not register.
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
+  The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
+  Codex session. While the session's transcript is unread it is tried again each second.
   A status line (an Envoy inbound outage, or its end) is never queued: it waits in the inbox for
   the hook's next tool call, idle or not, so it starts no turn.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
@@ -1066,7 +1068,11 @@ recording that this session accepted that attempt, whose stored body is what is 
 a turn it is a row of the conversation the model reads at the turn's next request; while the
 session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
-name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
+name; a BTW is answered off to the side and adds nothing to the conversation. When a direct post
+reached the session as a comment and Dispatch stored no try of such an answer or outcome, the session
+gets a row with its text and the command that sends it again, and the row starts no turn. A pane with
+no link to the mod gets it as a queued card instead, which starts a turn in an idle session. For a
+direct message only the log says so. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
