@@ -5,8 +5,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,12 +20,15 @@ func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	return leases
 }
 
-func RawLeases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+func RawLeases(t testing.TB, pool *store.Pool) *store.RawLeasePool {
 	t.Helper()
 	callers, name := leaseCaller(t, pool)
 	leases, err := callers.ForAll(name)
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
+	}
+	if leases.Stat() == nil {
+		t.Fatal("the lease pool did not open")
 	}
 	return leases
 }
@@ -36,7 +37,7 @@ func leaseCaller(t testing.TB, pool *store.Pool) (*store.LeaseCallers, string) {
 	t.Helper()
 	callers, err := pool.Leases()
 	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
+		t.Fatalf("read the lease pool's callers: %v", err)
 	}
 	return callers, t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10)
 }
