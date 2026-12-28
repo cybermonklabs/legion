@@ -173,13 +173,26 @@ func currentQuery(commandOutcomes bool) string {
 
 // A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
 // destination, it cannot say whether it reached that destination before it settled the event.
-var cutPublicationQuery = `
+var cutPublicationQuery = cutPublicationEvents + `
+	select exists (
+		select 1` + unsettledAtCut + `
+	)`
+
+// cutPublicationRefsQuery names the items that make cutPublicationQuery true, for a caller whose list a judge narrows.
+var cutPublicationRefsQuery = cutPublicationEvents + `
+	select distinct case x.type
+		when 'ask.answered' then '` + model.SessionAnswerKindAnswer + `'
+		when 'ask.resolved' then '` + model.SessionAnswerKindDeclined + `'
+		when 'comment.created' then '` + model.SessionAnswerKindComment + `'
+		else '` + model.SessionAnswerKindMessage + `' end, x.id` + unsettledAtCut
+
+var cutPublicationEvents = `
 	with destination_events as materialized (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
 		` + destinationPredicate("$1", "$2") + `
-	)
-	select exists (
-		select 1 from destination_events x
+	)`
+
+var unsettledAtCut = ` from destination_events x
 		where (type <> 'ask.resolved' or ` + declinedResolution + `)
 		  and (published_at <= $3::timestamptz) is not true
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
@@ -516,15 +529,17 @@ const Window = 72 * time.Hour
 // words, for any other session. The follower route delivers an ask's answer, decline and replies
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
-func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+//
+// judge narrows the list for a caller from whom entries are hidden (Judge), at the present, also where the list is read
+// at a cut: what explains an item to the caller now explains it.
+func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, judge Judge, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
 	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
 	var err error
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time(), seen)
-		if err := row.Scan(&unknown); err != nil {
+		unknown, err := unknownAtCut(ctx, pool, judge, since, topic, cut, seen)
+		if err != nil {
 			return nil, fmt.Errorf("read session %q answers: %w", session, err)
 		}
 		if unknown {
@@ -545,55 +560,96 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
-		return scan(row, session)
-	})
+	listed, err := pgx.CollectRows(rows, scan)
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
-	if items == nil {
-		items = []model.SessionAnswer{}
+	ties, err := judge.ties(ctx, pool, refsOf(listed))
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
+	items, err := itemsOf(listed, session, ties)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
 	return items, nil
 }
 
-// scan decodes one query row into the item it is to session.
-func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
-	var (
-		item                                               model.SessionAnswer
-		author, answer, rowAnswer, deletedBy               []byte
-		deletedAt                                          *time.Time
-		body, dispatchWords, askID, askQuestion            *string
-		issueKey, issueTitle, docProject, docSlug, docName *string
-		mentioned, inCommentThread, onDocument             bool
-		repliesToSession, owns                             bool
-	)
+// unknownAtCut is whether an item that the caller's list would hold makes the list unknown at cut (cutPublicationQuery).
+func unknownAtCut(ctx context.Context, pool *store.Pool, judge Judge, since time.Time, topic string, cut asof.Cut, seen any) (bool, error) {
+	var unknown bool
+	if err := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time(), seen).Scan(&unknown); err != nil {
+		return false, err
+	}
+	if !unknown || judge == nil {
+		return unknown, nil
+	}
+	rows, err := pool.Query(ctx, cutPublicationRefsQuery, since, topic, cut.Time(), seen)
+	if err != nil {
+		return false, err
+	}
+	refs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[model.SessionAnswerRef])
+	if err != nil {
+		return false, err
+	}
+	ties, err := judge.ties(ctx, pool, refs)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(refs, func(ref model.SessionAnswerRef) bool { return !ties[ref].Unexplained }), nil
+}
+
+// listedRow is one row of a statement that lists items: the item, but for what itemOf derives from the rest.
+type listedRow struct {
+	item                                               model.SessionAnswer
+	author, answer, rowAnswer                          []byte
+	body, dispatchWords, askID, askQuestion            *string
+	issueKey, issueTitle, docProject, docSlug, docName *string
+	mentioned, inCommentThread, onDocument             bool
+	repliesToSession, owns                             bool
+}
+
+func (listed listedRow) ref() model.SessionAnswerRef {
+	return model.SessionAnswerRef{Kind: listed.item.Kind, ID: listed.item.ID}
+}
+
+func scan(row pgx.CollectableRow) (listedRow, error) {
+	var listed listedRow
+	var deletedAt *time.Time
+	var deletedBy []byte
+	item := &listed.item
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
-		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
-		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
-		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
+		&listed.author, &listed.body, &listed.dispatchWords, &listed.answer, &listed.rowAnswer, &item.Replaced,
+		&listed.askID, &listed.askQuestion, &listed.issueKey, &listed.issueTitle, &listed.docProject, &listed.docSlug, &listed.docName,
+		&listed.mentioned, &listed.inCommentThread, &listed.onDocument, &listed.repliesToSession, &listed.owns,
 		&item.CommandOutcome, &item.Targeted,
 	); err != nil {
-		return model.SessionAnswer{}, err
+		return listedRow{}, err
 	}
 	// The mark of a deleted post, as every other read of one carries it: the time in UTC and
 	// the actor that deleted it, from the one decode that stands behind them all.
 	var err error
 	if item.DeletedAt, item.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-		return model.SessionAnswer{}, fmt.Errorf("%s %s: %w", item.Kind, item.ID, err)
+		return listedRow{}, fmt.Errorf("%s %s: %w", item.Kind, item.ID, err)
 	}
+	return listed, nil
+}
+
+// itemOf is the row as the item it is to session.
+func (listed listedRow) itemOf(session string) (model.SessionAnswer, error) {
+	item := listed.item
 	switch item.Kind {
 	case model.SessionAnswerKindAnswer:
 		var current model.AskAnswer
-		if err := json.Unmarshal(answer, &current); err != nil {
+		if err := json.Unmarshal(listed.answer, &current); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s answer: %w", item.ID, err)
 		}
 		// The node holds no act: the answer carries the row's where the node holds the row's answer
 		// (asks.NodeAnswer.Gave), the one test asks.NodeAnswer.ApplyTo lays the act by.
-		if current.Act == nil && len(rowAnswer) > 0 {
+		if current.Act == nil && len(listed.rowAnswer) > 0 {
 			var row model.AskAnswer
-			if err := json.Unmarshal(rowAnswer, &row); err != nil {
+			if err := json.Unmarshal(listed.rowAnswer, &row); err != nil {
 				return model.SessionAnswer{}, fmt.Errorf("decode ask %s row answer: %w", item.ID, err)
 			}
 			if (asks.NodeAnswer{AnsweredAt: &current.At, AnsweredBy: current.User}).Gave(row) {
@@ -601,7 +657,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 			}
 		}
 		item.Relation = model.SessionAnswerRelationAnsweredAnAsk
-		if owns {
+		if listed.owns {
 			item.Relation = model.SessionAnswerRelationAnsweredYourAsk
 		}
 		item.At = current.At
@@ -615,30 +671,30 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	case model.SessionAnswerKindDeclined:
 		// The person who declined, with the agent that acted for them beside them where the
 		// resolution's actor carries one, as an answer's author carries its act.
-		if err := json.Unmarshal(author, &item.Author); err != nil {
+		if err := json.Unmarshal(listed.author, &item.Author); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s resolution actor: %w", item.ID, err)
 		}
 		// The person's own note, which they need not write. Nobody chose an option, so the item
 		// draws none.
-		if body != nil {
-			item.Text = *body
+		if listed.body != nil {
+			item.Text = *listed.body
 		}
 		item.Relation = model.SessionAnswerRelationDeclinedAnAsk
 		// The words Dispatch wrote for the asking agent go to the ask's owners alone: they tell
 		// the asker to decide its next step, which is no other session's to decide.
-		if owns {
+		if listed.owns {
 			item.Relation = model.SessionAnswerRelationDeclinedYourAsk
-			if dispatchWords != nil {
-				item.DispatchWords = *dispatchWords
+			if listed.dispatchWords != nil {
+				item.DispatchWords = *listed.dispatchWords
 			}
 		}
 	case model.SessionAnswerKindComment, model.SessionAnswerKindMessage:
-		if err := json.Unmarshal(author, &item.Author); err != nil {
+		if err := json.Unmarshal(listed.author, &item.Author); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode %s %s author: %w", item.Kind, item.ID, err)
 		}
-		item.Text = *body
+		item.Text = *listed.body
 		switch {
-		case item.Kind == model.SessionAnswerKindMessage && repliesToSession:
+		case item.Kind == model.SessionAnswerKindMessage && listed.repliesToSession:
 			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
 		case item.Kind == model.SessionAnswerKindMessage:
 			item.Relation = model.SessionAnswerRelationSentYouMessage
@@ -646,13 +702,13 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		// the session's own ask however it arrived. owns is false for a comment outside an ask's
 		// thread, whose ask the comment arm's left join leaves null (ownsAsk), so owns alone says
 		// the comment is in such a thread. Any other session reads the reason that delivered it.
-		case owns:
+		case listed.owns:
 			item.Relation = model.SessionAnswerRelationRepliedOnYourAsk
-		case mentioned:
+		case listed.mentioned:
 			item.Relation = model.SessionAnswerRelationMentionedYou
-		case inCommentThread:
+		case listed.inCommentThread:
 			item.Relation = model.SessionAnswerRelationRepliedInCommentThread
-		case onDocument:
+		case listed.onDocument:
 			item.Relation = model.SessionAnswerRelationCommentedOnDocument
 		default:
 			item.Relation = model.SessionAnswerRelationCommentedOnIssue
@@ -665,10 +721,11 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		edited := item.EditedAt.UTC()
 		item.EditedAt = &edited
 	}
-	if askID != nil {
-		item.Ask = &model.SessionAnswerAsk{ID: *askID, Question: *askQuestion}
+	if listed.askID != nil {
+		item.Ask = &model.SessionAnswerAsk{ID: *listed.askID, Question: *listed.askQuestion}
 	}
-	item.Owner, item.Ref, item.Href = place(item.Kind, item.ID, session, issueKey, issueTitle, docProject, docSlug, docName)
+	item.Owner, item.Ref, item.Href = place(item.Kind, item.ID, session,
+		listed.issueKey, listed.issueTitle, listed.docProject, listed.docSlug, listed.docName)
 	return item, nil
 }
 

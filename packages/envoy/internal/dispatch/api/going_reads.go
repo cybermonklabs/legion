@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -109,7 +111,7 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with claims as (
-			select i.claimed_by->>'id' as holder, i.key, i.project_key, i.claimed_at from issues i
+			select i.claimed_by->>'id' as holder, i.claimed_by, i.key, i.project_key, i.claimed_at from issues i
 			where i.closed_at is null and i.claimed_at is not null and i.claimed_by->>'kind' = 'session'
 			  and coalesce(i.claimed_by->>'id', '') <> ''
 			  and `+refs.VisibleKind("issue", "i.key", "$1")+`
@@ -118,38 +120,53 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 			select unnest($3::text[]) as id
 			union select holder from claims
 		)
-		select s.id, c.key, c.project_key, c.claimed_at from sessions s left join claims c on c.holder = s.id
+		select s.id, c.claimed_by, c.key, c.project_key, c.claimed_at from sessions s left join claims c on c.holder = s.id
 		where `+access.SessionClause("s.id", "$2")+`
 		order by c.claimed_at desc nulls last, c.key`, refs.VisibilityArg(reader), access.VisibilityArgument(viewer), ids)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	defer rows.Close()
+	type rosterClaim struct {
+		session        string
+		claimedBy      *model.Actor
+		issue, project *string
+		at             *time.Time
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rosterClaim, error) {
+		var claim rosterClaim
+		err := row.Scan(&claim.session, &claim.claimedBy, &claim.issue, &claim.project, &claim.at)
+		return claim, err
+	})
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	var claimants []model.Actor
+	for _, claim := range read {
+		if claim.claimedBy != nil {
+			claimants = append(claimants, *claim.claimedBy)
+		}
+	}
+	hides, err := hiddenActorsOf(ctx, s.deps.Store.Pool, claimants...)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
 	claims := make(map[string][]goingRosterClaim)
 	visible := make(map[string]bool, len(listed))
 	var holders []string
 	claimProjects := make(map[string][]string)
-	for rows.Next() {
-		var id string
-		var issue, project *string
-		var at *time.Time
-		if err := rows.Scan(&id, &issue, &project, &at); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
+	for _, claim := range read {
+		id := claim.session
 		visible[id] = true
-		if issue == nil {
+		if claim.claimedBy == nil || hides(*claim.claimedBy) {
 			continue
 		}
-		if project != nil && *project != "" {
-			claimProjects[id] = append(claimProjects[id], *project)
+		if claim.project != nil && *claim.project != "" {
+			claimProjects[id] = append(claimProjects[id], *claim.project)
 		}
 		if _, found := claims[id]; !found {
 			holders = append(holders, id)
 		}
-		claims[id] = append(claims[id], goingRosterClaim{Issue: *issue, At: *at})
-	}
-	if err := rows.Err(); err != nil {
-		return agentwire.CallAnswer{}, err
+		claims[id] = append(claims[id], goingRosterClaim{Issue: *claim.issue, At: *claim.at})
 	}
 	listed = slices.DeleteFunc(listed, func(row agentResponse) bool { return !visible[row.SessionID] })
 	known := make(map[string]bool, len(listed))

@@ -107,15 +107,16 @@ func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
 }
 
 const (
-	eventSeenByAll = "subject_project = 'SEEDA', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"
-	eventHidden    = "subject_project = 'SEEDB', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"
+	eventSeenByAll = "subject_project = 'SEEDA', target_project_keys = '{}', target_owner_required = false, target_parties = '{}', actor = actor || '{\"project\":\"SEEDA\"}'"
+	eventHidden    = "subject_project = 'SEEDB', target_project_keys = '{}', target_owner_required = false, target_parties = '{}', actor = actor || '{\"project\":\"SEEDB\"}'"
 )
 
+// eventProtections gives each event a writer whom every reader of the event sees, so that its policy alone decides.
 var eventProtections = []struct{ label, columns string }{
 	{"copied", "subject_project = 'SEEDA', target_project_keys = '{SEEDB}', target_owner_required = false, target_parties = '{}'"},
 	{"hidden", eventHidden},
 	{"open", eventSeenByAll},
-	{"owned", "owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"},
+	{"owned", "owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}', actor = actor || '{\"owner\":\"carol\"}'"},
 	{"unfilled", "subject_project = null"},
 }
 

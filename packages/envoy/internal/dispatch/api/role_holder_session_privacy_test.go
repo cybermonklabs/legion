@@ -35,6 +35,15 @@ var roleHolderReads = []string{
 	"/api/v2/issues/{key}/role-holder-session-set",
 }
 
+// listReadsOf is how often a read of role holders asks which sessions its reader lists. Only a limited member's own
+// session, which has no project, is found that way.
+func listReadsOf(login string) int {
+	if login == limitedOutsider {
+		return 1
+	}
+	return 0
+}
+
 func newHiddenHolderRig(t *testing.T, serving testServerOptions) *privateProjectRig {
 	t.Helper()
 	rig := newPrivateProjectRig(t, serving)
@@ -165,8 +174,8 @@ func TestHiddenRoleHoldersLeaveTheCollaboratorAndHolderReads(t *testing.T) {
 					for _, path := range paths(issue) {
 						queries.take()
 						body := readRoleAnswerAs(t, rig, path, login).Body.String()
-						if _, sessions := queries.take(); sessions != 1 {
-							t.Errorf("%s asked %d times which sessions its reader sees, want once", path, sessions)
+						if _, sessions := queries.take(); sessions != listReadsOf(login) {
+							t.Errorf("%s asked %d times which sessions %s lists, want %d", path, sessions, login, listReadsOf(login))
 						}
 						requireNoHiddenHolder(t, path, body)
 					}
@@ -444,8 +453,8 @@ func TestHiddenRoleHoldersLeaveTheirChangeEvents(t *testing.T) {
 					path := "/api/" + version + "/issues/" + issue + "/events"
 					queries.take()
 					response := readRoleAnswerAs(t, rig, path, login)
-					if _, sessions := queries.take(); sessions != 1 {
-						t.Errorf("a page of two role changes asked %d times which sessions its reader sees, want once", sessions)
+					if _, sessions := queries.take(); sessions != listReadsOf(login) {
+						t.Errorf("a page of two role changes asked %d times which sessions %s lists, want %d", sessions, login, listReadsOf(login))
 					}
 					if login != brokerTestPerson {
 						requireNoHiddenHolder(t, path, response.Body.String())

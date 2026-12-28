@@ -46,7 +46,8 @@ var keyLookupCases = []keyLookupCase{
 		index: "asks_session_author_created_at_id_idx", searched: "'id'::text)", rowIndex: "asks_pkey",
 		key: "id::text",
 		insert: `insert into asks (issue_key, author, question)
-			select 'KEYCASE-1', jsonb_build_object('kind', 'session', 'id', $1::text), $2::text from generate_series(1, $3::int)`,
+			select 'KEYCASE-1', jsonb_build_object('kind', 'session', 'id', $1::text)
+				|| case $2::text when 'open' then '{"project":"SEEDA"}' when 'hidden' then '{"project":"SEEDB"}' else '{}' end::jsonb, $2::text from generate_series(1, $3::int)`,
 		direct: `author->>'kind' = 'session' and author->>'id' = $1`,
 		call:   "public.dispatch_session_ask_keys(array[$1::text])",
 		rows:   "select id::text from public.asks where id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found))",
