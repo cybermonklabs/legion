@@ -244,6 +244,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       picked ? selected.filter((current) => fold(current) !== fold(value)) : [...selected, value]
     );
   };
+  const close = (how: ListClosing) => {
+    const trigger = triggerRef.current;
+    if (!single && trigger !== null && (how === "escape" || how === "trigger")) {
+      armPickFrom(trigger);
+    }
+    onOpenChange(false, how);
+  };
   const create = (value: string) => {
     setActiveValue(value);
     if (props.mode !== "single") {
@@ -495,7 +502,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         {...marks?.trigger}
         disabled={disabled}
         onClick={() => {
-          if (open) onOpenChange(false, "trigger");
+          if (open) close("trigger");
           else onOpenChange(true);
         }}
         onFocus={(event) => {
@@ -533,7 +540,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
           focusOnOpen={focusOnOpen}
           id={panelId}
-          onDismiss={(how) => onOpenChange(false, how)}
+          onDismiss={close}
           onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
         >

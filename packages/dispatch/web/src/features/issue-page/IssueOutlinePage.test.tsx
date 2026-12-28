@@ -14,7 +14,12 @@ import { pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type {
+  ArchitectureSource,
+  ArchitectureTree,
+  IssueDetails,
+  Priorities,
+} from "../../api/types";
 import { Margin } from "../margin/Margin";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
@@ -204,6 +209,135 @@ test.each([
     }
   }
 );
+
+const EVALS: Priorities["priorities"][number] = {
+  description: "",
+  id: "evals-now",
+  made_at: "2026-11-01T00:00:00Z",
+  made_by: { id: "alice", kind: "user" },
+  owner: "INFRA controller",
+  rank: "a",
+  state: "live",
+  title: "Evals collecting data now",
+  work: {
+    by_status: {},
+    claimed: 0,
+    closed_last_7_days: 0,
+    newest_event_at: null,
+    open_asks: 0,
+  },
+};
+const LIBRARY: ArchitectureSource = {
+  branch: "main",
+  components: 1,
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  enabled: true,
+  last_commit: "3be61df5be90",
+  last_error: null,
+  last_sync_at: "2026-09-17T00:00:00Z",
+  project: "CORE",
+  repo: "acme/widgets",
+};
+const SERVER: ArchitectureTree["components"][number] = {
+  dependencies: [],
+  depends_on: [],
+  done: 0,
+  external: false,
+  id: "server",
+  issues: [],
+  own_done: 0,
+  own_total: 0,
+  parent: null,
+  paths: [],
+  prose: "",
+  source: LIBRARY.repo,
+  title: "Server",
+  total: 0,
+};
+
+test.each([
+  ["Add a priority to CORE-1", "Evals", 403, false],
+  ["Set components of CORE-1", "Server", 404, false],
+  ["Add a label to CORE-1", "urgent", 403, true],
+] as const)(
+  "%s, saved as its list closes, hands the focus to the error's Back to inbox when Dispatch refuses the read after it",
+  async (name, typed, status, committed) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ details: true });
+    const reads = [
+      spyOn(api, "listPriorities").mockResolvedValue({
+        priorities: [EVALS],
+        priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+        work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+      }),
+      spyOn(api, "listProjectArchitectureSources").mockResolvedValue([LIBRARY]),
+      spyOn(api, "getArchitecture").mockResolvedValue({
+        components: [SERVER],
+        not_architectural: [],
+        retired_links: [],
+        sources: [],
+        totals: {
+          components_without_work: 1,
+          issues_done: 0,
+          issues_total: 0,
+          not_architectural: 0,
+          retired_links: 0,
+          unassigned: 0,
+        },
+        unassigned: [],
+      }),
+      spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["urgent"] }),
+    ];
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      if (committed) throw savedBefore;
+      return issue;
+    });
+    try {
+      const trigger = await screen.findByRole("button", { name });
+      act(() => trigger.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("option", { name: new RegExp(typed) });
+      await user.keyboard(`${typed}{Enter}`);
+      expect(patchIssue).not.toHaveBeenCalled();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test("a picked Status hands the focus to the error's Back to inbox when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const page = openOutlinePage({ of: { ...issue, status: "todo" } });
+  const patchIssue = answerIssuePatches().mockImplementation(async () => {
+    page.getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    throw savedBefore;
+  });
+  try {
+    const status = await screen.findByLabelText("Status");
+    act(() => status.focus());
+    await user.selectOptions(status, "in_progress");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    const landing = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    page.restore();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+  }
+});
 
 test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
   const page = openOutlinePage();
