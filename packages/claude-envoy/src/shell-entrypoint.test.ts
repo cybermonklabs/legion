@@ -34,7 +34,12 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
-import { runClaudeShellCommand } from "./shell-adapter";
+import {
+  createClaudeShellAdapter,
+  type ClaudeShellState,
+  type ClaudeShellCallbacks,
+  runClaudeShellCommand,
+} from "./shell-adapter";
 import {
   createCodexShellAdapter,
   type CodexShellState,
@@ -121,6 +126,28 @@ function makeHostAdapter(
     onReport: callbacks?.onReport,
     onContextInject: callbacks?.onContextInject,
   };
+}
+
+function fakeInboxServer(socketPath: string): { server: Server; listening: Promise<void> } {
+  const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
+  const server = createServer((conn) => {
+    let buf = "";
+    conn.setEncoding("utf8");
+    conn.on("data", (chunk: string) => {
+      buf += chunk;
+      let end: number;
+      while ((end = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, end);
+        buf = buf.slice(end + 1);
+        const req = JSON.parse(line) as { id: string; kind: string; turn: string };
+        if (req.kind === "stop") {
+          conn.write(JSON.stringify({ id: req.id, ok: true, outcome: "stopped", withdrawn: [] }) + "\n");
+        }
+      }
+    });
+  });
+  server.listen(socketPath, () => { onListening(); });
+  return { server, listening };
 }
 
 
@@ -1516,28 +1543,6 @@ describe("shell and model turn lifetimes are independent", () => {
   });
 
 
-  function fakeInboxServer(socketPath: string): { server: Server; listening: Promise<void> } {
-    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
-    const server = createServer((conn) => {
-      let buf = "";
-      conn.setEncoding("utf8");
-      conn.on("data", (chunk: string) => {
-        buf += chunk;
-        let end: number;
-        while ((end = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, end);
-          buf = buf.slice(end + 1);
-          const req = JSON.parse(line) as { id: string; kind: string; turn: string };
-          if (req.kind === "stop") {
-            conn.write(JSON.stringify({ id: req.id, ok: true, outcome: "stopped", withdrawn: [] }) + "\n");
-          }
-        }
-      });
-    });
-    server.listen(socketPath, () => { onListening(); });
-    return { server, listening };
-  }
-
   test("model-turn Stop leaves a running shell command alive; output delivered once", async () => {
     const inboxPath = join(directory, "inbox.sock");
     const { server, listening } = fakeInboxServer(inboxPath);
@@ -2022,5 +2027,257 @@ describe("cross-program acceptance: shared runner with all three host adapters",
     stopSessionCommands("ses_stop_pi");
     const pOutcome = await piRunning;
     expect(pOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+  });
+});
+
+
+describe("production adapter acceptance: real host factories", () => {
+
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  function claudeState(
+    sid: string,
+    cwd: string,
+    flags?: { shuttingDown?: boolean; relayOpen?: boolean; current?: boolean },
+  ): ClaudeShellState {
+    const f = { shuttingDown: false, relayOpen: true, current: true, ...flags };
+    return {
+      sessionId: () => sid,
+      isShuttingDown: () => f.shuttingDown,
+      isRelayOpen: () => f.relayOpen,
+      isCurrent: () => f.current,
+      workingDirectory: () => cwd,
+    };
+  }
+
+  function codexState(
+    tid: string,
+    cwd: string,
+    flags?: { shuttingDown?: boolean; threadOpen?: boolean; threadCurrent?: boolean },
+  ): CodexShellState {
+    const f = { shuttingDown: false, threadOpen: true, threadCurrent: true, ...flags };
+    return {
+      threadId: () => tid,
+      isShuttingDown: () => f.shuttingDown,
+      isThreadOpen: (id) => f.threadOpen && tid === id,
+      isThreadCurrent: (id) => f.threadCurrent && tid === id,
+      workingDirectory: () => cwd,
+    };
+  }
+
+  test("turn Stop through production Claude adapter: command and child stay alive, then shutdown kills both", async () => {
+    const inboxPath = join(directory, "inbox-prod.sock");
+    const { server, listening } = fakeInboxServer(inboxPath);
+    await listening;
+
+    const pidFile = join(directory, "prod-claude-child.pid");
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
+    const injections: Array<{ sid: string; report: string; mid: string }> = [];
+
+    const state = claudeState("ses_prod_claude", directory);
+    const adapter = createClaudeShellAdapter(state, {
+      onCommandStarted: () => { onStarted(); },
+      onContextInject: async (sid, report, mid) => { injections.push({ sid, report, mid }); },
+    });
+
+    const running = runClaudeShellCommand(
+      adapter, "ses_prod_claude",
+      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 0.2; printf prod_claude_output'`,
+      { limitMs: 10_000, messageId: "msg_prod_claude" },
+    );
+    await started;
+    expect(getRunningCommand("ses_prod_claude")).toBeDefined();
+
+    const childPid = await readChildPid(pidFile);
+
+    const claudeStop: ClaudeStop = createClaudeStop({
+      inboxSocket: inboxPath,
+      stopSocket: inboxPath,
+      sessionId: () => "ses_prod_claude",
+      markWaiting: () => ({ finish: () => [] }),
+      log: () => {},
+    });
+    const stopResult = await claudeStop.stopTurn("turn_prod");
+    expect(stopResult.outcome).toBe("stopped");
+
+    expect(alive(childPid)).toBe(true);
+    expect(getRunningCommand("ses_prod_claude")).toBeDefined();
+
+    const outcome = await running;
+    expect(outcome).toBeDefined();
+    expect(outcome!.result?.output).toBe("prod_claude_output");
+    expect(outcome!.result?.status).toBeUndefined();
+    expect(injections).toHaveLength(1);
+    expect(injections[0].sid).toBe("ses_prod_claude");
+    expect(injections[0].mid).toBe("msg_prod_claude");
+    expect(injections[0].report).toContain("prod_claude_output");
+    expect(getRunningCommand("ses_prod_claude")).toBeUndefined();
+
+    server.close();
+  });
+
+  test("turn Stop through production Claude adapter: shutdown kills child after turn stop left it alive", async () => {
+    const inboxPath = join(directory, "inbox-kill.sock");
+    const { server, listening } = fakeInboxServer(inboxPath);
+    await listening;
+
+    const pidFile = join(directory, "prod-kill-child.pid");
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
+
+    const state = claudeState("ses_kill_claude", directory);
+    const adapter = createClaudeShellAdapter(state, {
+      onCommandStarted: () => { onStarted(); },
+    });
+
+    const running = runClaudeShellCommand(
+      adapter, "ses_kill_claude",
+      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      { limitMs: 30_000, messageId: "msg_kill_claude" },
+    );
+    await started;
+
+    const childPid = await readChildPid(pidFile);
+
+    const claudeStop: ClaudeStop = createClaudeStop({
+      inboxSocket: inboxPath,
+      stopSocket: inboxPath,
+      sessionId: () => "ses_kill_claude",
+      markWaiting: () => ({ finish: () => [] }),
+      log: () => {},
+    });
+    const stopResult = await claudeStop.stopTurn("turn_kill");
+    expect(stopResult.outcome).toBe("stopped");
+    expect(alive(childPid)).toBe(true);
+    expect(getRunningCommand("ses_kill_claude")).toBeDefined();
+
+    stopAllCommands();
+    const outcome = await running;
+    expect(outcome!.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+
+    await awaitProcessExit(childPid);
+
+    server.close();
+  });
+
+  test("program switch through production adapters: directory, stale rejection, output, context injection", async () => {
+    const claudeDir = join(directory, "claude-workspace");
+    const codexDir = join(directory, "codex-workspace");
+    await mkdir(claudeDir, { recursive: true });
+    await mkdir(codexDir, { recursive: true });
+
+    const claudeInjections: Array<{ sid: string; report: string; mid: string }> = [];
+    const claudeReports: Array<{ sid: string; report: string; mid: string }> = [];
+    const claudeSt = claudeState("ses_prog_claude", claudeDir);
+    const claudeAdapter = createClaudeShellAdapter(claudeSt, {
+      onContextInject: async (sid, report, mid) => { claudeInjections.push({ sid, report, mid }); },
+      onReport: (sid, report, mid) => { claudeReports.push({ sid, report, mid }); },
+    });
+
+    const claudeOutcome = await runClaudeShellCommand(
+      claudeAdapter, "ses_prog_claude", "!pwd",
+      { messageId: "msg_prog_claude" },
+    );
+    expect(claudeOutcome).toBeDefined();
+    expect(claudeOutcome!.result?.output?.trim()).toBe(claudeDir);
+    expect(claudeOutcome!.injected).toBe(true);
+    expect(claudeInjections).toHaveLength(1);
+    expect(claudeInjections[0].report).toContain(claudeDir);
+    expect(claudeReports).toHaveLength(1);
+    expect(claudeReports[0].report).toContain(claudeDir);
+
+    const codexItems: Array<{ content: string; status?: boolean }> = [];
+    const notifier = codexCardNotifier(async (item) => {
+      codexItems.push({ content: item.content, status: item.status });
+    });
+    const codexSt = codexState("thread_prog_codex", codexDir);
+    const codexAdapter = createCodexShellHostAdapter(codexSt, notifier);
+
+    const codexOutcome = await runCodexShellCommand(
+      codexAdapter, "thread_prog_codex", "!pwd",
+      { messageId: "msg_prog_codex" },
+    );
+    expect(codexOutcome).toBeDefined();
+    expect(codexOutcome!.result?.output?.trim()).toBe(codexDir);
+    expect(codexOutcome!.injected).toBe(true);
+    expect(codexItems).toHaveLength(1);
+    expect(codexItems[0].status).toBe(true);
+    expect(codexItems[0].content).toContain(codexDir);
+
+    expect(claudeInjections).toHaveLength(1);
+  });
+
+  test("stale session rejected through production Claude adapter", async () => {
+    const staleSt = claudeState("ses_stale_prod", directory, { current: false });
+    const staleAdapter = createClaudeShellAdapter(staleSt);
+    const staleOutcome = await runClaudeShellCommand(
+      staleAdapter, "ses_stale_prod", "!printf should_not_run",
+      { messageId: "msg_stale_prod" },
+    );
+    expect(staleOutcome).toBeDefined();
+    expect(staleOutcome!.refusal).toBe("stale");
+    expect(staleOutcome!.result).toBeUndefined();
+  });
+
+  test("stale thread rejected through production Codex adapter", async () => {
+    const staleSt = codexState("thread_stale_prod", directory, { threadCurrent: false });
+    const notifier = codexCardNotifier(async () => {});
+    const staleAdapter = createCodexShellHostAdapter(staleSt, notifier);
+    const staleOutcome = await runCodexShellCommand(
+      staleAdapter, "thread_stale_prod", "!printf should_not_run",
+      { messageId: "msg_stale_codex_prod" },
+    );
+    expect(staleOutcome).toBeDefined();
+    expect(staleOutcome!.refusal).toBe("stale");
+    expect(staleOutcome!.result).toBeUndefined();
+  });
+
+  test("second concurrent command refused through production Claude adapter", async () => {
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
+    const st = claudeState("ses_busy_prod", directory);
+    const adapter = createClaudeShellAdapter(st, {
+      onCommandStarted: () => { onStarted(); },
+    });
+    const running = runClaudeShellCommand(
+      adapter, "ses_busy_prod", "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_busy_prod_1" },
+    );
+    await started;
+    const busy = await runClaudeShellCommand(
+      adapter, "ses_busy_prod", "!printf second",
+      { messageId: "msg_busy_prod_2" },
+    );
+    expect(busy).toBeDefined();
+    expect(busy!.refusal).toBe("busy");
+    stopSessionCommands("ses_busy_prod");
+    await running;
+  });
+
+  test("second concurrent command refused through production Codex adapter", async () => {
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
+    const st = codexState("thread_busy_prod", directory);
+    const notifier = codexCardNotifier(async () => {});
+    const adapter = createCodexShellHostAdapter(st, notifier);
+    const running = runCodexShellCommand(
+      adapter, "thread_busy_prod", "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_busy_codex_1" },
+    );
+    await until("codex command started", () => getRunningCommand("thread_busy_prod"));
+    const busy = await runCodexShellCommand(
+      adapter, "thread_busy_prod", "!printf second",
+      { messageId: "msg_busy_codex_2" },
+    );
+    expect(busy).toBeDefined();
+    expect(busy!.refusal).toBe("busy");
+    stopSessionCommands("thread_busy_prod");
+    await running;
   });
 });
