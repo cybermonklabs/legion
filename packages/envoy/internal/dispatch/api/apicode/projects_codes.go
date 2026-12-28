@@ -26,8 +26,8 @@ var (
 
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
 
-	// MachineLoginApprovalInFlight can refuse a removal from an access list while another removal or
-	// restriction of the same person runs: try the removal again under a new Idempotency-Key.
+	// MachineLoginApprovalInFlight means the removal could not take the person's machine-login
+	// approval lock. Retry the removal, under a new Idempotency-Key if the request was keyed.
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)

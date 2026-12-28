@@ -98,8 +98,8 @@ var (
 )
 
 var (
-	// ParentContended refuses a write to an issue whose parent, or an issue above or below it,
-	// changed at every lock attempt. The Legion daemon retries a status write it refuses rather
+	// ParentContended refuses a write when every attempt finds that the issues it needs to lock have
+	// changed. The Legion daemon retries a status write it refuses rather
 	// than dropping it (packages/daemon/internal/dispatch/types.go, ParentContended, which
 	// PermanentRefusal reads), so the two spellings change together: each Go module holds its own.
 	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
