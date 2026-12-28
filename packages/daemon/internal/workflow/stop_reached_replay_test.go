@@ -387,7 +387,9 @@ func TestAStopFromAnotherProjectWalksBeneathNoRecipientItDoesNotLeave(t *testing
 		r := newBeneathRig(t, true)
 		r.mustDeliverTo(beneathRecipient, replaySource, 3)
 		recipient := r.holds("after the first stop", beneathRecipient, replaySource, 0, true)
-		root := r.holds("after the first stop", beneathRoot, replaySource, 0, true)
+		r.holds("after the first stop of the issue above it", beneathRoot, "", 0, false)
+		r.mustDeliverTo(beneathRoot, replaySource, 3)
+		root := r.holds("after its own notice of the first stop", beneathRoot, replaySource, 0, true)
 		r.resumeRoot(beneathRoot, beneathClosed)
 
 		ends := r.ends(beneathRoot)
