@@ -560,6 +560,8 @@ The `github_api_rate_limit_*` metrics come from real upstream replies to the dae
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
 utilization with the used, limit, and remaining values from the same reply. An absent series
 means no measurement for that installation and resource, not zero use or zero refusals.
+A `window_slot` is local to its process, so never join two processes by a slot;
+a `window_overflow` of 1 makes the observed peak a lower bound.
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
 
@@ -1784,8 +1786,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
   pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
   identity for one of its own session, and a launch into a pod that carries that identity carries
-  no Dispatch token. A tmux daemon needs the setting beside `dispatch_token_file`, never
-  `dispatch_token_file` alone. The daemon's own calls present its traded token. Each Oh My Pi
+  no Dispatch token. A tmux daemon needs the setting too, never `dispatch_token_file` alone, and
+  it needs the file beside the setting unless `worker_backends` names Codex and no Claude Code.
+  The daemon's own calls present its traded token. Each Oh My Pi
   pane trades for a token of its own session, with a key the daemon makes for it and registers at
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A

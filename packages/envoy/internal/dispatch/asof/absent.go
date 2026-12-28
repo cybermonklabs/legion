@@ -209,10 +209,6 @@ func eventLogFields() []AbsentField {
 	}
 }
 
-// UndatedCommentAttempt is the members of a comment's delivery attempt that a past-time answer
-// leaves out where no receipt or reply event at the cut dates the attempt (reasonDeliveryState):
-// the state, the members that a send writes with it, and the delivery mode and session that a
-// send resolves with no event.
 func UndatedCommentAttempt() []string { return slices.Clone(undatedCommentAttempt) }
 
 // UndatedMessageAttempt is UndatedCommentAttempt for a message's delivery attempt.

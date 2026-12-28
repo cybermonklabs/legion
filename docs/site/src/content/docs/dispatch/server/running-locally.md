@@ -4,79 +4,44 @@ title: Running locally
 ## Running locally
 
 Run `bun run dispatch:local` at the repository root.
-It builds this server from the tree, runs it in cookie identity with the dev sign-in route, on a seeded database, and prints the URL that opens the dashboard signed in;
-see [Running it on your machine](/legion/dispatch/running-dispatch/#running-it-on-your-machine).
-
-The default listen address is `:8766`.
-Set `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT` to change it; `DISPATCH_LISTEN_HOST` may be an IPv6 literal with or without brackets (`::1` or `[::1]`).
-A bad `DISPATCH_PORT` refuses the boot before anything connects, and an address the server cannot bind ends the process with exit status 1.
+This command empties and reseeds `dispatch_local`, or, where `DATABASE_URL` names a loopback address or a Unix socket, the database behind it, even a remote one through a tunnel.
+To keep your data between runs, use [Running it on your machine](/legion/dispatch/running-dispatch/#running-it-on-your-machine).
 
 A test harness that holds the port instead hands the server a listening TCP socket it opened on port 0, so no other program can take the port the kernel chose before the server serves on it:
 `DISPATCH_LISTEN_FD` is the descriptor number the server inherits it as.
-The server then binds nothing.
-It serves on that socket, and `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT`, when set and not empty, must name the socket's address (`DISPATCH_PORT=0` never does).
-A descriptor that is not a listening TCP socket, or a setting that names another address, refuses the boot, and nothing is bound in its place.
-`DISPATCH_SERVER_URL` is not derived from the socket.
-Either way the server logs `msg="dispatch: listening" addr=<host:port> since_start_ms=<n>` once it serves.
-Use the milliseconds since the process started to time the [search coverage recount](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/counts.go).
 
 ### Profiling
 
-Set `DISPATCH_PPROF_PORT` to a port to serve the Go profiler (`net/http/pprof`) on `127.0.0.1:<port>`, on a mux of its own, apart from the server's routes.
-It binds the loopback address only, so nothing outside the pod reaches it; unset or empty, nothing listens.
-`0` serves it on a port the kernel chooses, which the server logs as `msg="dispatch: pprof listening" addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
-Any other value that is not a port 1-65535, or a port already taken, refuses startup naming the variable.
-The profiler binds after the publisher's notification-stream start check but before database migrations and the rest of boot.
-The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
-A `gcp:Dispatch` deployment turns it on with the component's `pprofPort` input (`packages/envoy/infra/README.md`), which sets the variable on the `envoy-dispatch` container;
-setting it by hand on the Deployment rolls the pods and is reverted by the next update.
+`DISPATCH_PPROF_PORT=0` serves the Go profiler on a port the kernel chooses, which the server logs as `msg="dispatch: pprof listening" addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
+For a `gcp:Dispatch` deployment, set the component's `pprofPort` input in [`gcp-dispatch-inputs.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md).
+Changing this input replaces the app's pods.
 To take a 30-second CPU profile of a pod:
 
 ```sh
-kubectl port-forward <pod> <port>:<port>
+kubectl port-forward <pod> <port>:<port> &
+# once it prints "Forwarding from":
 go tool pprof -seconds 30 http://127.0.0.1:<port>/debug/pprof/profile
 ```
 
-`/debug/pprof/` lists the other profiles (`heap`, `goroutine`, `allocs`, `threadcreate`, `trace`).
-`mutex` and `block` are listed too but record nothing: Dispatch sets no mutex or block sampling rate.
+Stopping the process cuts off a profile in flight, so the shutdown drain cannot be profiled.
+Dispatch enables neither mutex nor block sampling, so those profiles record nothing.
 
-The same port serves the process's `expvar` variables at `/debug/vars` (Go's `cmdline` and `memstats` among them), and `dispatch_rooms`, the document rooms' figures, computed afresh on each read with no database query (`docs.Service.RoomFigures`):
+Read the document-room figures through the same forwarded port:
 
 ```sh
 curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 ```
 
-- `resident_rooms`: the rooms held in memory, which with the rooms sockets being admitted reserved are what `DISPATCH_MAX_LIVE_ROOMS` caps.
+Do not use `resident_bytes` as a measure of all room memory: it counts encoded state, not the Go heap, and excludes updates parked after a room loads while they wait for missing edits.
+For a room loaded from stored history, that estimate already includes updates parked in the decoded history; it leaves out the parts of that history that the load holds back (`guardedCuts`) and the updates parked after the room loaded.
+ygo bounds those per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
 
-- `room_records`: the room records the document service keeps.
+## Tests
 
-- `connections`: the browsers connected to rooms and the sockets being admitted to one, the count `DISPATCH_MAX_DOC_CONNECTIONS` caps.
-
-- `pending_updates`: the browser updates the rooms' persistence has yet to take.
-
-- `pending_update_bytes`: the bytes of the updates the rooms' queues hold.
-
-- `durable_appends`: the updates whose append has not landed.
-
-- `append_batches`: the append transactions of browser updates committed since the process started, an update stored alone included.
-
-- `appended_updates`: the browser updates those transactions stored.
-
-- `append_round_trips`: the round trips those transactions sent from the document's lock to its release, failed ones included.
-
-- `batch_sizes`: how many committed batches stored how many updates, by bucket (`1`, `2`, `3-4`, … `129-256`).
-
-- `pools.room_appends`, `pools.rooms`: each pool's connections held (`acquired`) and idle (`idle`), the acquires that found no idle connection (`empty_acquires`), and the time acquires waited in all (`acquire_duration_ns`); zeros for a pool not opened yet.
-
-- `read_cache`: the cold reads' cache's weight in bytes (`bytes`), its entries (`entries`) and its budget (`budget`).
-
-- `preloads`: the cold sockets' loaded states waiting for their room's load.
-
-- `resident_bytes`: the encoded bytes the resident rooms took, each load and every update since: loaded state only.
-  It leaves out the updates a room parks after it loaded, while they wait for an edit it has not received;
-  parked rows already stored are part of the history a load decodes, so they count.
-  ygo bounds those per room by `MaxPendingItems`, which Dispatch sets to `maxUpdateItems` (1<<20, defined in `internal/dispatch/docs/persistence.go` and set by `New` in `internal/dispatch/docs/service.go`):
-  a count of parked items and, separately, of parked delete ranges, not bytes.
-
-- `settlement_wakeups`: the wakes of the waits for a room's appends.
+Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.
+[Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands; `dispatch_memory_test` skips the memory tests that have targets of their own.
+Pin the first-rollout build by commit rather than its lightweight tag, which can move.
+A passing two-build run covers the attempts and messages it observes, not every future poll of a process left running.
+For the standalone version-reader proof, use a clean committed checkout with root Bun dependencies, Go, Bun, Python 3, Bash, Git, curl and jq.
+Set `DISPATCH_TEST_DATABASE_URL`, or its `LEGION_TEST_PG_DSN` fallback, to a disposable test Postgres server.
 
