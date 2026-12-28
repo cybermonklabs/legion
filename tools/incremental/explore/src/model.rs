@@ -90,7 +90,14 @@ pub fn tree(path: &Path) -> String {
     if !m.is_dir() {
         return file(path);
     }
-    let mut names: Vec<_> = fs::read_dir(path).unwrap().flatten().map(|e| e.file_name()).collect();
+    // The directory can go between the two looks (prop's swap renames it while the plug-in reads): then it is absent, as
+    // at the first look. One that cannot be read is not absent: it says why, as `file` does.
+    let read = match fs::read_dir(path) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return "absent".into(),
+        Err(e) => return format!("{:?}", e.kind()),
+    };
+    let mut names: Vec<_> = read.flatten().map(|e| e.file_name()).collect();
     names.sort();
     let all: Vec<String> = names.iter().map(|n| format!("{}={}", hex(n.as_bytes()), tree(&path.join(n)))).collect();
     format!("({})", all.join(";"))
