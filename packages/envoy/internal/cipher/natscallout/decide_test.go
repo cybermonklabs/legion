@@ -587,7 +587,8 @@ func TestTheAdmittedUserIsNarrowedAndDeniedTheProtectedConsumers(t *testing.T) {
 				require.Contains(t, []string(user.Pub.Deny), subject)
 			}
 			for _, subject := range row.kept {
-				require.NotContains(t, []string(user.Pub.Deny), subject)
+				require.True(t, matchesAny(user.Pub.Allow, subject, false), "%s is not allowed", subject)
+				require.False(t, matchesAny(user.Pub.Deny, subject, false), "%s is denied", subject)
 			}
 		})
 	}

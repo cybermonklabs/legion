@@ -124,7 +124,8 @@ func oneMetaLeader(ctx context.Context, listing func(context.Context) error) err
 	return listing(ctx)
 }
 
-// The census, under exactly the held operator's grant, fails naming and removes a stream PLANT
+// The census, under the held operator's grant without the denies the auth service adds to it
+// (natsgrant.ProtectedConsumers.Deny), fails naming and removes a stream PLANT
 // that sources ENVOY_NOTIFICATIONS, a durable filtered to every private issue event that delivers to
 // _INBOX.plant, and a consumer named for listener x whose filter is a private project's. It fails
 // naming and puts back to the build's configuration, without its republish, ENVOY_MEASURE and the
@@ -694,11 +695,12 @@ func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *nat
 }
 
 // The census keeps the durables of the notification stream that natsgrant's grants read and that
-// no listener or intake makes, each with its ack floor, delivery and pending count: the OSS Verify
+// no other row here holds, each with its ack floor, delivery and pending count: the OSS Verify
 // runner's ossv-find-builder, the consumer drill's clickhouse-drill and the merge bot's
 // merge-bot-runner-events, each a pull consumer with explicit acknowledgement under the filter its
-// maker chose, and proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement
-// and its project's one filter. Under the proof-frontier prefix it removes, naming why, a durable
+// maker chose; the listener's listener-ci-repairs, under the filter its listener declares; and
+// proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement and its project's
+// one filter. Under the proof-frontier prefix it removes, naming why, a durable
 // of any other shape: one filtered to another project's events, one with two filters, a push one,
 // and one whose suffix is no project key. A second census changes nothing.
 func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
@@ -709,6 +711,7 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 		c.pullWithAFloor(t, natsgrant.OSSVFindDurable, "notifications.github.example.>", "notifications.github.example.push"),
 		c.pullWithAFloor(t, natsgrant.ConsumerDrillDurable, "notifications.github.drill.>", "notifications.github.drill.push"),
 		c.pullWithAFloor(t, bus.DispatchMergeBotRunnerDurable, "notifications.legion.EXAMPLE.mergebot.run.>", "notifications.legion.EXAMPLE.mergebot.run.started"),
+		c.pullWithAFloor(t, bus.ListenerCIRepairsDurable, bus.ListenerCIRepairsDurableConfig().FilterSubject, "notifications.github.example-org.example-repo.ci.repair"),
 		c.pullWithAFloor(t, frontier, natsgrant.ProofFrontierFilter("EXAMPLE"), "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated"),
 	}
 	removed := map[string]struct {

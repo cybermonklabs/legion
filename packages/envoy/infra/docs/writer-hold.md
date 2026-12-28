@@ -111,6 +111,8 @@ In this build no census runs to its end.
 Its three readers (the recorded session consumers, the recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry, and `cmd/envoy-infra` passes none.
 So every `streams census` ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a hold; a hub-restore `hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and writes its stop.
 Both stay so until a build passes those readers.
+Before the first census that runs to its end, every listener must have restarted on the census's own build:
+the census compares a session's consumer with the filters its own build gives it, and deletes one made with the filters of an earlier build.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`.
 Its settings, as `update` and `census` take them too, are `--replicas`, `--stream-max-bytes`, `--session-max-age` and `--notifications-allow-msg-ttl`, which default to `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`.

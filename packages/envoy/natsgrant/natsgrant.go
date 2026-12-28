@@ -489,7 +489,9 @@ type NotificationDurable struct {
 
 // NotificationDurables are the durables of the notification stream that this package's grants
 // name, each grant building its subjects from these names: each listener's, the family of
-// consumernames.ListenerDurablePrefix by machine id (bus.ListenerDurable); Dispatch's
+// consumernames.ListenerDurablePrefix by machine id (bus.ListenerDurable); the listener's CI
+// repairs durable (bus.ListenerCIRepairsDurable), whose name begins with that prefix and is no
+// machine's; Dispatch's
 // (DispatchReservedDurables: DispatchDurables, its CI intake's bus.DispatchCIDurable and its merge
 // bot's runner durable, bus.DispatchMergeBotRunnerDurable); the OSS Verify runner's
 // (OSSVFindDurable); ClickHouse's (bus.ClickHouseDurable, which ClickHouse and ConsumerAge read);
@@ -500,7 +502,9 @@ type NotificationDurable struct {
 // (ProtectedConsumers.Deny), so it declares a consumer of each of these, and a durable a grant reads
 // survives a hold.
 func NotificationDurables() []NotificationDurable {
-	durables := []NotificationDurable{{Name: consumernames.ListenerDurablePrefix, Family: true}}
+	durables := []NotificationDurable{
+		{Name: consumernames.ListenerDurablePrefix, Family: true}, {Name: bus.ListenerCIRepairsDurable},
+	}
 	for _, durable := range DispatchReservedDurables() {
 		durables = append(durables, NotificationDurable{Name: durable})
 	}

@@ -19,7 +19,8 @@ body: |-
   protected stream but a copied bucket, and a missing `ENVOY_MEASURE`, and raises each one there by
   a start's own rules; a missing copied bucket it reports, naming `envoy-infra buckets create`,
   which alone makes one. It also holds `Census`, which removes every undeclared stream and
-  consumer, takes every listing it relies on inside the hold's meta barrier, and updates
+  consumer the held operator may delete, and at a protected consumer it does not declare fails,
+  naming it, and leaves it; it takes every listing it relies on inside the hold's meta barrier, and updates
   `ENVOY_MEASURE` and the Legion task bucket, every declared stream `hold set`'s preflight does
   not read, back to the build's configuration when the server writes it with no client; it
   updates none the preflight reads: `hold set` refuses one before any held command runs. The writer
