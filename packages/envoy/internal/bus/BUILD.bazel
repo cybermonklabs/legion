@@ -194,6 +194,7 @@ go_test(
         "keeper_hold_test.go",
         "keeper_test.go",
         "kept_cursor_test.go",
+        "kept_expiry_reader_test.go",
         "kept_expiry_test.go",
         "kept_role_lanes_loss_test.go",
         "kept_test.go",

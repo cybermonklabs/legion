@@ -36,8 +36,9 @@ const (
 	// handover behind a keep failed (handOverKept), before a holder that gave the hold up for NATS
 	// lost tries it again (answering), and in the expiry pass (watchExpiryPass;
 	// passKeptExpiriesWhileNATSAnswers holds how soon a silence there gives the hold up). It is
-	// also the bound of each read the outbox makes through Deps.KeptLanes (boundedKeptLanes), so a
-	// read a silence holds gives up probeTimeout after it began.
+	// also the bound of each read the outbox makes through Deps.KeptLanes (boundedKeptLanes) and
+	// Deps.KeptExpiryNotices (boundedKeptExpiryNotices), so a read a silence holds gives up
+	// probeTimeout after it began.
 	probeTimeout = 2 * time.Second
 	// holdRetry is how long a standby waits to try the hold again after the database failed to
 	// answer the take or the read of the current hold's lapse, or after a probe of its own NATS
@@ -185,6 +186,9 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	// expiryReaderAway is whether the last pass left the expiry notices unread because their reader
+	// was away (readKeptExpiries). Only the goroutine that runs the pass reads and writes it.
+	expiryReaderAway bool
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -611,8 +615,10 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // ended, and keeps each such event again or records it undelivered. Those notices arrive over NATS
 // and wake nothing, so the expiry pass also runs by itself every keptExpiryReadEvery while nothing
 // else wakes the holder, with no scan of events before it; a row its pass backed off is taken by
-// the first pass after its wait. A full read or a full claim leaves the holder due again. Both
-// runs of the pass are bound to the NATS connection: none starts while the client reads
+// the first pass after its wait. A full read or a full claim leaves the holder due again. While the
+// notices' own reader is away, the pass runs again each retry.BaseDelay, with no scan either, so the
+// notices are read soon after the reader's return, which wakes nothing itself. Every
+// run of the pass is bound to the publisher's NATS connection: none starts while the client reads
 // disconnected, one in flight ends at the client's next connection event, so natsLossGrace counts
 // a cut inside the pass from the cut, and a pass that runs probeTimeout or longer, or reports a
 // failure, probes the connection and ends as NATS lost when the probe fails
@@ -625,16 +631,25 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	controllerClaims, stopControllerWatch := o.startControllerWakes(ctx)
 	defer stopControllerWatch()
-	var disconnected, retryTimer clock.Timer
+	var disconnected, retryTimer, readerTimer clock.Timer
 	defer func() {
-		if disconnected != nil {
-			disconnected.Stop()
-		}
-		if retryTimer != nil {
-			retryTimer.Stop()
+		for _, timer := range []clock.Timer{disconnected, retryTimer, readerTimer} {
+			if timer != nil {
+				timer.Stop()
+			}
 		}
 	}()
-	var disconnectedFor, retryDue <-chan time.Time
+	var disconnectedFor, retryDue, readerDue <-chan time.Time
+	awaitExpiryReader := func() {
+		if readerTimer != nil {
+			readerTimer.Stop()
+			readerTimer, readerDue = nil, nil
+		}
+		if o.expiryReaderAway {
+			readerTimer = o.clock.NewTimer(retry.BaseDelay)
+			readerDue = readerTimer.C()
+		}
+	}
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
 	due, expiriesDue := true, false
@@ -674,6 +689,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if silent {
 					return natsLost
 				}
+				awaitExpiryReader()
 				failedPass = failedPass || failedExpiries
 				due, expiriesDue = fullPass || fullExpiries, false
 				if retryTimer != nil {
@@ -701,6 +717,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if silent {
 					return natsLost
 				}
+				awaitExpiryReader()
 				// A pass that failed is tried again at the next tick.
 				due = full
 				continue
@@ -735,6 +752,9 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			retryTimer, retryDue = nil, nil
 			due = true
 		case <-expiries.C:
+			expiriesDue = true
+		case <-readerDue:
+			readerTimer, readerDue = nil, nil
 			expiriesDue = true
 		}
 	}

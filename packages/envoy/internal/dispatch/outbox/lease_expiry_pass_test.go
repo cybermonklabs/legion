@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -121,7 +124,7 @@ func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.Kept
 	if err != nil {
 		return envoybus.KeptExpiryEvent{}, err
 	}
-	return envoybus.KeptExpiryEvent{DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}, nil
+	return expiryEvent(stored), nil
 }
 
 type gatedClaims struct {
@@ -442,4 +445,195 @@ func TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain(t *testing.T) 
 			})
 		})
 	}
+}
+
+type handedNotices struct {
+	KeptExpiryNoticeReader
+	handed []uint64
+}
+
+func (n *handedNotices) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
+	notice, err := n.KeptExpiryNoticeReader.Next(ctx, sequence)
+	if err == nil {
+		n.handed = append(n.handed, notice.Sequence)
+	}
+	return notice, err
+}
+
+type noticedCopies struct {
+	rig    *roleRig
+	outbox *Outbox
+	ids    []string
+}
+
+type storedNotice struct {
+	event    model.Event
+	role     string
+	sequence uint64
+}
+
+func (n *noticedCopies) store(t *testing.T, issue, role string) storedNotice {
+	t.Helper()
+	n.rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := n.rig.routedEvent(t, issue, role, model.Actor{Kind: "user", ID: "alice"})
+	n.outbox.scan(context.Background(), unfenced{})
+	lane := keptLane(t, n.rig.client, role)
+	if len(lane) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
+	}
+	id := "role-expired:" + lane[0].MsgID + ":" + role
+	n.ids = append(n.ids, id)
+	return storedNotice{event, role, storeNotice(t, n.rig.client, expiryNoticeOf(t, role, lane[0]), id)}
+}
+
+func (n *noticedCopies) requireRecorded(t *testing.T, notices ...storedNotice) {
+	t.Helper()
+	for _, notice := range notices {
+		if rows := expiryRows(t, n.rig.database, notice.event.ID, notice.role); len(rows) != 1 || rows[0].attempt != 1 {
+			t.Fatalf("the outbox recorded %+v for role %s, want attempt 1's expiry once", rows, notice.role)
+		}
+	}
+	if marks := expiryMarks(t, n.rig.database); !slices.Equal(marks, slices.Sorted(slices.Values(n.ids[:len(marks)]))) || len(marks) != len(notices) {
+		t.Fatalf("the receipt marks are %q, want those of the %d recorded notices of %q", marks, len(notices), n.ids)
+	}
+	if cursor, want := expiryCursor(t, n.rig.database), notices[len(notices)-1].sequence; cursor != int64(want) {
+		t.Fatalf("the expiry cursor is %d, want the last recorded notice's sequence %d", cursor, want)
+	}
+}
+
+// An expiry pass takes no time from the outbox's loop while only the notice reader's connection is
+// lost. The pass's clock stands still, so a pass that waits for the connection does not end by its
+// own bound. It counts as no failure, logs no error and moves no cursor. The next pass with the
+// connection back reads the notices stored meanwhile from that cursor, each of them once.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnExpiryPassLeavesTheNoticesWhileOnlyTheirReaderIsCut(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	ctx := testwait.Context(t)
+	rig := newRoleRig(t)
+	proxy := testnats.StartProxy(t, rig.url)
+	reads := &handedNotices{KeptExpiryNoticeReader: connectNotices(t, proxy.URL())}
+	deps := rig.deps()
+	deps.KeptExpiryNotices = reads
+	outbox := holding(t, deps)
+	copies := &noticedCopies{rig: rig, outbox: outbox}
+	before := copies.store(t, "T-1", "expiry-reader-before")
+	outbox.passKeptExpiries(ctx, unfenced{})
+	copies.requireRecorded(t, before)
+
+	proxy.Cut()
+	first, second := copies.store(t, "T-2", "expiry-reader-cut"), copies.store(t, "T-3", "expiry-reader-still-cut")
+	outbox.clock, reads.handed = clocktest.New(time.Time{}), nil
+	full, failed, silent := outbox.passKeptExpiriesWhileNATSAnswers(ctx, unfenced{})
+
+	if ctx.Err() != nil {
+		t.Fatal("the pass held the outbox's loop for the reader's connection until the test's own end")
+	}
+	if full || failed || silent {
+		t.Fatalf("the pass answered full=%t failed=%t silent=%t, want none of them", full, failed, silent)
+	}
+	for _, record := range recorder.Records() {
+		if record.Level >= slog.LevelError {
+			t.Errorf("the outbox logged an error: %s", record.Message)
+		}
+	}
+	copies.requireRecorded(t, before)
+
+	proxy.Restore()
+	bustest.AwaitKeptExpiries(t, reads.KeptExpiryNoticeReader.Next)
+	outbox.passKeptExpiriesWhileNATSAnswers(ctx, unfenced{})
+	outbox.passKeptExpiriesWhileNATSAnswers(ctx, unfenced{})
+
+	copies.requireRecorded(t, before, first, second)
+	if want := []uint64{first.sequence, second.sequence}; !slices.Equal(reads.handed, want) {
+		t.Fatalf("the reader handed over the notices %d once it was back, want %d, each once", reads.handed, want)
+	}
+}
+
+// A notice reader whose connection is up and answers nothing holds the outbox's loop for one read's
+// bound: the next pass, whose clock stands still, asks that connection nothing. The publisher's own
+// connection answers its probe, so the reader's silence does not give the publisher hold up, and it
+// is no failure of the pass. Once the connection has changed, the notice is read from the cursor.
+func TestASilentExpiryReaderHoldsOneReadAndKeepsThePublisherHold(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newRoleRig(t)
+	proxy := testnats.StartProxy(t, rig.url)
+	deps := rig.deps()
+	reader := connectNotices(t, proxy.URL())
+	deps.KeptExpiryNotices = reader
+	outbox := holding(t, deps)
+	copies := &noticedCopies{rig: rig, outbox: outbox}
+	before := copies.store(t, "T-1", "expiry-reader-answers")
+	outbox.passKeptExpiries(ctx, unfenced{})
+	notice := copies.store(t, "T-2", "expiry-reader-silent")
+	timers := clocktest.New(time.Time{})
+	outbox.clock = timers
+	withheld := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, "")
+
+	type answer struct{ full, failed, silent bool }
+	pass := func() answer {
+		full, failed, silent := outbox.passKeptExpiriesWhileNATSAnswers(ctx, unfenced{})
+		return answer{full, failed, silent}
+	}
+	bound := timers.Now().Add(probeTimeout)
+	first := make(chan answer, 1)
+	go func() { first <- pass() }()
+	testwait.Receive(t, "the read reaching the proxy", withheld.Held())
+	timers.AwaitArmedCountAt(t, "the pass's own bound and its read's", bound, 2)
+	timers.Set(bound)
+	if got := testwait.Receive(t, "the pass whose read has no answer", first); got != (answer{}) {
+		t.Fatalf("the pass answered %+v, want neither full nor failed, and the publisher hold kept", got)
+	}
+	if got := pass(); got != (answer{}) || ctx.Err() != nil {
+		t.Fatalf("the pass after it answered %+v (the test's context: %v), want an answer at once", got, ctx.Err())
+	}
+	copies.requireRecorded(t, before)
+
+	proxy.Cut()
+	withheld.Release()
+	proxy.Restore()
+	bustest.AwaitKeptExpiries(t, reader.Next)
+	pass()
+	copies.requireRecorded(t, before, notice)
+}
+
+// While the notice reader is away, the holder runs the expiry pass alone again each
+// retry.BaseDelay, with no scan of events: the reader's return wakes nothing itself, and the notices
+// would otherwise wait for the next tick of keptExpiryReadEvery.
+func TestTheHolderLooksForTheExpiryReaderEachSecondWithNoScan(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	proxy := testnats.StartProxy(t, rig.url)
+	deps := rig.deps()
+	deps.KeptExpiryNotices, deps.Listen = connectNotices(t, proxy.URL()), rig.database.Pool.Listener
+	proxy.Cut()
+	outbox, timers := New(deps), clocktest.New(time.Time{})
+	stop, atRest := runResting(t, outbox, timers)
+	t.Cleanup(stop)
+
+	look := timers.Now().Add(retry.BaseDelay)
+	timers.AwaitArmedAt(t, "the look for the reader after the hold's first pass", look)
+	atRest("the outbox resting after the hold's first scan")
+	claims := outbox.claims.Load()
+	for range 3 {
+		timers.Set(look)
+		look = look.Add(retry.BaseDelay)
+		timers.AwaitArmedAt(t, "the next look for the reader", look)
+	}
+	if ran := outbox.claims.Load() - claims; ran != 0 {
+		t.Fatalf("the looks for the reader ran %d claims of events, want none", ran)
+	}
+
+	const role = "expiry-reader-returns"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	waitFor(t, "the event's kept copy", func() bool { return len(keptLane(t, rig.client, role)) == 1 })
+	storeNotice(t, rig.client, expiryNoticeOf(t, role, keptLane(t, rig.client, role)[0]), "role-expired:returns:nonce")
+	proxy.Restore()
+	waitFor(t, "the notice recorded after the reader's return", func() bool {
+		timers.Advance(retry.BaseDelay)
+		return len(expiryRows(t, rig.database, event.ID, role)) == 1
+	})
 }

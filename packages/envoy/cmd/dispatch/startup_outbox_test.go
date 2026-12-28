@@ -109,7 +109,7 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `
 			select (select count(*) from outbox_role_copy_expiries where event_id = $1 and role = $2),
 			       (select count(*) from outbox_role_expiry_deliveries where delivery_id = $3)
-		`, routed.ID, role, deliveryID).Scan(&read.expiries, &read.marks); err != nil {
+		`, routed.ID, role, []byte(deliveryID)).Scan(&read.expiries, &read.marks); err != nil {
 			t.Fatalf("read the notice's records: %v", err)
 		}
 		return read, read.expiries == 1 && read.marks == 1

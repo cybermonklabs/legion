@@ -2436,9 +2436,15 @@ hold no stream read, and the publish route refuses it. A legacy host's sessions 
 30 seconds, and after every scan, through Envoy's public reader, `envoybus.KeptExpiries`, which
 `startOutbox` opens on a connection of its own (`envoybus.ConnectKeptExpiries`) and closes once the
 outbox has stopped, and which makes that stored-message read (`readKeptExpiries`). Only a process
-that runs the outbox, one with the role `worker`, opens it. Each notice it
-hands over carries the whole message id the notice was stored under (`KeptExpiryEvent.DeliveryID`,
-empty for none), its stream sequence, its subject and its body as stored. Its cursor in
+that runs the outbox, one with the role `worker`, opens it. While that connection alone is down the
+reader answers at once (`nats.ErrDisconnected`) and the notices wait at the cursor: the outbox's
+other sends do not wait, the process keeps the publisher hold, and the pass alone runs again each
+second until the reader is back. A connection that goes silent holds the outbox for one read of at
+most 2 seconds; it is asked nothing more until it changes or 30 seconds have passed. A connection
+that stays away for 72 hours loses notices, since the stream drops them unread at its maximum age;
+the client logs its loss and its return under the connection's name. Each notice the reader hands
+over carries the whole message id the notice was stored under (`KeptExpiryEvent.DeliveryID`, empty
+for none), its stream sequence, its subject and its body as stored. Its cursor in
 `outbox_kept_expiry_cursor` names the stream it counts in by
 the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the

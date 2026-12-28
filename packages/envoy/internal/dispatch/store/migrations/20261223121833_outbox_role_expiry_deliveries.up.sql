@@ -9,10 +9,12 @@
 -- two ids are two marks and one expiry, and a mark already recorded skips neither.
 --
 -- A row is keyed by delivery_key, the SHA-256 of the id's bytes, 32 bytes at any length, and keeps
--- the complete id in delivery_id. The id holds the role's name (bus.KeptExpiryMsgID), which has no
--- length bound, and a B-tree index entry holds at most 2704 bytes, so a key on the id itself would
--- refuse the mark of a long-named role's notice, roll back the transaction that records its expiry
--- and stop the reader on that notice. Two ids under one key would be a SHA-256 collision.
+-- the complete id in delivery_id, as bytes: NATS takes an id of any bytes, and a text column refuses
+-- one that is not UTF-8, which would hold the cursor before that notice. The id holds the role's
+-- name (bus.KeptExpiryMsgID), which has no length bound, and a B-tree index entry holds at most 2704
+-- bytes, so a key on the id itself would refuse the mark of a long-named role's notice, roll back
+-- the transaction that records its expiry and stop the reader on that notice. Two ids under one key
+-- would be a SHA-256 collision.
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this one
 -- neither reads nor writes it, which is what a rolling update requires of a migration
@@ -22,6 +24,6 @@
 -- this one does.
 create table outbox_role_expiry_deliveries (
     delivery_key bytea primary key,
-    delivery_id text not null check (delivery_id <> ''),
+    delivery_id bytea not null check (octet_length(delivery_id) > 0),
     recorded_at timestamptz not null default now()
 );
