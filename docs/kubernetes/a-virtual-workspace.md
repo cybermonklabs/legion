@@ -45,6 +45,11 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
   It holds no blob, and every commit of the default branches and the issue's family of branches but the trees of only the commits the workspace reads:
   the provision fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`), since the release's read of the workspace's work walks every commit `origin`'s refs reach in Git and fails on a clone that lacks one.
 
+- The provision's fetches name the repository by its URL, and so does the fetch of a checkout on such a clone.
+  For a fetch with a filter git registers the URL as a promisor remote, and it would write the URL into the clone's configuration as a remote with no URL of its own, in which `legion gh` can read no repository.
+  So each of these fetches tells git on its command line that the URL is a promisor already.
+  The configuration then holds no filter for the URL, so a fetch by URL into a partial clone names the filter itself (`partialCloneFetch`), however old the clone is: without one, git fetches the content of every file the branch gained.
+
 - It takes its refs as a checkout's clone does: the default branches GitHub's HEAD and the recorded default name, working against the recorded one where GitHub still has it and else against GitHub's HEAD's, and each remote-tracking ref of the issue's family that GitHub deleted is taken away (`--prune`).
 
 - The overlay's options are `lowerdir=…,upperdir=…,workdir=…,redirect_dir=on,metacopy=off,index=off`.
@@ -118,8 +123,6 @@ An issue volume that holds the issue's checkout, a sidecar that is not ready, an
 A checkout on the volume may hold edits no jj command has snapshotted, which its own working copy alone holds, so the pod keeps it rather than forget its jj workspace.
 `workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
 A clone an earlier virtual provision left with a shallow boundary, one that stopped before `commit-history`, is made whole by the checkout's fetch, with no blob.
-That fetch and the virtual provision's own name GitHub by its URL and take a filter, for which git would write the URL into the clone's configuration as a second remote with no URL of its own.
-`legion gh` refuses every command in a clone with such a remote that does not name its repository, so each of these fetches tells git on its command line that the URL is a promisor already, and git writes nothing.
 Before it makes the checkout, it readies the virtual path: a directory an earlier attempt of the same pod left there, one that is no mount and holds nothing or the issue's own workspace of the clone, is taken away; one that is still vwsd's mount, or cannot be read, is refused before any checkout is made, so the next attempt, once vwsd answers, goes virtual; anything else at the path is refused and left as it is.
 The roles then work in the checkout through the link.
 A retry on a clone an earlier attempt left takes the refs a first provision takes: the default branches' local heads and `origin/HEAD` are set again, and the issue's family of branches is fetched and pruned before jj imports a ref or the workspace is registered.
