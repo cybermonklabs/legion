@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A session in Claude Code or Codex is told when Dispatch did not store the outcome of a command that
-  a person made by editing a direct post. Before, the notice came only when the post was a command
-  from the start.
-time: 2026-12-28T13:30:00Z
-custom:
-  Issue: INFRA-9373
