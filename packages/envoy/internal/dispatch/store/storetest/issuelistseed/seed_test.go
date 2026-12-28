@@ -383,7 +383,9 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 // (3,940 × 3,865 / 17,502 = 870): the database holds each project's issues and open issues, the
 // open issues, each priority's list and the issues that advance one as the corpus says; the
 // 869-issue subtree and the tree 6 levels deep stand as they do at production's size; and every
-// issue's kept event columns are as the broker's append leaves them. Seed refuses
+// issue's kept event columns are as the broker's append leaves them. That seed fills its derived
+// tables in batches, as Scale's does, because an issue at a time through their triggers it takes
+// most of the target's minute on a busy runner. Seed refuses
 // ProductionAt(0) and an n whose largest project would hold more issues than rank keeps in their
 // numbers' order.
 //
@@ -393,9 +395,8 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 // 17,502 and 17,503 each scaled count is production's own, which an unscaled corpus holds too.
 // And the two projects of one issue scale to 2, which tells them from their production size and
 // from an empty project, only from 35,004.
-//
-// Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
+	t.Parallel()
 	const scaledTo, seedAt = 35004, 3940
 	scaled := func(size int) int { return size * scaledTo / productionIssues }
 	near := func(got, size int) bool { return got >= scaled(size) && got <= scaled(size)+1 }
@@ -444,8 +445,16 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 		t.Errorf("%d issues of ProductionAt(35004) advance a priority, want production's 11,106 scaled to %d, within one", advancing, scaled(11106))
 	}
 
-	database, corpus := seeded(t, ProductionAt(seedAt))
 	ctx := context.Background()
+	database := storetest.Open(t)
+	inBatches := productionAtLayout(seedAt)
+	inBatches.derivedInBatches = true
+	started := time.Now()
+	corpus, err := seed(ctx, database.Pool, ProductionAt(seedAt), inBatches)
+	if err != nil {
+		t.Fatalf("seed %s: %v", ProductionAt(seedAt), err)
+	}
+	t.Logf("seeded %s in %s", ProductionAt(seedAt), time.Since(started).Round(time.Millisecond))
 	projects := corpus.ProjectKeys()
 	if corpus.Profile != "production-at(3940)" || corpus.LargestProject != "P01" {
 		t.Errorf("the corpus names its profile %q and its largest project %s, want production-at(3940) and P01", corpus.Profile, corpus.LargestProject)
