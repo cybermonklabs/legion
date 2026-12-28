@@ -43,7 +43,7 @@ func forEachTopology(t *testing.T, row func(t *testing.T, topo forcedTopology)) 
 
 func skipOnARefusedServer(t *testing.T) {
 	t.Helper()
-	refusal := natsversion.Refusal(natsserver.VERSION)
+	refusal := natsversion.ListenerRefusal(natsserver.VERSION)
 	if refusal == nil {
 		return
 	}
