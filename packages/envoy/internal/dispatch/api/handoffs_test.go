@@ -653,11 +653,7 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 		if len(lines) == 0 {
 			t.Fatalf("the daemon's %s write wrote no access-log line", version)
 		}
-		for _, want := range []string{`caller_kind=session`, `caller=` + daemonSession + ` `, `credential=broker-token:` + brokerTestPerson} {
-			if !strings.Contains(lines[0]+" ", want) {
-				t.Errorf("the daemon's %s write's access-log line %q does not carry %q", version, lines[0], want)
-			}
-		}
+		carries(t, lines[0], `caller_kind=session`, `caller=`+daemonSession, `credential=broker-token:`+brokerTestPerson)
 	}
 
 	own := write(roleToken, "v1", nil)

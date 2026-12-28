@@ -611,8 +611,10 @@ bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
 For a historical `--log-file` read, use a regular file and leave it unchanged until the report
 finishes. The reader scans it twice in file order: first for delivery joins and to check whether
 ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
-if the file changes across those reads. Go `slog` and JSON objects on separate lines stream during
-each scan. A Cloud Logging JSON array loads in full for each scan for compatibility.
+if the file changes across those reads. Go `slog` text lines and JSON objects on separate lines
+stream during each scan: a JSON object is a Cloud Logging entry, or a line Dispatch wrote on its
+own stderr, as its access line is now (one JSON object whose message is its `message`). A Cloud
+Logging JSON array loads in full for each scan for compatibility.
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.
@@ -623,6 +625,8 @@ in the request path. A file-only read has no ask lists, so it counts answer requ
 unassigned and gives no issue-attributed answer timings.
 An old live Send without a message ID can time its endpoint but cannot time delivery.
 Leave the stored historical records unchanged.
+
+`bazel test --config=ci //packages/dispatch:expert_path_access_test` checks the request projection from structured JSON and legacy text, with and without a Cloud Logging envelope.
 
 The merge can happen before the RUM seed.
 To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,

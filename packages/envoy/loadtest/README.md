@@ -937,7 +937,8 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
+(`dispatch: request`, `internal/dispatch/accesslog`), in its JSON form or an older build's text
+form, whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx count (a status of 500 to 599, or a line with `aborted=true`, an answer that ended before
@@ -4516,8 +4517,9 @@ unresponsive session.
 
 ## The access-log report
 
-`loadgen accesslog` reads Dispatch's own access lines (`msg="dispatch: request"`,
-`internal/dispatch/accesslog`), the same slog text in a step's `dispatch.log` and in production's
+`loadgen accesslog` reads Dispatch's own access lines (`dispatch: request`,
+`internal/dispatch/accesslog`), one JSON object each in a step's `dispatch.log` and in production's
+`jsonPayload`, or the text form that an older build wrote and that production's log keeps as
 `textPayload`, and reports each route:
 
 ```bash
@@ -4688,18 +4690,21 @@ agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a
 --location=global --format='value(textPayload)' --freshness=4d --limit=2`, the filter
 `resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\""`
 and a condition for each shape (`textPayload:"status=499"`, `textPayload:"credential="`, ...),
-on 2026-12-03. Each host, caller, address, peer and credential is a placeholder
+on 2026-12-03, before the line was JSON. A later line is in `jsonPayload`: select it with
+`jsonPayload.message="dispatch: request"` and `jsonPayload.status=499`, and read it with
+`--format=json | jq -c '.[].jsonPayload'`. Each host, caller, address, peer and credential is a placeholder
 (`<name>.<tailnet>.ts.net`, `person@example.com`, `192.0.2.1`), and each issue key and id one of
 the stack's. `TestTheAccessLogReaderReadsEveryShapeOfLine` reads every file of that directory.
 
 `testdata/accesslog/issue-list-production.txt` holds production's lines of the issue list, read
 the same way on 2026-12-03: six of `GET /api/v1/issues`, at least one in each size class, and one
-of `GET /api/v2/issues`. `issue-list-new-shapes.txt` holds a line of each shape the request line
-gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream its
-client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them:
+of `GET /api/v2/issues`. `issue-list-new-shapes-json.txt` holds a line of each shape the request
+line gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream
+its client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them,
+and `issue-list-new-shapes.txt` the same lines in the text form of an older build:
 
 ```bash
-cd packages/envoy && go test -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
+cd packages/envoy && go test -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep '"message":"dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes-json.txt
 ```
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
@@ -4874,7 +4879,7 @@ mode, which the script's header describes in full:
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
-  of the access log's `msg="dispatch: request"` lines between the two snapshots,
+  of the access log's request lines between the two snapshots,
   the mixed window's exact LSN range, its WAL bytes (the LSN difference) and records, each per write request too, its full-page images,
   and all its records by resource manager and by record type, workload and background writes alike (null without `pg_walinspect`),
   for each table its updates, its heap-only (HOT) updates and their share, its measured autovacuum and autoanalyze runs and their time,
