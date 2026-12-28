@@ -183,13 +183,6 @@ func receivingChanged(ctx context.Context) bool {
 	return !known || !prior.Equal(reported.credential.Credential)
 }
 
-func (d *listenerDeps) knownReceivingCredential(r *http.Request) []listenerwire.SessionCredential {
-	if d.sessionAccess == nil {
-		return nil
-	}
-	return []listenerwire.SessionCredential{receivingCredential(r)}
-}
-
 const withheldRecipientRefused = "recipient_refused"
 
 const withheldRecipientPartHidden = "recipient_part_hidden"
@@ -245,6 +238,11 @@ func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, ses
 		}
 		allowed.judged = true
 		allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
+		if verdict.OmitInReplyTo && verdict.Payload == "" {
+			if allowed.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
+				return recipientVerdict{}, err
+			}
+		}
 	}
 	if holds, err := cfg.holdsRoleOf(ctx, sessionID, item); err != nil || !holds {
 		return recipientVerdict{}, err
@@ -323,7 +321,7 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 	}
 	recipient, err := m.cfg.judgeRecipient(ctx, sessionID, item)
 	switch {
-	case recipient.outcome == recipientRefused && strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix):
+	case recipient.outcome == recipientRefused && strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) && !ownPerSessionForm(msg.Subject, sessionID):
 		return frameDrops(withheldRecipientRefused)
 	case recipient.outcome == recipientPartHidden:
 		return frameDrops(withheldRecipientPartHidden)
@@ -341,6 +339,33 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 	}
 	projected := json.RawMessage(data)
 	return frameVerdict{action: framePass, projected: &projected}
+}
+
+// withoutReferenceCounts takes out of a frame what listeners and Dispatch alone decide by. Data that is no readable Dispatch
+// envelope stays, because whoever judged it for a session has refused such an event while anything is hidden.
+func withoutReferenceCounts(data []byte) []byte {
+	if !bytes.Contains(data, []byte(contracts.ReferenceCountsField)) {
+		return data
+	}
+	var item contracts.Envelope
+	if json.Unmarshal(data, &item) != nil || item.Source != "dispatch" {
+		return data
+	}
+	shown := item
+	var err error
+	if shown.Payload, err = contracts.WithoutReferenceCounts(item.Payload); err != nil {
+		return data
+	}
+	kept, err := rewriteFrame(data, item, shown)
+	if err != nil {
+		return data
+	}
+	return kept
+}
+
+func ownPerSessionForm(subject, sessionID string) bool {
+	form, ok := contracts.PerSessionFormOf(subject)
+	return ok && form.Session == sessionID
 }
 
 type frameField struct {

@@ -2378,7 +2378,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				live := func(ctx context.Context) (session.SessionEntry, bool, error) {
 					return d.sessions.StoredByWriter(ctx, body.SessionID)
 				}
-				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), d.knownReceivingCredential(r)...); err != nil {
+				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's scope on its known-session record: %w", err), http.StatusServiceUnavailable)
 					return
 				}
@@ -3432,7 +3432,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
 			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey,
 			KeyPrincipal: keyPrincipal, KeyPrincipalThumbprint: keyPrincipalThumbprint, ProofHash: proofHash,
-			Scope: session.NewKnownScope(principal, projects, d.knownReceivingCredential(r)...),
+			Scope: session.NewKnownScope(principal, projects),
 		}
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
 		accepted = stored

@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const KnownSessionRetention = bus.KnownSessionBucketMaxAge
@@ -69,16 +68,10 @@ type KnownScope struct {
 	projects     []string
 	principal    string
 	registration string
-	credential   *listenerwire.SessionCredential
 }
 
-func NewKnownScope(principal string, projects []string, credential ...listenerwire.SessionCredential) *KnownScope {
-	scope := &KnownScope{projects: slices.Clone(projects), principal: principal}
-	if len(credential) != 0 {
-		value := credential[0].Clone()
-		scope.credential = &value
-	}
-	return scope
+func NewKnownScope(principal string, projects []string) *KnownScope {
+	return &KnownScope{projects: slices.Clone(projects), principal: principal}
 }
 
 func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
@@ -88,11 +81,10 @@ func (s *KnownScope) Principal() string { return s.principal }
 func (s *KnownScope) Registration() string { return s.registration }
 
 type knownScopeWire struct {
-	Projects     []string                        `json:"projects"`
-	Principal    string                          `json:"principal"`
-	Registration string                          `json:"registration,omitempty"`
-	RecordedAt   int64                           `json:"recorded_at"`
-	Credential   *listenerwire.SessionCredential `json:"credential,omitempty"`
+	Projects     []string `json:"projects"`
+	Principal    string   `json:"principal"`
+	Registration string   `json:"registration,omitempty"`
+	RecordedAt   int64    `json:"recorded_at"`
 }
 
 type knownSessionFields KnownSession
@@ -103,7 +95,7 @@ func (k KnownSession) MarshalJSON() ([]byte, error) {
 		Scope *knownScopeWire `json:"scope,omitempty"`
 	}{knownSessionFields: knownSessionFields(k)}
 	if k.Scope != nil {
-		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen, Credential: k.Scope.credential}
+		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
 	}
 	return json.Marshal(wire)
 }
@@ -119,7 +111,7 @@ func (k *KnownSession) UnmarshalJSON(data []byte) error {
 	*k = KnownSession(wire.knownSessionFields)
 	k.Scope = nil
 	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
-		k.Scope = &KnownScope{projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration, credential: wire.Scope.Credential}
+		k.Scope = &KnownScope{projects: wire.Scope.Projects, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
 	}
 	return nil
 }
@@ -130,14 +122,6 @@ func (k KnownSession) ScopeRecorded() bool {
 
 func (k KnownSession) ScopeProjects() []string {
 	return slices.Clone(k.scopeProjects())
-}
-
-func (k KnownSession) ScopeCredential() *listenerwire.SessionCredential {
-	if !k.ScopeRecorded() || k.Scope.credential == nil {
-		return nil
-	}
-	credential := k.Scope.credential.Clone()
-	return &credential
 }
 
 func (k KnownSession) scopeProjects() []string {
@@ -725,7 +709,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	}
 }
 
-func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent, credentials ...listenerwire.SessionCredential) error {
+func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects []string, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
 	return s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", true, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
 		switch {
 		case found && !registration.Holds(entry):
@@ -733,9 +717,7 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken):
 			return nil, nil
 		}
-		scope := NewKnownScope(record.Principal, projects, credentials...)
-		scope.registration = registration.AdmissionToken
-		return scope, nil
+		return &KnownScope{projects: slices.Clone(projects), principal: record.Principal, registration: registration.AdmissionToken}, nil
 	}, sent)
 }
 
@@ -754,12 +736,7 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
 			return nil, nil
 		}
-		scope := &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}
-		if credential, known := entry.ReceivingCredential(); known {
-			value := credential.Clone()
-			scope.credential = &value
-		}
-		return scope, nil
+		return &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}, nil
 	}, sent)
 }
 
@@ -805,7 +782,7 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		if next == nil {
 			return nil
 		}
-		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && slices.Equal(record.Scope.projects, next.projects) && sameScopeCredential(record.Scope.credential, next.credential) {
+		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && slices.Equal(record.Scope.projects, next.projects) {
 			return nil
 		}
 		record.Scope = next

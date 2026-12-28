@@ -13,6 +13,7 @@ go_library(
         "dispatch_actor_json.go",
         "dispatch_child_event.go",
         "dispatch_claim_json.go",
+        "dispatch_event_members.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "dispatch_issue_event.go",

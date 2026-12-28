@@ -575,11 +575,11 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool, readsReference func(kind, id string) bool) (bool, error) {
 	seesEverything := func() bool { return seesUnknownSource != nil && seesUnknownSource() }
 	changed := false
-	if _, cut := payload[referencesChangedTruncated]; cut && !seesEverything() {
-		if err := keepPublicCuts(payload, sees); err != nil {
+	if !seesEverything() {
+		var err error
+		if changed, err = HideReferenceCuts(payload, sees); err != nil {
 			return false, err
 		}
-		changed = true
 	}
 	raw := payload[referencesChanged]
 	if len(raw) == 0 {
@@ -621,6 +621,15 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 	}
 	payload[referencesChanged], _ = json.Marshal(kept)
 	return true, nil
+}
+
+// HideReferenceCuts takes the kinds that a payload names as cut at the limit out of it, but for those whose items in the
+// projects that sees accepts pass the limit alone. It reports whether the payload named any.
+func HideReferenceCuts(payload map[string]json.RawMessage, sees func(string) bool) (bool, error) {
+	if _, cut := payload[referencesChangedTruncated]; !cut {
+		return false, nil
+	}
+	return true, keepPublicCuts(payload, sees)
 }
 
 func keepPublicCuts(payload map[string]json.RawMessage, sees func(string) bool) error {

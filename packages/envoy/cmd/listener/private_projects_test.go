@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,8 @@ type privateRigOptions struct {
 	noBucket bool
 	nakDelay time.Duration
 	url      string
+	// deliveryURL is where the connection that sends the frames goes, where it is not url.
+	deliveryURL string
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -81,7 +84,8 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	if options.url == "" {
 		rig = newEdgeRigServing(t, nil, configure)
 	} else {
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+		consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, options.url), options.url, cmp.Or(options.deliveryURL, options.url), nil, nil)
+		rig = newEdgeRigServingOn(t, nil, relayRigOver(t, consumers, options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)

@@ -20,6 +20,8 @@ type Reader struct {
 	// SeesUnplaced answers for a session or a referenced item whose project the event does not name,
 	// and SeesUnknownQuote for such a quoted reply. Nil is no.
 	SeesUnplaced, SeesUnknownQuote func() bool
+	// LeavesUnknownQuote keeps such a quoted reply for Dispatch, which judges the message after this cut.
+	LeavesUnknownQuote bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -64,8 +66,16 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 		follower = payload["session_id"]
 	}
 	originalBody, sessions := payload["body"], payload["ask_sessions"]
+	seesUnknownQuote, cutsHidden := reader.SeesUnknownQuote, false
+	if reader.LeavesUnknownQuote {
+		// Apply takes a reader of such a quote for one who sees every project, and keeps the cut kinds for it.
+		seesUnknownQuote = func() bool { return true }
+		if cutsHidden, err = contracts.HideReferenceCuts(payload, reader.Sees); err != nil {
+			return nil, ErrDispatchProjectUnread
+		}
+	}
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, source, reader.Sees,
-		reader.SeesUnknownQuote, func(string, string) bool { return reader.seesUnplaced() })
+		seesUnknownQuote, func(string, string) bool { return reader.seesUnplaced() })
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -82,7 +92,7 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
-	if followersChanged || recipientsChanged {
+	if followersChanged || recipientsChanged || cutsHidden {
 		if projected, err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}

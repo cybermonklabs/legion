@@ -54,6 +54,9 @@ func ServeListenerSessionAccess(ctx context.Context, service *envoybus.SessionAc
 			return envoybus.SessionAccessAnswer{}, err
 		}
 		projection, err := s.projectListenerItem(s.requestContext(withHeldViewer(ctx, viewer)), *request.Item, summarize)
+		if err == nil && request.AtEdge && projection.omitInReplyTo {
+			err = projection.leaveReplyParentToListener(*request.Item)
+		}
 		if err != nil {
 			return envoybus.SessionAccessAnswer{}, err
 		}
@@ -73,6 +76,26 @@ func listenerReceiver(request envoybus.SessionAccessRequest) model.Actor {
 type listenerItemProjection struct {
 	payload, summary string
 	omitInReplyTo    bool
+}
+
+// leaveReplyParentToListener takes the content out of a projection that changes item only by the reference to an earlier
+// message, which the listener can take out by itself. An edge listener gets no content, so it would end the item otherwise.
+func (projection *listenerItemProjection) leaveReplyParentToListener(item contracts.Envelope) error {
+	if projection.payload == "" || projection.summary != "" {
+		return nil
+	}
+	own, err := contracts.WithoutReplyParent(item.Payload)
+	if err != nil {
+		return fmt.Errorf("take the reply parent out of item %s: %w", item.EventID, err)
+	}
+	var left, projected any
+	if err := errors.Join(json.Unmarshal([]byte(own), &left), json.Unmarshal([]byte(projection.payload), &projected)); err != nil {
+		return fmt.Errorf("compare the projections of item %s: %w", item.EventID, err)
+	}
+	if reflect.DeepEqual(left, projected) {
+		projection.payload = ""
+	}
+	return nil
 }
 
 func (s *server) projectListenerItem(ctx context.Context, item contracts.Envelope, summarize ListenerItemSummary) (listenerItemProjection, error) {

@@ -2580,11 +2580,14 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
+	if err := m.delivery.consumers.AwaitConnection(ctx); err != nil {
+		return err
+	}
 	recipient := m.recipientWithholds(ctx, run.sessionID, msg)
 	if recipient.action != framePass {
 		return errors.New("the receiving registration no longer authorizes the frame")
 	}
-	msg.Data = recipient.data(msg.Data)
+	msg.Data = withoutReferenceCounts(recipient.data(msg.Data))
 	stored := msg
 	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
 	msg.Subject = shown
@@ -2600,7 +2603,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Header:  header,
 		Data:    msg.Data,
 	}
-	err := m.delivery.consumers.Publish(ctx, out)
+	err := m.delivery.consumers.PublishNow(out)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err
@@ -2608,13 +2611,13 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
-		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.consumers.PublishNow(out); !errors.As(err, &tooLarge) {
 			return err
 		}
 	}
 	if scope != "" && !scopeDecides(stored, scope) {
 		header.Del(bus.RelayHeaderScopeSubject)
-		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.consumers.PublishNow(out); !errors.As(err, &tooLarge) {
 			return err
 		}
 	}

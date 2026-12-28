@@ -1524,6 +1524,99 @@ func TestAFrameFieldLeavesFromEveryPlace(t *testing.T) {
 	}
 }
 
+// citingRig is a listener and a Dispatch with an issue of INFRA, and a project PRIV that is private where the test asks.
+type citingRig struct {
+	*privateRig
+	database *dispatchstore.Store
+	issue    string
+	post     func(path string, body map[string]any) *httptest.ResponseRecorder
+	publish  func()
+}
+
+func newCitingRig(t *testing.T, private bool) *citingRig {
+	t.Helper()
+	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+	database := migratedDispatchDatabase(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people(email, member_kind) values ('outside@example.com', 'full')`); err != nil {
+		t.Fatal(err)
+	}
+	dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
+	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		dispatch.ServeHTTP(response, dispatchRequest(t, http.MethodPost, path, body, rigUserHeader, rigHuman))
+		requireStatus(t, response, http.StatusCreated, path)
+		return response
+	}
+	for _, project := range []string{"INFRA", "PRIV"} {
+		post("/api/v1/projects", map[string]any{"key": project, "name": "Project " + strings.ToLower(project)})
+	}
+	issue := decodeRigBody[struct{ Key string }](t, post("/api/v1/issues", map[string]any{"project": "INFRA", "title": "Readable issue", "force": true})).Key
+	answer := bus.PrivacyAnswerOpen
+	if private {
+		if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
+			t.Fatalf("make PRIV private: %v (%v)", result, err)
+		}
+		rig.makePrivate(t, "PRIV")
+		answer = bus.PrivacyAnswerRestricted
+	}
+	serveListenerAccess(t, rig.url, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
+	useListenerAccess(t, rig, answer)
+	return &citingRig{privateRig: rig, database: database, issue: issue, post: post, publish: func() {
+		runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+	}}
+}
+
+func (rig *citingRig) follow(t *testing.T, sessionID, person string, projects ...string) *sessionStandIn {
+	t.Helper()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	token := listenerCredentialToken(t, rig.privateRig, sessionID, person, projects...)
+	requireStatus(t, rig.subscribe(t, token, sessionID, contracts.DispatchIssueSubject("INFRA", rig.issue, "comment.created")), http.StatusOK, "the registration of "+sessionID)
+	return standIn
+}
+
+// TestAFrameSaysThatAKindWasCutAndHoldsNoCount: a comment names more public issues than an event lists. Each session is told
+// so, as on a deployment where nothing is private, and no frame holds the counts that decide it.
+func TestAFrameSaysThatAKindWasCutAndHoldsNoCount(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with a private project: %t", private), func(t *testing.T) {
+			t.Parallel()
+			rig := newCitingRig(t, private)
+			const named = contracts.CountedReferenceLimit + 1
+			if _, err := rig.database.Pool.Exec(t.Context(), `insert into issues (key, project_key, number, title, created_by, rank)
+				select 'INFRA-' || n, 'INFRA', n, 'Survey ' || n, '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1001, 1000 + $1::int) n`, named); err != nil {
+				t.Fatal(err)
+			}
+			keys := make([]string, named)
+			for index := range keys {
+				keys[index] = fmt.Sprintf("INFRA-%d", 1001+index)
+			}
+			readers := map[string]*sessionStandIn{
+				"a session that sees everything":  rig.follow(t, privOwner, rigHuman, "INFRA", "PRIV"),
+				"a full member's session outside": rig.follow(t, privIntruder, "outside@example.com", "INFRA"),
+			}
+			rig.publish()
+			rig.post("/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": "Read " + strings.Join(keys, " and ") + "."})
+			for name, reader := range readers {
+				frame := receiveFrames(t, reader, 1)[0]
+				var event struct {
+					Payload map[string]json.RawMessage `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(frame.item.Payload), &event); err != nil {
+					t.Fatal(err)
+				}
+				if kinds := string(event.Payload["references_changed_truncated_kinds"]); kinds != `["issue"]` {
+					t.Errorf("%s is told of the cut kinds %s, want the issues", name, kinds)
+				}
+				if bytes.Contains(frame.msg.Data, []byte(contracts.ReferenceCountsField)) {
+					t.Errorf("the frame of %s holds the counts: %s", name, event.Payload[contracts.ReferenceCountsField])
+				}
+			}
+		})
+	}
+}
+
 func TestAReferenceToAHiddenItemLeavesNoKeyInTheFrame(t *testing.T) {
 	t.Parallel()
 	type reference struct {
@@ -1533,49 +1626,17 @@ func TestAReferenceToAHiddenItemLeavesNoKeyInTheFrame(t *testing.T) {
 	}
 	cite := func(t *testing.T, private bool) (ask string, inside, outside relayedFrame) {
 		t.Helper()
-		rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
-		database := migratedDispatchDatabase(t)
-		if _, err := database.Pool.Exec(t.Context(), `insert into people(email, member_kind) values ('outside@example.com', 'full')`); err != nil {
-			t.Fatal(err)
-		}
-		dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
-		post := func(path string, body map[string]any) *httptest.ResponseRecorder {
-			t.Helper()
-			response := httptest.NewRecorder()
-			dispatch.ServeHTTP(response, dispatchRequest(t, http.MethodPost, path, body, rigUserHeader, rigHuman))
-			requireStatus(t, response, http.StatusCreated, path)
-			return response
-		}
-		for _, project := range []string{"INFRA", "PRIV"} {
-			post("/api/v1/projects", map[string]any{"key": project, "name": "Project " + strings.ToLower(project)})
-		}
-		issue := decodeRigBody[struct{ Key string }](t, post("/api/v1/issues", map[string]any{"project": "INFRA", "title": "Readable issue", "force": true})).Key
-		document := decodeRigBody[struct{ Artifact struct{ ID, Slug string } }](t, post("/api/v1/projects/PRIV/artifacts", map[string]any{
+		rig := newCitingRig(t, private)
+		document := decodeRigBody[struct{ Artifact struct{ ID, Slug string } }](t, rig.post("/api/v1/projects/PRIV/artifacts", map[string]any{
 			"name": "Design notes", "content": "# Design notes\n",
 		})).Artifact
-		ask = decodeRigBody[struct{ ID string }](t, post("/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		ask = decodeRigBody[struct{ ID string }](t, rig.post("/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
 			"question": "Which way?", "anchor": map[string]string{"artifact": document.Slug, "quote": "Design notes"},
 		})).ID
-		answer := bus.PrivacyAnswerOpen
-		if private {
-			if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
-				t.Fatalf("make the document's project private: %v (%v)", result, err)
-			}
-			rig.makePrivate(t, "PRIV")
-			answer = bus.PrivacyAnswerRestricted
-		}
-		serveListenerAccess(t, rig.url, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
-		useListenerAccess(t, rig, answer)
-		follow := func(sessionID, person string, projects ...string) *sessionStandIn {
-			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-			token := listenerCredentialToken(t, rig, sessionID, person, projects...)
-			requireStatus(t, rig.subscribe(t, token, sessionID, contracts.DispatchIssueSubject("INFRA", issue, "comment.created")), http.StatusOK, "the registration of "+sessionID)
-			return standIn
-		}
-		sees, seesNot := follow(privOwner, rigHuman, "INFRA", "PRIV"), follow(privIntruder, "outside@example.com", "INFRA")
-		runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+		sees, seesNot := rig.follow(t, privOwner, rigHuman, "INFRA", "PRIV"), rig.follow(t, privIntruder, "outside@example.com", "INFRA")
+		rig.publish()
 		// A full id finds its question under any issue's address, so the words of the comment do not hold the hidden key.
-		post("/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Waits on dispatch://" + issue + "/ask/" + ask + "."})
+		rig.post("/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": "Waits on dispatch://" + rig.issue + "/ask/" + ask + "."})
 		return ask, receiveFrames(t, sees, 1)[0], receiveFrames(t, seesNot, 1)[0]
 	}
 	references := func(t *testing.T, frame relayedFrame) []reference {
@@ -1667,12 +1728,14 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		err            error
 		before, during func(rigState)
 		away, own      bool
+		form           bool
 		holder         string
 		outcome        recipientOutcome
 		action         frameAction
 	}{
 		{name: "a refused event of a followed topic (control)", outcome: recipientRefused, action: frameDrop},
 		{name: "a refused item on the session's own subject", own: true, outcome: recipientRefused, action: frameGiveBack},
+		{name: "a refused item on the session's own Dispatch form", form: true, outcome: recipientRefused, action: frameGiveBack},
 		{name: "a refused copy of a role that the session holds", own: true, holder: privOwner, outcome: recipientRefused, action: frameGiveBack},
 		{name: "an allowed item (control)", answer: allows, outcome: recipientAllowed, action: framePass},
 		{name: "Dispatch fails", answer: allows, err: errors.New("the database is unavailable"), action: frameGiveBack},
@@ -1753,6 +1816,9 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 			if row.own {
 				message.Subject = contracts.LegacyAgentSubject(privOwner)
 			}
+			if row.form {
+				message.Subject = "notifications.dispatch.agent.INFRA." + privOwner
+			}
 			verdict := relays.recipientWithholds(testwait.Context(t), privOwner, message)
 			if verdict.action != row.action {
 				t.Fatalf("the frame's verdict = %d (%q), want %d", verdict.action, verdict.reason, row.action)
@@ -1764,6 +1830,54 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The connection that sends frames is lost while Dispatch allows one, and the session loses the item meanwhile.
+func TestAFrameThatALostConnectionHeldBackIsJudgedAgain(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, url)
+	rig := newPrivateRigWith(t, privateRigOptions{url: url, deliveryURL: hold.URL()})
+	const withdrawn = "an-item-that-the-session-loses"
+	sending := rig.deps.consumers.consumers
+	var judged atomic.Int32
+	cut := make(chan struct{})
+	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		allowed := bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}
+		if request.Item == nil || request.Item.DedupeKey != withdrawn {
+			return allowed, nil
+		}
+		// The first question is the relay's when it takes the message, and the second the one before it sends.
+		switch judged.Add(1) {
+		case 1:
+			return allowed, nil
+		case 2:
+			hold.Cut()
+			for sending.Connected() && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+			close(cut)
+			return allowed, nil
+		}
+		return bus.DispatchSessionAccessAnswer{Settled: true}, nil
+	})
+	receiver := startSessionStandIn(t, url, privOwner, answerDone)
+	token := listenerCredentialToken(t, rig, privOwner, "alice", "INFRA", "PRIV")
+	requireStatus(t, rig.subscribe(t, token, privOwner, infraEvent), http.StatusOK, "the receiving registration")
+	awaitReceivingReports(t, rig)
+	publish := func(key string) contracts.Envelope {
+		item := listenerTestEnvelope(infraEvent, key)
+		item.Source, item.Payload = "dispatch", `{"key":"INFRA-1"}`
+		publishItem(t, rig, infraEvent, item)
+		return item
+	}
+	publish(withdrawn)
+	testwait.Receive(t, "the connection to be cut while Dispatch allows the frame", cut)
+	hold.Restore()
+	receiver.noneBefore(t, publish("a-later-item"))
+	if got := judged.Load(); got < 3 {
+		t.Errorf("Dispatch judged the frame %d times, want once more after the connection was lost", got)
 	}
 }
 
@@ -1897,20 +2011,25 @@ func TestAnEdgeSessionGetsAnEventWhoseHiddenPartsItsListenerTakesAway(t *testing
 		name, kind string
 		payload    map[string]any
 		hidden     []string
+		shown      string
 	}{
 		{"a hidden follower and the hidden writer who added it", "ask.follower_added", map[string]any{
 			"session_id": "ses_hidden_follower", "by": map[string]string{"kind": "session", "id": "legion-daemon-OTHER", "project": "OTHER"},
-		}, []string{"ses_hidden_follower", "OTHER"}},
+		}, []string{"ses_hidden_follower", "OTHER"}, "INFRA-1"},
 		{"a delivery to a hidden session", "comment.created", map[string]any{
 			"id": "00000000-0000-4000-8000-000000010021", "body": "Read this", "deliveries": []map[string]any{{
 				"comment_id": "00000000-0000-4000-8000-000000010021", "target": "role:reviewer", "attempt": 1, "delivery": "steer",
 				"session_id": "ses_hidden_recipient", "envelope_id": "evt_hidden_recipient", "duplicate": false, "state": "failed",
 				"error": "ses_hidden_recipient did not answer", "resolve_error": nil, "reply_id": nil, "created_at": "2026-12-27T00:00:00Z",
 			}},
-		}, []string{"hidden_recipient"}},
+		}, []string{"hidden_recipient"}, "Read this"},
 		{"a reference to an issue of a project the edge does not serve", "issue.updated", map[string]any{
 			"key": "INFRA-1", "references_changed": []map[string]string{{"kind": "issue", "id": "OTHER-1"}},
-		}, []string{"OTHER"}},
+		}, []string{"OTHER"}, "INFRA-1"},
+		{"a person's reply to a message that its receiver may not read", "message.created", map[string]any{
+			"id": "00000000-0000-4000-8000-000000010022", "body": "Then ship it", "in_reply_to": "00000000-0000-4000-8000-00000000dead",
+			"reply_body": "the hidden question",
+		}, []string{"00000000dead", "the hidden question"}, "Then ship it"},
 	} {
 		item := publish(event.kind, event.payload)
 		frame := receiver.noneBefore(t, item).msg.Data
@@ -1918,6 +2037,9 @@ func TestAnEdgeSessionGetsAnEventWhoseHiddenPartsItsListenerTakesAway(t *testing
 			if bytes.Contains(frame, []byte(hidden)) {
 				t.Errorf("the frame of an event with %s names %q: %s", event.name, hidden, frame)
 			}
+		}
+		if !bytes.Contains(frame, []byte(event.shown)) {
+			t.Errorf("the frame of an event with %s is %s, want %q in it", event.name, frame, event.shown)
 		}
 	}
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 0})

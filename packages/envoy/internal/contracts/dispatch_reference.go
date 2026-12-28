@@ -73,8 +73,12 @@ const (
 	referencesChanged                  = "references_changed"
 	referencesChangedTruncated         = "references_changed_truncated"
 	referencesChangedTruncatedKinds    = "references_changed_truncated_kinds"
-	referencesChangedTruncatedProjects = "references_changed_truncated_projects"
+	referencesChangedTruncatedProjects = ReferenceCountsField
 )
+
+// ReferenceCountsField holds, for each kind of which an event names more items than the limit, how many each project has.
+// A listener and Dispatch decide by it whom to tell of the kind, and no reader gets it.
+const ReferenceCountsField = "references_changed_truncated_projects"
 
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
 // decide who reads its references: the project of each references_changed entry, and the count of

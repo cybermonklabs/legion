@@ -68,8 +68,9 @@ type DispatchSessionAccessRequest struct {
 // DispatchSessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use
 // can still place the session. Payload and PayloadSummary replace those of an allowed item for its
 // receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
-// InReplyTo names what its receiver may not read. An edge listener gets none of the three: PartHidden
-// is true where its item is refused because one of them would have changed it.
+// InReplyTo names what its receiver may not read; without a Payload the listener takes that reference
+// out of the item's own (contracts.WithoutReplyParent). An edge listener gets neither content:
+// PartHidden is true where its item is refused because one of the two would have changed it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`
 	Settled        bool   `json:"settled"`
@@ -83,9 +84,11 @@ type DispatchSessionAccessAnswer struct {
 // verdict is what the answer tells an edge listener. It names each field that it keeps, so a new one that holds
 // content stays in the cluster until someone adds it here.
 func (answer DispatchSessionAccessAnswer) verdict() DispatchSessionAccessAnswer {
-	changes := answer.Payload != "" || answer.PayloadSummary != "" || answer.OmitInReplyTo
+	changes := answer.Payload != "" || answer.PayloadSummary != ""
+	allowed := answer.Allowed && !changes
 	return DispatchSessionAccessAnswer{
-		Allowed: answer.Allowed && !changes, Settled: answer.Settled, PartHidden: answer.Allowed && changes, Error: answer.Error,
+		Allowed: allowed, Settled: answer.Settled, PartHidden: answer.Allowed && changes, OmitInReplyTo: allowed && answer.OmitInReplyTo,
+		Error: answer.Error,
 	}
 }
 

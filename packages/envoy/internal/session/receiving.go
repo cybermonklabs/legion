@@ -58,10 +58,3 @@ func (e SessionEntry) SameReceivingRegistration(other SessionEntry) bool {
 	}
 	return left.Equal(*right)
 }
-
-func sameScopeCredential(a, b *listenerwire.SessionCredential) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Equal(*b)
-}
