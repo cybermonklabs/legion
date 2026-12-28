@@ -59,6 +59,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"storesNothing":          "computed by routes() across rows, and held below for each /api/v2 row",
 		"columns":                "which kind of declaration mounted the route, and held below for each /api/v2 row",
 		"ref":                    "the declaration's reference",
+		"replaces":               "the reference of the row whose route a module's operation serves, which no row has",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
 		"hooks":                  "the lookups of a module operation's binding, which no row has",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
