@@ -41,7 +41,8 @@ curl -fsSL -o "$work/weed.tar.gz" https://github.com/seaweedfs/seaweedfs/release
 echo "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7  $work/weed.tar.gz" | sha256sum -c - || exit 1
 tar -C "$work" -xzf "$work/weed.tar.gz" weed
 mkdir -p "$work/s3"
-"$work/weed" server -dir="$work/s3" -ip=127.0.0.1 -s3 -volume.max=0 -master.volumeSizeLimitMB=128 > "$work/weed.log" 2>&1 &
+echo '{"identities":[{"name":"scratch","credentials":[{"accessKey":"scratchkey","secretKey":"scratchsecret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > "$work/s3.json"
+"$work/weed" server -dir="$work/s3" -ip=127.0.0.1 -s3 -s3.config="$work/s3.json" -volume.max=0 -master.volumeSizeLimitMB=128 > "$work/weed.log" 2>&1 &
 export AWS_ACCESS_KEY_ID=scratchkey AWS_SECRET_ACCESS_KEY=scratchsecret AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
 s3() { timeout 60 aws --endpoint-url http://127.0.0.1:8333 "$@"; }
 for _ in $(seq 60); do s3 s3 mb s3://cache > /dev/null 2>&1 && break; sleep 1; done
