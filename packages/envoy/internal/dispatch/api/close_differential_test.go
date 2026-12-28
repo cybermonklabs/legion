@@ -125,11 +125,12 @@ func (tally diffTally) gives(answer string) bool {
 // CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace the seed and the count of graphs.
 //
 // The generator leaves out cases that the close matrix covers:
-//   - GitHub's listed check runs, which the GitHub here fails (G-7 stored_run_passes, J-5);
+//   - GitHub's listed check runs, which the GitHub here fails, so no head's listing depends on
+//     another check's results (G-7 stored_run_passes, O2-a, J-5);
 //   - a repository that only the stored view names, read by the fill (O2-d);
 //   - the same repository, number and SHA with another open membership in the stored view than in
 //     the live read, which needs a change between the two reads (J-1c same_head_merged_on_github);
-//   - deploy checks (OB-1 to OB-4).
+//   - deploy checks (G-1, G-2).
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
