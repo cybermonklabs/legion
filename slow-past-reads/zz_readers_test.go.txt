@@ -1,0 +1,416 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const zzSize = `
+create temporary table chunks as
+	select row_number() over () - 1 as n, words from (
+		select string_agg(payload->>'body', ' ') as words from (
+			select payload, row_number() over (order by id) / 40 as part from corpus.events where type = 'comment.created' limit 40000) b
+		group by part having count(*) = 40) c;
+create unique index on chunks (n);
+analyze chunks;
+create function pg_temp.words(id bigint, length int) returns text language sql as $f$
+	select substr(k.words, 1 + (id * 37 % 2000)::int, length) from chunks k where k.n = id % (select count(*) from chunks) $f$;
+create function pg_temp.long(id bigint) returns int language sql immutable as $f$
+	select (l.q[1 + s.step] + (l.q[2 + s.step] - l.q[1 + s.step]) * s.part)::int
+	from (values (array[40, 100, 231, 359, 468, 589, 686, 798, 900, 989, 1096, 1197, 1302, 1414, 1545, 1690, 1861, 2109, 2470, 3225, 6447])) l(q),
+		(select (id * 7919 % 20)::int as step, (id * 104729 % 1000) / 1000.0 as part) s $f$;
+update corpus.events e set payload = case
+	when e.type in ('comment.created', 'message.created', 'message.answered') then jsonb_set(e.payload, '{body}', to_jsonb(pg_temp.words(e.id, pg_temp.long(e.id))))
+	when e.type like 'issue.%' then e.payload || jsonb_build_object('zz_size', pg_temp.words(e.id, 900))
+	when e.type like 'ask.%' then e.payload || jsonb_build_object('zz_size', pg_temp.words(e.id, 1500))
+	else e.payload || jsonb_build_object('zz_size', pg_temp.words(e.id, 2000)) end
+	where e.type like 'comment.%' or e.type like 'message.%' or e.type like 'issue.%' or e.type like 'ask.%' or e.type = 'artifact.version';`
+
+const zzReplies = `
+with own as (
+	select id, payload->>'id' as post, row_number() over (order by id) as n from corpus.events
+	where issue_key = $1 and type = 'comment.created')
+update corpus.events e set payload = jsonb_set(e.payload, '{reply_to}', to_jsonb(p.post))
+	from own c join own p on p.n = c.n - 1 - c.n % 7
+	where e.id = c.id and c.n > 10 and c.n % 9 < 5`
+
+const zzAttempts = `
+create index zz_plain on corpus.events (issue_key, id) where payload = '{}'::jsonb;
+create table corpus.attempts as
+	select distinct on (s.id) s.id as event_id, (c.payload->>'id')::uuid as comment_id, 'session:' || gen_random_uuid() as target, c.created_at
+	from corpus.events c
+	cross join lateral (select p.id from corpus.events p where p.issue_key = c.issue_key and p.id > c.id and p.payload = '{}'::jsonb order by p.id limit 1) s
+	where c.type = 'comment.created' and c.issue_key is not null and c.id * 7919 % 100 < 42
+	order by s.id, c.id desc;
+update corpus.events e set type = 'comment.delivery', payload = jsonb_build_object('comment_id', a.comment_id, 'target', a.target, 'attempt', 1,
+		'delivery', 'steer', 'state', 'sent', 'error', null, 'reply_id', null, 'duplicate', false,
+		'session_id', substr(a.target, 9), 'envelope_id', md5(a.target))
+	from corpus.attempts a where a.event_id = e.id;
+drop index corpus.zz_plain;`
+
+const zzAttemptRows = `
+insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, created_at)
+	select a.comment_id, a.target, 1, 'steer', substr(a.target, 9), md5(a.target), 'sent', a.created_at
+	from corpus.attempts a join public.comments c on c.id = a.comment_id;
+analyze public.comment_deliveries;`
+
+type zzPlans struct {
+	mu    sync.Mutex
+	plans []string
+}
+
+func (p *zzPlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	if strings.HasPrefix(notice.Message, "duration: ") {
+		p.mu.Lock()
+		p.plans = append(p.plans, notice.Message)
+		p.mu.Unlock()
+	}
+}
+
+func (p *zzPlans) take() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	taken := p.plans
+	p.plans = nil
+	return taken
+}
+
+func zzStore(t *testing.T, database *store.Store, gate *store.HistoryGate, plans *zzPlans) *store.Store {
+	t.Helper()
+	config := database.Pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = 8, 0, 0
+	if plans != nil {
+		config.ConnConfig.OnNotice = plans.notice
+		before := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if before != nil {
+				if err := before(ctx, conn); err != nil {
+					return err
+				}
+			}
+			for _, statement := range []string{
+				"load 'auto_explain'", "set auto_explain.log_min_duration = 0", "set auto_explain.log_analyze = on",
+				"set auto_explain.log_buffers = on", "set auto_explain.log_format = json", "set auto_explain.log_level = notice",
+			} {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s: %w", statement, err)
+				}
+			}
+			return nil
+		}
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := &store.Store{Pool: store.NewPool(pool, asof.WithCutDecorator(gate))}
+	t.Cleanup(opened.Pool.Close)
+	return opened
+}
+
+func TestZZReaders(t *testing.T) {
+	ctx := t.Context()
+	scale, err := strconv.ParseFloat(os.Getenv("ZZ_SCALE"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := os.Getenv("ZZ_OUT")
+	turns, _ := strconv.Atoi(os.Getenv("ZZ_TURNS"))
+	database := storetest.Open(t)
+	started := time.Now()
+	stage := func(name string) {
+		fmt.Printf("ZZSTAGE %s at %.0f s\n", name, time.Since(started).Seconds())
+	}
+	corpus := newAsOfSyntheticCorpus(t, asOfProductionCounts.scaled(scale))
+	held := map[int]int{}
+	for _, post := range corpus.comments {
+		if post.issue >= 0 {
+			held[post.issue]++
+		}
+	}
+	big := -1
+	for index, count := range held {
+		if big < 0 || count > held[big] || count == held[big] && index < big {
+			big = index
+		}
+	}
+	wanted := min(4620, len(corpus.comments)/8)
+	for index := range corpus.comments {
+		post := &corpus.comments[index]
+		if held[big] >= wanted {
+			break
+		}
+		if index%3 == 0 && post.issue >= 0 && post.issue != big && post.ask < 0 && post.created > corpus.issues[big].created {
+			post.issue = big
+			held[big]++
+		}
+	}
+	busy, moved := min(48000, len(corpus.events)/20), 0
+	for index := range corpus.events {
+		event := &corpus.events[index]
+		if moved >= busy {
+			break
+		}
+		switch event.kind {
+		case asOfResultRecorded, asOfChildStatus, asOfHandoffRecorded:
+			if index%2 == 0 && int(event.item) != big && event.at > corpus.issues[big].created {
+				event.item = int32(big)
+				moved++
+			}
+		}
+	}
+	key := corpus.issues[big].key
+	corpus.copyEvents(t, database)
+	stage("events copied")
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, zzSize); err != nil {
+		t.Fatalf("size: %v", err)
+	}
+	if _, err := conn.Exec(ctx, zzReplies, key); err != nil {
+		t.Fatalf("replies: %v", err)
+	}
+	if _, err := conn.Exec(ctx, zzAttempts); err != nil {
+		t.Fatalf("attempts: %v", err)
+	}
+	_ = conn.Conn().Close(ctx)
+	conn.Release()
+	stage("payloads sized")
+	deriveAsOfCorpusWith(t, database, asOfCorpusDerivation(t))
+	if _, err := database.Pool.Exec(ctx, zzAttemptRows); err != nil {
+		t.Fatalf("attempt rows: %v", err)
+	}
+	stage("derived and filled")
+
+	var newest, half time.Time
+	var events, comments, bigEvents, bodies, attempts, receipts int64
+	if err := database.Pool.QueryRow(ctx, `select max(created_at), count(*), (select created_at from public.events order by id offset (select count(*) / 2 from public.events) limit 1) from public.events`).Scan(&newest, &events, &half); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from public.comments where issue_key = $1), (select count(*) from public.events where issue_key = $1), (select coalesce(percentile_disc(0.5) within group (order by length(body)), 0) from public.comments where issue_key = $1)`, key).Scan(&comments, &bigEvents, &bodies); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from public.comment_deliveries d join public.comments c on c.id = d.comment_id where c.issue_key = $1), (select count(*) from public.events where type = 'comment.delivery')`, key).Scan(&attempts, &receipts); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("ZZATTEMPTS %d of %s; %d receipts in the log\n", attempts, key, receipts)
+	fmt.Printf("ZZCORPUS events %d; %s has %d comments with a median body of %d characters, and %d events\n", events, key, comments, bodies, bigEvents)
+	rows, err := database.Pool.Query(ctx, `select type || ' ' || count(*) || ' median ' || percentile_disc(0.5) within group (order by length(payload::text)) from public.events tablesample system (5) group by type order by count(*) desc`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("ZZPAYLOADS %s\n", strings.Join(sizes, "; "))
+	var project string
+	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc limit 1`).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+
+	seedPeople(t, database, "alice")
+	if _, err := database.Pool.Exec(ctx, `do $$ begin execute format('alter role current_user in database %I set statement_timeout = ''20min''', current_database()); end $$`); err != nil {
+		t.Fatal(err)
+	}
+	type side struct {
+		name      string
+		serve     http.Handler
+		explained http.Handler
+		plans     *zzPlans
+	}
+	sides := []*side{{name: "payload"}, {name: "history"}}
+	for index, gate := range []*store.HistoryGate{store.NewHistoryGate(), storetest.DoneHistoryGate()} {
+		s := sides[index]
+		s.plans = &zzPlans{}
+		s.serve, _, _, _ = newRegisteredTestServer(t, testServerOptions{store: zzStore(t, database, gate, nil), cutStatementBound: pastTheRun})
+		s.explained, _, _, _ = newRegisteredTestServer(t, testServerOptions{store: zzStore(t, database, gate, s.plans), cutStatementBound: pastTheRun})
+	}
+	stage("servers open")
+	var plansOut, linesOut *os.File
+	if plansOut, err = os.Create(out + ".plans"); err != nil {
+		t.Fatal(err)
+	}
+	defer plansOut.Close()
+	if linesOut, err = os.Create(out + ".jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	defer linesOut.Close()
+
+	for _, at := range []struct {
+		name string
+		time time.Time
+		set  string
+	}{{"recent", newest.Add(-time.Hour), ""}, {"half", half, ""}, {"index", newest.Add(-time.Hour),
+		`create index zz_receipts on public.events ((payload->>'comment_id'), id) where type = 'comment.delivery'`}} {
+		if at.set != "" {
+			for _, statement := range []string{at.set, `analyze public.events`} {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			stage("scratch index built")
+		}
+		pick := func(statement string) []string {
+			rows, err := database.Pool.Query(ctx, statement, at.time)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil || len(found) == 0 {
+				t.Fatalf("%d targets of %s: %v", len(found), statement, err)
+			}
+			return found
+		}
+		asks := pick(`select id::text from public.asks where created_at < $1 order by md5(id::text) limit 60`)
+		keys := pick(`select i.key from public.issues i where i.created_at < $1 and exists (select from public.asks a where a.issue_key = i.key and a.created_at < $1) order by md5(i.key) limit 60`)
+		repeat := func(target string, times int) []string { return slices.Repeat([]string{target}, times) }
+		each := func(prefix string, items []string, suffix string) []string {
+			targets := make([]string, len(items))
+			for index, item := range items {
+				targets[index] = prefix + url.PathEscape(item) + suffix
+			}
+			return targets
+		}
+		for _, route := range []struct {
+			name    string
+			targets []string
+			turns   int
+		}{
+			{"/issues/{key}/comments large", repeat("/api/v1/issues/"+key+"/comments", 10), turns},
+			{"/issues/{key}/comments", each("/api/v1/issues/", keys, "/comments"), turns},
+			{"/asks/{id}", each("/api/v1/asks/", asks, ""), turns},
+			{"/issues", repeat("/api/v1/issues?project="+project, 10), turns},
+			{"/asks/open", repeat("/api/v1/asks/open?project="+project, 10), turns},
+			{"/issues/{key}", each("/api/v1/issues/", keys, ""), turns},
+			{"/issues/{key} large", repeat("/api/v1/issues/"+key, 10), turns},
+			{"/issues/{key}/asks", each("/api/v1/issues/", keys, "/asks"), turns},
+		} {
+			ask := func(handler http.Handler, target string, cut bool) (float64, []byte) {
+				if cut {
+					joint := "?"
+					if strings.Contains(target, "?") {
+						joint = "&"
+					}
+					target += joint + "as_of=" + url.QueryEscape(at.time.UTC().Format(time.RFC3339Nano))
+				}
+				begun := time.Now()
+				answer := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+				took := float64(time.Since(begun).Microseconds()) / 1000
+				if answer.Code != http.StatusOK {
+					fmt.Printf("ZZSTATUS %s answered %d after %.0f ms %.200s\n", target, answer.Code, took, answer.Body.String())
+				}
+				return took, answer.Body.Bytes()
+			}
+			times := map[string][]float64{}
+			different, size, slow := 0, 0, false
+			for turn := range route.turns + 1 {
+				if turn > 1 && slow {
+					break
+				}
+				for index, target := range route.targets {
+					if index > 0 && slow {
+						break
+					}
+					bodies := map[string][]byte{}
+					order := slices.Clone(sides)
+					if (turn+index)%2 == 1 {
+						slices.Reverse(order)
+					}
+					for _, s := range order {
+						took, body := ask(s.serve, target, true)
+						bodies[s.name] = body
+						slow = slow || took > 5000
+						size = max(size, len(body))
+						if turn > 0 {
+							times[s.name] = append(times[s.name], took)
+							line, _ := json.Marshal([]any{at.name, route.name, s.name, turn, index, took})
+							fmt.Fprintln(linesOut, string(line))
+						}
+					}
+					if turn == 0 && !bytes.Equal(bodies["payload"], bodies["history"]) {
+						different++
+					}
+					took, _ := ask(sides[0].serve, target, false)
+					if turn > 0 {
+						times["now"] = append(times["now"], took)
+					}
+				}
+			}
+			quantile := func(values []float64, share float64) float64 {
+				sorted := slices.Sorted(slices.Values(values))
+				return sorted[min(len(sorted)-1, int(math.Ceil(share*float64(len(sorted))))-1)]
+			}
+			for _, name := range []string{"now", "payload", "history"} {
+				v := times[name]
+				fmt.Printf("ZZREAD %-6s %-30s %-8s n %d p50 %.1f p95 %.1f max %.1f bytes %d different %d\n", at.name, route.name, name, len(v), quantile(v, .5), quantile(v, .95), slices.Max(v), size, different)
+			}
+			for _, s := range sides {
+				ask(s.explained, route.targets[0], true)
+				s.plans.take()
+				took, _ := ask(s.explained, route.targets[0], true)
+				type statement struct {
+					took, hit, read float64
+					text            string
+				}
+				var statements []statement
+				var hit, read, executed float64
+				histories, comparable := 0, 0
+				for _, plan := range s.plans.take() {
+					head, body, _ := strings.Cut(plan, " plan:\n")
+					var explained struct {
+						Text string `json:"Query Text"`
+						Plan struct {
+							Hit  float64 `json:"Shared Hit Blocks"`
+							Read float64 `json:"Shared Read Blocks"`
+						}
+					}
+					if err := json.Unmarshal([]byte(body), &explained); err != nil {
+						t.Fatal(err)
+					}
+					var ms float64
+					_, _ = fmt.Sscanf(head, "duration: %f ms", &ms)
+					statements = append(statements, statement{ms, explained.Plan.Hit, explained.Plan.Read, strings.Join(strings.Fields(explained.Text), " ")})
+					hit, read, executed = hit+explained.Plan.Hit, read+explained.Plan.Read, executed+ms
+					comparable++
+					if strings.Contains(strings.ReplaceAll(body, "post_body_history", ""), `_history"`) {
+						histories++
+					}
+					fmt.Fprintf(plansOut, "#### %s | %s | %s | %s\n%s\n", at.name, route.name, s.name, head, body)
+				}
+				slices.SortFunc(statements, func(a, b statement) int { return int(1000 * (b.took - a.took)) })
+				fmt.Printf("ZZPLAN %-6s %-30s %-8s request %.1f ms executing %.1f ms statements %d of history tables %d buffers %.0f read %.0f\n", at.name, route.name, s.name, took, executed, comparable, histories, hit+read, read)
+				for _, st := range statements[:min(4, len(statements))] {
+					text := st.text
+					fmt.Printf("ZZTOP %-6s %-30s %-8s %.1f ms buffers %.0f | %.40s ... %.150s\n", at.name, route.name, s.name, st.took, st.hit+st.read, text, text[max(0, len(text)-150):])
+				}
+			}
+		}
+		stage(at.name + " measured")
+	}
+}
