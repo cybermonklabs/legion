@@ -765,7 +765,11 @@ _PART_CASE_CAPS = {
         ("_PART_BUDGETS", _PART_BUDGETS, CONTAINER_PARTS),
         ("_RUNS_ALONE", _RUNS_ALONE, CONTAINER_PARTS),
         ("_CLICKHOUSE_SERVICE", _CLICKHOUSE_SERVICE, CONTAINER_PARTS),
-        ("_PART_CASE_CAPS", _PART_CASE_CAPS, CONTAINER_PARTS | TWO_REPLICA_PARTS),
+        (
+            "_PART_CASE_CAPS",
+            _PART_CASE_CAPS,
+            CONTAINER_PARTS | TWO_REPLICA_PARTS,
+        ),
     ]
     for name in names
     if name not in parts
