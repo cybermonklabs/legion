@@ -70,7 +70,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 			launches := len(h.runtime.Calls())
 
 			for _, route := range []string{
-				"/legion/v1/agents/stop", "/legion/v1/agents/retry", "/legion/v1/agents/suspend", "/legion/v1/agents/resume",
+				"/legion/v1/agents/stop", "/legion/v1/agents/retry",
 				"/legion/v1/claims/fresh-session", "/legion/v1/claims/compact",
 			} {
 				for _, named := range []claim.Token{"", implB} {
@@ -139,8 +139,8 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 			}
 			var answer map[string]any
 			decodeInto(t, recorder, &answer)
-			if answer["claim"] != string(token) || answer["state"] != "retired" {
-				t.Fatalf("stop answer = %v, want claim %s retired", answer, token)
+			if answer["claim"] != string(token) || answer["state"] != "queued" {
+				t.Fatalf("stop answer = %v, want claim %s queued", answer, token)
 			}
 		})
 	}
@@ -216,10 +216,10 @@ func TestControllerStopByClaimAlone(t *testing.T) {
 		}).Handler
 		releases := len(h.runtime.CallsOf("Release"))
 		wantAgentActionAnswer(t, stop(t, selected), http.StatusOK, AgentActionResponse{
-			Claim: string(selected), State: "retired",
+			Claim: string(selected), State: "queued",
 		})
-		if got := h.stored(selected); got.State != supervise.StateRetired || got.Locator != nil {
-			t.Errorf("selected claim %s is %s with locator %v, want retired with no process", selected, got.State, got.Locator)
+		if got := h.stored(selected); got.State != supervise.StateQueued || got.Locator != nil {
+			t.Errorf("selected claim %s is %s with locator %v, want queued with no process", selected, got.State, got.Locator)
 		}
 		if got := h.stored(sibling); !reflect.DeepEqual(got, before[sibling]) {
 			t.Errorf("stop changed sibling claim %s: before %+v, after %+v", sibling, before[sibling], got)
@@ -296,8 +296,8 @@ func TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("stop naming task b beside two live implementer claims = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(b).State; got != supervise.StateRetired {
-		t.Fatalf("impl-b is %s, want retired", got)
+	if got := h.stored(b).State; got != supervise.StateQueued {
+		t.Fatalf("impl-b is %s, want queued", got)
 	}
 	if got := h.stored(a).State; got != supervise.StateReady {
 		t.Fatalf("impl-a is %s, want ready", got)

@@ -87,7 +87,6 @@ plugin_dir=$scratch/plugin
 if [[ -n ${LEGION_TEST_CODEX_SHARED_PLUGIN:-} ]]; then
   echo "check-codex-shared.sh: using the plugin built from $source, not LEGION_TEST_CODEX_SHARED_PLUGIN=$LEGION_TEST_CODEX_SHARED_PLUGIN" >&2
 fi
-# A version manager's shim of bun (mise's) finds its version through HOME, which env -i clears.
 bun_bin=$(cd "$source" && bun -e 'process.stdout.write(process.execPath)') ||
   die "bun does not print its own path in $source"
 if ! (cd "$source" && env -i PATH="$PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
