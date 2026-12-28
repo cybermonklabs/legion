@@ -418,8 +418,7 @@ describe("session NATS transports against nats-server", () => {
         { timeoutMs: 15_000, tailLines: 20 },
         async () => {
           const text = readFileSync(logPath, "utf8");
-          address =
-            text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
+          address = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
           monitor = text.match(/Starting http monitor on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
           return address !== "" && monitor !== "" && text.includes("Server is ready");
         }
