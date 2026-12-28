@@ -102,7 +102,7 @@ Keep `one-collection.sh`'s checks before and after writes so a limit that forces
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
-`state_change_base` holds the migrations whose files the change's base has (`@envoy_migrations_base`), or all but the newest where the change adds none or the run names no base.
+`state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the newest where the change adds none or the run names no base.
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
@@ -122,7 +122,8 @@ Both start from `state_change_base`, so they apply what a running store has yet 
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` refreshes the timeline once before the migrations and, to save time, not after them.
 In `ci` the base is `main`'s side of the tested merge, so an old branch adds none of `main`'s files, and in a merge group it is the `main` commit under the group, so the new files of the whole group run together.
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
-A migration that `main` has is not tested over stored rows again, except the newest while no change adds one.
+After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is the newest and no change adds one.
+The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.
 An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`migrate` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
 Such a store can hold rows, as production does between the file's merge and its deploy, so write an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
 The log of both tests names the files that the run applied.

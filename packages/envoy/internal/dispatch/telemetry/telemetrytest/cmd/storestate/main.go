@@ -34,7 +34,7 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
-	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations that the -base-name flags name (telemetry.MigrateBase)")
+	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetry.MigrateBase)")
 	var base []string
 	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
 		base = append(base, name)

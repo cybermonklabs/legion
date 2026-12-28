@@ -13,12 +13,11 @@ import (
 
 const ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
 
-// laterMigrations is the migrations that the target's prepared store does not hold, in version order:
-// those that the change adds to its base, or the newest where it adds none (telemetry.MigrateBase).
-// One older than the newest stored migration is later too: the runner applies whatever a store has
-// not recorded.
 func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migration {
 	t.Helper()
+	if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == "0" {
+		t.Fatal("the store holds no migration: this test needs its target's prepared store, which only the first test of a process gets, so repeat it with --runs_per_test and not with -test.count")
+	}
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		t.Fatal(err)
@@ -27,9 +26,6 @@ func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migra
 	later := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool {
 		return slices.Contains(versions, strconv.Itoa(migration.Version))
 	})
-	if len(later) == len(migrations) {
-		t.Fatal("the store holds no migration: this test needs its target's prepared store, which only the first test of a process gets, so repeat it with --runs_per_test and not with -test.count")
-	}
 	if len(later) == 0 {
 		t.Fatal("the prepared store holds every migration, so this test applies none")
 	}
@@ -83,7 +79,8 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 			"FROM events.ci_jobs WHERE name = 'build-71'",
 	)
 	if got := store.Query(t, telemetrytest.Admin, ciJobFieldsQuery); got != ciJobsBeforeLaterMigrations {
-		t.Fatalf("events.ci_jobs' jobs before the later migrations:\n%s\nwant:\n%s", got, ciJobsBeforeLaterMigrations)
+		t.Fatalf("events.ci_jobs' jobs before the later migrations:\n%s\nwant:\n%s\n"+
+			"where a migration that main now has changed how these jobs read, set ciJobsBeforeLaterMigrations to what they read after it", got, ciJobsBeforeLaterMigrations)
 	}
 	refreshIssue(t, store, "TL", "TL-2")
 	exec("SYSTEM STOP VIEW events." + timelineRefresh)

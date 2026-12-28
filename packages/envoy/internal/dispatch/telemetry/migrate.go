@@ -54,15 +54,20 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
 }
 
-// MigrateBase applies the embedded migrations whose files the change's base has, by name, with no key
-// held: the store that the change's own migrations meet (telemetrytest/cmd/storestate). Where the
-// base has them all, or names none, the newest stays out, so that a later one always remains.
+// MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
+// no key held: the store that the change's own migrations meet (telemetrytest/cmd/storestate). A file
+// renamed since then keeps its version, and a store that recorded the version skips it. Where the base
+// has every version, or names no file, the newest stays out, so that a later one always remains.
 func MigrateBase(ctx context.Context, client *Client, base []string) ([]int, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
-	held := func(migration pgmigrate.Migration) bool { return slices.Contains(base, migration.Name) }
+	held := func(migration pgmigrate.Migration) bool {
+		return slices.ContainsFunc(base, func(name string) bool {
+			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
+		})
+	}
 	if len(base) == 0 || !slices.ContainsFunc(migrations, func(migration pgmigrate.Migration) bool { return !held(migration) }) {
 		newest := migrations[len(migrations)-1].Version
 		held = func(migration pgmigrate.Migration) bool { return migration.Version != newest }
