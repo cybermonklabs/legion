@@ -171,7 +171,7 @@ func TestARetiredDocumentsAddressResolvesToItsIssue(t *testing.T) {
 	address := "dispatch://" + issue.Key + "/artifact/" + premortem.Slug
 	resolved := func(stage string) model.GraphNode {
 		t.Helper()
-		byAddress, found, err := refs.Node(ctx, database.Pool, model.Actor{}, graphstore.KindArtifact, premortem.RefKey, true)
+		byAddress, found, err := refs.Node(ctx, database.Pool, model.ServerReader, graphstore.KindArtifact, premortem.RefKey, true)
 		if err != nil || !found {
 			t.Fatalf("%s: refs.Node of %s found %t (%v)", stage, premortem.RefKey, found, err)
 		}
@@ -193,7 +193,7 @@ func TestARetiredDocumentsAddressResolvesToItsIssue(t *testing.T) {
 	if after := resolved("after the retirement"); after.Kind != graphstore.KindIssue || after.ID != issue.Key || after.Ref != "dispatch://"+issue.Key {
 		t.Fatalf("after the retirement %s resolves to %s %s (%s), want the issue %s", address, after.Kind, after.ID, after.Ref, issue.Key)
 	}
-	byID, found, err := refs.Node(ctx, database.Pool, model.Actor{}, graphstore.KindArtifact, premortem.ID, false)
+	byID, found, err := refs.Node(ctx, database.Pool, model.ServerReader, graphstore.KindArtifact, premortem.ID, false)
 	if err != nil || !found || byID.Kind != graphstore.KindArtifact || byID.ID != premortem.ID {
 		t.Fatalf("the retired document read by its id is %s %s, found %t (%v), want the document", byID.Kind, byID.ID, found, err)
 	}

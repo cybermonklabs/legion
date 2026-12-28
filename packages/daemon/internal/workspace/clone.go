@@ -309,6 +309,9 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		if err := issuePodClone(ctx, run, steps, temporary, source); err != nil {
 			return err
 		}
+		if err := migrateIssueAgentMaintenance(ctx, run, Workspace{Clone: temporary}); err != nil {
+			return err
+		}
 	} else if err := steps.clone(ctx, run, remote, temporary); err != nil {
 		return err
 	}
