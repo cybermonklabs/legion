@@ -354,6 +354,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/duty/fence.go": {
+		"BeginFenced": {{"from duty_lease_generations where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},

@@ -372,7 +372,8 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
 Moving a deployment to another place or Azure deployment is a release like any other.
-While both builds serve, the processes of the old identity keep it active and embed, and the processes of the new one answer meaning search by text alone.
+While both builds serve, the processes of the old identity keep it active, those of them whose roles include `worker` embed, and the processes of the new one answer meaning search by text alone.
+With the roles in processes of their own, nothing embeds from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 Once the last process of the old identity has left the registry, the new identity becomes active:
 its pass drops every vector the old identity made, and search finds by meaning only what the new identity has embedded, and the coverage route counts the rest as lacking, until the pass and the queue have re-embedded it at the place's background pace;
 a new place that cannot embed leaves the old vectors in the database, unused by search, until it can.

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -110,7 +111,7 @@ func goneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	if err != nil {
 		t.Fatalf("build the candidate's routes: %v", err)
 	}
-	router, background := routes.New(app)
+	router, background := routes.New(app, roles.All)
 	waitRoutes = background.Wait
 	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, issuers{}, nil)}
