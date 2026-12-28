@@ -671,6 +671,11 @@ func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPriva
 
 func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view DeliveryLiveView) *fakeLiveConn {
 	t.Helper()
+	return world.resume(t, caller, view, nil)
+}
+
+func (world heldLegionIssue) resume(t *testing.T, caller model.Actor, view DeliveryLiveView, held *DeliveryLiveResume) *fakeLiveConn {
+	t.Helper()
 	viewer, err := world.rig.hub.server.viewerOf(t.Context(), caller)
 	if err != nil {
 		t.Fatalf("read the projects %v sees: %v", caller, err)
@@ -678,6 +683,7 @@ func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view De
 	caller.Viewer = &viewer
 	frame := subscribeFrame(legionIssueSub, view)
 	frame.Caller, frame.readerEpoch, frame.Visible = caller, world.rig.hub.server.socketAccess.Epoch(), viewer.Sees
+	frame.Resume = held
 	conn := newFakeLiveConn()
 	world.rig.hub.Subscribe(conn, frame)
 	passLegionDue(t, world.rig)
@@ -693,6 +699,60 @@ func (world heldLegionIssue) touch(t *testing.T, minute int) {
 		from := world.rig.mark()
 		announce(t, world.rig, project)
 		passLegionQuietWindow(t, world.rig, "the hub", from, legion.StateChannel, project)
+	}
+}
+
+func TestAPageRefusedALegionViewIsAnsweredOnceItsReaderIsLetInAgain(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	issue := func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.blocker) }
+	board := func(heldLegionIssue) DeliveryLiveView { return legionView("HIDE") }
+	for name, row := range map[string]struct {
+		view    func(heldLegionIssue) DeliveryLiveView
+		refused string
+		resumes bool
+	}{
+		"an issue, on the connection that was refused": {issue, "NOT_FOUND", false},
+		"an issue, on a new connection":                {issue, "NOT_FOUND", true},
+		"a board, on a new connection":                 {board, "PROJECT_NOT_FOUND", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newHeldLegionIssue(t)
+			rig, caller := world.rig, model.BrowserActor(person)
+			makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			page := world.subscribe(t, caller, row.view(world))
+			held := page.snapshot(t, legionIssueSub)
+			rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+			settleLegionHub(t, rig)
+			readAgain := func() {
+				rig.hub.server.socketAccess.Invalidate()
+				from := rig.mark()
+				announce(t, rig, "HIDE")
+				passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "HIDE")
+			}
+
+			accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+			readAgain()
+			page.refusal(t, legionIssueSub, row.refused)
+			if row.resumes {
+				rig.hub.Close(page)
+			}
+			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			if row.resumes {
+				rig.hub.server.socketAccess.Invalidate()
+				page = world.resume(t, caller, row.view(world), &DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs})
+			} else {
+				readAgain()
+			}
+			if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+				t.Errorf("the page that was refused and let in again is sent %q, want the whole answer", sent)
+			}
+		})
 	}
 }
 
