@@ -1509,8 +1509,9 @@ func importsReaching(t *testing.T, l Layout, account, stream string, own ...stri
 
 // An import whose stream token is a wildcard names no stream, so only its overlap with a call of the
 // stream finds it (storeCalls: each call that nats-server v2.15.4 registers with a stream token in
-// jetstream_api.go's pairs and infopairs, the direct gets, a consumer's next and reset requests, and
-// the acknowledgement, flow-control and snapshot subjects). The subjects here are literals.
+// jetstream_api.go's pairs and infopairs, the move of an account's stream and its cancel, the direct
+// gets, a consumer's next and reset requests, and the acknowledgement, flow-control and snapshot
+// subjects). The subjects here are literals.
 func TestImportsReachingFindsAWildcardImport(t *testing.T) {
 	t.Parallel()
 	for _, subject := range []string{

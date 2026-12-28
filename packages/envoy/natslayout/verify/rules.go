@@ -758,7 +758,11 @@ func streamConfigCut(j *judge) {
 			}
 		}
 	}
-	forbidden := []string{jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + ".>", jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>"}
+	forbidden := []string{
+		jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream,
+		jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + ".>",
+		jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>",
+	}
 	for _, s := range append(streams, topology.CIEventsStream) {
 		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s, jsAPI+"STREAM.UPDATE."+s)
 	}

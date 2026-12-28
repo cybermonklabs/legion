@@ -283,6 +283,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",

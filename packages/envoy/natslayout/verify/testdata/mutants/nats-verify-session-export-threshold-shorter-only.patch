@@ -3,7 +3,7 @@
 # must fail: TestTheVerifierRefuses/session-export-longer-threshold
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1046,7 +1046,7 @@
+@@ -1050,7 +1050,7 @@
  			}
  		}
  		for _, e := range a.ServiceExports {

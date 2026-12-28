@@ -3,7 +3,7 @@
 # must fail: TestTheVerifierRefuses/catchup-session-from-another-exporter
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1009,8 +1009,6 @@
+@@ -1013,8 +1013,6 @@
  			case !reached(i.Subject, i.LocalSubject()):
  			case a.Name != natslayout.ClientsAccount:
  				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)

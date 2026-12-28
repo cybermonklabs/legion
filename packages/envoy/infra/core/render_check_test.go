@@ -2,7 +2,6 @@ package core_test
 
 import (
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,31 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/natslayout/verify"
 )
-
-func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {
-	return core.DeliveryInputsOf(verify.InputFor(l, nil))
-}
-
-func requireDeliveryFault(t *testing.T, err error, rule verify.Rule, clause, account, subject string) {
-	t.Helper()
-	require.Error(t, err, "the render's check passed")
-	var joined interface{ Unwrap() []error }
-	require.True(t, errors.As(err, &joined), "the render's check returned %T, which joins no refusals: %v", err, err)
-	var faults []core.DeliveryFault
-	for _, member := range joined.Unwrap() {
-		var fault core.DeliveryFault
-		if errors.As(member, &fault) {
-			faults = append(faults, fault)
-		}
-	}
-	i := slices.IndexFunc(faults, func(f core.DeliveryFault) bool {
-		return f.Clause == clause && f.Refusal.Rule == rule && f.Refusal.Account == account && f.Refusal.Subject == subject
-	})
-	require.GreaterOrEqual(t, i, 0, "no %s refusal of clause %s on %s in %s among %+v", rule, clause, subject, account, faults)
-	var refusal verify.Refusal
-	require.True(t, errors.As(faults[i], &refusal), "%v unwraps to no verify.Refusal", faults[i])
-	require.Equal(t, faults[i].Refusal, refusal)
-}
 
 type deliveryFaultRow struct {
 	name                     string

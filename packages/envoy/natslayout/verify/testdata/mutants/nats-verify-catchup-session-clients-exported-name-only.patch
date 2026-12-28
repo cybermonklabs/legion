@@ -4,7 +4,7 @@
 # must fail: TestTheVerifierRefuses/catchup-session-into-clients-onto-the-local-name-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1006,7 +1006,7 @@
+@@ -1010,7 +1010,7 @@
  	for _, a := range j.l.Accounts {
  		for _, i := range a.ServiceImports {
  			switch {

@@ -972,6 +972,12 @@ func verifierRows() []verifierRow {
 		{"ci-consumer-create-imported", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>", "")
 		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>", false},
+		{"ci-nameless-consumer-create-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", "")
+		}, RuleStreamConfigCut, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", false},
+		{"ci-durable-create-imported", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", "")
+		}, RuleStreamConfigCut, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", false},
 		{"creator-denied-a-capture-beside-its-stream", containment, func(_ *testing.T, in *Input) {
 			place(&in.Layout, legacyOccupant, natslayout.LegacyAccount)
 			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.CREATE.KV_envoy_interests.*.>", "$KV.>"}, PublishDeny: []string{"$KV.envoy_sessions.>"}}
