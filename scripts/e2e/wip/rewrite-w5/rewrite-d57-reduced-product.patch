@@ -1,0 +1,150 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index c6bfce50b359704ff7ad2605d6231c591cada9f8..f8aac06111339c78442916c601cb97c527e0bba5 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -511,6 +511,7 @@ interface Expected {
+   readonly margin: boolean;
+   readonly end: string;
+   readonly shorterSaved?: boolean;
++  readonly stationary?: boolean;
+ }
+ 
+ const UNMEASURABLE_GAP_MS = 50;
+@@ -640,7 +641,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
+       `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
+     ).toStrictEqual([]);
+     if (expected.shorterSaved) expectShorterHandBack(samples, replaced, last, moved);
+-    else {
++    else if (expected.stationary) {
+       const restore = noted("reduced motion", largestMove(samples, 1, last, ALL));
+       expect(Math.abs(restore.px), "the question, controls or viewport moved").toBeLessThanOrEqual(STILL_PX);
+     }
+@@ -1001,6 +1002,7 @@ test("reduced motion enabled mid-stream stops the active ease", async ({ browser
+     const samples = await samplesOf(page);
+     expectNoJump(samples, samples.length - 1, {
+       end: "Rewrite failed", inBlock: true, margin: false, reduced: true,
++      stationary: true,
+     });
+   } finally {
+     await alice.close();
+diff --git a/packages/dispatch/web/src/features/ask-body/AskBody.tsx b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+index 193ac012a4d855b0692cdf4a4ec312b292a9d22a..6e508e03de829ee8914431c3795686935f9c51d7 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -595,6 +595,7 @@ export function AskBody({
+     // must not hide the thread's subsequent terminal Rewrite state.
+     ask: completed && displayedAsk.state === "open" ? completed : displayedAsk,
+     blockFrame: questionSlot?.parentElement ?? null,
++    inBlock,
+     isApproval,
+     placeReady,
+     questionLabel,
+@@ -641,6 +642,7 @@ export function AskBody({
+       editor: questionSlot === null ? undefined : rewriting.blockText,
+       original: original !== undefined,
+       ready: rewriting.editorReady,
++      retainReducedFootprint: !inBlock,
+       release: () => setPlaceReady(true),
+     }
+   );
+diff --git a/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts b/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
+index 05eb355b31649024292bb8d7c3e3753b2be09dce..31ba87ca37fd56f1d48d5b60ee4b2a9976710da9 100644
+--- a/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
++++ b/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
+@@ -212,6 +212,7 @@ export interface AskRewrite {
+ export function useAskRewrite({
+   ask,
+   blockFrame,
++  inBlock,
+   isApproval,
+   placeReady,
+   questionLabel,
+@@ -220,6 +221,7 @@ export function useAskRewrite({
+ }: {
+   ask: Ask;
+   blockFrame: HTMLElement | null;
++  inBlock: boolean;
+   isApproval: boolean;
+   placeReady: boolean;
+   questionLabel: () => string;
+@@ -344,7 +346,8 @@ export function useAskRewrite({
+     placeReady,
+     `${ask.id}:${active?.at ?? String(startedRun)}`,
+     active !== undefined,
+-    waitingForEditor
++    waitingForEditor,
++    inBlock && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+   );
+   const draft = reveal.markdown;
+   // Each event describes the whole draft. A body without options restores the
+diff --git a/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts b/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
+index 6d703e395ee06f137aceaea8e1e0a0a105ba5eee..17987f33b7d62b8ed03558096ff67df2374c67f6 100644
+--- a/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
++++ b/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
+@@ -42,7 +42,8 @@ export function useDraftReveal(
+   placeReady: boolean,
+   run?: string,
+   replacing = false,
+-  waitingForEditor = false
++  waitingForEditor = false,
++  keepDraftUntilHandBack = false
+ ): DraftReveal {
+   const frame = snapshot === undefined ? undefined : completePrefix(snapshot) || undefined;
+   const [held, setHeld] = useState<{ run: string | undefined; text: string }>();
+@@ -53,7 +54,9 @@ export function useDraftReveal(
+   const markdown = frame !== undefined
+     ? nextWords(frame, remaining)
+     : waitingForEditor ? previous
+-    : (previous !== undefined || replacing) && !(settledDrawn && placeReady) ? settled : undefined;
++    : (previous !== undefined || replacing) && !(settledDrawn && placeReady)
++      ? (keepDraftUntilHandBack ? previous ?? settled : settled)
++      : undefined;
+   useLayoutEffect(() => {
+     if (markdown === undefined) {
+       setHeld(undefined);
+diff --git a/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts b/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
+index 8d442eba42b36ff80b682af2a7d0e4bad3e3f04f..1bfe7441c78c44b0f13fa28ea5e4ec98ed8181d1 100644
+--- a/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
++++ b/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
+@@ -113,6 +113,7 @@ interface Handoff {
+   readonly ready: boolean;
+   readonly original: boolean;
+   readonly card: Element | null;
++  readonly retainReducedFootprint: boolean;
+   readonly release: () => void;
+ }
+ 
+@@ -134,6 +135,7 @@ export function useGrowingBox(
+   const card = handoff?.card;
+   const original = handoff?.original;
+   const ready = handoff?.ready;
++  const retainReducedFootprint = handoff?.retainReducedFootprint ?? true;
+   useLayoutEffect(() => {
+     if (!box) return;
+     const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+@@ -213,7 +215,7 @@ export function useGrowingBox(
+             // Even a shorter accepted edit would otherwise clamp a scrolled
+             // pane. Keep the editor usable inside the same measured area.
+             const footprint = box.getBoundingClientRect().height;
+-            if (footprint > 0 && Math.abs(height - footprint) > 0.5) {
++            if (retainReducedFootprint && footprint > 0 && Math.abs(height - footprint) > 0.5) {
+               reservation.current = holdUntilAway(editor, footprint);
+             }
+             free(box);
+@@ -253,7 +255,7 @@ export function useGrowingBox(
+         if (height <= 0) return;
+         // Keep a reduced-motion preview in the editor's footprint. A taller draft
+         // can scroll here without pushing the controls away and back on refusal.
+-        if (stillness() && initial > 0) {
++        if (retainReducedFootprint && stillness() && initial > 0) {
+           aim(initial);
+           box.style.overflow = height > initial ? "auto" : "clip";
+           return;
+@@ -326,6 +328,6 @@ export function useGrowingBox(
+       drawn.disconnect();
+       watch.disconnect();
+     };
+-  }, [box, growing, filled, editor, ready, original, card]);
++  }, [box, growing, filled, editor, ready, original, card, retainReducedFootprint]);
+   return setBox;
+ }

@@ -1,0 +1,69 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index 17bd291028b051168b0f193bb8a1a617e22ff866..c329b01cc33a5fa66d79dd1065c69cba63869cd4 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -214,6 +214,7 @@ interface Sample {
+ declare global {
+   interface Window {
+     __placeSamples?: Sample[];
++    __reduceFrame?: number;
+     __rewritePress?: { start: number; firstResponse?: number };
+   }
+ }
+@@ -1009,6 +1010,56 @@ test("reduced motion enabled mid-stream stops the active ease", async ({ browser
+   }
+ });
+ 
++// SLOW(>=2s): wait for measured growth before turning reduced motion on.
++test("turning reduced motion on stops a measured height change", async ({ browser }) => {
++  await seedProject();
++  const seeded = await seedBlock();
++  await setModelRules([rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 })]);
++  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++  try {
++    const page = await alice.newPage();
++    const opened = await openPlace(page, "document page", seeded);
++    await placeBeforePress(page, opened, "document page");
++    await startSampler(page, opened, seeded.askId);
++    await page.evaluate(() => {
++      matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (event) => {
++        if (event.matches) window.__reduceFrame = window.__placeSamples?.length ?? 0;
++      }, { once: true });
++    });
++    await pressRewrite(page, seeded.askId);
++    await page.waitForFunction(() => {
++      const rows = window.__placeSamples;
++      const before = rows?.at(-2);
++      const now = rows?.at(-1);
++      return before?.height != null && now?.height != null && now.content != null &&
++        now.original && now.badge === "Rewriting…" &&
++        now.height - before.height > 0.5 && now.content - now.height > 2;
++    });
++    await page.emulateMedia({ reducedMotion: "reduce" });
++    await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
++    await expect(opened.question).toBeVisible();
++    await page.waitForTimeout(1_100);
++    const switched = await page.evaluate(() => window.__reduceFrame);
++    const rows = await samplesOf(page);
++    expectMeasured(rows, rows.length - 1);
++    if (switched === undefined || switched < 3) throw new Error("No preference change was sampled");
++    const before = rows[switched - 1];
++    if (before?.height == null || before.content == null) throw new Error("No moving question was measured");
++    expect(before.original).toBe(true);
++    expect(before.content - before.height, "the draft was still growing at the preference change").toBeGreaterThan(1);
++    const changing = noted("height before changing preference", largestMove(rows, switched - 3, switched - 1, ["height"]));
++    expect(changing.px, "the draft height was actually moving").toBeGreaterThan(0.5);
++    expect(rows.slice(switched).every((row) =>
++      row.question !== null && row.height !== null && row.options !== null && row.answer !== null
++    )).toBe(true);
++    const stopped = noted("motion after changing preference", largestMove(rows, switched, rows.length - 1, ALL));
++    expect(Math.abs(stopped.px), "the running height change stopped without moving the viewport").toBeLessThanOrEqual(STILL_PX);
++    expect(rows.at(-1)?.visible).toBe(rows[0]?.visible);
++  } finally {
++    await alice.close();
++  }
++});
++
+ // SLOW(>=2s): the reader interrupts the editor hand-back to view the agent's wording.
+ test("w after Rewritten during the hand-back shows the complete original", async ({ browser }) => {
+   await seedProject();

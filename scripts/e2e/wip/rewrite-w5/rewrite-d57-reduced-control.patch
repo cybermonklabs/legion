@@ -1,0 +1,85 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index 65a235892845c4bc5e6afe85f50ed166fae0528d..c6bfce50b359704ff7ad2605d6231c591cada9f8 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -510,6 +510,7 @@ interface Expected {
+   readonly reduced: boolean;
+   readonly margin: boolean;
+   readonly end: string;
++  readonly shorterSaved?: boolean;
+ }
+ 
+ const UNMEASURABLE_GAP_MS = 50;
+@@ -534,6 +535,50 @@ function expectMeasured(samples: readonly Sample[], last: number): void {
+   ).toStrictEqual([]);
+ }
+ 
++function expectShorterHandBack(
++  samples: readonly Sample[],
++  replaced: number,
++  last: number,
++  moved: readonly number[]
++): void {
++  const first = samples[0];
++  const draft = samples[replaced - 1];
++  const saved = samples[replaced];
++  const final = samples[last];
++  if (!first || !draft || !saved || !final ||
++      draft.height === null || draft.content === null ||
++      saved.height === null || saved.content === null) {
++    throw new Error("The shorter hand-back needs the measured draft and saved question");
++  }
++  const heightChange = saved.height - draft.height;
++  expect(heightChange, "the draft area is taller than the saved area").toBeLessThan(-STILL_PX);
++  expect(draft.visible).toContain(MARKER);
++  expect(saved.visible).toBe(first.visible);
++  expect(draft.content - saved.content, "the draft text is taller than the saved text").toBeGreaterThan(STILL_PX);
++  expect(moved, "the controls move only when the editor takes back the question").toEqual([replaced]);
++  const belowQuestion = (sample: Sample, measure: "options" | "answer"): number => {
++    const top = sample[measure];
++    if (top === null || sample.question === null) throw new Error(`Missing ${measure} or question`);
++    return top + sample.scrollY + (sample.pane ?? 0) - sample.question;
++  };
++  for (const measure of ["options", "answer"] as const) {
++    const change = belowQuestion(saved, measure) - belowQuestion(draft, measure);
++    expect(Math.abs(change - heightChange), `${measure} follows the measured height change`).toBeLessThanOrEqual(STILL_PX);
++    expect(Math.abs(belowQuestion(final, measure) - belowQuestion(first, measure)),
++      `${measure} returns to its place beside the original wording`).toBeLessThanOrEqual(STILL_PX);
++  }
++  expect(final.height).toBe(saved.height);
++  test.info().annotations.push({
++    type: "reduced-motion refusal hand-back geometry",
++    description: JSON.stringify({
++      frame: replaced, draftHeight: draft.height, draftContent: draft.content,
++      savedHeight: saved.height, savedContent: saved.content, heightChange,
++      options: belowQuestion(saved, "options") - belowQuestion(draft, "options"),
++      answer: belowQuestion(saved, "answer") - belowQuestion(draft, "answer"),
++    }),
++  });
++}
++
+ function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
+   expectMeasured(samples, last);
+   expect(samples.slice(0, last + 1).every((sample) =>
+@@ -594,8 +639,11 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
+       moved.filter((index) => index !== replaced),
+       `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
+     ).toStrictEqual([]);
+-    const restore = noted("reduced motion", largestMove(samples, 1, last, ALL));
+-    expect(Math.abs(restore.px), "the question, controls or viewport moved").toBeLessThanOrEqual(STILL_PX);
++    if (expected.shorterSaved) expectShorterHandBack(samples, replaced, last, moved);
++    else {
++      const restore = noted("reduced motion", largestMove(samples, 1, last, ALL));
++      expect(Math.abs(restore.px), "the question, controls or viewport moved").toBeLessThanOrEqual(STILL_PX);
++    }
+   } else {
+     const replace = noted(
+       "move of the question and its place in the frame of the saved wording",
+@@ -844,6 +892,7 @@ for (const reduced of [false, true]) {
+         inBlock: true,
+         margin: false,
+         reduced,
++        shorterSaved: reduced,
+       });
+ 
+       for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);

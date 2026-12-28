@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-instructions.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-instructions.e2e.ts
+index 5ee9dc0e72ef2e4f49477fb3ef2aa97d8064024f..a9e01ae4bcb31245001ff7f519cbc65af06b0cda 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-instructions.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-instructions.e2e.ts
+@@ -26,7 +26,7 @@ import {
+ import { literal } from "./dashboard-support";
+ import type { FakeModelRule } from "./fake-model";
+ import { setModelRules } from "./fake-model-helpers";
+-import { drawer, peekTrigger } from "./inbox-drawer";
++import { openDrawerRow, peekTrigger } from "./inbox-drawer";
+ import { sql } from "./psql";
+ import { isPhone } from "./reading-pane";
+ import { safariPress } from "./safari-press";
+@@ -448,7 +448,8 @@ test("an approval request's menu holds no Rewrite with instructions…, and Shif
+     const sent = rewritesSent(page, id);
+     await page.goto("/agents");
+     await peekTrigger(page).click();
+-    const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
++    const row = await openDrawerRow(page, id);
++    const card = row.locator(`[data-ask-card="${id}"]`);
+     await expect(card).toBeVisible();
+     await card.locator("[data-ask-menu-button]").click();
+     const items = page.locator("[data-ask-menu] [data-ask-menu-item]");

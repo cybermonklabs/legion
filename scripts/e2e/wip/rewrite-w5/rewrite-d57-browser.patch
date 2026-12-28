@@ -1,0 +1,55 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index 3616a2a9efe5..65a235892845 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -46,7 +46,7 @@ const REWRITTEN_PARAGRAPHS = [
+   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
+ ] as const;
+ 
+-const VIEWPORT = { height: 900, width: 1440 };
++const VIEWPORT = { height: 840, width: 1440 };
+ const STEP_PX = 16;
+ const STILL_PX = 1;
+ const AFTER_END_MS = 5_000;
+@@ -158,6 +158,9 @@ async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Open
+ }
+ 
+ async function placeBeforePress(page: Page, opened: Opened, place: Place): Promise<void> {
++  // openSurface uses its own viewport. Keep enough overflow to clip the
++  // question's top while the reader's choices are still on screen.
++  await page.setViewportSize(VIEWPORT);
+   const option = opened.card.locator("[data-ask-option]").first();
+   await option.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+   await expect(option).toBeFocused();
+@@ -187,6 +190,7 @@ interface Sample {
+   readonly now: number;
+   readonly visible: string;
+   readonly rich?: boolean;
++  readonly italic?: boolean;
+   readonly marked?: boolean;
+   readonly description: string;
+   readonly options: number | null;
+@@ -249,6 +253,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void>
+         );
+         samples.push({
+           now: performance.now(),
++          italic: [...(shown?.querySelectorAll("em") ?? [])].some((node) => node.textContent === "flag"),
+           marked: [...(shown?.querySelectorAll("strong") ?? [])].some((node) => node.textContent === "flag"),
+           rich: !!shown?.querySelector('img[alt="Flip rate"]') &&
+             !!shown.querySelector('a[href="https://ci.example.test/detail"]') &&
+@@ -1394,8 +1399,13 @@ for (const lookup of ["successful", "failed", "empty", "different", "six unavail
+         await page.waitForTimeout(1_100);
+         const rows = await samplesOf(page);
+         expectMeasured(rows, rows.length - 1);
+-        expect(rows.some((s) => s.marked && s.original)).toBe(true);
+-        expect(rows.at(-1)?.original).toBe(false);
++        const handBack = rows.findIndex((sample) => sample.italic && !sample.original);
++        expect(handBack, "a frame draws the later italic edit in the saved document").toBeGreaterThan(0);
++        expect(rows.slice(0, handBack).some((sample) => sample.original), "the draft held the question before hand-back").toBe(true);
++        expect(
++          rows.slice(handBack).every((sample) => sample.italic && !sample.marked && !sample.original),
++          "the later edit stays visible after hand-back"
++        ).toBe(true);
+         return;
+       }
+       await expect(saved).toHaveCount(1);

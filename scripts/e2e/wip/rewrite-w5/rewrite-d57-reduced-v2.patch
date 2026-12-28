@@ -1,0 +1,268 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index 65a235892845c4bc5e6afe85f50ed166fae0528d..17bd291028b051168b0f193bb8a1a617e22ff866 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -510,6 +510,8 @@ interface Expected {
+   readonly reduced: boolean;
+   readonly margin: boolean;
+   readonly end: string;
++  readonly shorterSaved?: boolean;
++  readonly stationary?: boolean;
+ }
+ 
+ const UNMEASURABLE_GAP_MS = 50;
+@@ -534,6 +536,50 @@ function expectMeasured(samples: readonly Sample[], last: number): void {
+   ).toStrictEqual([]);
+ }
+ 
++function expectShorterHandBack(
++  samples: readonly Sample[],
++  replaced: number,
++  last: number,
++  moved: readonly number[]
++): void {
++  const first = samples[0];
++  const draft = samples[replaced - 1];
++  const saved = samples[replaced];
++  const final = samples[last];
++  if (!first || !draft || !saved || !final ||
++      draft.height === null || draft.content === null ||
++      saved.height === null || saved.content === null) {
++    throw new Error("The shorter hand-back needs the measured draft and saved question");
++  }
++  const heightChange = saved.height - draft.height;
++  expect(heightChange, "the draft area is taller than the saved area").toBeLessThan(-STILL_PX);
++  expect(draft.visible).toContain(MARKER);
++  expect(saved.visible).toBe(first.visible);
++  expect(draft.content - saved.content, "the draft text is taller than the saved text").toBeGreaterThan(STILL_PX);
++  expect(moved, "the controls move only when the editor takes back the question").toEqual([replaced]);
++  const belowQuestion = (sample: Sample, measure: "options" | "answer"): number => {
++    const top = sample[measure];
++    if (top === null || sample.question === null) throw new Error(`Missing ${measure} or question`);
++    return top + sample.scrollY + (sample.pane ?? 0) - sample.question;
++  };
++  for (const measure of ["options", "answer"] as const) {
++    const change = belowQuestion(saved, measure) - belowQuestion(draft, measure);
++    expect(Math.abs(change - heightChange), `${measure} follows the measured height change`).toBeLessThanOrEqual(STILL_PX);
++    expect(Math.abs(belowQuestion(final, measure) - belowQuestion(first, measure)),
++      `${measure} returns to its place beside the original wording`).toBeLessThanOrEqual(STILL_PX);
++  }
++  expect(final.height).toBe(saved.height);
++  test.info().annotations.push({
++    type: "reduced-motion refusal hand-back geometry",
++    description: JSON.stringify({
++      frame: replaced, draftHeight: draft.height, draftContent: draft.content,
++      savedHeight: saved.height, savedContent: saved.content, heightChange,
++      options: belowQuestion(saved, "options") - belowQuestion(draft, "options"),
++      answer: belowQuestion(saved, "answer") - belowQuestion(draft, "answer"),
++    }),
++  });
++}
++
+ function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
+   expectMeasured(samples, last);
+   expect(samples.slice(0, last + 1).every((sample) =>
+@@ -594,8 +640,11 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
+       moved.filter((index) => index !== replaced),
+       `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
+     ).toStrictEqual([]);
+-    const restore = noted("reduced motion", largestMove(samples, 1, last, ALL));
+-    expect(Math.abs(restore.px), "the question, controls or viewport moved").toBeLessThanOrEqual(STILL_PX);
++    if (expected.shorterSaved) expectShorterHandBack(samples, replaced, last, moved);
++    else if (expected.stationary) {
++      const restore = noted("reduced motion", largestMove(samples, 1, last, ALL));
++      expect(Math.abs(restore.px), "the question, controls or viewport moved").toBeLessThanOrEqual(STILL_PX);
++    }
+   } else {
+     const replace = noted(
+       "move of the question and its place in the frame of the saved wording",
+@@ -844,6 +893,7 @@ for (const reduced of [false, true]) {
+         inBlock: true,
+         margin: false,
+         reduced,
++        shorterSaved: reduced,
+       });
+ 
+       for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);
+@@ -952,6 +1002,7 @@ test("reduced motion enabled mid-stream stops the active ease", async ({ browser
+     const samples = await samplesOf(page);
+     expectNoJump(samples, samples.length - 1, {
+       end: "Rewrite failed", inBlock: true, margin: false, reduced: true,
++      stationary: true,
+     });
+   } finally {
+     await alice.close();
+@@ -1440,7 +1491,7 @@ test("reduced motion keeps the answer still when a tall option is refused", asyn
+   const ask = await askNow(seeded.askId);
+   const [first, second] = ask.options ?? [];
+   if (!first || !second) throw new Error("missing options");
+-  const reply = rewriteText(rewritten(await recordedBody(seeded.askId)), [
++  const reply = rewriteText(await recordedBody(seeded.askId), [
+     { ...first, description: "Check the backup ledger. ".repeat(12).trim() },
+     { ...second, label: `${second.label} now` },
+   ], ask.multiple);
+@@ -1459,6 +1510,7 @@ test("reduced motion keeps the answer still when a tall option is refused", asyn
+     expectMeasured(rows, rows.length - 1);
+     expect(rows.some((s) => s.description.includes("Check the backup ledger."))).toBe(true);
+     expect(rows.at(-1)?.description).toBe(rows[0]?.description);
++    expect(rows.at(-1)?.visible).toBe(rows[0]?.visible);
+     expect(Math.abs(noted("refused choices", largestMove(rows, 1, rows.length - 1, BELOW)).px)).toBeLessThanOrEqual(STILL_PX);
+   } finally {
+     await alice.close();
+diff --git a/packages/dispatch/web/src/features/ask-body/AskBody.tsx b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+index 193ac012a4d855b0692cdf4a4ec312b292a9d22a..6e508e03de829ee8914431c3795686935f9c51d7 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -595,6 +595,7 @@ export function AskBody({
+     // must not hide the thread's subsequent terminal Rewrite state.
+     ask: completed && displayedAsk.state === "open" ? completed : displayedAsk,
+     blockFrame: questionSlot?.parentElement ?? null,
++    inBlock,
+     isApproval,
+     placeReady,
+     questionLabel,
+@@ -641,6 +642,7 @@ export function AskBody({
+       editor: questionSlot === null ? undefined : rewriting.blockText,
+       original: original !== undefined,
+       ready: rewriting.editorReady,
++      retainReducedFootprint: !inBlock,
+       release: () => setPlaceReady(true),
+     }
+   );
+diff --git a/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts b/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
+index 05eb355b31649024292bb8d7c3e3753b2be09dce..31ba87ca37fd56f1d48d5b60ee4b2a9976710da9 100644
+--- a/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
++++ b/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
+@@ -212,6 +212,7 @@ export interface AskRewrite {
+ export function useAskRewrite({
+   ask,
+   blockFrame,
++  inBlock,
+   isApproval,
+   placeReady,
+   questionLabel,
+@@ -220,6 +221,7 @@ export function useAskRewrite({
+ }: {
+   ask: Ask;
+   blockFrame: HTMLElement | null;
++  inBlock: boolean;
+   isApproval: boolean;
+   placeReady: boolean;
+   questionLabel: () => string;
+@@ -344,7 +346,8 @@ export function useAskRewrite({
+     placeReady,
+     `${ask.id}:${active?.at ?? String(startedRun)}`,
+     active !== undefined,
+-    waitingForEditor
++    waitingForEditor,
++    inBlock && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+   );
+   const draft = reveal.markdown;
+   // Each event describes the whole draft. A body without options restores the
+diff --git a/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts b/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
+index 6d703e395ee06f137aceaea8e1e0a0a105ba5eee..17987f33b7d62b8ed03558096ff67df2374c67f6 100644
+--- a/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
++++ b/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
+@@ -42,7 +42,8 @@ export function useDraftReveal(
+   placeReady: boolean,
+   run?: string,
+   replacing = false,
+-  waitingForEditor = false
++  waitingForEditor = false,
++  keepDraftUntilHandBack = false
+ ): DraftReveal {
+   const frame = snapshot === undefined ? undefined : completePrefix(snapshot) || undefined;
+   const [held, setHeld] = useState<{ run: string | undefined; text: string }>();
+@@ -53,7 +54,9 @@ export function useDraftReveal(
+   const markdown = frame !== undefined
+     ? nextWords(frame, remaining)
+     : waitingForEditor ? previous
+-    : (previous !== undefined || replacing) && !(settledDrawn && placeReady) ? settled : undefined;
++    : (previous !== undefined || replacing) && !(settledDrawn && placeReady)
++      ? (keepDraftUntilHandBack ? previous ?? settled : settled)
++      : undefined;
+   useLayoutEffect(() => {
+     if (markdown === undefined) {
+       setHeld(undefined);
+diff --git a/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts b/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
+index 8d442eba42b36ff80b682af2a7d0e4bad3e3f04f..256dc94fde50c20022840e52fdae5f914a0d5f53 100644
+--- a/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
++++ b/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
+@@ -113,6 +113,7 @@ interface Handoff {
+   readonly ready: boolean;
+   readonly original: boolean;
+   readonly card: Element | null;
++  readonly retainReducedFootprint: boolean;
+   readonly release: () => void;
+ }
+ 
+@@ -123,6 +124,7 @@ export function useGrowingBox(
+ ): (element: HTMLElement | null) => void {
+   const [box, setBox] = useState<HTMLElement | null>(null);
+   const floor = useRef(0);
++  const reducedAtStart = useRef(false);
+   const release = useRef(handoff?.release);
+   release.current = handoff?.release;
+   const editor = handoff?.editor;
+@@ -134,6 +136,7 @@ export function useGrowingBox(
+   const card = handoff?.card;
+   const original = handoff?.original;
+   const ready = handoff?.ready;
++  const retainReducedFootprint = handoff?.retainReducedFootprint ?? true;
+   useLayoutEffect(() => {
+     if (!box) return;
+     const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+@@ -181,11 +184,13 @@ export function useGrowingBox(
+       }
+       // The document can refresh before the mutation returns, including on a ready result.
+       floor.current = editor.getBoundingClientRect().height;
++      reducedAtStart.current = stillness();
+       reservation.current?.();
+       reservation.current = undefined;
+       const hold = reserve(editor, floor.current, "clip");
+       return () => hold?.cancel();
+     }
++    const fitEditorInReducedMotion = !retainReducedFootprint && reducedAtStart.current;
+     if (ready !== undefined && !growing && !original && filled) {
+       if (editor && !box.style.height && floor.current > 0) {
+         box.style.height = `${floor.current}px`;
+@@ -213,7 +218,7 @@ export function useGrowingBox(
+             // Even a shorter accepted edit would otherwise clamp a scrolled
+             // pane. Keep the editor usable inside the same measured area.
+             const footprint = box.getBoundingClientRect().height;
+-            if (footprint > 0 && Math.abs(height - footprint) > 0.5) {
++            if (!fitEditorInReducedMotion && footprint > 0 && Math.abs(height - footprint) > 0.5) {
+               reservation.current = holdUntilAway(editor, footprint);
+             }
+             free(box);
+@@ -248,16 +253,19 @@ export function useGrowingBox(
+       floor.current = Math.max(initial, editor?.getBoundingClientRect().height ?? 0);
+       box.style.overflow = "clip";
+       if (floor.current > 0) box.style.height = `${floor.current}px`;
++      let frozen: number | undefined;
+       const follow = () => {
+         const height = naturalHeight(box);
+         if (height <= 0) return;
+         // Keep a reduced-motion preview in the editor's footprint. A taller draft
+         // can scroll here without pushing the controls away and back on refusal.
+-        if (stillness() && initial > 0) {
+-          aim(initial);
+-          box.style.overflow = height > initial ? "auto" : "clip";
++        if (!fitEditorInReducedMotion && stillness() && initial > 0) {
++          const footprint = retainReducedFootprint ? initial : (frozen ??= box.getBoundingClientRect().height);
++          aim(footprint);
++          box.style.overflow = height > footprint ? "auto" : "clip";
+           return;
+         }
++        frozen = undefined;
+         box.style.overflow = "clip";
+         floor.current = Math.max(floor.current, height);
+         aim(floor.current);
+@@ -326,6 +334,6 @@ export function useGrowingBox(
+       drawn.disconnect();
+       watch.disconnect();
+     };
+-  }, [box, growing, filled, editor, ready, original, card]);
++  }, [box, growing, filled, editor, ready, original, card, retainReducedFootprint]);
+   return setBox;
+ }

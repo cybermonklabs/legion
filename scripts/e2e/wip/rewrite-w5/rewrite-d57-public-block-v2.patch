@@ -1,0 +1,2534 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..378461076ce35f96ab0f4f8eafca9059c641cd5a
+--- /dev/null
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -0,0 +1,995 @@
++/** @stack real */
++
++import type { AskOption } from "../web/src/api/types";
++import { createIssue, getArtifactText } from "./api";
++import {
++  askNow,
++  asTester,
++  BLOCK,
++  badgeOf,
++  DEFINING_PARAGRAPH,
++  FIRST_LINE,
++  keptRewrite,
++  OPTIONS,
++  openSurface,
++  PROJECT,
++  REF_LINE,
++  RUN_LINK,
++  rewriteRule,
++  rewriteText,
++  type Seeded,
++  seedProject,
++  seedSurface,
++} from "./ask-card";
++import { indexedBlockAsk } from "./editor";
++import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
++import { settledValue } from "./settled";
++import { expect, type Locator, type Page, test } from "./test";
++import { asUser } from "./users";
++
++const PARAGRAPHS = [
++  "The flip audit compares each ledger row with its mirror before a move, and it stops the move when a row and its mirror disagree. Today it runs after the nightly export, so a move that starts while the export is still writing is checked against rows that are up to an hour old, and a stale row can pass the check.",
++  "Two teams read the result of the audit. The ledger team wants the audit to run first, because a stopped move costs little to start again and a bad move costs a day to undo. The export team wants the move to run first, because the export holds a lock on the ledger and an audit that waits for that lock can miss its window. Both teams agree that the audit must see every row once.",
++  "Should the flip audit run before the ledger moves, or should the move go first and the audit check it after the export lets go of its lock? The second way keeps the export on time but lets a bad move stand until the audit reaches it, which on a busy night can be the next morning.",
++] as const;
++
++const REWRITTEN_PARAGRAPHS = [
++  "Before any ledger row moves, the flip audit compares that row with its mirror, and it stops the move when the two disagree. At present the audit runs only after the nightly export ends, so a move that starts while the export is still writing is checked against rows that can be as much as an hour old, and a stale row can then pass the check without anyone noticing.",
++  "Two teams depend on what the audit finds. The ledger team asks for the audit to run first: a move that the audit stops costs little to start again, while a bad move that goes through can take a full day to undo. The export team asks for the move to run first: the export holds a lock on the ledger, and an audit that has to wait for that lock can miss the window it was given. Both teams agree that the audit has to see every row once.",
++  "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
++] as const;
++
++const VIEWPORT = { height: 900, width: 1440 };
++const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
++const STEP_PX = 16;
++const STILL_PX = 1;
++const AFTER_END_MS = 5_000;
++const DRAWING_MS = 9_000;
++
++function questionOf(paragraphs: readonly string[]): string {
++  const [first, second, third] = paragraphs;
++  return `${FIRST_LINE}\n${first}\n\n${second}\n\n${third}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`;
++}
++
++async function seedBlock(): Promise<Seeded> {
++  const options = OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n");
++  const spec = `# Flip audit\n\n${DEFINING_PARAGRAPH}\n\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${questionOf(PARAGRAPHS)}\n\n${options}\n:::\n`;
++  const issue = await createIssue(
++    { assignee: "alice", force: true, project: PROJECT, spec, title: "Flip audit" },
++    asTester
++  );
++  const ask = await indexedBlockAsk(issue.key, BLOCK);
++  return { artifactId: issue.primary_artifact_id, askId: ask.id, issueKey: issue.key };
++}
++
++function rewritten(question: string): string {
++  let text = question;
++  let replaced = 0;
++  PARAGRAPHS.forEach((paragraph, index) => {
++    if (!text.includes(paragraph)) return;
++    text = text.replace(paragraph, () => REWRITTEN_PARAGRAPHS[index] ?? paragraph);
++    replaced += 1;
++  });
++  if (replaced === 0)
++    throw new Error(`the recorded question holds no seeded paragraph: ${JSON.stringify(text)}`);
++  return text;
++}
++
++const LONGER = " It also says when the team that loses this choice hears of it, and from whom.";
++
++async function longerDescription(askId: string): Promise<string> {
++  const ask = await askNow(askId);
++  const [first, second] = ask.options ?? [];
++  if (first === undefined || second === undefined)
++    throw new Error("the ask has fewer than two options");
++  const options: AskOption[] = [
++    first,
++    { ...second, description: `${second.description ?? ""}${LONGER}`.trim() },
++  ];
++  return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
++}
++
++async function relabelled(askId: string, change = rewritten): Promise<string> {
++  const ask = await askNow(askId);
++  const [first, second] = ask.options ?? [];
++  if (first === undefined || second === undefined)
++    throw new Error("the ask has fewer than two options");
++  const options: AskOption[] = [first, { ...second, label: `${second.label} now` }];
++  return rewriteText(change(await recordedBody(askId)), options, ask.multiple);
++}
++
++async function recordedBody(askId: string): Promise<string> {
++  const text = JSON.parse(await keptRewrite(askId, (question) => question)) as { body: string };
++  return text.body;
++}
++
++type Place = "document page" | "reading pane" | "ask in no document";
++
++interface Opened {
++  readonly frame: Locator;
++  readonly card: Locator;
++  readonly frameSelector: string;
++  readonly cardSelector: string;
++  readonly question: Locator;
++}
++
++async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Opened> {
++  const cardOf = `[data-ask-card="${seeded.askId}"]`;
++  if (place === "ask in no document") {
++    await openSurface(page, "reading pane", seeded);
++    const cardSelector = `[data-testid="inbox-pane"] ${cardOf}`;
++    const card = page.locator(cardSelector);
++    await expect(card, "the reading pane draws the ask's card").toHaveCount(1);
++    return {
++      card,
++      cardSelector,
++      frame: card,
++      frameSelector: cardSelector,
++      question: card.locator("[data-ask-question]"),
++    };
++  }
++  const blockFrame = `[data-proof-block-type="ask"]:has(${cardOf})`;
++  const frameSelector =
++    place === "reading pane" ? `[data-testid="inbox-pane"] ${blockFrame}` : blockFrame;
++  await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", seeded);
++  await page.setViewportSize(BLOCK_VIEWPORT);
++  const frame = page.locator(frameSelector);
++  await expect(frame, `the ${place} draws the decision block`).toHaveCount(1);
++  return {
++    card: frame.locator(cardOf),
++    cardSelector: `${frameSelector} ${cardOf}`,
++    frame,
++    frameSelector,
++    question: frame.locator("[data-proof-block-content]"),
++  };
++}
++
++async function placeBeforePress(page: Page, opened: Opened, place: Place): Promise<void> {
++  const option = opened.card.locator("[data-ask-option]").first();
++  await option.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
++  await expect(option).toBeFocused();
++  const options = opened.card
++    .locator("fieldset")
++    .filter({ has: page.locator("[data-ask-option]") });
++  await options.evaluate((element) => element.scrollIntoView({ block: "center" }));
++  const placed = await settledValue("the card's place before the press", async () => ({
++    options: await options.evaluate((element) => {
++      const rect = element.getBoundingClientRect();
++      return { bottom: Math.round(rect.bottom), top: Math.round(rect.top) };
++    }),
++    question: await opened.question.evaluate((element) =>
++      Math.round(element.getBoundingClientRect().top)
++    ),
++  }));
++  expect(placed.options.top, "the options are in view").toBeGreaterThanOrEqual(0);
++  const height = place === "ask in no document" ? VIEWPORT.height : BLOCK_VIEWPORT.height;
++  expect(placed.options.bottom, "the options are in view").toBeLessThanOrEqual(height);
++  if (place !== "ask in no document") {
++    expect(placed.question, "the question's top is above the window").toBeLessThan(0);
++  }
++  await expect(option).toBeFocused();
++}
++
++interface Sample {
++  readonly t: number;
++  readonly options: number | null;
++  readonly answer: number | null;
++  readonly scrollY: number;
++  readonly pane: number | null;
++  readonly question: number | null;
++  readonly height: number | null;
++  readonly content: number | null;
++  readonly holder: number | null;
++  readonly asked: string;
++  readonly visible: string;
++  readonly original: boolean;
++  readonly badge: string | null;
++  readonly live: string | null;
++  readonly busy: string | null;
++  readonly focusKept: boolean;
++  readonly margin: boolean;
++  readonly wording: string | null;
++}
++
++declare global {
++  interface Window {
++    __placeSamples?: Sample[];
++    __reducedAt?: { readonly nextFrame: number; readonly sample: Sample };
++  }
++}
++
++function startSampler(
++  page: Page,
++  opened: Opened,
++  askId: string,
++  watchPreference = false
++): Promise<void> {
++  return page.evaluate(
++    ({ askId, cardSelector, frameSelector, marker, watchPreference }) => {
++      const samples: Sample[] = [];
++      window.__placeSamples = samples;
++      const focused = document.activeElement;
++      const tenths = (value: number) => Math.round(value * 10) / 10;
++      const topOf = (element: Element | null | undefined) =>
++        element == null ? null : tenths(element.getBoundingClientRect().top);
++      const read = (t: number): Sample => {
++        const frame = document.querySelector(frameSelector);
++        const card = document.querySelector(cardSelector);
++        const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
++          (set) => set.querySelector("[data-ask-option]") !== null
++        );
++        const inBlock = frame !== card;
++        const slot = inBlock
++          ? frame?.querySelector("[data-dispatch-ask-question] [data-ask-question]")
++          : card?.querySelector("[data-ask-question]");
++        const pane = document.querySelector('[data-testid="inbox-pane-scroller"]');
++        const original = inBlock && (frame?.hasAttribute("data-ask-original") ?? false);
++        const shown =
++          !inBlock || original ? slot : frame?.querySelector(":scope > [data-proof-block-content]");
++        const box = shown?.getBoundingClientRect();
++        const text = original || !inBlock ? shown?.firstElementChild : shown;
++        const scrolled = window.scrollY + (pane?.scrollTop ?? 0);
++        const holderBox = (frame ?? card)?.getBoundingClientRect();
++        const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
++          (copy) => copy !== card && !(frame?.contains(copy) ?? false)
++        );
++        return {
++          answer: topOf(card?.querySelector("[data-ask-answer]")),
++          asked:
++            (inBlock && !original ? "" : (slot?.textContent?.trim() ?? "")) ||
++            (card?.querySelector("[data-ask-question]")?.textContent?.trim() ?? ""),
++          badge: (frame ?? card)?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
++          busy: slot?.getAttribute("aria-busy") ?? null,
++          content: text == null ? null : tenths(text.getBoundingClientRect().height),
++          focusKept: document.activeElement === focused,
++          height: box === undefined ? null : tenths(box.height),
++          holder: holderBox === undefined ? null : tenths(holderBox.top + scrolled),
++          live: slot?.getAttribute("aria-live") ?? null,
++          margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
++          options: topOf(options),
++          original,
++          pane: pane === null ? null : pane.scrollTop,
++          question: box === undefined ? null : tenths(box.top + scrolled),
++          wording: slot?.getAttribute("data-ask-wording") ?? null,
++          visible: shown?.textContent?.trim() ?? "",
++          scrollY: window.scrollY,
++          t,
++        };
++      };
++      const sample = (t: number) => {
++        samples.push(read(t));
++        requestAnimationFrame(sample);
++      };
++      if (watchPreference) {
++        matchMedia("(prefers-reduced-motion: reduce)").addEventListener(
++          "change",
++          (event) => {
++            if (event.matches) {
++              window.__reducedAt = { nextFrame: samples.length, sample: read(performance.now()) };
++            }
++          },
++          { once: true }
++        );
++      }
++      return new Promise<void>((resolve) =>
++        requestAnimationFrame((t) => {
++          sample(t);
++          requestAnimationFrame(() => resolve());
++        })
++      );
++    },
++    {
++      askId,
++      cardSelector: opened.cardSelector,
++      frameSelector: opened.frameSelector,
++      marker: MARKER,
++      watchPreference,
++    }
++  );
++}
++
++async function samplesOf(page: Page): Promise<Sample[]> {
++  const samples = await page.evaluate(() => window.__placeSamples ?? []);
++  expect(samples.length, "the sampler recorded frames").toBeGreaterThan(30);
++  return samples;
++}
++
++type Measure = "options" | "answer" | "scrollY" | "pane" | "question" | "height" | "holder";
++
++interface Move {
++  readonly at: number;
++  readonly measure: Measure;
++  readonly px: number;
++}
++
++function movesInto(
++  samples: readonly Sample[],
++  index: number,
++  measures: readonly Measure[]
++): Move[] {
++  const before = samples[index - 1];
++  const after = samples[index];
++  if (before === undefined || after === undefined) return [];
++  return measures.flatMap((measure) => {
++    const from = before[measure];
++    const to = after[measure];
++    if (from === null || to === null) return [];
++    const at = Math.round(after.t - (samples[0]?.t ?? after.t));
++    return [{ at, measure, px: Math.round((to - from) * 10) / 10 }];
++  });
++}
++
++function largestMove(
++  samples: readonly Sample[],
++  from: number,
++  to: number,
++  measures: readonly Measure[]
++): Move {
++  let largest: Move = { at: 0, measure: measures[0] ?? "options", px: 0 };
++  for (let index = Math.max(from, 1); index <= to; index += 1) {
++    for (const move of movesInto(samples, index, measures)) {
++      if (Math.abs(move.px) > Math.abs(largest.px)) largest = move;
++    }
++  }
++  return largest;
++}
++
++function gapMove(samples: readonly Sample[], index: number): number {
++  const gap = (sample: Sample | undefined): number | null =>
++    sample === undefined || sample.options === null || sample.question === null
++      ? null
++      : sample.options - sample.question + sample.scrollY + (sample.pane ?? 0);
++  const from = gap(samples[index - 1]);
++  const to = gap(samples[index]);
++  return from === null || to === null ? 0 : Math.round((to - from) * 10) / 10;
++}
++
++function noted(name: string, move: Move): Move {
++  test.info().annotations.push({
++    description: `${move.px} px of ${move.measure}, ${move.at} ms after sampling began`,
++    type: name,
++  });
++  return move;
++}
++
++function firstWordsAt(samples: readonly Sample[]): number {
++  const baseline = samples[0]?.asked ?? "";
++  const index = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== baseline);
++  expect(index, "a frame drew the draft's first words").toBeGreaterThan(0);
++  return index;
++}
++
++function savedWordingAt(samples: readonly Sample[], after: number): number {
++  const drawing = samples.findIndex(
++    (sample, index) => index >= after && sample.wording === "shown"
++  );
++  expect(drawing, "the card drew a wording of its own").toBeGreaterThanOrEqual(0);
++  const index = samples.findIndex((sample, at) => at > drawing && sample.wording === "saved");
++  expect(index, "a frame drew the saved wording in the card").toBeGreaterThan(0);
++  return index;
++}
++
++function handBackAt(samples: readonly Sample[], after: number): number {
++  const drafting = samples.findIndex((sample, index) => index >= after && sample.original);
++  expect(drafting, "the block's own text was hidden for the draft").toBeGreaterThanOrEqual(0);
++  const index = samples.findIndex((sample, at) => at > drafting && !sample.original);
++  expect(index, "a frame gave the block's own text back").toBeGreaterThan(0);
++  return index;
++}
++
++function lastIndexBy(samples: readonly Sample[], until: number): number {
++  let index = 0;
++  while (index + 1 < samples.length && (samples[index + 1]?.t ?? Infinity) <= until) index += 1;
++  expect(samples[samples.length - 1]?.t ?? 0, "the sampler ran past the window").toBeGreaterThan(
++    until
++  );
++  return index;
++}
++
++interface HeightChange {
++  readonly steps: number[];
++  readonly px: number;
++}
++
++function heightChanges(samples: readonly Sample[], last: number): HeightChange[] {
++  const runs: HeightChange[] = [];
++  let steps: number[] = [];
++  const close = () => {
++    if (steps.length > 0) runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
++    steps = [];
++  };
++  for (let index = 1; index <= last; index += 1) {
++    const [move] = movesInto(samples, index, ["height"]);
++    const retargeted = [index, index - 1].some(
++      (at) => at >= 1 && samples[at]?.content !== samples[at - 1]?.content
++    );
++    if (retargeted) close();
++    if (move !== undefined && Math.abs(move.px) > 0.5) steps.push(move.px);
++    else close();
++  }
++  close();
++  return runs;
++}
++
++function easesOut(steps: readonly number[]): boolean {
++  return steps.every(
++    (step, index) => index < 1 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
++  );
++}
++
++function expectRefusalHandBack(
++  samples: readonly Sample[],
++  ended: number,
++  replaced: number,
++  last: number
++): void {
++  const initial = samples[0];
++  const draft = samples[replaced - 1];
++  const saved = samples[replaced];
++  const final = samples[last];
++  if (initial?.height == null || draft?.height == null || saved?.height == null || !final) {
++    throw new Error("The sampler missed the original, draft or saved question area");
++  }
++  expect(draft.visible, "the taller draft was drawn until hand-back").toContain(MARKER);
++  expect(saved.visible, "hand-back draws the original wording").toBe(initial.visible);
++  expect(final.visible, "the saved wording stays visible").toBe(initial.visible);
++  expect(
++    Math.abs(saved.height - initial.height),
++    "the saved area returns to its original height"
++  ).toBeLessThanOrEqual(STILL_PX);
++  const delta = saved.height - draft.height;
++  expect(delta, "the draft area was taller than the saved question").toBeLessThan(-STILL_PX);
++
++  for (const control of ["options", "answer"] as const) {
++    const offset = (row: Sample | undefined): number => {
++      if (row?.[control] == null || row.question == null) {
++        throw new Error(`The sampler missed the question or ${control}`);
++      }
++      return row[control] - row.question + row.scrollY + (row.pane ?? 0);
++    };
++    const moves = samples.slice(ended, last + 1).flatMap((row, index) => {
++      const at = ended + index;
++      const px = offset(row) - offset(samples[at - 1]);
++      return Math.abs(px) > STILL_PX ? [{ at, px }] : [];
++    });
++    expect(moves.map(({ at }) => at), `${control} moved exactly once at hand-back`).toStrictEqual([
++      replaced,
++    ]);
++    expect(
++      Math.abs((moves[0]?.px ?? 0) - delta),
++      `${control} followed the measured height change`
++    ).toBeLessThanOrEqual(STILL_PX);
++    expect(
++      Math.abs(offset(final) - offset(initial)),
++      `${control} returned to its original place`
++    ).toBeLessThanOrEqual(STILL_PX);
++  }
++}
++
++test("the ease check refuses a change whose steps grow", () => {
++  expect(easesOut([8, 1, 16, 2])).toBe(false);
++  expect(easesOut([1, 16, 12, 8, 4])).toBe(false);
++  expect(easesOut([16, 12, 8, 4, 1])).toBe(true);
++  expect(easesOut([7, 6, 4, 2, 1])).toBe(true);
++});
++
++async function pressRewrite(page: Page, askId: string): Promise<void> {
++  const answered = page.waitForResponse(
++    (response) =>
++      response.request().method() === "POST" &&
++      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
++  );
++  await page.keyboard.press("r");
++  expect((await answered).status()).toBe(202);
++}
++
++const ALL: readonly Measure[] = [
++  "options",
++  "answer",
++  "scrollY",
++  "pane",
++  "question",
++  "height",
++  "holder",
++];
++const MARKER = "Before any ledger row moves";
++
++interface Expected {
++  readonly inBlock: boolean;
++  readonly reduced: boolean;
++  readonly margin: boolean;
++  readonly end: string;
++  readonly movesOnce?: boolean;
++}
++
++const UNMEASURABLE_GAP_MS = 50;
++
++function expectMeasured(samples: readonly Sample[], last: number): void {
++  const gaps = samples
++    .slice(1, last + 1)
++    .map((sample, index) => ({
++      at: Math.round(sample.t - (samples[0]?.t ?? sample.t)),
++      ms: Math.round(sample.t - (samples[index]?.t ?? sample.t)),
++    }))
++    .filter((gap) => gap.ms > UNMEASURABLE_GAP_MS);
++  test.info().annotations.push({
++    description: gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none",
++    type: "gaps the reading missed",
++  });
++  expect(
++    gaps,
++    `the reading missed frames, so this run measures nothing: ${gaps
++      .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
++      .join(", ")}`
++  ).toStrictEqual([]);
++}
++
++function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
++  expectMeasured(samples, last);
++  const firstWords = firstWordsAt(samples);
++  const ended = samples.findIndex((sample) => sample.badge === expected.end);
++  expect(ended, `a frame drew the ${expected.end} badge`).toBeGreaterThan(firstWords);
++  const first = noted(
++    "move in the frame of the first draft words",
++    largestMove(samples, firstWords, firstWords, ALL)
++  );
++  expect(
++    Math.abs(first.px),
++    `the frame of the first draft words moves ${first.measure} by ${first.px} px`
++  ).toBeLessThanOrEqual(STILL_PX);
++  const replaced = expected.inBlock
++    ? handBackAt(samples, firstWords)
++    : savedWordingAt(samples, firstWords);
++  const above: readonly Measure[] = ["question", "holder"];
++  const top = noted(
++    "largest move of the question's top and above",
++    largestMove(samples, 1, last, above)
++  );
++  expect(
++    Math.abs(top.px),
++    `${top.measure} moves ${top.px} px, ${top.at} ms after sampling began`
++  ).toBeLessThanOrEqual(STILL_PX);
++  const changes = heightChanges(samples, last);
++  test.info().annotations.push({
++    description: changes.map((change) => change.steps.join(" ")).join(" | "),
++    type: "steps of each change of the question's height",
++  });
++  if (expected.reduced) {
++    for (const change of changes) {
++      expect(change.steps.length, `a ${change.px} px change of height is whole in one frame`).toBe(
++        1
++      );
++    }
++    const moved = samples
++      .map((_, index) => index)
++      .filter(
++        (index) => index >= ended && index <= last && Math.abs(gapMove(samples, index)) > STILL_PX
++      );
++    test.info().annotations.push({
++      description: moved
++        .map(
++          (index) =>
++            `${gapMove(samples, index)} px at ${Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0))} ms`
++        )
++        .join(", "),
++      type: "frames that move what is below the question",
++    });
++    expect(
++      moved.filter((index) => index !== replaced),
++      `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
++    ).toStrictEqual([]);
++    if (expected.movesOnce) expectRefusalHandBack(samples, ended, replaced, last);
++  } else {
++    const replace = noted(
++      "move in the frame of the saved wording",
++      largestMove(samples, replaced, replaced, ALL)
++    );
++    expect(
++      Math.abs(replace.px),
++      `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
++    ).toBeLessThanOrEqual(STILL_PX);
++    if (!expected.inBlock) {
++      const handOver = samples
++        .map((_, index) => index)
++        .filter(
++          (index) =>
++            index >= replaced &&
++            index <= last &&
++            Math.abs(movesInto(samples, index, ["height"])[0]?.px ?? 0) > STILL_PX
++        );
++      expect(
++        handOver.length,
++        "the card's own drawing is a different height from the draft's, so the hand-over changes the place's height"
++      ).toBeGreaterThan(0);
++    }
++    const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
++    expect(
++      Math.abs(largest.px),
++      `the largest one-frame move is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
++    ).toBeLessThanOrEqual(STEP_PX);
++    for (const change of changes) {
++      if (Math.abs(change.px) > STEP_PX) {
++        expect(
++          change.steps.length,
++          `a ${change.px} px change of height takes at least 3 frames`
++        ).toBeGreaterThanOrEqual(3);
++      }
++      expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
++    }
++  }
++  const drawing = samples[firstWords];
++  expect(drawing?.live, "the draft's region is a polite live region").toBe("polite");
++  expect(drawing?.busy, "the draft's region is busy while the words come").toBe("true");
++  expect(samples[last]?.busy ?? null, "the region is not busy once the text settles").toBeNull();
++  const lost = samples.findIndex((sample, index) => index <= last && !sample.focusKept);
++  expect(lost, "the focus stays on the reader's option through the draft and the end").toBe(-1);
++  if (expected.margin) {
++    expect(
++      samples.some((sample, index) => index < ended && sample.margin),
++      "the margin's card shows the draft's words before the end"
++    ).toBe(true);
++  }
++}
++
++function drawnSamples(move: number): Sample[] {
++  const frames = 540;
++  const saved = 120;
++  return Array.from({ length: frames }, (_, index) => {
++    const after = index >= saved;
++    const moved = index >= saved ? move : 0;
++    return {
++      answer: 600 + moved,
++      asked: index < 10 ? "the agent's question" : "the rewritten question",
++      badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
++      busy: index >= saved ? null : "true",
++      content: 300,
++      focusKept: true,
++      height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 40 ? 6 : 0),
++      holder: 100,
++      live: "polite",
++      margin: false,
++      options: 400 + moved,
++      original: false,
++      pane: null,
++      question: 200,
++      scrollY: 0,
++      t: index * 16.7,
++      visible: after ? "the saved question" : "the rewritten question",
++      wording: after ? "saved" : "shown",
++    };
++  });
++}
++
++test("the rows catch a move in the frame that draws the saved wording", () => {
++  const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
++  expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
++  expect(() => expectNoJump(drawnSamples(10), 500, still)).toThrow(/saved wording/);
++});
++
++function stalledSamples(jump: number): Sample[] {
++  const samples = drawnSamples(0);
++  const stall = 200;
++  const gap = 133;
++  return samples.map((sample, index) => ({
++    ...sample,
++    answer: (sample.answer ?? 0) + (index >= stall ? jump : 0),
++    options: (sample.options ?? 0) + (index >= stall ? jump : 0),
++    t: sample.t + (index >= stall ? gap : 0),
++  }));
++}
++
++test("a reading that missed frames is reported, not passed", () => {
++  const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
++  expect(() => expectNoJump(stalledSamples(0), 500, still)).toThrow(/measures nothing/);
++  expect(() => expectNoJump(stalledSamples(33), 500, still)).toThrow(/measures nothing/);
++  expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
++});
++
++async function seedPlace(place: Place): Promise<Seeded> {
++  if (place !== "ask in no document") return seedBlock();
++  return seedSurface("reading pane", {
++    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`,
++  });
++}
++
++const ROWS = [
++  { place: "document page", reduced: false },
++  { place: "reading pane", reduced: false },
++  { place: "ask in no document", reduced: false },
++  { place: "document page", reduced: true },
++] as const satisfies readonly { place: Place; reduced: boolean }[];
++
++for (const { place, reduced } of ROWS) {
++  // SLOW(>=2s): a 1 s wait, a rewrite in 50 ms pieces, and every frame to 1 s after it applies.
++  test(`a question keeps its place through a Rewrite: ${place}${reduced ? ", reduced motion" : ""}`, async ({
++    browser,
++  }) => {
++    await seedProject();
++    const inBlock = place !== "ask in no document";
++    const seeded = await seedPlace(place);
++    const question = await recordedBody(seeded.askId);
++    expect(question.length, "the seeded question is long").toBeGreaterThan(inBlock ? 1_000 : 500);
++    expect(rewritten(question).length, "the rewrite is longer").toBeGreaterThan(question.length);
++    const reply = inBlock
++      ? await longerDescription(seeded.askId)
++      : await keptRewrite(seeded.askId, rewritten);
++    await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
++    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++    try {
++      const page = await alice.newPage();
++      if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
++      const opened = await openPlace(page, place, seeded);
++      await placeBeforePress(page, opened, place);
++      await startSampler(page, opened, seeded.askId);
++      await pressRewrite(page, seeded.askId);
++      await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
++      await page.waitForTimeout(AFTER_END_MS + 200);
++
++      const samples = await samplesOf(page);
++      const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
++      const last = lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
++      expectNoJump(samples, last, {
++        end: "Rewritten",
++        inBlock,
++        margin: place === "document page",
++        reduced,
++      });
++      for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
++        if (question.includes(PARAGRAPHS[index] ?? "")) {
++          await expect(opened.question).toContainText(paragraph);
++        }
++      }
++      if (inBlock) {
++        await expect(
++          opened.card.getByRole("radio", { name: new RegExp(LONGER.trim().slice(0, 40)) })
++        ).toHaveCount(1);
++        expect((await getArtifactText(seeded.artifactId)).markdown).toContain(
++          REWRITTEN_PARAGRAPHS[1]
++        );
++      }
++    } finally {
++      await alice.close();
++    }
++  });
++}
++
++for (const { reduced, sameQuestion } of [
++  { reduced: false, sameQuestion: false },
++  { reduced: true, sameQuestion: false },
++  { reduced: true, sameQuestion: true },
++]) {
++  const suffix = sameQuestion ? ", only an option changed" : reduced ? ", reduced motion" : "";
++  // SLOW(>=2s): a rewrite in 50 ms pieces that Dispatch refuses, and every frame to 1 s after.
++  test(`a decision block's question keeps its place when a streamed Rewrite is refused${suffix}`, async ({
++    browser,
++  }) => {
++    await seedProject();
++    const seeded = await seedBlock();
++    const before = await getArtifactText(seeded.artifactId);
++    const reply = await relabelled(seeded.askId, sameQuestion ? (question) => question : rewritten);
++    await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
++    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++    try {
++      const page = await alice.newPage();
++      if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
++      const opened = await openPlace(page, "document page", seeded);
++      await placeBeforePress(page, opened, "document page");
++      await startSampler(page, opened, seeded.askId);
++      await pressRewrite(page, seeded.askId);
++      await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
++      await page.waitForTimeout(AFTER_END_MS + 200);
++
++      const samples = await samplesOf(page);
++      const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
++      const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
++      if (reduced && !sameQuestion) {
++        await test.info().attach("reduced-motion-refusal-frames", {
++          body: JSON.stringify(samples),
++          contentType: "application/json",
++        });
++        const handBack = handBackAt(samples, firstWordsAt(samples));
++        const wrongAnswerDelta = samples.map((sample, index) => ({
++          ...sample,
++          answer: sample.answer === null || index < handBack ? sample.answer : sample.answer - 10,
++        }));
++        expect(() => expectRefusalHandBack(wrongAnswerDelta, failed, handBack, last)).toThrow(
++          /answer followed the measured height change/
++        );
++      }
++      expectNoJump(samples, last, {
++        end: "Rewrite failed",
++        inBlock: true,
++        margin: false,
++        movesOnce: reduced && !sameQuestion,
++        reduced,
++      });
++      if (sameQuestion) {
++        const move = noted(
++          "largest step when only the refused option changed",
++          largestMove(samples, 1, last, ALL)
++        );
++        expect(Math.abs(move.px)).toBeLessThanOrEqual(STILL_PX);
++      }
++
++      for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);
++      await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
++      expect((await getArtifactText(seeded.artifactId)).markdown).toBe(before.markdown);
++    } finally {
++      await alice.close();
++    }
++  });
++}
++
++// SLOW(>=2s): switch preferences only after recording actual draft growth.
++test("turning reduced motion on stops an active decision height change", async ({ browser }) => {
++  await seedProject();
++  const seeded = await seedBlock();
++  await setModelRules([rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 })]);
++  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++  try {
++    const page = await alice.newPage();
++    const opened = await openPlace(page, "document page", seeded);
++    await placeBeforePress(page, opened, "document page");
++    await startSampler(page, opened, seeded.askId, true);
++    await pressRewrite(page, seeded.askId);
++    await page.waitForFunction(() => {
++      const rows = window.__placeSamples;
++      const before = rows?.at(-2);
++      const current = rows?.at(-1);
++      return (
++        before?.height != null &&
++        current?.height != null &&
++        current.content != null &&
++        current.original &&
++        current.badge === "Rewriting…" &&
++        current.height - before.height > 0.5 &&
++        current.content - current.height > 2
++      );
++    });
++    await page.emulateMedia({ reducedMotion: "reduce" });
++    await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
++    await expect(opened.question).toBeVisible();
++    await page.waitForTimeout(AFTER_END_MS + 200);
++    const samples = await samplesOf(page);
++    const changed = await page.evaluate(() => window.__reducedAt);
++    if (changed === undefined || changed.nextFrame < 3 || changed.nextFrame >= samples.length) {
++      throw new Error("The sampler missed the preference change");
++    }
++    const { nextFrame, sample: atChange } = changed;
++    expect(atChange.original, "the preference changed while the draft was still drawn").toBe(true);
++    const before = samples[nextFrame - 1];
++    expect(
++      (before?.content ?? 0) - (before?.height ?? 0),
++      "the ease had more height to cover"
++    ).toBeGreaterThan(1);
++    expect(largestMove(samples, nextFrame - 3, nextFrame - 1, ["height"]).px).toBeGreaterThan(0.5);
++    expectMeasured(samples, samples.length - 1);
++    const after = [atChange, ...samples.slice(nextFrame)];
++    await test.info().attach("reduced-motion-change-frames", {
++      body: JSON.stringify({ changed, samples }),
++      contentType: "application/json",
++    });
++    expect(
++      after.every(
++        (row) =>
++          row.height !== null && row.question !== null && row.options !== null && row.answer !== null
++      )
++    ).toBe(true);
++    expect(
++      Math.abs(largestMove(after, 1, after.length - 1, ALL).px),
++      "the preference change held the question and both controls in place"
++    ).toBeLessThanOrEqual(STILL_PX);
++    expect(samples.at(-1)?.visible).toBe(samples[0]?.visible);
++  } finally {
++    await alice.close();
++  }
++});
++
++// SLOW(>=2s): interrupt the hand-back as soon as the completed badge appears.
++test("the original wording toggle interrupts a decision block hand-back", async ({ browser }) => {
++  await seedProject();
++  const seeded = await seedBlock();
++  await setModelRules([rewriteRule(await longerDescription(seeded.askId), { chunkMs: 50 })]);
++  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++  try {
++    const page = await alice.newPage();
++    const opened = await openPlace(page, "document page", seeded);
++    await placeBeforePress(page, opened, "document page");
++    await opened.frame.evaluate((frame) => {
++      const watch = new MutationObserver(() => {
++        if (
++          !frame.hasAttribute("data-ask-original") ||
++          !frame.querySelector('[data-ask-rewrite="rewritten"]')
++        ) return;
++        watch.disconnect();
++        document.activeElement?.dispatchEvent(
++          new KeyboardEvent("keydown", { key: "w", bubbles: true })
++        );
++      });
++      watch.observe(frame, { attributes: true, childList: true, subtree: true });
++    });
++    await pressRewrite(page, seeded.askId);
++    await expect(badgeOf(opened.frame)).toHaveText("Original");
++    const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
++    for (const paragraph of PARAGRAPHS) await expect(slot).toContainText(paragraph);
++    await expect
++      .poll(() => slot.evaluate((node) => node.scrollHeight - node.clientHeight))
++      .toBeLessThanOrEqual(STILL_PX);
++    await page.keyboard.press("w");
++    await expect(opened.question).toBeVisible();
++    await expect(opened.question).toContainText(MARKER);
++    await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
++  } finally {
++    await alice.close();
++  }
++});
++
++// SLOW(>=2s): the second press uses a separate stream before the first hand-back ends.
++test("a second accepted Rewrite draws only the second run's draft", async ({ browser }) => {
++  await seedProject();
++  const seeded = await seedBlock();
++  const second = "The second audit now checks each row in the ledger.";
++  const first = await longerDescription(seeded.askId);
++  const next = first.replace(MARKER, second);
++  const split = next.indexOf(second);
++  expect(split).toBeGreaterThan(0);
++  const rule = rewriteRule(next);
++  await setModelRules([rewriteRule(first, { chunkMs: 50 })]);
++  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++  try {
++    const page = await alice.newPage();
++    let streams = 0;
++    page.on("request", (request) => {
++      if (new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/rewrites/stream`) streams++;
++    });
++    const opened = await openPlace(page, "document page", seeded);
++    await placeBeforePress(page, opened, "document page");
++    await startSampler(page, opened, seeded.askId);
++    await pressRewrite(page, seeded.askId);
++    const slot = opened.frame.locator("[data-dispatch-ask-question]");
++    await expect(slot).toContainText(MARKER);
++    await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter: split + second.length } }]);
++    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
++    await expect(opened.frame).toHaveAttribute("data-ask-original", "");
++    await pressRewrite(page, seeded.askId);
++    await expect(slot).toContainText(second);
++    await expect(slot).not.toContainText(MARKER);
++    expect(streams).toBe(2);
++    expect(await releaseModelCalls()).toBe(1);
++    await expect(opened.question).toBeVisible();
++    await expect(opened.question).toContainText(second);
++    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(second);
++    await test.info().attach("two-rewrite-frames", {
++      body: JSON.stringify({ streams, samples: await samplesOf(page) }),
++      contentType: "application/json",
++    });
++  } finally {
++    await resetFakeModel();
++    await alice.close();
++  }
++});
++// SLOW(>=2s): a card is opened and nothing is pressed, and every frame is read for 9 s.
++test("a card with no Rewrite draws its question once and never moves", async ({ browser }) => {
++  await seedProject();
++  const seeded = await seedPlace("ask in no document");
++  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
++  try {
++    const page = await alice.newPage();
++    const opened = await openPlace(page, "ask in no document", seeded);
++    await placeBeforePress(page, opened, "ask in no document");
++    await startSampler(page, opened, seeded.askId);
++    await page.waitForTimeout(DRAWING_MS);
++    const samples = await samplesOf(page);
++    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + DRAWING_MS - 500);
++    const largest = noted(
++      "largest one-frame move with no Rewrite",
++      largestMove(samples, 1, last, ALL)
++    );
++    expect(
++      Math.abs(largest.px),
++      `with no Rewrite, ${largest.measure} moves ${largest.px} px in one frame, ${largest.at} ms after the card was drawn`
++    ).toBeLessThanOrEqual(STILL_PX);
++  } finally {
++    await alice.close();
++  }
++});
+diff --git a/packages/dispatch/e2e/ask-card-rewrite.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite.e2e.ts
+index 10de1b83d722eb9706629e0cdf1a88e29634e5e6..cbbf237203183f30a432796bea723e96e5f67806 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite.e2e.ts
+@@ -111,7 +111,7 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
+   await expect(options).not.toContainText(REWRITTEN_DESCRIPTION);
+   if (surface === "decision block") {
+     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
+-    await expect(hand.card.locator("[data-ask-question]")).toContainText(QUESTION);
++    await expect(hand.frame.locator("[data-dispatch-ask-question]")).toContainText(QUESTION);
+     await expect(hand.question).toBeHidden();
+     const markdown = (await getArtifactText(seeded.artifactId)).markdown;
+     expect(markdown).toContain(REWRITTEN);
+@@ -737,7 +737,7 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
+ });
+ 
+ // SLOW(>=2s): a decision block's rewrite, written in pieces, with the document read beside it.
+-test("a decision block shows the draft in its card and keeps the document's text", async ({
++test("a decision block shows the draft where its text stands and keeps the document's text", async ({
+   browser,
+ }) => {
+   await seedProject();
+@@ -748,9 +748,9 @@ test("a decision block shows the draft in its card and keeps the document's text
+   try {
+     const page = await alice.newPage();
+     const hand = await openSurface(page, "decision block", seeded);
+-    const inCard = hand.card.locator("[data-ask-question]");
++    const inPlace = hand.frame.locator("[data-dispatch-ask-question]");
+     await pressRewrite(page, hand, seeded.askId);
+-    await expect(inCard).toContainText(FIRST_LINE, { timeout: 20_000 });
++    await expect(inPlace).toContainText(FIRST_LINE, { timeout: 20_000 });
+     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
+     await expect(hand.question).toBeHidden();
+     expect((await getArtifactText(seeded.artifactId)).markdown).toContain(QUESTION);
+diff --git a/packages/dispatch/web/src/api/model-draft.test.ts b/packages/dispatch/web/src/api/model-draft.test.ts
+index c7d94bc917271fb9d0bd64c34b587f91a8f219c9..89cdbdfb733de089abc33ae7376d5a88fb92ad23 100644
+--- a/packages/dispatch/web/src/api/model-draft.test.ts
++++ b/packages/dispatch/web/src/api/model-draft.test.ts
+@@ -179,3 +179,60 @@ test("the end frame tells the caller the run ended and keeps the draft until the
+     hook.unmount();
+   }
+ });
++
++test("a second run of the same ask reads its own stream and never the first run's words", async () => {
++  holdReads();
++  const path = "/api/v1/asks/a/rewrites/stream";
++  const first = renderHook(({ run }) => useModelDraft<Draft>(path, undefined, run), {
++    initialProps: { run: "2026-12-26T10:00:00Z" },
++  });
++  try {
++    await waitFor(() => expect(reads).toHaveLength(1));
++    act(() => reads[0]?.give(draftFrame("Ship the first run's words")));
++    await waitFor(() =>
++      expect(first.result.current).toEqual({ body: "Ship the first run's words" })
++    );
++    const second = renderHook(() => useModelDraft<Draft>(path, undefined, "2026-12-26T10:00:09Z"));
++    try {
++      expect(second.result.current).toBeUndefined();
++      await waitFor(() => expect(reads).toHaveLength(2));
++      act(() => reads[1]?.give(draftFrame("Ship the second run's words")));
++      await waitFor(() =>
++        expect(second.result.current).toEqual({ body: "Ship the second run's words" })
++      );
++      expect(first.result.current).toEqual({ body: "Ship the first run's words" });
++    } finally {
++      second.unmount();
++    }
++  } finally {
++    first.unmount();
++  }
++});
++
++test("the second run keeps its own reader while the first run's read is still out", async () => {
++  holdReads();
++  const path = "/api/v1/asks/a/rewrites/stream";
++  const landing = Promise.withResolvers<void>();
++  const first = renderHook(() =>
++    useModelDraft<Draft>(path, () => landing.promise, "2026-12-26T10:00:00Z")
++  );
++  try {
++    await waitFor(() => expect(reads).toHaveLength(1));
++    act(() => reads[0]?.give(draftFrame("The first run")));
++    await waitFor(() => expect(first.result.current).toEqual({ body: "The first run" }));
++    act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
++    const second = renderHook(() => useModelDraft<Draft>(path, undefined, "2026-12-26T10:00:09Z"));
++    try {
++      await waitFor(() => expect(reads).toHaveLength(2));
++      act(() => reads[1]?.give(draftFrame("The second run")));
++      await waitFor(() => expect(second.result.current).toEqual({ body: "The second run" }));
++      landing.resolve();
++      await waitFor(() => expect(first.result.current).toBeUndefined());
++      expect(second.result.current).toEqual({ body: "The second run" });
++    } finally {
++      second.unmount();
++    }
++  } finally {
++    first.unmount();
++  }
++});
+diff --git a/packages/dispatch/web/src/api/model-draft.ts b/packages/dispatch/web/src/api/model-draft.ts
+index 80617746d79a13ecf24ebc4e48db60605f9b19df..906941533e55b7fa43e318993585841d90a9fb0c 100644
+--- a/packages/dispatch/web/src/api/model-draft.ts
++++ b/packages/dispatch/web/src/api/model-draft.ts
+@@ -1,4 +1,4 @@
+-import { useEffect, useRef, useState } from "react";
++import { type RefObject, useEffect, useRef, useState } from "react";
+ 
+ import { readEventStream } from "./event-stream";
+ 
+@@ -16,27 +16,86 @@ export function streamDraft<T>(
+   );
+ }
+ 
++type Held = { readonly draft: unknown } | undefined;
++
++interface SharedStream {
++  readonly readers: Set<(held: Held) => void>;
++  readonly enders: Set<RefObject<(() => PromiseLike<unknown>) | undefined>>;
++  readonly reading: AbortController;
++  latest: Held;
++}
++
++const openStreams = new Map<string, SharedStream>();
++
++function readShared(
++  key: string,
++  path: string,
++  reader: (held: Held) => void,
++  ender: RefObject<(() => PromiseLike<unknown>) | undefined>
++): () => void {
++  let stream = openStreams.get(key);
++  if (stream === undefined) {
++    const opened: SharedStream = {
++      enders: new Set(),
++      latest: undefined,
++      readers: new Set(),
++      reading: new AbortController(),
++    };
++    openStreams.set(key, opened);
++    const { signal } = opened.reading;
++    void streamDraft<unknown>(
++      path,
++      (draft) => {
++        opened.latest = { draft };
++        for (const each of opened.readers) each(opened.latest);
++      },
++      signal
++    )
++      .catch(() => "gone" as const)
++      .then(async (how) => {
++        if (signal.aborted) return;
++        if (how === "end") {
++          const [first] = opened.enders;
++          await Promise.resolve(first?.current?.()).catch(() => undefined);
++        }
++        if (openStreams.get(key) === opened) openStreams.delete(key);
++        if (!signal.aborted) for (const each of opened.readers) each(undefined);
++      });
++    stream = opened;
++  }
++  const joined = stream;
++  joined.readers.add(reader);
++  joined.enders.add(ender);
++  if (joined.latest !== undefined) reader(joined.latest);
++  return () => {
++    joined.readers.delete(reader);
++    joined.enders.delete(ender);
++    if (joined.readers.size > 0) return;
++    joined.reading.abort();
++    if (openStreams.get(key) === joined) openStreams.delete(key);
++  };
++}
++
+ export function useModelDraft<T>(
+   path: string | null,
+-  onEnd?: () => PromiseLike<unknown>
++  onEnd?: () => PromiseLike<unknown>,
++  run?: string
+ ): T | undefined {
+-  const [held, setHeld] = useState<{ readonly path: string; readonly draft: T }>();
++  const key = path === null ? null : `${run ?? ""}\u0000${path}`;
++  const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
+   const ended = useRef(onEnd);
+   ended.current = onEnd;
+   useEffect(() => {
+-    if (path === null) {
++    if (path === null || key === null) {
+       setHeld(undefined);
+       return undefined;
+     }
+-    const reading = new AbortController();
+-    void streamDraft<T>(path, (draft) => setHeld({ draft, path }), reading.signal)
+-      .catch(() => "gone" as const)
+-      .then(async (how) => {
+-        if (reading.signal.aborted) return;
+-        if (how === "end") await Promise.resolve(ended.current?.()).catch(() => undefined);
+-        if (!reading.signal.aborted) setHeld(undefined);
+-      });
+-    return () => reading.abort();
+-  }, [path]);
+-  return held !== undefined && held.path === path ? held.draft : undefined;
++    return readShared(
++      key,
++      path,
++      (next) => setHeld(next === undefined ? undefined : { draft: next.draft as T, key }),
++      ended
++    );
++  }, [key, path]);
++  return held !== undefined && held.key === key ? held.draft : undefined;
+ }
+diff --git a/packages/dispatch/web/src/features/ask-body/AskBody.tsx b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+index b98c2e856eace8a8eb4ceab3ec9b1bb937d5b002..b9b3fae599a9669d0d95ea121ca98956efda9dac 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -85,12 +85,14 @@ import {
+   ASK_LINE_WORDS,
+ } from "./ask-body-words";
+ import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
++import { BlockQuestionSlot } from "./block-question";
+ import { EarlierApproval } from "./EarlierApproval";
+ import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
+ import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
+ import { useAskCardMenu } from "./useAskCardMenu";
+ import { useAskCardScope } from "./useAskCardScope";
+ import { useAskRewrite } from "./useAskRewrite";
++import { useBlockQuestionBox, useGrowingBox } from "./useGrowingBox";
+ 
+ const ON_PAGE = {
+   action: `${pageLineBorder} ${pageMutedText}`,
+@@ -290,10 +292,13 @@ export function AskBody({
+   const viewer = useQuery(whoAmIQuery()).data?.login;
+   const [root, setRoot] = useState<HTMLDivElement | null>(null);
+   const [askerOpen, setAskerOpen] = useState(false);
++  const blockQuestionSlot = useContext(BlockQuestionSlot);
++  const questionSlot = inBlock && completed === null ? blockQuestionSlot : null;
+   const rewriting = useAskRewrite({
+     ask: displayedAsk,
+     inBlock,
+     isApproval,
++    questionSlot,
+     questionLabel,
+     rewrite,
+     root,
+@@ -327,7 +332,20 @@ export function AskBody({
+         {shownRewrite.reason}
+       </p>
+     );
+-  const ownWording = draft ?? original?.body;
++  const ownWording = original?.body ?? draft;
++  const drafting = rewriting.running || rewriting.revealing;
++  const questionBox = useGrowingBox(!inBlock && drafting, !inBlock && ownWording !== undefined);
++  const blockQuestionBox = useBlockQuestionBox({
++    editor: rewriting.blockText,
++    growing: rewriting.running,
++    handBack: rewriting.handBack,
++    ready: rewriting.blockReady,
++    root,
++    run: rewriting.run,
++    showing: draft !== undefined,
++  });
++  const sizingOptions = inBlock ? rewriting.running : drafting;
++  const optionsBox = useGrowingBox(sizingOptions, sizingOptions, inBlock);
+   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
+   const menu = useAskCardMenu({
+     askBackRefused: () => askBackRefusedRef.current?.(),
+@@ -602,7 +620,7 @@ export function AskBody({
+   const options = (displayedAsk.options ?? []).length === 0 ? null : (
+     <fieldset
+       aria-disabled={refusing || undefined}
+-      className="mt-3 min-w-0 space-y-2"
++      className="min-w-0 space-y-2"
+       ref={optionsRef}
+       {...(inInbox ? ARM_ON_PRESS : undefined)}
+       {...marks?.authorText}
+@@ -765,7 +783,7 @@ export function AskBody({
+         {ruleLine}
+         {boxSlot === null ? instructionsBox : null}
+         {inBlock ? (
+-          ownWording === undefined ? null : (
++          questionSlot !== null || ownWording === undefined ? null : (
+             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
+               {renderText({
+                 markdown: ownWording,
+@@ -777,22 +795,52 @@ export function AskBody({
+           )
+         ) : (
+           <div
++            aria-busy={drafting || undefined}
++            aria-live="polite"
+             className={`min-w-0 basis-full ${questionClass}`}
+             data-ask-card-words=""
+             data-ask-question=""
++            data-ask-wording={ownWording === undefined ? "saved" : "shown"}
++            ref={questionBox}
+           >
+-            {renderText({
+-              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+-              source,
+-              surface: "ask-card-question",
+-              tree:
+-                ownWording === undefined && blockQuestion === undefined
+-                  ? displayedAsk.question_tree
+-                  : undefined,
+-            })}
++            <div className="flow-root">
++              {renderText({
++                markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
++                source,
++                surface: "ask-card-question",
++                tree:
++                  ownWording === undefined && blockQuestion === undefined
++                    ? displayedAsk.question_tree
++                    : undefined,
++              })}
++            </div>
+           </div>
+         )}
+       </AskHeader>
++      {questionSlot === null
++        ? null
++        : createPortal(
++            <div
++              aria-busy={drafting || undefined}
++              aria-live="polite"
++              data-ask-question=""
++              data-ask-document-question=""
++              data-ask-wording={ownWording === undefined ? "saved" : "shown"}
++              ref={blockQuestionBox}
++            >
++              <div className="flow-root">
++                {ownWording === undefined
++                  ? null
++                  : renderText({
++                      markdown: ownWording,
++                      source,
++                      surface: "ask-card-question",
++                      tree: undefined,
++                    })}
++              </div>
++            </div>,
++            questionSlot
++          )}
+       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
+       {isApproval && documentLink ? (
+         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
+@@ -808,7 +856,7 @@ export function AskBody({
+           palette={palette}
+         />
+       )}
+-      {options}
++      {options === null ? null : <div className="mt-3" ref={optionsBox}>{options}</div>}
+       {}
+       <div className="contents" data-ask-turn-region="">
+         <AskTurnLine
+diff --git a/packages/dispatch/web/src/features/ask-body/block-question.test.tsx b/packages/dispatch/web/src/features/ask-body/block-question.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..54a330cd1c7958885d933538536d7c3393577c58
+--- /dev/null
++++ b/packages/dispatch/web/src/features/ask-body/block-question.test.tsx
+@@ -0,0 +1,112 @@
++import { expect, test } from "bun:test";
++import { act, renderHook } from "@testing-library/react";
++
++import { useBlockDraws } from "./block-question";
++
++function blockFrame(text: string): { frame: HTMLElement; content: HTMLElement } {
++  const frame = document.createElement("section");
++  const content = document.createElement("div");
++  content.setAttribute("data-proof-block-content", "");
++  content.innerHTML = `<p>${text}</p>`;
++  frame.append(content);
++  document.body.append(frame);
++  return { content, frame };
++}
++
++const ORIGINAL = "Should the flip audit run before the ledger moves?";
++const REWRITTEN = "Run the flip audit first, or move the ledger first and audit after?";
++
++test("off a decision block the text counts as drawn", () => {
++  const { result } = renderHook(() => useBlockDraws(null, REWRITTEN));
++  expect(result.current).toBe(true);
++});
++
++test("the block's text draws the rewrite only once its words are there", async () => {
++  const { content, frame } = blockFrame(ORIGINAL);
++  try {
++    const { result } = renderHook(() => useBlockDraws(frame, REWRITTEN));
++    expect(result.current).toBe(false);
++    await act(async () => {
++      content.innerHTML = `<p>${REWRITTEN.replace("audit", "<strong>audit</strong>")}</p>`;
++    });
++    expect(result.current).toBe(true);
++  } finally {
++    frame.remove();
++  }
++});
++
++test("a rewrite that only reorders the words is drawn once the block holds them in its order", async () => {
++  const reordered = "the ledger moves before the flip audit should run?";
++  const { content, frame } = blockFrame(ORIGINAL);
++  try {
++    const { result } = renderHook(() => useBlockDraws(frame, reordered));
++    expect(result.current).toBe(false);
++    await act(async () => {
++      content.innerHTML = `<p>${reordered}</p>`;
++    });
++    expect(result.current).toBe(true);
++  } finally {
++    frame.remove();
++  }
++});
++
++test("a link's address and a picture are not words the block must draw", () => {
++  const linked =
++    "Read [the flip audit's report](https://example.test/r) ![chart](https://example.test/c.png) first.";
++  const { frame } = blockFrame("Read the flip audit's report first.");
++  try {
++    const { result } = renderHook(() => useBlockDraws(frame, linked));
++    expect(result.current).toBe(true);
++  } finally {
++    frame.remove();
++  }
++});
++
++test("a change of one short number is not drawn until the block holds that number", async () => {
++  const before = "Should the hold last 10 days?";
++  const after = "Should the hold last 90 days?";
++  const { content, frame } = blockFrame(before);
++  try {
++    const { result } = renderHook(() => useBlockDraws(frame, after));
++    expect(result.current).toBe(false);
++    await act(async () => {
++      content.innerHTML = "<p>Should the hold last 90 days?</p>";
++    });
++    expect(result.current).toBe(true);
++  } finally {
++    frame.remove();
++  }
++});
++
++test("a change of one short word is not drawn while the old word is still there", async () => {
++  const before = "Run the audit now or let it wait?";
++  const after = "Run the audit now or let it run?";
++  const { content, frame } = blockFrame(before);
++  try {
++    const { result } = renderHook(() => useBlockDraws(frame, after));
++    expect(result.current).toBe(false);
++    await act(async () => {
++      content.innerHTML = "<p>Run the audit now or let it run?</p>";
++    });
++    expect(result.current).toBe(true);
++  } finally {
++    frame.remove();
++  }
++});
++
++test("a new word in the choices does not count as saved question wording", async () => {
++  const { content, frame } = blockFrame("Run it before the nightly export?");
++  try {
++    content.insertAdjacentHTML("beforeend", "<ul><li>Run in the morning</li></ul>");
++    const { result } = renderHook(() =>
++      useBlockDraws(frame, "Run it after the morning export?")
++    );
++    expect(result.current).toBe(false);
++    await act(async () => {
++      content.innerHTML = "<p>Run it after the morning export?</p><ul><li>Wait</li></ul>";
++    });
++    expect(result.current).toBe(true);
++  } finally {
++    frame.remove();
++  }
++});
+diff --git a/packages/dispatch/web/src/features/ask-body/block-question.ts b/packages/dispatch/web/src/features/ask-body/block-question.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..10545cfbba73f612498140665b78e084a9c939b9
+--- /dev/null
++++ b/packages/dispatch/web/src/features/ask-body/block-question.ts
+@@ -0,0 +1,78 @@
++import { createContext, useLayoutEffect, useState } from "react";
++
++import { loadedEngine } from "../refs/markdown-engine";
++
++export const BlockQuestionSlot = createContext<HTMLElement | null>(null);
++
++function words(text: string): string {
++  return (
++    text
++      .replace(/!\[[^\]]*\]\([^)]*\)/gu, " ")
++      .replace(/\]\([^)]*\)/gu, "]")
++      .replace(/dispatch:\/\/(?=[A-Z][A-Z0-9]*-\d+\b)/gu, "")
++      .match(/[\p{L}\p{N}]+/gu)
++      ?.join(" ") ?? ""
++  );
++}
++
++function drawsWording(content: Element, wanted: string, parsed: string): boolean {
++  const question = content.cloneNode(true) as Element;
++  for (const extra of question.querySelectorAll(":scope > ul, .ProseMirror-widget")) extra.remove();
++  for (const lineBreak of question.querySelectorAll("br")) lineBreak.replaceWith(" ");
++  const text = Array.from(question.children, (child) => child.textContent).join(" ");
++  const drawn = words(text || question.textContent || "");
++  return drawn === wanted || (parsed !== "" && drawn === parsed);
++}
++
++export function drawnHeight(text: Element, width: number): number {
++  const frame = text.parentElement;
++  const hidden = frame?.hasAttribute("data-ask-original") === true;
++  if (hidden) {
++    frame?.style.setProperty("--ask-measure-width", `${width}px`);
++    frame?.setAttribute("data-ask-measure", "");
++  }
++  const top = text.getBoundingClientRect().top;
++  let bottom = top;
++  for (const child of text.children) {
++    const box = child.getBoundingClientRect();
++    if (box.height > 0) bottom = Math.max(bottom, box.bottom);
++  }
++  if (hidden) {
++    frame?.removeAttribute("data-ask-measure");
++    frame?.style.removeProperty("--ask-measure-width");
++  }
++  return bottom - top;
++}
++
++export function useBlockDraws(frame: Element | null, wording: string | undefined): boolean {
++  const [drawn, setDrawn] = useState<{ content: Element; wording: string }>();
++  useLayoutEffect(() => {
++    if (frame === null || wording === undefined) {
++      setDrawn(undefined);
++      return undefined;
++    }
++    const wanted = words(wording);
++    const markdown = loadedEngine()?.parse(wording);
++    const parsed = markdown ? words(markdown.textBetween(0, markdown.content.size, " ", " ")) : "";
++    const check = (): void => {
++      const content = frame.querySelector(":scope > [data-proof-block-content]");
++      if (!content?.isConnected || !drawsWording(content, wanted, parsed)) {
++        setDrawn(undefined);
++        return;
++      }
++      setDrawn((last) =>
++        last?.content === content && last.wording === wording ? last : { content, wording }
++      );
++    };
++    check();
++    const watch = new MutationObserver(check);
++    watch.observe(frame, { characterData: true, childList: true, subtree: true });
++    return () => watch.disconnect();
++  }, [frame, wording]);
++  return (
++    frame === null ||
++    (drawn?.wording === wording &&
++      drawn?.content.isConnected === true &&
++      drawn.content.parentElement === frame)
++  );
++}
+diff --git a/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts b/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
+index 10fe4d35e83223bc5699fddc1f37f6a3bd4f65a8..a8bc39fdef1200da3d50c66ddbdd11c443349ad5 100644
+--- a/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
++++ b/packages/dispatch/web/src/features/ask-body/useAskRewrite.ts
+@@ -1,4 +1,4 @@
+-import { notifyManager, useQueryClient } from "@tanstack/react-query";
++import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { type ComponentProps, useLayoutEffect, useState } from "react";
+ 
+ import type { WriteBounds } from "../../api/client";
+@@ -12,6 +12,8 @@ import type { AskPress } from "../inbox/ask-writes";
+ import { ownerReadKeys } from "../inbox/owner-reads";
+ import type { RewriteBadge } from "../inbox/RewriteBadge";
+ import { useKeyedWrite } from "../writes/useKeyedWrite";
++import { useBlockDraws } from "./block-question";
++import { useDraftReveal } from "./useDraftReveal";
+ 
+ interface RewritePress extends AskPress {
+   readonly questionWords: string;
+@@ -38,11 +40,20 @@ function closedBox(askId: string): HeldBox {
+   return { askId, open: false, selectAll: false, text: "" };
+ }
+ 
++function startedRunKey(askId: string): readonly [string, string] {
++  return ["ask-rewrite-started-run", askId];
++}
++
+ export interface AskRewrite {
+   readonly badge: ComponentProps<typeof RewriteBadge>;
++  readonly blockText: HTMLElement | null;
++  readonly blockReady: boolean;
++  readonly handBack: () => void;
++  readonly run: string;
+   readonly draft: string | undefined;
+   readonly instructions: RewriteInstructions | undefined;
+   readonly original: TextWording | undefined;
++  readonly revealing: boolean;
+   readonly running: boolean;
+   readonly start: (keyTarget?: Element | null) => void;
+   readonly startWithInstructions: (keyTarget?: Element | null) => void;
+@@ -51,6 +62,7 @@ export interface AskRewrite {
+ 
+ export function useAskRewrite({
+   ask,
++  questionSlot,
+   inBlock,
+   isApproval,
+   questionLabel,
+@@ -58,6 +70,7 @@ export function useAskRewrite({
+   root,
+ }: {
+   ask: Ask;
++  questionSlot: HTMLElement | null;
+   inBlock: boolean;
+   isApproval: boolean;
+   questionLabel: () => string;
+@@ -66,6 +79,7 @@ export function useAskRewrite({
+ }): AskRewrite {
+   const queryClient = useQueryClient();
+   const [showingOriginal, setShowingOriginal] = useState(false);
++  const [handedBack, setHandedBack] = useState<string>();
+   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
+   const readAgain = (rewritten: Ask): Promise<void> =>
+     Promise.all(
+@@ -87,6 +101,9 @@ export function useAskRewrite({
+     method: "POST",
+     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
+     onSuccess: (answer, press) => {
++      if (answer?.started) {
++        queryClient.setQueryData(startedRunKey(press.ask.id), answer.rewrite.at);
++      }
+       if (
+         answer !== null &&
+         !answer.started &&
+@@ -118,25 +135,66 @@ export function useAskRewrite({
+   const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
+   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
+   const original = originalWording(shownRewrite, showingOriginal);
+-  const pressRun =
+-    rewriteOfShown && rewriting.data?.started === true ? rewriting.data.rewrite : undefined;
++  const startedRun = useQuery({
++    enabled: false,
++    queryFn: () => null,
++    queryKey: startedRunKey(ask.id),
++  }).data;
++  const isOpen = ask.state === "open";
+   const draftPath =
+-    pressRun !== undefined &&
++    isOpen &&
++    !rewritePending &&
+     shownRewrite?.state === "rewriting" &&
+-    compareTimestamps(shownRewrite.at, pressRun.at) === 0
++    typeof startedRun === "string" &&
++    compareTimestamps(shownRewrite.at, startedRun) === 0
+       ? `/api/v1/asks/${ask.id}/rewrites/stream`
+       : null;
+-  const draft =
+-    useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
+-    undefined;
+-  const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
++  const stream = useModelDraft<{ readonly body: string } | null>(
++    draftPath,
++    () => readAgain(ask),
++    shownRewrite?.at
++  );
++  const started = typeof startedRun === "string" ? startedRun : undefined;
++  const run = `${ask.id}:${rewritePending ? `press:${rewriting.submittedAt}` : (started ?? "")}`;
++  const blockFrame = questionSlot?.parentElement ?? null;
++  const failed = shownRewrite?.state === "failed";
++  const settled =
++    !rewriteRunning && !showingOriginal && (shownRewrite?.state === "rewritten" || failed)
++      ? ask.question
++      : undefined;
++  const savedRun =
++    shownRewrite?.state === "rewritten" &&
++    ask.rewrite?.state === "rewritten" &&
++    compareTimestamps(ask.rewrite.at, shownRewrite.at) === 0;
++  const editorWording = failed || savedRun ? settled : undefined;
++  const blockReady = useBlockDraws(blockFrame, editorWording);
++  const blockMode = !inBlock
++    ? undefined
++    : !isOpen ||
++        showingOriginal ||
++        handedBack === run ||
++        stream === null ||
++        (rewriteRunning && stream === undefined)
++      ? "release"
++      : blockFrame === null
++        ? "stream"
++        : "hold";
++  const reveal = useDraftReveal(stream?.body || undefined, settled, run, blockMode);
++  const draft = reveal.markdown;
++  const ownWordsInBlock = isOpen && (original !== undefined || draft !== undefined);
+   useLayoutEffect(() => {
+-    const frameElement = root?.closest('[data-proof-block-type="ask"]');
+-    if (!ownWordsInBlock || frameElement == null) return undefined;
+-    frameElement.setAttribute("data-ask-original", "");
+-    return () => frameElement.removeAttribute("data-ask-original");
+-  }, [root, ownWordsInBlock]);
+-  const isOpen = ask.state === "open";
++    if (!ownWordsInBlock || !blockFrame || !questionSlot?.isConnected) return undefined;
++    blockFrame.setAttribute("data-ask-original", "");
++    const unhide = () => blockFrame.removeAttribute("data-ask-original");
++    const watch = new MutationObserver(() => {
++      if (questionSlot.parentElement !== blockFrame) unhide();
++    });
++    watch.observe(blockFrame, { childList: true });
++    return () => {
++      watch.disconnect();
++      unhide();
++    };
++  }, [blockFrame, ownWordsInBlock, questionSlot]);
+   const runs = isOpen && !isApproval && !rewriteRunning;
+   const armKeyTarget = (keyTarget: Element | null | undefined, arm: (control: Element) => void) => {
+     if (keyTarget != null && root?.contains(keyTarget) === true) arm(keyTarget);
+@@ -167,7 +225,7 @@ export function useAskRewrite({
+   useModelAidMark(
+     "rewrite",
+     press?.askId === ask.id ? press : undefined,
+-    rewriteRunning
++    rewriteRunning || reveal.revealing
+       ? draft === undefined
+         ? "running"
+         : "draft"
+@@ -177,7 +235,10 @@ export function useAskRewrite({
+           ? "failure"
+           : "idle"
+   );
+-  const toggleOriginal = () => setShowingOriginal((shown) => !shown);
++  const toggleOriginal = () => {
++    if (inBlock) setHandedBack(run);
++    setShowingOriginal((shown) => !shown);
++  };
+   return {
+     badge: {
+       onRetry: isOpen
+@@ -191,6 +252,10 @@ export function useAskRewrite({
+       showingOriginal: original !== undefined,
+       toggleKey: "w",
+     },
++    blockText: blockFrame?.querySelector<HTMLElement>(":scope > [data-proof-block-content]") ?? null,
++    blockReady: editorWording !== undefined && blockReady,
++    handBack: () => setHandedBack(run),
++    run,
+     draft,
+     instructions:
+       heldBox.open && isOpen && !isApproval
+@@ -204,6 +269,7 @@ export function useAskRewrite({
+           }
+         : undefined,
+     original,
++    revealing: reveal.revealing,
+     running: rewriteRunning,
+     start: (keyTarget) => send(undefined, keyTarget),
+     startWithInstructions: openBox,
+diff --git a/packages/dispatch/web/src/features/ask-body/useDraftReveal.test.ts b/packages/dispatch/web/src/features/ask-body/useDraftReveal.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5387cd4213fa60425cab284441106f6077d7c29d
+--- /dev/null
++++ b/packages/dispatch/web/src/features/ask-body/useDraftReveal.test.ts
+@@ -0,0 +1,81 @@
++import { afterEach, expect, jest, test } from "bun:test";
++import { act, cleanup, renderHook } from "@testing-library/react";
++
++import { useDraftReveal } from "./useDraftReveal";
++
++type Reveal = Parameters<typeof useDraftReveal>;
++
++function observe(first: Reveal) {
++  const renders: (string | undefined)[] = [];
++  const hook = renderHook(
++    (props: Reveal) => {
++      const reveal = useDraftReveal(...props);
++      renders.push(reveal.markdown);
++      return reveal;
++    },
++    { initialProps: first }
++  );
++  return {
++    result: hook.result,
++    draw(props: Reveal) {
++      const before = renders.length;
++      hook.rerender(props);
++      return renders[before];
++    },
++  };
++}
++
++afterEach(() => {
++  cleanup();
++  jest.useRealTimers();
++});
++
++test("new words are visible in the render that receives them", () => {
++  const hook = observe(["Ship", undefined, "first"]);
++  expect(hook.draw(["Ship the release", undefined, "first"])).toBe("Ship the release");
++});
++
++test("a plain card keeps the saved words drawn through its hold", () => {
++  jest.useFakeTimers();
++  const hook = observe(["Ship the rele", undefined, "first"]);
++  hook.draw([undefined, "Ship the release", "first"]);
++  expect(hook.result.current.markdown).toBe("Ship the release");
++  act(() => jest.runOnlyPendingTimers());
++  expect(hook.result.current.markdown).toBeUndefined();
++});
++
++test("the plain card's previous release cannot clear a new run", () => {
++  jest.useFakeTimers();
++  const hook = observe(["Ship it", undefined, "first"]);
++  hook.draw([undefined, "Ship it today", "first"]);
++  expect(hook.result.current.markdown).toBe("Ship it today");
++  expect(hook.draw([undefined, undefined, "second"])).toBeUndefined();
++  hook.draw(["Hold the release", undefined, "second"]);
++  act(() => jest.runOnlyPendingTimers());
++  expect(hook.result.current.markdown).toBe("Hold the release");
++});
++
++test("a block keeps its visible draft until the editor takes back its place", () => {
++  jest.useFakeTimers();
++  const hook = observe(["Ship the revised release", undefined, "first", "hold"]);
++  expect(hook.draw([undefined, "Ship the release", "first", "hold"])).toBe(
++    "Ship the revised release"
++  );
++  act(() => jest.runOnlyPendingTimers());
++  expect(hook.result.current.markdown).toBe("Ship the revised release");
++  expect(hook.draw([undefined, "Ship the release", "first", "release"])).toBeUndefined();
++  expect(jest.getTimerCount()).toBe(0);
++});
++
++test("interrupting a block takes away the draft in that render and it cannot resume", () => {
++  const hook = observe(["Ship it", undefined, "first", "hold"]);
++  expect(hook.draw([undefined, undefined, "first", "release"])).toBeUndefined();
++  expect(hook.draw([undefined, "Ship the release", "first", "hold"])).toBeUndefined();
++});
++
++test("a block's replacement run never inherits the outgoing draft", () => {
++  const hook = observe(["Ship it", undefined, "first", "hold"]);
++  hook.draw([undefined, "Ship it today", "first", "hold"]);
++  expect(hook.draw([undefined, undefined, "second", "hold"])).toBeUndefined();
++  expect(hook.draw(["Hold the release", undefined, "second", "hold"])).toBe("Hold the release");
++});
+diff --git a/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts b/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..943b8f2026beee58ed0953ccfe1d9d6fa596d9fd
+--- /dev/null
++++ b/packages/dispatch/web/src/features/ask-body/useDraftReveal.ts
+@@ -0,0 +1,38 @@
++import { useEffect, useLayoutEffect, useState } from "react";
++
++const SETTLE_HOLD_MS = 450;
++
++interface HeldDraft {
++  readonly run: string;
++  readonly text: string;
++}
++
++export function useDraftReveal(
++  frame: string | undefined,
++  settled: string | undefined,
++  run: string,
++  block?: "hold" | "release" | "stream"
++): { readonly markdown: string | undefined; readonly revealing: boolean } {
++  const [held, setHeld] = useState<HeldDraft>();
++  const previous = held?.run === run ? held : undefined;
++  const plain = block === undefined;
++  const heldWords = plain ? settled : block === "hold" ? previous?.text : undefined;
++  const markdown = block === "release" ? undefined : (frame ?? (previous && heldWords));
++  useLayoutEffect(() => {
++    if (markdown === undefined || block === "stream") {
++      if (held !== undefined) setHeld(undefined);
++    } else if (previous?.text !== markdown) {
++      setHeld({ run, text: markdown });
++    }
++  }, [block, held, markdown, previous, run]);
++  const settling = plain && frame === undefined && markdown !== undefined;
++  useEffect(() => {
++    if (!settling || previous === undefined) return undefined;
++    const release = window.setTimeout(
++      () => setHeld((current) => (current === previous ? undefined : current)),
++      SETTLE_HOLD_MS
++    );
++    return () => window.clearTimeout(release);
++  }, [previous, settling]);
++  return { markdown, revealing: markdown !== undefined && !settling };
++}
+diff --git a/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts b/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..997b3016a52243dbd7930b4c502e108465aa81aa
+--- /dev/null
++++ b/packages/dispatch/web/src/features/ask-body/useGrowingBox.ts
+@@ -0,0 +1,423 @@
++import { useLayoutEffect, useRef, useState } from "react";
++import { flushSync } from "react-dom";
++
++import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
++import { drawnHeight } from "./block-question";
++
++const EASE_MS = 160;
++const LONGEST_EASE_MS = 1_600;
++const EASE_MS_PER_PX = 4;
++const SHRINK_WAIT_MS = 150;
++
++function stillness(): boolean {
++  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
++}
++
++function easeMs(from: number, to: number): number {
++  return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
++}
++
++function easeTo(box: HTMLElement, height: number): void {
++  if (stillness()) {
++    box.style.removeProperty("transition");
++  } else {
++    box.style.transition = `height ${easeMs(box.getBoundingClientRect().height, height)}ms ease-out`;
++  }
++  box.style.height = `${height}px`;
++}
++
++function free(box: HTMLElement): void {
++  box.style.removeProperty("height");
++  box.style.removeProperty("overflow");
++  box.style.removeProperty("transition");
++}
++
++function naturalHeight(box: HTMLElement): number {
++  const child = box.firstElementChild;
++  if (child === null) return 0;
++  const inside = window.getComputedStyle(child);
++  const around = window.getComputedStyle(box);
++  const edges = [
++    inside.marginTop,
++    inside.marginBottom,
++    around.paddingTop,
++    around.paddingBottom,
++    around.borderTopWidth,
++    around.borderBottomWidth,
++  ];
++  return edges.reduce(
++    (height, edge) => height + (Number.parseFloat(edge) || 0),
++    child.getBoundingClientRect().height
++  );
++}
++
++function freezeHeight(box: HTMLElement): void {
++  const height = box.getBoundingClientRect().height;
++  box.style.removeProperty("transition");
++  box.style.height = `${height}px`;
++  box.style.overflow = naturalHeight(box) > height ? "auto" : "";
++}
++
++export function useGrowingBox(
++  growing: boolean,
++  filled: boolean,
++  freezeOnReduce = false
++): (element: HTMLElement | null) => void {
++  const [box, setBox] = useState<HTMLElement | null>(null);
++  const floor = useRef(0);
++  const frozen = useRef(false);
++  useLayoutEffect(() => {
++    if (box === null) return undefined;
++    const inner = box.firstElementChild;
++    const innerHeight = (): number => inner?.getBoundingClientRect().height ?? 0;
++    if (!growing) {
++      if (box.style.height !== "" && innerHeight() === 0) {
++        frozen.current = false;
++        free(box);
++      }
++      return undefined;
++    }
++    floor.current = box.getBoundingClientRect().height;
++    box.style.overflow = "clip";
++    const follow = (): void => {
++      if (frozen.current) {
++        box.style.overflow = naturalHeight(box) > box.getBoundingClientRect().height ? "auto" : "";
++        return;
++      }
++      const height = innerHeight();
++      if (height === 0) {
++        box.style.removeProperty("height");
++      } else {
++        floor.current = Math.max(floor.current, height);
++        easeTo(box, floor.current);
++      }
++    };
++    follow();
++    const watch = new ResizeObserver(follow);
++    if (inner !== null) watch.observe(inner);
++    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
++    const stopMoving = (): void => {
++      if (freezeOnReduce) {
++        frozen.current = stillness();
++        if (frozen.current) freezeHeight(box);
++        else follow();
++      } else if (stillness()) {
++        box.style.removeProperty("transition");
++        box.style.height = `${Math.max(floor.current, innerHeight())}px`;
++      }
++    };
++    motion?.addEventListener("change", stopMoving);
++    return () => {
++      motion?.removeEventListener("change", stopMoving);
++      watch.disconnect();
++    };
++  }, [box, freezeOnReduce, growing]);
++  useLayoutEffect(() => {
++    if (box === null) return undefined;
++    if (growing) {
++      if (filled && box.style.height === "") box.style.height = `${floor.current}px`;
++      return undefined;
++    }
++    if (box.style.height === "") return undefined;
++    if (stillness() && !frozen.current) {
++      free(box);
++      return undefined;
++    }
++    const fits = (): void => {
++      if (Math.abs(naturalHeight(box) - box.getBoundingClientRect().height) <= 1) {
++        box.style.removeProperty("overflow");
++      } else {
++        box.style.overflow = "clip";
++      }
++    };
++    box.style.overflow = "clip";
++    let pending = 0;
++    const ease = (settled = false): void => {
++      const to = naturalHeight(box);
++      const from = box.getBoundingClientRect().height;
++      if (frozen.current) {
++        box.style.overflow = to > from ? "auto" : "";
++        return;
++      }
++      if (to <= 0 || Math.abs(to - from) <= 0.5) {
++        fits();
++        return;
++      }
++      box.style.overflow = "clip";
++      if (to < from && !settled) {
++        window.clearTimeout(pending);
++        pending = window.setTimeout(() => ease(true), SHRINK_WAIT_MS);
++        return;
++      }
++      window.clearTimeout(pending);
++      box.style.transition = "none";
++      box.style.height = `${from}px`;
++      box.getBoundingClientRect();
++      easeTo(box, to);
++      if (stillness()) fits();
++    };
++    box.addEventListener("transitionend", fits);
++    const watch = new ResizeObserver(() => ease());
++    const follow = (): void => {
++      watch.disconnect();
++      const child = box.firstElementChild;
++      if (child !== null) watch.observe(child);
++      ease();
++    };
++    const drawn = new MutationObserver(follow);
++    drawn.observe(box, { childList: true, subtree: true });
++    follow();
++    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
++    const stopMoving = (): void => {
++      window.clearTimeout(pending);
++      if (freezeOnReduce) {
++        frozen.current = stillness();
++        if (frozen.current) freezeHeight(box);
++        else ease(true);
++      } else if (stillness()) {
++        box.style.removeProperty("transition");
++        const height = naturalHeight(box);
++        if (height > 0) box.style.height = `${height}px`;
++        fits();
++      }
++    };
++    motion?.addEventListener("change", stopMoving);
++    return () => {
++      window.clearTimeout(pending);
++      box.removeEventListener("transitionend", fits);
++      motion?.removeEventListener("change", stopMoving);
++      drawn.disconnect();
++      watch.disconnect();
++    };
++  }, [box, freezeOnReduce, growing, filled]);
++  return setBox;
++}
++
++const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
++const HEIGHT_TOLERANCE_PX = 0.5;
++const STEP_PX = 8;
++
++function reserveEditor(editor: Element, height: number, overflow: "auto" | "clip") {
++  const last = editor.querySelector(":scope > p:last-of-type");
++  const trailing = last ? Number.parseFloat(getComputedStyle(last).marginBottom) || 0 : 0;
++  const margin = Number.parseFloat(getComputedStyle(editor).marginBottom) || 0;
++  return editor.animate?.(
++    { height: `${height}px`, marginBottom: `${margin + trailing}px`, overflow },
++    { duration: 0, fill: "forwards" }
++  );
++}
++
++function keepEditorHeight(editor: HTMLElement, height: number): () => void {
++  let held = reserveEditor(editor, height, "auto");
++  let frame = 0;
++  const motion = window.matchMedia(REDUCED_MOTION);
++  const release = () => {
++    cancelAnimationFrame(frame);
++    motion.removeEventListener("change", change);
++    away.disconnect();
++    held?.cancel();
++  };
++  const fit = () => {
++    if (!editor.isConnected) {
++      release();
++      return;
++    }
++    const scroll = editor.scrollTop;
++    const before = editor.getBoundingClientRect();
++    const target = drawnHeight(editor, before.width) + scroll;
++    if (target > 0 && Math.abs(height - target) > STEP_PX) {
++      height += Math.sign(target - height) * STEP_PX;
++      held?.cancel();
++      held = reserveEditor(editor, height, "auto");
++      editor.scrollTop = scroll;
++      frame = requestAnimationFrame(fit);
++    } else if (scroll > STEP_PX) {
++      editor.scrollTop = scroll - STEP_PX;
++      frame = requestAnimationFrame(fit);
++    } else {
++      release();
++    }
++    if (scroll > 0) {
++      const pane = whatScrolls(editor);
++      const shift = editor.getBoundingClientRect().top - before.top + scroll - editor.scrollTop;
++      putTheBoxAt(pane, whereTheReaderIs(pane) + shift);
++    }
++  };
++  const change = () => {
++    cancelAnimationFrame(frame);
++    if (!motion.matches) frame = requestAnimationFrame(fit);
++  };
++  const away = new IntersectionObserver(([entry]) => {
++    if (entry && !entry.isIntersecting) release();
++  });
++  away.observe(editor.parentElement ?? editor);
++  motion.addEventListener("change", change);
++  return release;
++}
++
++export function useBlockQuestionBox({
++  editor,
++  growing,
++  handBack,
++  root,
++  ready,
++  run,
++  showing,
++}: {
++  editor: HTMLElement | null;
++  growing: boolean;
++  handBack: () => void;
++  root: HTMLElement | null;
++  ready: boolean;
++  run: string;
++  showing: boolean;
++}): (element: HTMLElement | null) => void {
++  const [box, setBox] = useState<HTMLElement | null>(null);
++  const drawing = useRef<{ run: string; floor: number; frozen?: number }>(undefined);
++  const reservation = useRef<(() => void) | undefined>(undefined);
++  const release = useRef(handBack);
++  release.current = handBack;
++  useLayoutEffect(
++    () => () => {
++      reservation.current?.();
++      reservation.current = undefined;
++    },
++    [box, editor, run]
++  );
++  useLayoutEffect(() => {
++    if (box === null || editor === null) return undefined;
++    const motion = window.matchMedia(REDUCED_MOTION);
++    if (!showing) {
++      free(box);
++      drawing.current = undefined;
++      if (!growing) return undefined;
++      const floor = editor.getBoundingClientRect().height;
++      if (floor <= 0) return undefined;
++      drawing.current = { run, floor };
++      const hold = reserveEditor(editor, floor, "clip");
++      return () => hold?.cancel();
++    }
++
++    const rect = box.getBoundingClientRect();
++    const current: NonNullable<typeof drawing.current> =
++      drawing.current?.run === run
++        ? drawing.current
++        : { run, floor: drawnHeight(editor, rect.width) };
++    drawing.current = current;
++    const first = box.style.height === "";
++    if (first && current.floor > 0) box.style.height = `${current.floor}px`;
++    box.style.overflow = "clip";
++    let frame = 0;
++    let animation = 0;
++    let target: number | undefined;
++    let previousStep = 0;
++    let matched = false;
++    const aim = (to: number) => {
++      if (target === to) return;
++      const limit = animation && previousStep > 0 ? Math.min(STEP_PX, previousStep + 0.5) : STEP_PX;
++      cancelAnimationFrame(animation);
++      animation = 0;
++      target = to;
++      const from = box.getBoundingClientRect().height;
++      if (motion.matches || Math.abs(to - from) <= HEIGHT_TOLERANCE_PX) {
++        box.style.height = `${to}px`;
++        return;
++      }
++      const count = Math.max(10, Math.ceil((2 * Math.abs(to - from)) / limit));
++      let step = 0;
++      let height = from;
++      const move = () => {
++        animation = 0;
++        if (motion.matches) return;
++        step += 1;
++        const next = to + (from - to) * (1 - step / count) ** 2;
++        previousStep = Math.abs(next - height);
++        height = next;
++        box.style.height = `${next}px`;
++        if (step < count) animation = requestAnimationFrame(move);
++      };
++      animation = requestAnimationFrame(move);
++    };
++    const follow = () => {
++      const height = naturalHeight(box);
++      if (height <= 0) return;
++      if (current.frozen !== undefined) {
++        box.style.overflow = height > current.frozen ? "auto" : "clip";
++      } else {
++        current.floor = Math.max(current.floor, height);
++        aim(current.floor);
++      }
++    };
++    const land = () => {
++      if (!box.isConnected || !editor.isConnected) return;
++      const height = drawnHeight(editor, box.getBoundingClientRect().width);
++      if (height > 0) {
++        if (motion.matches) {
++          if (
++            current.frozen !== undefined &&
++            Math.abs(current.frozen - height) > HEIGHT_TOLERANCE_PX
++          ) {
++            reservation.current = keepEditorHeight(editor, current.frozen);
++          }
++          free(box);
++          flushSync(() => release.current());
++          return;
++        }
++        aim(height);
++        const options = root?.querySelector("fieldset:has([data-ask-option])")?.parentElement;
++        const fits =
++          !animation &&
++          Math.abs(box.getBoundingClientRect().height - height) <= HEIGHT_TOLERANCE_PX &&
++          (!options || Math.abs(options.getBoundingClientRect().height - naturalHeight(options)) <= 1);
++        if (matched && fits) {
++          free(box);
++          flushSync(() => release.current());
++          return;
++        }
++        matched = fits;
++      }
++      frame = requestAnimationFrame(land);
++    };
++    const following = growing;
++    let painted = !first;
++    const watch = following
++      ? new ResizeObserver(() => {
++          if (painted) follow();
++        })
++      : undefined;
++    if (watch && box.firstElementChild) watch.observe(box.firstElementChild);
++    if (following) {
++      frame = requestAnimationFrame(() => {
++        frame = requestAnimationFrame(() => {
++          painted = true;
++          follow();
++        });
++      });
++    } else if (ready) {
++      frame = requestAnimationFrame(land);
++    }
++    const change = () => {
++      if (motion.matches) {
++        cancelAnimationFrame(animation);
++        animation = 0;
++        const height = box.getBoundingClientRect().height;
++        current.frozen = height;
++        target = undefined;
++        box.style.height = `${height}px`;
++        box.style.overflow = naturalHeight(box) > height ? "auto" : "clip";
++      } else if (current.frozen !== undefined) {
++        current.floor = current.frozen;
++        current.frozen = undefined;
++      }
++      if (following) follow();
++    };
++    motion.addEventListener("change", change);
++    return () => {
++      cancelAnimationFrame(frame);
++      cancelAnimationFrame(animation);
++      watch?.disconnect();
++      motion.removeEventListener("change", change);
++    };
++  }, [box, editor, growing, ready, root, run, showing]);
++  return setBox;
++}
+diff --git a/packages/dispatch/web/src/features/doc/AskBlockCard.tsx b/packages/dispatch/web/src/features/doc/AskBlockCard.tsx
+index a95f63afbf432442868b5bb37e94fdbaa81ddea8..b92151a7a730fd49f9dc2cffe54ac06be09afdf3 100644
+--- a/packages/dispatch/web/src/features/doc/AskBlockCard.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockCard.tsx
+@@ -10,6 +10,7 @@ import { AskCompletionCard } from "../ask-body/AskCompletionCard";
+ import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
+ import { AskOptionList } from "../ask-body/AskOptionList";
+ import type { AskAnswered } from "../ask-body/ask-writes";
++import { BlockQuestionSlot } from "../ask-body/block-question";
+ import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
+ import { AskCard } from "../inbox/AskCard";
+ import { blockFragment } from "../refs/block-reference";
+@@ -49,10 +50,39 @@ export const AskBlockCard = memo(function AskBlockCard({
+   useLayoutEffect(() => {
+     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
+   }, [host, facts.state]);
+-  const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
+   const malformed = facts.malformedReason !== undefined;
+   const answered = facts.state === "answered";
+   const hosted = !malformed && !readOnly && ask !== undefined;
++  const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
++  const [questionSlot, setQuestionSlot] = useState<HTMLElement | null>(null);
++  useLayoutEffect(() => {
++    const text = host.header.parentElement?.querySelector<HTMLElement>(
++      ":scope > [data-proof-block-content]"
++    );
++    if (!hosted || text == null) return undefined;
++    const slot = document.createElement("div");
++    slot.setAttribute("contenteditable", "false");
++    slot.setAttribute("data-dispatch-ask-question", "");
++    slot.className = text.className;
++    const paragraph = getComputedStyle(text.querySelector(":scope > p") ?? text);
++    const later = text.querySelector(":scope > p + p");
++    for (const [name, value] of [
++      ["--block-text-size", paragraph.fontSize],
++      ["--block-text-leading", paragraph.lineHeight],
++      ["--block-text-weight", paragraph.fontWeight],
++      ["--block-text-tracking", paragraph.letterSpacing],
++      ["--block-text-gap", paragraph.marginBottom],
++      ["--block-text-gap-before", later === null ? "0px" : getComputedStyle(later).marginTop],
++    ] as const) {
++      slot.style.setProperty(name, value);
++    }
++    text.before(slot);
++    setQuestionSlot(slot);
++    return () => {
++      slot.remove();
++      setQuestionSlot(null);
++    };
++  }, [host.header, hosted]);
+   const resolvedRow =
+     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
+       ? ask
+@@ -112,15 +142,17 @@ export const AskBlockCard = memo(function AskBlockCard({
+             )
+           ) : hosted ? (
+             <BlockInstructionsSlot.Provider value={instructionsSlot}>
+-              <AskCard
+-                ask={ask}
+-                frame="block"
+-                markRead
+-                onAnswered={onAnswered}
+-                owner={owner}
+-                thread="collapsed"
+-                variant="compact"
+-              />
++              <BlockQuestionSlot.Provider value={questionSlot}>
++                <AskCard
++                  ask={ask}
++                  frame="block"
++                  markRead
++                  onAnswered={onAnswered}
++                  owner={owner}
++                  thread="collapsed"
++                  variant="compact"
++                />
++              </BlockQuestionSlot.Provider>
+             </BlockInstructionsSlot.Provider>
+           ) : resolvedRow !== undefined ? (
+             <AskCompletionCard
+diff --git a/packages/dispatch/web/src/features/inbox/AskCard.rewrite-draft.test.tsx b/packages/dispatch/web/src/features/inbox/AskCard.rewrite-draft.test.tsx
+index 4e26167665d0c97433a5feb00a1796952ed32e5b..e393fdff28774032abce96aaa9184f551978fab2 100644
+--- a/packages/dispatch/web/src/features/inbox/AskCard.rewrite-draft.test.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskCard.rewrite-draft.test.tsx
+@@ -169,7 +169,7 @@ test("the end frame keeps the draft until the read of the rewritten ask lands",
+     expect(await card().findByText(rewritten.question)).toBeTruthy();
+     await afterFrameAndTasks();
+     expect(card().queryByText("Ship it today?")).not.toBeInTheDocument();
+-    expect(questionDrawn).toEqual([]);
++    expect(questionDrawn).toStrictEqual([]);
+   } finally {
+     watch.disconnect();
+     view.unmount();
+@@ -386,7 +386,7 @@ test("the end frame drops the draft though the ask's read still says a rewrite r
+   }
+ });
+ 
+-test("only a run the card's own press started opens a draft stream", async () => {
++test("a draft stream opens only for a run that a press on this page started", async () => {
+   const user = userEvent.setup();
+   const ask = openAsk();
+   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+@@ -442,3 +442,47 @@ test("only a run the card's own press started opens a draft stream", async () =>
+     getAsk.mockRestore();
+   }
+ });
++
++test("every card of the ask on the page draws the draft of a run a press there started, from one stream", async () => {
++  const user = userEvent.setup();
++  const ask = openAsk();
++  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
++  const running: TextRewrite = {
++    at: "2026-10-08T00:04:00Z",
++    by: "person",
++    original: agentWording,
++    state: "rewriting",
++  };
++  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
++    ask_id: ask.id,
++    rewrite: running,
++    started: true,
++  });
++  const twoCards = (shown: Ask) => (
++    <KeymapProvider>
++      <AskCard ask={shown} initialThread={thread(shown)} />
++      <AskCard ask={shown} initialThread={thread(shown)} />
++    </KeymapProvider>
++  );
++  const streams = holdStreams();
++  const { rerender, view } = renderCard(twoCards(ask));
++  try {
++    const pressed = screen.getAllByTestId(`ask-${ask.id}`)[0];
++    if (pressed === undefined) throw new Error("the page draws no card of the ask");
++    await within(pressed).findByRole("radio", { name: /^Ship/ });
++    await user.click(within(pressed).getByRole("button", { name: "More actions" }));
++    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
++    rerender(twoCards({ ...ask, rewrite: running }));
++    await waitFor(() => expect(streams.reads).toHaveLength(1));
++    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release" })));
++    for (const each of screen.getAllByTestId(`ask-${ask.id}`)) {
++      expect(await within(each).findByText("Ship the release")).toBeTruthy();
++    }
++    expect(streams.reads).toHaveLength(1);
++  } finally {
++    view.unmount();
++    streams.readStream.mockRestore();
++    rewriteAsk.mockRestore();
++    getAsk.mockRestore();
++  }
++});
+diff --git a/packages/dispatch/web/src/styles.css b/packages/dispatch/web/src/styles.css
+index 038fb4110f2514d3dd23b23e305e3554f49887fe..72520b859dd4a80eae229beca330ee10a01da497 100644
+--- a/packages/dispatch/web/src/styles.css
++++ b/packages/dispatch/web/src/styles.css
+@@ -1183,6 +1183,13 @@ html[data-issue-page-drawn]
+   display: none;
+ }
+ 
++.proof-typed-block-ask[data-ask-original][data-ask-measure] > [data-proof-block-content] {
++  display: block;
++  position: absolute;
++  visibility: hidden;
++  width: var(--ask-measure-width);
++}
++
+ :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
+   .proof-typed-block-ask[data-dispatch-ask-malformed="true"]
+   > [data-proof-block-content]
+@@ -1566,6 +1573,53 @@ html[data-issue-page-drawn]
+   content: close-quote;
+ }
+ 
++:is(.dispatch-doc, .dispatch-markdown)
++  .proof-typed-block-ask
++  > [data-dispatch-ask-question]
++  .dispatch-markdown {
++  font-size: var(--block-text-size, inherit);
++  font-weight: var(--block-text-weight, inherit);
++  letter-spacing: var(--block-text-tracking, normal);
++  line-height: var(--block-text-leading, inherit);
++}
++
++:is(.dispatch-doc, .dispatch-markdown)
++  .proof-typed-block-ask
++  > [data-dispatch-ask-question]
++  .dispatch-markdown
++  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
++  font-size: inherit;
++  line-height: inherit;
++  margin-top: var(--block-text-gap-before, 0);
++  margin-bottom: var(--block-text-gap, 16px);
++}
++
++:is(.dispatch-doc, .dispatch-markdown)
++  .proof-typed-block-ask
++  > [data-dispatch-ask-question]
++  .dispatch-markdown
++  > :first-child {
++  margin-top: 0;
++}
++
++:is(.dispatch-doc, .dispatch-markdown)
++  .proof-typed-block-ask
++  > [data-dispatch-ask-question]
++  > [data-ask-question]:has(.dispatch-markdown) {
++  margin-bottom: var(--block-text-gap, 16px);
++}
++
++@media (prefers-reduced-motion: reduce) {
++  :is(.dispatch-doc, .dispatch-markdown)
++    .proof-typed-block-ask
++    > [data-dispatch-ask-question]
++    > [data-ask-document-question]
++    .dispatch-markdown
++    > :last-child {
++    margin-bottom: 0;
++  }
++}
++
+ .dispatch-markdown code::before,
+ .dispatch-markdown code::after,
+ .dispatch-doc code::before,

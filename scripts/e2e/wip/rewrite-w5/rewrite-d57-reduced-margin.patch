@@ -1,0 +1,34 @@
+diff --git a/packages/dispatch/web/src/features/ask-body/AskBody.tsx b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+index 6e508e03de829ee8914431c3795686935f9c51d7..daf1381b2be173ca6fd8987a92a2728998fb7530 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -1247,6 +1247,7 @@ export function AskBody({
+               aria-busy={drafting || undefined}
+               aria-live="polite"
+               data-ask-question=""
++              data-ask-document-question={inBlock ? "" : undefined}
+               data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+               ref={questionBox}
+             >
+diff --git a/packages/dispatch/web/src/styles.css b/packages/dispatch/web/src/styles.css
+index 2ac787e3e4ba2bb493bc8a85c444b68a0bfc0ec9..585761e44189bcb7ec0230fa393c965f3ddbfb01 100644
+--- a/packages/dispatch/web/src/styles.css
++++ b/packages/dispatch/web/src/styles.css
+@@ -1093,6 +1093,17 @@ html[data-issue-page-drawn]
+   margin-bottom: var(--block-text-gap, 16px);
+ }
+ 
++@media (prefers-reduced-motion: reduce) {
++  :is(.dispatch-doc, .dispatch-markdown)
++    .proof-typed-block-ask
++    > [data-dispatch-ask-question]
++    > [data-ask-document-question]
++    .dispatch-markdown
++    > :last-child {
++    margin-bottom: 0;
++  }
++}
++
+ .dispatch-markdown code::before,
+ .dispatch-markdown code::after,
+ .dispatch-doc code::before,

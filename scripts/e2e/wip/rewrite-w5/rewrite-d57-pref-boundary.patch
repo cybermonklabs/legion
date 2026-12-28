@@ -1,0 +1,114 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index c329b01cc33a5fa66d79dd1065c69cba63869cd4..626bb97ff12cf01a3a7a9f3e43e30fc88b94bd14 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -214,14 +214,14 @@ interface Sample {
+ declare global {
+   interface Window {
+     __placeSamples?: Sample[];
+-    __reduceFrame?: number;
++    __reduceFrame?: { index: number; boundary: Sample };
+     __rewritePress?: { start: number; firstResponse?: number };
+   }
+ }
+ 
+-function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
++function startSampler(page: Page, opened: Opened, askId: string, measurePreference = false): Promise<void> {
+   return page.evaluate(
+-    ({ askId, cardSelector, frameSelector, marker }) => {
++    ({ askId, cardSelector, frameSelector, marker, measurePreference }) => {
+       const samples: Sample[] = [];
+       window.__placeSamples = samples;
+       const focused = document.activeElement;
+@@ -231,7 +231,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void>
+       const tenths = (value: number) => Math.round(value * 10) / 10;
+       const topOf = (element: Element | null | undefined) =>
+         element == null ? null : tenths(element.getBoundingClientRect().top);
+-      const sample = (t: number) => {
++      const measure = (t: number): Sample => {
+         const frame = document.querySelector(frameSelector);
+         const card = document.querySelector(cardSelector);
+         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
+@@ -252,7 +252,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void>
+         const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
+           (copy) => copy !== card && !(frame?.contains(copy) ?? false)
+         );
+-        samples.push({
++        return {
+           now: performance.now(),
+           italic: [...(shown?.querySelectorAll("em") ?? [])].some((node) => node.textContent === "flag"),
+           marked: [...(shown?.querySelectorAll("strong") ?? [])].some((node) => node.textContent === "flag"),
+@@ -281,7 +281,17 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void>
+           wording: slot?.getAttribute("data-ask-wording") ?? null,
+           scrollY: window.scrollY,
+           t,
+-        });
++        };
++      };
++      if (measurePreference) {
++        matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (event) => {
++          if (event.matches) {
++            window.__reduceFrame = { index: samples.length, boundary: measure(performance.now()) };
++          }
++        }, { once: true });
++      }
++      const sample = (t: number) => {
++        samples.push(measure(t));
+         requestAnimationFrame(sample);
+       };
+       return new Promise<void>((resolve) =>
+@@ -296,6 +306,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void>
+       cardSelector: opened.cardSelector,
+       frameSelector: opened.frameSelector,
+       marker: MARKER,
++      measurePreference,
+     }
+   );
+ }
+@@ -1020,12 +1031,7 @@ test("turning reduced motion on stops a measured height change", async ({ browse
+     const page = await alice.newPage();
+     const opened = await openPlace(page, "document page", seeded);
+     await placeBeforePress(page, opened, "document page");
+-    await startSampler(page, opened, seeded.askId);
+-    await page.evaluate(() => {
+-      matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", (event) => {
+-        if (event.matches) window.__reduceFrame = window.__placeSamples?.length ?? 0;
+-      }, { once: true });
+-    });
++    await startSampler(page, opened, seeded.askId, true);
+     await pressRewrite(page, seeded.askId);
+     await page.waitForFunction(() => {
+       const rows = window.__placeSamples;
+@@ -1042,18 +1048,27 @@ test("turning reduced motion on stops a measured height change", async ({ browse
+     const switched = await page.evaluate(() => window.__reduceFrame);
+     const rows = await samplesOf(page);
+     expectMeasured(rows, rows.length - 1);
+-    if (switched === undefined || switched < 3) throw new Error("No preference change was sampled");
+-    const before = rows[switched - 1];
++    if (switched === undefined || switched.index < 3) throw new Error("No preference change was sampled");
++    await test.info().attach("rewrite-preference-boundary", {
++      body: JSON.stringify(switched),
++      contentType: "application/json",
++    });
++    const { index, boundary } = switched;
++    const before = rows[index - 1];
+     if (before?.height == null || before.content == null) throw new Error("No moving question was measured");
+     expect(before.original).toBe(true);
+     expect(before.content - before.height, "the draft was still growing at the preference change").toBeGreaterThan(1);
+-    const changing = noted("height before changing preference", largestMove(rows, switched - 3, switched - 1, ["height"]));
++    const changing = noted("height before changing preference", largestMove(rows, index - 3, index - 1, ["height"]));
+     expect(changing.px, "the draft height was actually moving").toBeGreaterThan(0.5);
+-    expect(rows.slice(switched).every((row) =>
++    const after = [boundary, ...rows.slice(index)];
++    expect(after.length, "frames after changing preference").toBeGreaterThan(30);
++    expect(after.every((row) =>
+       row.question !== null && row.height !== null && row.options !== null && row.answer !== null
+     )).toBe(true);
+-    const stopped = noted("motion after changing preference", largestMove(rows, switched, rows.length - 1, ALL));
++    const stopped = noted("motion after changing preference", largestMove(after, 1, after.length - 1, ALL));
+     expect(Math.abs(stopped.px), "the running height change stopped without moving the viewport").toBeLessThanOrEqual(STILL_PX);
++    expect(after.every((row) => movesInto([boundary, row], 1, ALL)
++      .every((move) => Math.abs(move.px) <= STILL_PX)), "geometry stayed within 1 px of the preference change").toBe(true);
+     expect(rows.at(-1)?.visible).toBe(rows[0]?.visible);
+   } finally {
+     await alice.close();

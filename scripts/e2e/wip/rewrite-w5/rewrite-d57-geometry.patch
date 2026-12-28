@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+index 3616a2a9efe5..7e64467168b3 100644
+--- a/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-rewrite-place.e2e.ts
+@@ -46,7 +46,7 @@ const REWRITTEN_PARAGRAPHS = [
+   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
+ ] as const;
+ 
+-const VIEWPORT = { height: 900, width: 1440 };
++const VIEWPORT = { height: 840, width: 1440 };
+ const STEP_PX = 16;
+ const STILL_PX = 1;
+ const AFTER_END_MS = 5_000;
+@@ -158,6 +158,9 @@ async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Open
+ }
+ 
+ async function placeBeforePress(page: Page, opened: Opened, place: Place): Promise<void> {
++  // openSurface uses its own viewport. Keep enough overflow to clip the
++  // question's top while the reader's choices are still on screen.
++  await page.setViewportSize(VIEWPORT);
+   const option = opened.card.locator("[data-ask-option]").first();
+   await option.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+   await expect(option).toBeFocused();
