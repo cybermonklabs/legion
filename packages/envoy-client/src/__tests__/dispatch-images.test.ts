@@ -408,6 +408,31 @@ describe("sending pictures", () => {
     expect(result.details).toMatchObject({ comment: "reply-1", posted: true });
   });
 
+  test("a bare --reply-to to an issue's comment uploads its picture to that issue", async () => {
+    const comment = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f41";
+    const server = dispatch((pathname) =>
+      pathname === `/api/v1/comments/${comment}`
+        ? json({ comment: { id: comment, issue_key: "DSP-42", artifact_id: null }, replies: [] })
+        : undefined
+    );
+
+    await run(
+      "dispatch_comment",
+      { reply_to: comment, body: "Here it is.", images: [file("screen.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(server.uploads.map((upload) => upload.path)).toEqual([
+      "/api/v1/issues/DSP-42/artifacts",
+    ]);
+    expect(server.posted).toMatchObject([
+      {
+        body: "Here it is.\n\n![screen.png](dispatch://DSP-42/artifact/screen-png@v1)",
+        reply_to: comment,
+      },
+    ]);
+  });
+
   test("a comment on a project document uploads its picture to that project", async () => {
     const document = {
       id: "doc-1",
