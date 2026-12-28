@@ -433,6 +433,27 @@ func (r *workloadTestRig) awaitRegistered(ctx context.Context, session, host str
 	return true
 }
 
+// A slow session needs each message to wait for it before it gives the receipt of the one before, and a busy machine
+// can pause for longer than its interval between two sends.
+func (r *workloadTestRig) relayTogether(count int, of func(text string) bool) {
+	var mu sync.Mutex
+	var waiting []func()
+	r.relay = func(_, _, text string, publish func()) {
+		if !of(text) {
+			publish()
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if waiting = append(waiting, publish); len(waiting) == count {
+			for _, publish := range waiting {
+				publish()
+			}
+			waiting = nil
+		}
+	}
+}
+
 func (r *workloadTestRig) holdMoves(ctx context.Context, after func(text string) time.Duration) {
 	r.relay = func(host, recipient, text string, publish func()) {
 		wait, moves := after(text), movesSessions(text)
@@ -3296,7 +3317,8 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
 				{At: 100 * time.Millisecond, Name: "slow_recipients", Params: map[string]any{"share": 0.25}},
 			})
-			run.options.SlowInterval = 100 * time.Millisecond
+			run.options.SlowInterval = 300 * time.Millisecond
+			run.rig.relayTogether(slowMessages, ofEvent("slow_recipients"))
 			phase := &run.effective.Phases[0]
 			profile := phase.Profiles[0]
 			profile.Axes.LiveSessions.Value = 4
