@@ -115,6 +115,16 @@ export async function tellsWhatWasNotStored(
     { post: typed.id, text: DirectReply.required().parse(JSON.parse(outcome)).body },
   ];
 
+  let triesLeft = true;
+  const triesOver = Promise.withResolvers<void>();
+  stand().answer(async (turn) => {
+    if (!triesLeft || turn.label !== label || toolResultsIn(turn.request).length === 0) {
+      return undefined;
+    }
+    await triesOver.promise;
+    return [{ type: "text", text: "Done." }];
+  });
+
   await phase("release 1's stop", () => dispatch.stopFirst());
   serving = older.url;
   olderAlone.resolve();
@@ -124,12 +134,17 @@ export async function tellsWhatWasNotStored(
     `the result of ${label}'s own answer while the older build alone serves`
   ).toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
 
-  const again: { post: string; text: string; args: string[] }[] = [];
   for (const { post, text } of lost) {
     await until(
       `the last try of ${label}'s answer to ${post}`,
       () => triesOf(post, text).length >= ROUTE_TRIES
     );
+  }
+  triesLeft = false;
+  triesOver.resolve();
+
+  const again: { post: string; text: string; args: string[] }[] = [];
+  for (const { post, text } of lost) {
     const notice = await noticeOf(post);
     expect(notice).toContain(text);
     expect(triesOf(post, text)).toEqual(Array(ROUTE_TRIES).fill(404));
