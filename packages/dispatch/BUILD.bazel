@@ -1353,8 +1353,11 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
-        [],
+        _MULTIPROCESS_DASHBOARD_SPECS + [
+            "e2e/multiprocess-shard-weights.json",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     )
     for shard in range(
         1,
@@ -1819,6 +1822,8 @@ _LAYOUT_SHARDS = 24
             "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
+            # Bazel's cache lookups reserve no processor, so cpu:8 does not keep them away.
+            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1900,7 +1905,6 @@ e2e_import_closure(
 
 exports_files(
     [
-        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
