@@ -131,6 +131,9 @@ export function VersionView({
         ydoc: doc,
       });
       handle = editor;
+      if (markdown.includes("```go")) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       if (!mounted) {
         editor.destroy();
         return;
