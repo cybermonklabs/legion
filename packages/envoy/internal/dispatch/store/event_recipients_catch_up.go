@@ -55,7 +55,7 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // store may not import), each read by SessionOfSubject. A row is not written at the commit, is of a
 // person's words, takes its event's created_at and its subject's place among the event's sessions,
 // and leaves a row that stands as it is. An owner, role or intent subject, a session past
-// native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and an event whose
+// native.NativeSessionIDMaxBytes, which Envoy never holds, a null element and an event whose
 // created_at is not finite give no row; such an event is logged once, by the batch that reads it,
 // and passed. A session left out for its length is logged by the batch that moves the cursor past
 // its event, once whatever number of passes and processes read the event.
@@ -350,9 +350,8 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 	return leftOut
 }
 
-// insert writes the rows in (event_id, addressee_kind, addressee) order, the order of the
-// outbox's record of an event's rows (recordBatch), so two writers of one event's rows cannot
-// deadlock. It writes a row only for an event that still stands as the pass read it, by its id and
+// insert writes the rows in (event_id, addressee_kind, addressee) order, the order every writer of
+// an event's rows keeps, so two writers of one event's rows cannot deadlock. It writes a row only for an event that still stands as the pass read it, by its id and
 // its created_at: the pass reads and inserts in statements of their own, and a reset or a truncate
 // between them would leave a row of no event, or hand it to a later event that reused the id.
 func (r catchUpRows) insert(ctx context.Context, db interface {
