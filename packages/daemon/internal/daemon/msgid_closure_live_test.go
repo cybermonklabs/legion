@@ -1,0 +1,529 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testenvoy"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+)
+
+// The pre-merge fixture proof of INFRA-9380's l5-msgid-closure: only a verified Legion daemon can
+// publish with a daemon message key through Envoy. Each test runs the two key families the daemon
+// builds (record.OutboxPublishKey and record.UpdateAskKey) with two other callers, one that holds
+// the listener's shared bearer and one that presents no identity, against two real listener
+// processes on one isolated JetStream server, with the daemon's real broker token from a real broker.
+// The stored copies are read straight from JetStream, apart from what any listener answers.
+
+const (
+	msgidEnforce = "enforce"
+	msgidObserve = "observe"
+	// msgidRefusal is the start of the listener's reserved-key refusal (cmd/listener legionKeyRefusal).
+	msgidRefusal = "dedupe_key begins legion-"
+)
+
+type msgidCaller string
+
+const (
+	msgidSharedBearer msgidCaller = "shared_bearer"
+	msgidNoIdentity   msgidCaller = "no_identity"
+)
+
+type msgidFamily string
+
+const (
+	msgidOutbox    msgidFamily = "outbox"
+	msgidUpdateAsk msgidFamily = "update_ask"
+)
+
+func msgidCases(t *testing.T, each func(t *testing.T, family msgidFamily, caller msgidCaller)) {
+	for _, family := range []msgidFamily{msgidOutbox, msgidUpdateAsk} {
+		t.Run(string(family), func(t *testing.T) {
+			for _, caller := range []msgidCaller{msgidSharedBearer, msgidNoIdentity} {
+				t.Run(string(caller), func(t *testing.T) { each(t, family, caller) })
+			}
+		})
+	}
+}
+
+// TestMsgIDClosureControlFirstCallerWins is the control: with the strict refusal absent on one
+// listener, another caller who gives the exact inputs of a daemon publish stores first, and the
+// daemon's own publish through the other listener on the same stream stores nothing: the stream
+// keeps the first caller's copy, at its sequence, and no second copy.
+func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
+	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
+		r := newMsgidRig(t)
+		permissive := r.listener(msgidObserve, caller)
+		fixed := r.listener(msgidEnforce, caller)
+		send := r.send(family)
+
+		if _, _, err := r.caller(permissive, caller).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key); err != nil {
+			t.Fatalf("the %s publish of %s through the permissive listener: %v; want it stored, as the attack the refusal closes", caller, send.key, err)
+		}
+		first := r.stored(t, send.key)
+		if len(first) == 0 {
+			t.Fatalf("the %s publish of %s through the permissive listener left no copy in any stream (%s)", caller, send.key, r.streams(t))
+		}
+		answered := len(fixed.front.exchanges())
+		_, _, daemonErr := r.daemon(fixed).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key)
+		after := r.stored(t, send.key)
+		t.Logf("the daemon's publish through the enforcing listener answered %v; its exchange: %+v", daemonErr, fixed.front.exchanges()[answered:])
+		if !slices.EqualFunc(first, after, sameCopy) {
+			t.Fatalf("after the daemon's publish the stream holds %+v, before it %+v: the control expects the first caller's copy alone", after, first)
+		}
+		t.Logf("control holds: %s stored %s first at %+v, and the daemon's publish stored no copy of its own", caller, send.key, first)
+	})
+}
+
+// TestMsgIDClosureRefusedCallersLeaveNoFrame: on the listener with the strict refusal, the same
+// calls get the reserved-key refusal and leave no frame under the key; an ordinary publish of the
+// same caller still stores, and the verified daemon then stores one copy, not as a duplicate.
+func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
+	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
+		r := newMsgidRig(t)
+		fixed := r.listener(msgidEnforce, caller)
+		r.listener(msgidObserve, caller) // the second listener on the stream, as in production
+		send := r.send(family)
+		other := r.caller(fixed, caller)
+
+		seen := len(fixed.front.exchanges())
+		_, _, err := other.PublishKept(t.Context(), send.topic, send.message, send.payload, send.key)
+		if err == nil {
+			t.Fatalf("the %s publish of %s answered %v, want the listener's refusal", caller, send.key, err)
+		}
+		refused := fixed.front.exchanges()[seen:]
+		if len(refused) != 1 || refused[0].status != http.StatusForbidden || !strings.Contains(refused[0].body, msgidRefusal) || refused[0].credential != string(caller) {
+			t.Fatalf("the %s publish's exchanges %+v, want one 403 that says %q", caller, refused, msgidRefusal)
+		}
+		if copies := r.stored(t, send.key); len(copies) != 0 {
+			t.Fatalf("the refused %s publish of %s left %+v in the stream, want no frame", caller, send.key, copies)
+		}
+
+		ordinary := "msgid-ordinary-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		if _, _, err := other.PublishKept(t.Context(), send.topic, send.message, send.payload, ordinary); err != nil {
+			t.Fatalf("the %s publish under the ordinary key %s: %v, want it stored", caller, ordinary, err)
+		}
+		if copies := r.stored(t, ordinary); len(copies) == 0 {
+			t.Fatalf("the %s publish under the ordinary key %s left no copy (%s)", caller, ordinary, r.streams(t))
+		}
+
+		seen = len(fixed.front.exchanges())
+		if _, _, err := r.daemon(fixed).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key); err != nil {
+			t.Fatalf("the daemon's publish of %s: %v, want it stored", send.key, err)
+		}
+		daemon := fixed.front.exchanges()[seen:]
+		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].duplicate {
+			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered as no duplicate", daemon)
+		}
+		onePerSubject(t, send.key, r.stored(t, send.key))
+	})
+}
+
+// TestMsgIDClosureRestartAcksOriginalSequence: the daemon's outbox sends a row, the listener stores
+// it and its answer is lost; the runner restarts from the same PostgreSQL row and retries through a
+// fresh listener process, which no earlier answer of this send reached. The key is unchanged, the
+// stream keeps one copy at the original sequence, and JetStream answers the stored message ID with
+// that sequence as a duplicate. A refused caller in between stores nothing.
+func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
+	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
+		r := newMsgidRig(t)
+		ctx := t.Context()
+		cfg := workflowConfig(t, r.natsURL)
+		st := openTestStore(t, cfg)
+		migrateTestStore(t, ctx, cfg.PostgresDSN, st)
+		records := record.NewStore()
+		send := r.send(family)
+		row := mustOutboxRow(t, send.issue, send.record, time.Now())
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			row.ID, err = records.EnqueueID(ctx, tx, row)
+			return err
+		}); err != nil {
+			t.Fatalf("enqueue the %s row: %v", family, err)
+		}
+		claimRow := func(now time.Time) record.OutboxRow {
+			var claimed record.OutboxRow
+			var ok bool
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				claimed, ok, err = records.ClaimRow(ctx, tx, row.ID, now, time.Minute)
+				return err
+			}); err != nil || !ok {
+				t.Fatalf("claim outbox row %d at %s: claimed %t, %v", row.ID, now.Format(time.RFC3339), ok, err)
+			}
+			return claimed
+		}
+		runner := func(through *msgidListener) *outbox {
+			return &outbox{pool: st.Pool(), records: records, notices: r.daemon(through), project: ciphertest.ExchangeProject,
+				log: quietLogger(), now: time.Now, clock: supervise.RealClock{}}
+		}
+
+		first := r.listener(msgidEnforce, caller)
+		first.front.dropAnswers.Store(true)
+		held := claimRow(time.Now())
+		key, err := record.SendKey(held, send.record, ciphertest.ExchangeProject, false)
+		if err != nil {
+			t.Fatalf("the key of outbox row %d: %v", held.ID, err)
+		}
+		send.key = key
+		if _, _, err := runner(first).sendAttempt(ctx, held, send.topic, send.message, send.record, true, nil, nil); err == nil {
+			t.Fatal("the first send succeeded through a front that drops every answer")
+		}
+		stored := r.stored(t, send.key)
+		onePerSubject(t, send.key, stored)
+
+		fresh := r.listener(msgidEnforce, caller)
+		seen := len(fresh.front.exchanges())
+		if _, _, err := r.caller(fresh, caller).PublishKept(ctx, send.topic, send.message, send.payload, send.key); err == nil {
+			t.Fatalf("the %s publish of %s between the attempts was stored, want the refusal", caller, send.key)
+		}
+		if between := fresh.front.exchanges()[seen:]; len(between) != 1 || between[0].status != http.StatusForbidden || !strings.Contains(between[0].body, msgidRefusal) {
+			t.Fatalf("the %s publish between the attempts: exchanges %+v, want one 403 that says %q", caller, between, msgidRefusal)
+		}
+		if between := r.stored(t, send.key); !slices.EqualFunc(stored, between, sameCopy) {
+			t.Fatalf("after the refused %s publish the stream holds %+v, want the original %+v alone", caller, between, stored)
+		}
+
+		again := claimRow(time.Now().Add(2 * time.Minute))
+		if again.FirstPublish == nil || again.FirstPublish.DedupeKey != send.key {
+			t.Fatalf("the row read again keeps the first publish %+v, want its key %s", again.FirstPublish, send.key)
+		}
+		rebuilt, err := record.SendKey(again, send.record, ciphertest.ExchangeProject, false)
+		if err != nil || rebuilt != send.key {
+			t.Fatalf("the key built again from the row read back is %q (%v), want the unchanged %s", rebuilt, err, send.key)
+		}
+		seen = len(fresh.front.exchanges())
+		if _, _, err := runner(fresh).sendAttempt(ctx, again, send.topic, send.message, send.record, true, nil, nil); err != nil {
+			t.Fatalf("the restarted send through the fresh listener: %v", err)
+		}
+		if retry := fresh.front.exchanges()[seen:]; len(retry) == 0 || retry[len(retry)-1].credential != "dpop" {
+			t.Fatalf("the restarted send's exchanges %+v, want the daemon's DPoP publish", retry)
+		}
+		after := r.stored(t, send.key)
+		if !slices.EqualFunc(stored, after, sameCopy) {
+			t.Fatalf("after the restarted send the stream holds %+v, before it %+v: want the original copy alone", after, stored)
+		}
+		for _, c := range after {
+			ack, err := r.js.PublishMsg(ctx, &nats.Msg{Subject: c.subject, Header: nats.Header{nats.MsgIdHdr: []string{c.msgID}}, Data: c.data})
+			if err != nil || !ack.Duplicate || ack.Sequence != c.seq {
+				t.Fatalf("JetStream answers the message ID %s on %s with %+v (%v), want a duplicate of sequence %d", c.msgID, c.subject, ack, err, c.seq)
+			}
+		}
+		t.Logf("the restarted send kept %s and the original sequence: %+v", send.key, after)
+	})
+}
+
+type msgidRig struct {
+	t       *testing.T
+	broker  *ciphertest.Rig
+	natsURL string
+	js      jetstream.JetStream
+	account string
+	binary  string
+	client  *cipherclient.Client
+}
+
+func newMsgidRig(t *testing.T) *msgidRig {
+	t.Helper()
+	r := &msgidRig{t: t, broker: newBrokerRig(t), binary: testbuild.EnvoyBinary(t, "./cmd/listener")}
+	_, r.natsURL = testnats.StartInProcess(t)
+	testbuild.ProvisionFixtureBuckets(t, r.natsURL)
+	conn := testnats.Connect(t, r.natsURL)
+	t.Cleanup(conn.Close)
+	var err error
+	if r.js, err = jetstream.New(conn); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	r.account = filepath.Join(dir, "listener-account-token")
+	subject := filepath.Join(dir, "daemon-exchange-token")
+	for path, token := range map[string]string{
+		r.account: r.broker.ListenerToken,
+		subject:   r.broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "msgid-daemon-pod"),
+	} {
+		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{Project: ciphertest.ExchangeProject, DispatchTokenBroker: true}
+	if r.client, _, err = daemonBrokerClient(cfg, brokerReason(cfg), getenvOf(map[string]string{
+		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: subject,
+	}), quietLogger()); err != nil {
+		t.Fatalf("the daemon's broker client: %v", err)
+	}
+	return r
+}
+
+type msgidListener struct {
+	front    *msgidFront
+	listener *testenvoy.Listener
+}
+
+// listener starts a listener process on the rig's stream under policy, behind a front whose URL is
+// the listener's ENVOY_PUBLIC_URL. For the no_identity caller it takes no shared bearer, so a request
+// without a credential reaches its routes, as on an open loopback listener.
+func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
+	r.t.Helper()
+	front := newMsgidFront(r.t)
+	env := []string{
+		"ENVOY_AGENT_SECRETS_URL=" + r.broker.URL,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + r.account,
+		"ENVOY_PUBLIC_URL=" + front.URL,
+		"ENVOY_LEGION_KEY_POLICY=" + policy,
+	}
+	if caller == msgidNoIdentity {
+		env = append(env, "ENVOY_API_TOKEN=")
+	}
+	l := testenvoy.Start(r.t, r.binary, r.natsURL, testenvoy.Options{MachineID: "msgid-" + policy, Env: env})
+	target, err := url.Parse(l.BaseURL())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	front.target.Store(target)
+	r.t.Cleanup(func() {
+		if r.t.Failed() {
+			r.t.Logf("the %s listener's output:\n%s", policy, l.Output())
+		}
+	})
+	return &msgidListener{front: front, listener: l}
+}
+
+func (r *msgidRig) daemon(through *msgidListener) *notify.HTTPPublisher {
+	return listenerCredential{transport: cipherclient.NewTokenTransport(r.client, http.DefaultTransport)}.publisher(through.front.URL)
+}
+
+func (r *msgidRig) caller(through *msgidListener, caller msgidCaller) notify.Publisher {
+	if caller == msgidSharedBearer {
+		return notify.New(through.front.URL, through.listener.Token())
+	}
+	return notify.New(through.front.URL, "")
+}
+
+type msgidSend struct {
+	issue, topic, message, key string
+	record                     record.OutboxPayload
+	payload                    any
+}
+
+// send is one daemon publish of family, with the key the daemon's own builder makes.
+func (r *msgidRig) send(family msgidFamily) msgidSend {
+	r.t.Helper()
+	issue := ciphertest.ExchangeProject + "-1"
+	token, err := claim.NewToken(ciphertest.ExchangeProject, issue, claim.RoleMerger)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	row := record.OutboxRow{ID: time.Now().UnixNano() % 1_000_000, Issue: issue, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	s := msgidSend{issue: issue, topic: notify.RoleTopicPrefix + string(token), message: "msgid closure " + string(family)}
+	switch family {
+	case msgidOutbox:
+		s.record = record.Notice{Kind: "phase-finished", Role: claim.RoleMerger, Phase: phase.Merging, Reason: "the msgid closure proof"}
+	case msgidUpdateAsk:
+		s.record = record.UpdateAsk{Role: claim.RoleMerger, Claim: token, Round: supervise.PodRound("msgid-pod"), Pod: "msgid-pod", Text: "the msgid closure proof"}
+	}
+	s.payload = s.record
+	if s.key, err = record.SendKey(row, s.record, ciphertest.ExchangeProject, false); err != nil {
+		r.t.Fatal(err)
+	}
+	prefix := map[msgidFamily]string{msgidOutbox: "legion-outbox:", msgidUpdateAsk: "legion-update-ask:"}[family]
+	if !strings.HasPrefix(s.key, prefix) {
+		r.t.Fatalf("the %s builder made the key %s, want one that begins %s", family, s.key, prefix)
+	}
+	return s
+}
+
+type msgidCopy struct {
+	stream, subject, msgID, eventID string
+	seq                             uint64
+	data                            []byte
+}
+
+func sameCopy(a, b msgidCopy) bool {
+	return a.stream == b.stream && a.subject == b.subject && a.seq == b.seq && a.msgID == b.msgID && a.eventID == b.eventID
+}
+
+// stored reads every message stream of the server and returns each message whose envelope or
+// message ID names key. Key-value and object buckets are not message streams and are skipped.
+func (r *msgidRig) stored(t *testing.T, key string) []msgidCopy {
+	t.Helper()
+	ctx := t.Context()
+	quoted := []byte(strconv.Quote(key))
+	var copies []msgidCopy
+	for _, name := range r.streamNames(t) {
+		if strings.HasPrefix(name, "KV_") || strings.HasPrefix(name, "OBJ_") {
+			continue
+		}
+		stream, err := r.js.Stream(ctx, name)
+		if err != nil {
+			t.Fatalf("read stream %s: %v", name, err)
+		}
+		state := stream.CachedInfo().State
+		for seq := state.FirstSeq; state.Msgs > 0 && seq <= state.LastSeq; seq++ {
+			msg, err := stream.GetMsg(ctx, seq)
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("read message %d of %s: %v", seq, name, err)
+			}
+			msgID := msg.Header.Get(nats.MsgIdHdr)
+			if !bytes.Contains(msg.Data, quoted) && !strings.HasPrefix(msgID, key) {
+				continue
+			}
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			_ = json.Unmarshal(msg.Data, &envelope)
+			copies = append(copies, msgidCopy{stream: name, subject: msg.Subject, msgID: msgID, eventID: envelope.EventID, seq: msg.Sequence, data: msg.Data})
+		}
+	}
+	return copies
+}
+
+func (r *msgidRig) streamNames(t *testing.T) []string {
+	t.Helper()
+	names := r.js.StreamNames(t.Context())
+	var all []string
+	for name := range names.Name() {
+		all = append(all, name)
+	}
+	if err := names.Err(); err != nil {
+		t.Fatalf("list the streams: %v", err)
+	}
+	if len(all) == 0 {
+		t.Fatal("the NATS server has no stream: the read would see nothing")
+	}
+	slices.Sort(all)
+	return all
+}
+
+func (r *msgidRig) streams(t *testing.T) string {
+	return "streams: " + strings.Join(r.streamNames(t), ", ")
+}
+
+func onePerSubject(t *testing.T, key string, copies []msgidCopy) {
+	t.Helper()
+	if len(copies) == 0 {
+		t.Fatalf("no copy of %s in any stream", key)
+	}
+	subjects := map[string]int{}
+	for _, c := range copies {
+		subjects[c.subject]++
+	}
+	for subject, n := range subjects {
+		if n != 1 {
+			t.Fatalf("%d copies of %s on %s, want one: %+v", n, key, subject, copies)
+		}
+	}
+}
+
+// msgidFront is the listener's public address: it forwards each request to the listener, records
+// the credential class, status and body of each exchange, and with dropAnswers set it loses the
+// answer to a POST after the listener has given it.
+type msgidFront struct {
+	*httptest.Server
+	target      atomic.Pointer[url.URL]
+	dropAnswers atomic.Bool
+
+	mu   sync.Mutex
+	seen []msgidExchange
+}
+
+type msgidExchange struct {
+	method, path, credential string
+	status                   int
+	body                     string
+	duplicate                bool
+}
+
+var errMsgidDropped = errors.New("the front dropped the listener's answer")
+
+func newMsgidFront(t *testing.T) *msgidFront {
+	t.Helper()
+	f := &msgidFront{}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(f.target.Load()) },
+		ModifyResponse: func(response *http.Response) error {
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil {
+				return err
+			}
+			response.Body = io.NopCloser(bytes.NewReader(body))
+			var answer struct {
+				Duplicate bool `json:"duplicate"`
+			}
+			_ = json.Unmarshal(body, &answer)
+			f.note(msgidExchange{method: response.Request.Method, path: response.Request.URL.Path, credential: credentialClass(response.Request),
+				status: response.StatusCode, body: string(body), duplicate: answer.Duplicate})
+			if f.dropAnswers.Load() && response.Request.Method == http.MethodPost {
+				return errMsgidDropped
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			http.Error(w, fmt.Sprintf("front: %v", err), http.StatusBadGateway)
+		},
+	}
+	f.Server = httptest.NewServer(proxy)
+	t.Cleanup(f.Close)
+	return f
+}
+
+func credentialClass(request *http.Request) string {
+	switch authorization := request.Header.Get("Authorization"); {
+	case authorization == "":
+		return string(msgidNoIdentity)
+	case strings.HasPrefix(authorization, "DPoP "):
+		return "dpop"
+	case strings.HasPrefix(authorization, "Bearer "):
+		return string(msgidSharedBearer)
+	default:
+		return "other"
+	}
+}
+
+func (f *msgidFront) note(exchange msgidExchange) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seen = append(f.seen, exchange)
+}
+
+func (f *msgidFront) exchanges() []msgidExchange {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.seen)
+}

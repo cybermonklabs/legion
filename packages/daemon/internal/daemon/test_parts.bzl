@@ -57,7 +57,13 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+_MSGID_CLOSURE = [
+    "TestMsgIDClosureControlFirstCallerWins",
+    "TestMsgIDClosureRefusedCallersLeaveNoFrame",
+    "TestMsgIDClosureRestartAcksOriginalSequence",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _MSGID_CLOSURE
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -99,6 +105,21 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_msgid_closure_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_MSGID_CLOSURE),
+        ],
+        deadline = 300,
+        env = daemon_test_env,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
     )
 
     go_test_part(
