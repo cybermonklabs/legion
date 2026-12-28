@@ -213,7 +213,8 @@ async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefin
   const dir = value(env, KEY_DIR_VAR);
   if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
   const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
-  const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
+  const key =
+    pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
   const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
   if (unfinished !== "") {
     throw new SettingError(
