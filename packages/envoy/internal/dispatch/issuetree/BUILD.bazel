@@ -44,7 +44,7 @@ go_test(
     ],
     deadline = 55,  # keep
     embed = [":issuetree"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shared_inner = True,  # keep
     tags = [
         "cpu:16",
