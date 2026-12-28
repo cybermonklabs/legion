@@ -1344,7 +1344,7 @@ The intake receiver stops it in `run`: its kill after a signal is Cloud Run's, 1
 The daemon stops it in `legiond start` (`internal/app`'s `start`, where `legion start` hands over): its kill after a SIGTERM is its pod's 30-second grace after the SIGTERM, stamped as the SIGTERM arrives, since `app.Main` watches its signal context before any command runs (`killAfterSIGTERM`, `stopGrace`); `daemon.Run` begins the window first as it halts (`Begin`), which a SIGTERM's kill then keeps, so its stop that no SIGTERM began, a SIGINT, a failed serve or another exit, ends the write 5 seconds after its stop starts.
 No program writes the queue past its runtime's kill.
 The listener stops it on its ordered shutdown (`shutdownListener`) with `eventline.StopBy` at the stop's own deadline, `stopBudget` after the stop began, so the drain takes only what the stop's steps leave of that budget; every other exit after its start, a failed start among them, goes through `exitListener` (and `fatalListener`), which exits at once and writes nothing still queued, so those lines and records are lost, as for a killed process ("Process and stopping records", below).
-Beside the listener's exits through `exitListener`, these skip the stop and can lose the lines still queued: a kill, an unrecovered panic, a listener's SIGTERM or SIGINT before it installs its signal handler, a SIGTERM or SIGINT to one of Dispatch's subcommands, which handles neither, and the daemon's exit once it finds that another daemon took its project's hold or a newer leader epoch (`projectHold.check` and `deposed`, `packages/daemon/internal/daemon/project_lock.go`), which exits at once so that two daemons never run one project.
+Beside the listener's exits through `exitListener`, these skip the stop and can lose the lines still queued: a kill, an unrecovered panic, a listener's SIGTERM or SIGINT before it installs its signal handler, a SIGTERM or SIGINT to one of Dispatch's subcommands, which handles neither, a second SIGTERM or SIGINT that reaches the intake receiver almost together with its first (`serviceboot.SignalContext`, which exits at once), and the daemon's exit once it finds that another daemon took its project's hold or a newer leader epoch (`projectHold.check` and `deposed`, `packages/daemon/internal/daemon/project_lock.go`), which exits at once so that two daemons never run one project.
 Each such lifetime of a listener reads as a killed process's.
 
 The listener's own delivery lines (`Logger.DeliveryLog`) stay as they are, and so does its role-send line `listener publish role send`, which names the holder, not the caller.
@@ -1422,8 +1422,10 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   The event intake (`Intake.deliver`) gives up a message whose capped write is still not done when its deliveries are spent: a pull request's head row, a merge group's record, a settlement's mark of its issues' check states, a push's hand-over to the architecture importer, or a merged head's kept runs; its acknowledgement writes `give_up` and no `ack`.
   An envelope whose timeline row was not stored, and a merged or reopened pull request's whose head row or kept runs were not, is kept for reconcile instead (`handBackOrOweDelivery`), at once where GitHub limited or refused the write's read and otherwise once its deliveries are spent: its acknowledgement writes `ack`, since reconcile's replay applies it, and only one it could not keep writes `give_up`.
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them, so a job message writes an `ack` on `delivery-events` as well as the one the job intake (`JobIntake.deliver`, `jobs.go`) writes on `delivery-jobs`.
+  A message whose envelope or payload does not decode writes `ack` on `delivery-events` and on `legion-state-events`, whose intakes log it and acknowledge it, so `durable_acks.sql` counts it as a delivery on those two; on `dispatch-ci` and `listener-ci-repairs` it writes `give_up`, which that query leaves out.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
   The merge bot's runner consumer (`mergebot.RunnerConsumer`), on `merge-bot-runner-events` (`bus.DispatchMergeBotRunnerDurable`), writes `ack` for the acknowledgement of an event that applied, `nak` for each send-back, whether its stream's identity was unread or not the bound one or its apply failed, and `give_up` and no `ack` for the acknowledgement that parks an event at its `poisonBound`th failed apply, each only where the client sent the answer.
+  No program builds that consumer yet (`mergebot.NewRunnerConsumer`), so no running Dispatch writes its lines.
   The CI intake (`CIIntake`), on each of its lanes' durables (`dispatch-ci` on `ENVOY_CI_COPIES`, `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` and `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`), writes each line only where the client sent the answer.
   Each of its hand-backs, with a delay or without, of a held message or not, writes `nak`.
   An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable`, refused for its subject or refused as a receipt it cannot place, writes `give_up` and no `ack`, since the intake's replay takes only the rows parked `no_handler` (`ciAckOutcome`).
@@ -1463,6 +1465,7 @@ A reading takes the lines of the program that serves the public route, never the
 Each answer the route's handler gives to `DELETE /v1/sessions/{session_id}` writes one `envoy.deregistration` line (`deregistrationWriter`, `deleteSessionHandler`), once, at the answer's first final status.
 Its `caller` is `daemon_clean_stop` where the route admits a Legion daemon's clean stop of another session's registration, and `session` otherwise.
 Its `result` is `refused` for a 4xx, `unavailable` for a 5xx, and otherwise the outcome the route decided for its 200: `deleted`, `kept_another_instance`, `kept_later_registration` or `kept_lost_race`.
+A request to that route with a method other than `DELETE` is answered 405 and writes a line too, so a `GET` there counts as `refused`.
 Its `caller_gone` is `true` where the caller's own request had ended before the answer (`callerContext`), and changes no result: the route carries out a stop whose caller has gone (`stopOutlivesItsCaller`), so that stop's line keeps the route's result.
 An answer the API's own layer (`apiAuth`) gives before the route's handler runs is no deregistration and writes none: a refused credential, a request through a trusted proxy with no broker token, a 421 for a host the listener does not serve and a 415 for a body that is not JSON.
 
@@ -1504,12 +1507,15 @@ These cases have no end line or two:
 ### Role sends
 
 Each role send has one `envoy.role_send` line, written once where the send enters, whatever happens to it next: delivered, kept, unclaimed or refused.
+On the publish and send routes a line counts a request, so a client that repeats one adds a line, and no key joins the two.
 
 - `publish`: the publish route's role path (`sendToRole`), and a publish to a role lane that the route refuses before that path, such as one past the sender's limit (`requestRecord.write`).
 
 - `send`: the send route (`sendHandler`), where a send marked with a role goes to a target that does not hold that role, before the route answers it as the role's (`answerRoleSend`).
 
 - `core_lane`: the role lane of core NATS (`writeCoreLaneRoleSend`), before the listener ends a message whose subject is malformed or holds a wildcard (`endsUnlessConcrete`).
+  Each listener that receives the message writes one, and the shared queue group `envoy-roles` gives it to one listener.
+  Where NATS refuses that group, the listener subscribes in its machine's own group instead (`bus.ConnectRoleLane`), so one send can have a line for each machine; its warning "envoy role lane: the NATS user may not subscribe in the shared queue group" shows that case.
 
 - `outbox`: Dispatch's outbox (`internal/dispatch/outbox`), for each role route it works out for an event.
 
