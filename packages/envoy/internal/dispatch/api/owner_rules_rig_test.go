@@ -17,7 +17,7 @@ func holdToProjects(t *testing.T, database *store.Store, tables map[string]strin
 		name, project := pgx.Identifier{table}.Sanitize(), tables[table]
 		for _, statement := range []string{
 			`alter table ` + name + ` enable row level security`,
-			`create policy held_to_projects on ` + name + ` to dispatch_app using (
+			`create policy held_to_projects on ` + name + ` to dispatch_app, dispatch_open using (
 				(` + project + `) = any((select dispatch_viewer_projects())::text[])
 				or ((` + project + `) is null and (select dispatch_viewer_open())))`,
 		} {
