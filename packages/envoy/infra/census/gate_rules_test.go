@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,9 +112,13 @@ func TestProvenanceRefusalIsOneRuleForTheCommandAndTheGate(t *testing.T) {
 	field := func(provenance *Provenance, name string) *string {
 		return map[string]*string{"runId": &provenance.RunID, "attempt": &provenance.Attempt, "commit": &provenance.Commit}[name]
 	}
+	sha256Run := run
+	sha256Run.Commit = strings.Repeat("a", 64)
 	for _, required := range []bool{false, true} {
 		require.Nil(t, ProvenanceRefusal(run, required))
+		require.Nil(t, ProvenanceRefusal(sha256Run, required), "a commit of a SHA-256 repository")
 	}
+	wholeCommit := "commit must be a whole commit id: " + commitid.Words
 	for _, row := range []struct {
 		field, value, message string
 	}{
@@ -122,10 +127,13 @@ func TestProvenanceRefusalIsOneRuleForTheCommandAndTheGate(t *testing.T) {
 		{"attempt", "0", "attempt must be positive decimal text"},
 		{"attempt", "-1", "attempt must be positive decimal text"},
 		{"attempt", "2.0", "attempt must be positive decimal text"},
-		{"commit", "ABC123", "commit must be a full 40-character lowercase hexadecimal commit"},
-		{"commit", strings.Repeat("A", 40), "commit must be a full 40-character lowercase hexadecimal commit"},
-		{"commit", strings.Repeat("g", 40), "commit must be a full 40-character lowercase hexadecimal commit"},
-		{"commit", strings.Repeat("a", 41), "commit must be a full 40-character lowercase hexadecimal commit"},
+		{"commit", "ABC123", wholeCommit},
+		{"commit", strings.Repeat("A", 40), wholeCommit},
+		{"commit", strings.Repeat("g", 40), wholeCommit},
+		{"commit", strings.Repeat("a", 41), wholeCommit},
+		{"commit", strings.Repeat("a", 63), wholeCommit},
+		{"commit", strings.Repeat("a", 65), wholeCommit},
+		{"commit", strings.Repeat("A", 64), wholeCommit},
 	} {
 		t.Run(row.field+" "+row.value, func(t *testing.T) {
 			provenance := run

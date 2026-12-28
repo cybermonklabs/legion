@@ -475,7 +475,7 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 		{"no drop identity", "dropKinds or dropUsers", "at least one identity", with(given(), func(m pulumi.Map) { delete(m, "dropUsers") })},
 		{"run that is not decimal text", "runId", "decimal text", with(given(), func(m pulumi.Map) { m["runId"] = pulumi.String("1x") })},
 		{"attempt that is not positive decimal text", "attempt", "positive decimal text", with(given(), func(m pulumi.Map) { m["attempt"] = pulumi.String("0") })},
-		{"commit that is not lowercase", "commit", "40-character lowercase hexadecimal", with(given(), func(m pulumi.Map) { m["commit"] = pulumi.String(strings.Repeat("A", 40)) })},
+		{"commit that is not lowercase", "commit", "whole commit id", with(given(), func(m pulumi.Map) { m["commit"] = pulumi.String(strings.Repeat("A", 40)) })},
 		{"given gate with a live object", "live", "belongs only to source=live", with(given(), func(m pulumi.Map) { m["live"] = live()["live"] })},
 		{"live gate without a live object", "live", "requires live", with(live(), func(m pulumi.Map) { delete(m, "live") })},
 		{"live gate with an output field", "runId", "belongs only to source=output", with(live(), func(m pulumi.Map) { m["runId"] = pulumi.String("9007199254740993") })},
