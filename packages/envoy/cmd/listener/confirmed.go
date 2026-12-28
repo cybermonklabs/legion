@@ -557,9 +557,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID := past.forward(send.forwardedTo(send.holder), send.holder, subject)
+			attempt, msgID, keep := past.forward(send.forwardedTo(send.holder), send.holder, subject, resolvedAt)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
-			keep := past.keep
 			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)

@@ -80,8 +80,8 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return err
 		}
 		frame.HolderEpoch = forward.HolderEpoch
+		frame, keep := sentAgain(frame, bus.ForwardKeep(walked.Origin, stored.Keep), cfg.now())
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		keep := bus.ForwardKeep(walked.Origin, stored.Keep)
 		keep.OriginDropped = walked.OriginDropped
 		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		if err != nil || !ack.Duplicate {

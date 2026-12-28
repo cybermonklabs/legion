@@ -58,16 +58,24 @@ type pastWithdrawn struct {
 	keep   bus.Keep
 }
 
-func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
+func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string, resolvedAt time.Time) (contracts.Envelope, string, bus.Keep) {
 	if p.msgID == "" {
-		return forwarded, bus.KeyedMsgID(forwarded, subject)
+		return forwarded, bus.KeyedMsgID(forwarded, subject), p.keep
 	}
+	frame, keep := sentAgain(p.frame, p.keep, resolvedAt)
 	if holder == p.holder {
-		return p.frame, p.msgID
+		return frame, p.msgID, keep
 	}
-	frame := p.frame
 	frame.DedupeKey = forwarded.DedupeKey
-	return frame, bus.KeyedMsgID(frame, subject)
+	return frame, bus.KeyedMsgID(frame, subject), keep
+}
+
+func sentAgain(frame contracts.Envelope, keep bus.Keep, at time.Time) (contracts.Envelope, bus.Keep) {
+	frame.IssuedAt = at.UnixMilli()
+	if !keep.Since.IsZero() {
+		keep.Since = at
+	}
+	return frame, keep
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
