@@ -58,9 +58,13 @@ const controlMargin = 5 * time.Second
 // childMargin is what a child's waits leave before its deadline, passed to it as -testwait.margin
 // in place of testwait.Margin. The child's -test.timeout already ends controlMargin before the
 // deadline of the test that starts it, so the child keeps only what its own cleanup needs: twice
-// the longest a measured child took from the end of its testwait.Context to its exit, 3.24 s with
-// a tmux spawn still running on a loaded host.
-const childMargin = 6500 * time.Millisecond
+// the longest a measured child took from the end of its testwait.Context to its exit. That was
+// 11.377 s, a second-generation tmux spawn still tearing down through killLaunched after its
+// context ended, measured during local compilation load with the fixture's /tmp socket fallback.
+// In a 60 s small target a child's -test.timeout is 48 s, so its waits get 25 s; the longest child
+// body measured in that shape, one test per shard, took 18.03 s. A local run of several controls
+// in one process on a loaded host can pass 25 s: that child fails on time, and never passes.
+const childMargin = 23 * time.Second
 
 // controlRun returns the context that bounds a child's run, and the child's -test.timeout.
 func controlRun(t *testing.T) (context.Context, string) {
