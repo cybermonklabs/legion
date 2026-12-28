@@ -2169,7 +2169,6 @@
         "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 24.25,
         "the history says a task of the plan has no run yet in place of its runs, and draws a plan none of whose steps ran rather than None": 4.09,
         "the history says when the runs fail to read, with a Retry": 11.89,
-        "the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone": 5.45,
         "the panel lists an issue's people and its Legion agents, running or not": 3.83,
         "the panel lists the issue's Legion agents while the Envoy listener is unreachable": 2.59,
         "what references the focused row names a code block that quotes it by the first line of its code, as code": 3.53,
@@ -3956,8 +3955,7 @@
         "on a phone, a reply sent from a turn of the daemon's thread in the history reopens Details on the history and lands on the reply, focused @phone @phone-only": 3.5,
         "the history draws each run of each task as its record holds it, whole at every width @phone": 4.4,
         "the history is the one timeline: each run holds the handoff it reported @phone": 8.05,
-        "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 25.85,
-        "the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone": 4.33
+        "the history reads the bodies of the entries near the view and keeps the reader in place @phone": 25.85
       },
       "issue-page-n-header.e2e.ts": {
         "the header fits its labels within 50 ms of a load @phone": 63.86,

@@ -35,9 +35,12 @@ The second child keeps that `ompSessionFile` field and carries the row path in i
 The key embeds the home-relative sessions root, so the resuming pod must carry the same two `OMP_SESSION_*` variables and the same `HOME` (and `OMP_PROFILE`) as the pod that wrote it, and the same `OMP_CONFIG_ROOT` or none: that variable replaces the home-relative root.
 Nothing else about the resume's path changes: the daemon already relaunches a dead worker with `--resume=<recorded session file>`.
 
-The session store holds a lease per session, and a resume of a session another live process still holds waits up to 35 seconds for it and then moves the process onto a new session id, which the daemon never recorded.
-So every launch that resumes a recorded Oh My Pi session carries `OMP_SESSION_EXCLUSIVE=1`, in the generation's start command alone (a tmux pane carries it as one of its `-e` pairs), and a fresh launch or a Claude Code role carries nothing of it.
-Under it that resume exits non-zero after the wait and moves nothing, and a lease lost or a session another writer replaced ends the process rather than moving it.
+When an Oh My Pi resume finds another live process holding the session lease, it waits up to 35 seconds for the lease to become available.
+Every Oh My Pi launch that resumes a recorded session carries `OMP_SESSION_EXCLUSIVE=1`.
+A sandbox also sets it when the daemon assigns the ID for a fresh Oh My Pi session.
+The variable goes in the generation's start command, or in a `-e` pair for a tmux pane.
+With the variable set, Oh My Pi exits if the lease stays held at resume, if it loses its lease, or if another writer replaces its transcript.
+Once a role has registered its session, the supervisor can relaunch it with the recorded ID.
 A process that ends on SIGTERM or SIGINT gives its lease back before it exits, so a resume after an ordinary stop waits for no lease: measured on 2026-11-19 on `18.18.6-sami.20261119-162325` in an issue pod, an exclusive resume launched right after its holder ended on SIGTERM finished a one-turn run 4.0 and 4.8 seconds after its launch in two runs, and an RPC resume answered `get_state` 7.0 seconds after its launch in one, where the holder's own first start had taken 3.9 seconds.
 A resume after the process that held the session was killed (the memory guard, an out-of-memory kill, a stop grace that ran out) waits, up to 30 seconds after the dead process's last heartbeat, before the agent starts: measured the same way, an exclusive resume launched right after such a kill finished a one-turn run 24.1 and 25.6 seconds after its launch, and an RPC resume answered `get_state` 28.7 seconds after its launch, well inside the registration deadline (`worker_boot_timeout_seconds` × `worker_boot_registration_deadline_intervals`, 360 seconds by default).
 The runtime sets the variable after the operator's: neither `runtime.kubernetes.pod.env` nor `runtime.tmux.pane_env` may name it, and neither runtime's `provider_keys` may name it either.

@@ -10,7 +10,7 @@ import (
 func TestPilotGrantRequiresBindingAwareSettings(t *testing.T) {
 	const account = "pilot-fixture@example-project.iam.gserviceaccount.com"
 	const audience = "cipher-example-audience"
-	const setting = account + "=123456=example-actor-uid=system:serviceaccount:example:watch=theorem-session=E2E=ada@example.com=pilot-session=" + audience
+	const setting = account + "=123456=example-actor-uid=system:serviceaccount:example:watch=example-session=E2E=ada@example.com=pilot-session=" + audience
 	for _, row := range []struct {
 		name, audience, services string
 	}{

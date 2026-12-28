@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -115,6 +116,11 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				t.Fatalf("read the fixture %s: %v", id, err)
 			}
 			holder, _, err := publishCaptured(t, fixture, saved)
+			marked := slices.Contains([]int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge},
+				fixture.Response.Status)
+			if errors.Is(err, ErrPublishRefused) != marked {
+				t.Fatalf("Publish answered %v, marked refused: %t; want %t for a %d", err, errors.Is(err, ErrPublishRefused), marked, fixture.Response.Status)
+			}
 			var answer struct {
 				Holder string `json:"holder"`
 				Reason string `json:"reason"`

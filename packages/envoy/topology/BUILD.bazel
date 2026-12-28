@@ -7,6 +7,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "catchup_names.go",
+        "context_source.go",
+        "control_names.go",
+        "fanout_names.go",
         "fixed_infra-9512.go",
         "intake.go",
         "stored_record_bytes.go",

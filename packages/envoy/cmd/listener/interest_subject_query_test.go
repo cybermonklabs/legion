@@ -90,9 +90,9 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 	if _, err := kv.Put("ses_malformed", []byte("not JSON")); err != nil {
 		t.Fatalf("store malformed interest: %v", err)
 	}
-	testwait.Eventually(t, "the interest copy to hold every fixture", func() bool {
+	testwait.Until(t, "the interest copy to hold every fixture", func() (string, bool) {
 		rows, err := rig.registry.List()
-		return err == nil && len(rows) == len(fixtures)
+		return fmt.Sprintf("%d of %d rows, error %v", len(rows), len(fixtures), err), err == nil && len(rows) == len(fixtures)
 	})
 	all, err := rig.registry.List()
 	if err != nil {

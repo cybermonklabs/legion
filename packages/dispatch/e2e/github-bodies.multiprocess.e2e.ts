@@ -1,6 +1,7 @@
 /** Posts signed GitHub deliveries to the listener and checks which fields it stores on JetStream.
- *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection.
- *  A projection that does not fit goes as an omission marker. With the setting off, these
+ *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection,
+ *  and each of those deliveries is stored once more on its repository's body subject. A
+ *  projection that does not fit goes as an omission marker. With the setting off, these
  *  deliveries carry no github_* fields.
  *
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
@@ -107,6 +108,13 @@ test("EB-C1 only pull requests, reviews and pushes store a body projection when 
     for (const { delivery, repository } of nonCIDeliveries(fullName)) {
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
+        const copies = stored.filter((copy) => copy.subject.endsWith(".body"));
+        const carries =
+          githubBodiesRun &&
+          ["pull_request", "pull_request_review", "push"].includes(delivery.event);
+        expect(copies.length, `the body copies of the ${delivery.event} delivery`).toBe(
+          carries ? 1 : 0
+        );
         for (const copy of stored) {
           expectBodyAsTheRunAsks(copy, delivery);
           if (repository) {
@@ -131,37 +139,48 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
   const nc = await stackBusConnection();
   try {
     const stored = await postAndRead(nc, delivery);
-    expect(stored.map((copy) => copy.subject)).toEqual([
-      `notifications.github.${fullName.replace("/", ".")}.push.branch.main`,
-    ]);
-    const [{ envelope }] = stored as [StoredDeliveryEnvelope];
-    if (githubBodiesRun) {
-      expect(envelope.github_event).toBe("push");
-      expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
-      expect(envelope.github_body_omitted).toMatchObject({
-        body_bytes: delivery.body.length,
-        delivery: delivery.delivery,
-        event: "push",
-        repository: fullName,
-        object_name: "refs/heads/main",
-        head_sha: "5555555555555555555555555555555555555555",
-        before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
-        pusher: "scrubbed-login-1",
-        sender: "scrubbed-login-1",
+    const repository = `notifications.github.${fullName.replace("/", ".")}`;
+    expect(stored.map((copy) => copy.subject)).toEqual(
+      githubBodiesRun
+        ? [`${repository}.push.branch.main`, `${repository}.body`]
+        : [`${repository}.push.branch.main`]
+    );
+    for (const { envelope } of stored) {
+      if (githubBodiesRun) {
+        expect(envelope.github_event).toBe("push");
+        expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
+        expect(envelope.github_body_omitted).toMatchObject({
+          body_bytes: delivery.body.length,
+          delivery: delivery.delivery,
+          event: "push",
+          repository: fullName,
+          object_name: "refs/heads/main",
+          head_sha: "5555555555555555555555555555555555555555",
+          before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+          pusher: "scrubbed-login-1",
+          sender: "scrubbed-login-1",
+          head_subject: "Third change, the head",
+        });
+        expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
+          expect.any(String)
+        );
+      } else {
+        expect(githubFields(envelope)).toEqual([]);
+      }
+      const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
+      expect(payload).toMatchObject({
         head_subject: "Third change, the head",
+        kind: "push",
+        repo: fullName,
       });
-      expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
-        expect.any(String)
-      );
-    } else {
-      expect(githubFields(envelope)).toEqual([]);
     }
-    const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
-    expect(payload).toMatchObject({
-      head_subject: "Third change, the head",
-      kind: "push",
-      repo: fullName,
-    });
+    if (githubBodiesRun) {
+      const [own, copy] = stored;
+      expect(
+        { ...copy.envelope, topic: own.envelope.topic },
+        "the body copy's marker envelope beside its push's, past their subjects"
+      ).toEqual(own.envelope);
+    }
   } finally {
     await nc.close();
   }

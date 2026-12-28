@@ -31,9 +31,8 @@ const (
 // intents, so a deployment under load runs passes constantly; the adoption's read goes over the
 // pending rows of both attempt tables and the posts behind them, and finds something only where a
 // build before the delivery intents left an attempt behind. So it runs at the hold's first pass,
-// where what such a build left is already there to be found, and afterwards only when the pass's
-// own timer says an attempt has become one it can take (nextIntentPass) - never on the wake of a
-// write of this build.
+// where what such a build left is already there to be found, and afterwards once in adoptEvery:
+// this test's clock stands still, so no later pass owes it.
 func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	t.Parallel()
 	const session = "s-pass-cost"

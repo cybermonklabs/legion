@@ -6,7 +6,9 @@ import { type ConsumerInfo, connect, type NatsConnection, headers as natsHeaders
 
 import { webhookSecretVariable } from "./harness-github-events";
 import { harnessPorts, stackValue } from "./harness-ports";
+import { processLogLines } from "./process-control";
 import { sql } from "./psql";
+import { subjectMatches } from "./subject-matches";
 import { expect } from "./test";
 
 export function listenerOrigin(): string {
@@ -410,40 +412,27 @@ export async function deliveryEnvelopes(
   return found;
 }
 
-function subjectMatches(filter: string, subject: string): boolean {
-  const filterTokens = filter.split(".");
-  const tokens = subject.split(".");
-  for (let index = 0; index < filterTokens.length; index++) {
-    const token = filterTokens[index];
-    if (token === ">") return tokens.length > index;
-    if (index >= tokens.length) return false;
-    if (token !== "*" && token !== tokens[index]) return false;
+const consumerBound =
+  /dispatch delivery: NATS consumer bound"\W+name\W+([\w-]+)\W+subject"?[=:]"?([^\s"]+)/u;
+
+function durableDispatchBound(subject: string): string {
+  const durables = new Set<string>();
+  for (const line of [...processLogLines("a"), ...processLogLines("b")]) {
+    const [, durable, filters] = consumerBound.exec(line) ?? [];
+    if (durable && filters?.split(",").some((filter) => subjectMatches(filter, subject)))
+      durables.add(durable);
   }
-  return filterTokens.length === tokens.length;
+  expect([...durables], `the consumer Dispatch bound to read ${subject}`).toHaveLength(1);
+  return [...durables][0] as string;
 }
 
-const deliveryIntakeDurable = "delivery-events";
-
-export async function intakeConsumers(
+export async function intakeConsumer(
   nc: NatsConnection,
   stream: string,
   subject: string
-): Promise<ConsumerInfo[]> {
+): Promise<ConsumerInfo> {
   const jsm = await nc.jetstreamManager();
-  const found: ConsumerInfo[] = [];
-  for await (const info of jsm.consumers.list(stream)) {
-    if (info.config.durable_name !== deliveryIntakeDurable) continue;
-    const filters =
-      info.config.filter_subjects ??
-      (info.config.filter_subject ? [info.config.filter_subject] : []);
-    if (filters.length === 0 || filters.some((filter) => subjectMatches(filter, subject)))
-      found.push(info);
-  }
-  expect(
-    found.length,
-    `the durable ${deliveryIntakeDurable} of ${stream} that reads ${subject}`
-  ).toBeGreaterThan(0);
-  return found;
+  return jsm.consumers.info(stream, durableDispatchBound(subject));
 }
 
 export async function republishWithoutDedupe(
@@ -474,13 +463,10 @@ export async function waitForIntakeAck(
   seq: number
 ): Promise<void> {
   await expect
-    .poll(
-      async () =>
-        (await intakeConsumers(nc, stream, subject)).every(
-          (info) => info.ack_floor.stream_seq >= seq
-        ),
-      { message: `the intake's acknowledgment of stream sequence ${seq}`, timeout: 60_000 }
-    )
+    .poll(async () => (await intakeConsumer(nc, stream, subject)).ack_floor.stream_seq >= seq, {
+      message: `the intake's acknowledgment of stream sequence ${seq}`,
+      timeout: 60_000,
+    })
     .toBe(true);
 }
 

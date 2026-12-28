@@ -53,7 +53,7 @@ const plannerNamespace = "pid:[4026532300]"
 func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	bin := t.TempDir()
 	omp := filepath.Join(bin, "omp")
 	if err := testexec.WriteFile(omp, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -127,7 +127,7 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		{role: "planner", child: &child{pid: inventoryPlannerInit, agent: agent}},
 		{role: "reviewer", child: &child{pid: inventoryReviewerInit, agent: claudeAgent}},
 	}
-	classes := newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{inventoryHeldScript: true}}).classify(scanTable(t, pod))
+	classes := newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{inventoryHeldScript: true}}, guardSelf).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid              int
 		protected, agent bool
@@ -187,7 +187,7 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 		toolPID
 		lookalikePID
 	)
-	exe, parent := launcherExe(t), os.Getpid()
+	exe, parent := launcherExe(t), guardSelf
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -199,7 +199,7 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 		guardProcess{pid: lookalikePID, ppid: toolPID, exe: binary, args: []string{binary, "app-server"}},
 	)
 	managers := []*manager{{role: "implementer", child: &child{pid: initPID}}}
-	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
 	for pid, want := range map[int]bool{bridgePID: true, serverPID: true, toolPID: false, lookalikePID: false} {
 		if got := classes[pid]; got.Role != "implementer" || got.Protected != want {
 			t.Errorf("pid %d: class %+v, want implementer and Protected=%t", pid, got, want)
@@ -211,7 +211,7 @@ func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	t.Parallel()
 	pod := controllerTree(t, nil)
 	m := &manager{role: "controller", child: &child{pid: ctlShim, agent: controllerOmp}}
-	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}).classify(scanTable(t, pod))
+	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}, guardSelf).classify(scanTable(t, pod))
 	if !classes[ctlOmp].Protected {
 		t.Fatalf("the controller's Oh My Pi is %+v, want it protected", classes[ctlOmp])
 	}
@@ -300,7 +300,7 @@ const (
 func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *lockedBuffer) {
 	t.Helper()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -318,6 +318,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	listener := listenForLauncher(t, tokens...)
 	stderr := &lockedBuffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
+	cfg.selfPID = guardSelf
 	cfg = launcherFor(t, cfg)
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)

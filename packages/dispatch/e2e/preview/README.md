@@ -1,7 +1,7 @@
 # A preview of Dispatch with copied production issues
 
 The preview runs Dispatch at a selected Legion commit with copies of operator-approved issues.
-Two Jobs on the MultiKueue manager in the `builds` namespace run the preview.
+Two Jobs on the MultiKueue manager run in the namespace supplied by the deployment.
 The operator copies issues from a dev box.
 
 - **Build** (`build-job.yaml`, `build.sh`) checks out the commit, installs the pinned Bun, Go and Tailscale releases, and builds the contracts, dashboard and server.
@@ -9,7 +9,7 @@ The operator copies issues from a dev box.
   It prints a receipt with the commit, object, generation and SHA-256.
 - **Serve** (`serve-job.yaml`, `serve-pod.sh`, `tailnet-join.sh`) requires a receipt for the configured bucket.
   It downloads the exact generation and checks the SHA-256 before unpacking the archive.
-  It starts Postgres on loopback, the browser suite's harness with its dev sign-in on `127.0.0.1:8766`, and a Tailscale node that serves it through `preview-proxy.ts`.
+  It starts Postgres on loopback, the browser suite's harness with its dev sign-in on `127.0.0.1:8766`, and a Tailscale node with the deployment’s preview tag that serves it through `preview-proxy.ts`.
   The Job runs for up to six hours and its data lives in the serving pod.
 - **Copy** (`preview-copy.ts`) reads the source with `dispatch api`.
   It uses the browser suite's client (`e2e/api.ts`) over `kubectl port-forward` to write as the people and sessions who wrote each item.
@@ -49,14 +49,15 @@ The last line of the run counts what it copied and what it skipped per issue.
 
 ## Who reaches it
 
-The live prototype uses `builds/dispatch-preview-serve`.
-The installation's `cluster-grants/dispatchpreviewserve.go` admits that ServiceAccount on Jobs named `dispatch-preview-serve-<suffix>` created by a Legion worker or a dev box account, with a projected token of audience `theorem.dev/tailnet/dispatch-preview-serve`.
-The Job templates carry the installation's scheduling and accounting metadata.
-Each worker's Tailscale identity in `root/dispatchpreviewtailnet.go` trusts that account and audience and lets the pod join as an ephemeral, pre-authorized node with `tag:dispatch-preview`.
+The serving Job uses the configured namespace, Job prefix, service account, and projected token audience.
+The installation’s admission policy must allow that combination for the operator’s account.
+The Job templates carry the installation’s scheduling and accounting metadata.
+Each worker’s Tailscale workload identity must trust the serving account and audience and allow the tag in `PREVIEW_TAILSCALE_TAG`.
+The node joins as ephemeral and pre-authorized.
 `tailnet-join.sh` selects the configured client ID for the exact token issuer and passes the token to `tailscale up` as a file.
 The join refuses a missing or unknown issuer before `tailscale up`.
 
-The tailnet policy lets members' devices alone reach `tag:dispatch-preview`, on 443, and the tag
+The deployment’s tailnet policy lets members’ devices alone reach the preview tag on port 443, and the tag
 reaches nothing but DNS. `preview-proxy.ts` answers only a member's own device, which `tailscale
 serve` names in `Tailscale-User-Login`, and refuses every other request 403 `MEMBER_DEVICE_ONLY`,
 since the dev sign-in takes any login. Tailscale documents both halves of that header
@@ -64,19 +65,30 @@ since the dev sign-in takes any login. Tailscale documents both halves of that h
 header from an incoming request, so a client cannot send its own, and does not fill it for
 traffic from a tagged device. A machine a member signed in as themselves, untagged, is that
 member's own device and passes. Serve also fills the header for a user a share brings in; the
-policy grants such users (`autogroup:shared`) no reach to `tag:dispatch-preview`.
+policy grants such users (`autogroup:shared`) no reach to the preview tag.
 
 The copy reaches the harness by `kubectl port-forward` to local port 8766, past the proxy: the
 server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is answered 421
-`HOST_MISMATCH`. Port-forward in `builds` is granted to the dev boxes' identity (agent-infra
-`cluster-grants/boxaccess.go`, `declareBoxBuildAccess`, Role `builds/port-forward`; check it with
-`kubectl auth can-i create pods --subresource=portforward -n builds`) and to the accounts
-`team-port-forward` binds, the company's staff dev boxes and the access-box group.
+`HOST_MISMATCH`. The operator needs permission to port-forward in the configured namespace.
+Check with `kubectl auth can-i create pods --subresource=portforward -n "$PREVIEW_NAMESPACE"`.
 
 ## What you need
 
 - A kubeconfig whose current context is the MultiKueue manager and whose other contexts are the build workers.
   Use the cluster names, locations and project from the installation you operate.
+
+- A deployment profile in the environment with these inputs.
+  Use the names and values from the installation's admission, scheduling and accounting policies.
+  Each command refuses missing and empty values for the inputs it uses.
+
+  | Commands | Required inputs |
+  | --- | --- |
+  | `build`, `serve`, `finish` | `PREVIEW_NAMESPACE` selects the Job namespace on the manager and workers. |
+  | `build`, `serve` | `PREVIEW_MANAGED_BY` is the expected `spec.managedBy` from admission. `PREVIEW_OWNER` and `PREVIEW_PROJECT` supply the `owner` and `project` label values. |
+  | `build`, `serve` | `PREVIEW_SESSION_LABEL`, `PREVIEW_SESSION_TITLE_ANNOTATION`, `PREVIEW_COMMIT_ANNOTATION`, `PREVIEW_KIND_LABEL` and `PREVIEW_SIZE_ANNOTATION` are Kubernetes metadata keys. |
+  | `build` | `PREVIEW_BUILD_JOB_PREFIX` supplies `metadata.generateName` for build Jobs. |
+  | `serve` | `PREVIEW_SERVE_JOB_PREFIX` supplies `metadata.generateName` for serving Jobs. `PREVIEW_TAILSCALE_TAG` is the Tailscale tag to advertise, such as `tag:example-preview`. |
+  | `finish` | `PREVIEW_FINISH_JOB_PREFIX` is the literal prefix that eligible Job names must match. |
 
 - `PREVIEW_BUCKET` for `build` and `serve`, set to the same Google Cloud Storage bucket name.
   The build worker needs permission to create objects there and the serve worker needs permission to read them.
@@ -99,6 +111,7 @@ server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is
 
 ## Run it
 
+Load your deployment profile into the environment before running these commands.
 Replace the example values with the values from the installation.
 Build a commit that includes these preview scripts, since the build runs the selected commit's `build.sh` and the serving Job uses the scripts from that archive.
 
@@ -111,10 +124,20 @@ export PREVIEW_TAILSCALE_CLIENT_IDS='{"https://worker-a.issuer.example":"example
 ./serve.sh build <commit> build.json
 ./serve.sh serve build.json
 # The PREVIEW-POD line names the pod and its worker's context.
-kubectl --context <ctx> -n builds port-forward pod/<pod> 8766:8766 &
+kubectl --context <ctx> -n "$PREVIEW_NAMESPACE" port-forward pod/<pod> 8766:8766 &
 ./serve.sh copy http://127.0.0.1:8766/ /path/to/approved-scope.json
-./serve.sh finish <job>
+./serve.sh finish <job> <run-id>
 ```
+
+The wrapper writes a fresh ownership token on each Job and records the token, name, namespace, manager context, and Kubernetes UID in a private file keyed by a separate run ID.
+Save the Job name and `run-id` printed by `serve` for cleanup.
+The run ID stays off the Kubernetes Job.
+Automatic build cleanup uses its own run ID.
+Run `finish` from the same local account, manager context, and state directory as the launch.
+Records live in `$XDG_STATE_HOME/legion/dispatch-preview`, or `$HOME/.local/state/legion/dispatch-preview` when `XDG_STATE_HOME` is unset.
+Each deletion carries the recorded UID so Kubernetes refuses to delete a replacement with the same name.
+`finish` returns after the API accepts the deletion, removes the local record, and leaves dependent cleanup to Kubernetes.
+Jobs created without a matching local record, including Jobs from earlier wrapper versions, remain subject to their existing lifetime and cleanup limits.
 
 The copy and any agent reach the harness through that port-forward, never through the tailnet
 address, which answers members' own devices alone. A member opens
@@ -122,3 +145,8 @@ address, which answers members' own devices alone. A member opens
 
 A new commit needs a fresh build and serving Job.
 Run the copy once per serving Job. The loader refuses an issue key that already exists in the preview.
+
+## Offline checks
+
+Run `bazel test //packages/dispatch:preview_wrapper_test`, or run `python3 -B packages/dispatch/e2e/preview/preview_wrapper_test.py` from the repository root with PyYAML and `jq` installed.
+The checks use the wrapper and both Job templates with local stand-ins for `kubectl` and `tailscale`.

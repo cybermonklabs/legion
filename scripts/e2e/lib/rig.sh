@@ -50,7 +50,6 @@ pinned_bun() {
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
   shift 2
-  if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - began < limit)); do
     [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
@@ -219,7 +218,7 @@ listening_holders() {
     return 2
   }
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  listing=$(printf '%s\0' "${entries[@]}" | uniq -z | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
   [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=

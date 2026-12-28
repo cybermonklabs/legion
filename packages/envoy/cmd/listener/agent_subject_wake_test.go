@@ -626,7 +626,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 	t.Helper()
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = aloneWindow
-	if cfg.clock == nil {
+	if cfg.clock == harness.clock {
 		cfg.clock = heldToTheGiveUp(t)
 	}
 	handler := jetStreamDeliveryHandler(cfg)

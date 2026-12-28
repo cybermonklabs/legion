@@ -33,7 +33,7 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, useFocusPlace } from "./components/focus-place";
+import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import {
@@ -113,8 +113,9 @@ import {
 } from "./features/shell/sign-in-channel";
 import {
   COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
   useCloseOnNavigation,
   useDialog,
   useMediaQuery,
@@ -684,20 +685,22 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
     return () => setPageNavigation((count) => count - 1);
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
+  const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
+  const pageInset = inboxTightHead ? `${shellMainInset} pt-2` : shellMainInset;
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"
       : "px-5 pb-32"
     : fillsViewport
-      ? shellMainInset
-      : `${shellMainInset} pb-32 xl:pb-6`;
+      ? pageInset
+      : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -754,6 +757,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
   );
   const navigate = useNavigate();
+  const goTo = (path: string) => {
+    if (path !== location.pathname) endPressOnLeaving();
+    navigate(path);
+  };
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
@@ -795,21 +802,21 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "go-inbox",
       keys: "g i",
       label: "Go to Inbox",
-      run: () => navigate("/"),
+      run: () => goTo("/"),
     },
     {
       effect: "moves the reader",
       id: "go-agents",
       keys: "g a",
       label: "Go to Agents",
-      run: () => navigate("/agents"),
+      run: () => goTo("/agents"),
     },
     {
       effect: "moves the reader",
       id: "go-settings",
       keys: "g s",
       label: "Go to Settings",
-      run: () => navigate("/settings"),
+      run: () => goTo("/settings"),
     },
     {
       effect: "moves the reader",
@@ -818,7 +825,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       label: "Go to Documents",
       run: () => {
         if (routeProject !== undefined) {
-          navigate(buildProjectPath({ kind: "documents", project: routeProject }));
+          goTo(buildProjectPath({ kind: "documents", project: routeProject }));
         }
       },
       when: () => routeProject !== undefined,

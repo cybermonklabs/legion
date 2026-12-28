@@ -17,6 +17,7 @@ import { BrokerRefusedError, isFinalRefusal } from "@legion/cipher-client/token-
 import { PROXY_APPROVE_NAME, SCOPE_APPROVE } from "@legion/cipher-client/wire";
 import type { ApproveRoute, RequestCredential } from "./bearer";
 import { LoggableError } from "./errors";
+import { presentableCredentialFailure } from "./trade-failure";
 
 export type BrokerSessionName = string | (() => string);
 
@@ -155,7 +156,10 @@ export interface TradedToken {
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
   return new Promise<T>((resolve, reject) => {
     const stop = () => reject(signal.reason);
     signal.addEventListener("abort", stop, { once: true });
@@ -208,22 +212,26 @@ async function tokenForSession(
       identity: JSON.stringify([client.session, keyOf(env, own, read).variables]),
     };
   }
-  const { entry, made } = await untilAborted(clientFor(env, own, read), signal);
-  const { client } = made;
-  if (client === undefined) {
-    throw new LoggableError(
-      "AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY no longer name a broker and an identity to trade"
-    );
+  try {
+    const { entry, made } = await untilAborted(clientFor(env, own, read), signal);
+    const { client } = made;
+    if (client === undefined) {
+      throw new LoggableError(
+        "AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY no longer name a broker and an identity to trade"
+      );
+    }
+    const { session, variables } = keyOf(env, own, read);
+    const token = await tokenFor(client, entry, made.signIn, signal, waitForReady);
+    return {
+      token,
+      key: client.key,
+      session: own,
+      identity: JSON.stringify([session, variables, made.signIn]),
+      renewsAt: client.renewalOf(token),
+    };
+  } catch (error) {
+    throw presentableCredentialFailure(error, signal === undefined ? [] : [signal]);
   }
-  const { session, variables } = keyOf(env, own, read);
-  const token = await tokenFor(client, entry, made.signIn, signal, waitForReady);
-  return {
-    token,
-    key: client.key,
-    session: own,
-    identity: JSON.stringify([session, variables, made.signIn]),
-    renewsAt: client.renewalOf(token),
-  };
 }
 
 export function brokerTokenFor(
@@ -300,10 +308,17 @@ export function brokerCredential(
     },
     async approveRoute(signal?: AbortSignal): Promise<ApproveRoute | undefined> {
       if (usesTokenFile(env)) return undefined;
-      const { entry, made } = await untilAborted(clientFor(env, own(undefined), read), signal);
-      const { client, signIn } = made;
-      if (client === undefined || signIn === "") return undefined;
-      const { scope } = await tokenFor(client, entry, signIn, signal);
+      const traded = await (async () => {
+        const { entry, made } = await untilAborted(clientFor(env, own(undefined), read), signal);
+        const { client, signIn } = made;
+        if (client === undefined || signIn === "") return undefined;
+        const { scope } = await tokenFor(client, entry, signIn, signal);
+        return { client, scope };
+      })().catch((error: unknown) => {
+        throw presentableCredentialFailure(error, signal === undefined ? [] : [signal]);
+      });
+      if (traded === undefined) return undefined;
+      const { client, scope } = traded;
       if (scope.split(" ").includes(SCOPE_APPROVE)) return undefined;
 
       const held = await client.proxyPlaceholder(signal).catch((error: unknown) => {

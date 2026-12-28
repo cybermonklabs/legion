@@ -250,7 +250,7 @@ script_copy() {
   rm -rf "$copy"
   mkdir -p "$copy"
   cp "$check" "$copy/operator-token-minters.sh"
-  cp -r "$(dirname "$check")/operator-token-minters" "$copy/"
+  cp -r --no-preserve=mode "$(dirname "$check")/operator-token-minters" "$copy/"
   printf '%s' "$copy/operator-token-minters.sh"
 }
 fence_check="$(script_copy fence-check)"

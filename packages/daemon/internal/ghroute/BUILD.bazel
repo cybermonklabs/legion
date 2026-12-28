@@ -38,6 +38,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghroute/ghroute_test.tsv",
     data = [
+        ":go_files",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep

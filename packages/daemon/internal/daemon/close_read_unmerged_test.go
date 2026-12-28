@@ -476,7 +476,7 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	runner := &outbox{}
-	_, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
+	_, _, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
 		closeHeads{candidates: []record.UnmergedHead{{Task: "t", Head: "main~1"}}, mergedHeads: []string{strings.Repeat("c", 40)}})
 	if err == nil || !strings.Contains(err.Error(), "the recorded head is not a GitHub commit ID") {
 		t.Fatalf("read of a non-commit head = %v; want refusal before contacting GitHub", err)

@@ -131,9 +131,10 @@ func (s Selection) with(record Record, revision uint64) Selection {
 }
 
 type CreateRequest struct {
-	Create CreateFunc
-	First  func(ctx context.Context) (Start, error)
-	Lower  uint64
+	Create     CreateFunc
+	First      func(ctx context.Context) (Start, error)
+	Lower      uint64
+	ExactFirst bool
 }
 
 const MaxConflicts = 16
@@ -380,7 +381,7 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	if err != nil {
 		return Start{}, err
 	}
-	if n.cfg.NativeFirstCreate && start.Native != "" {
+	if req.ExactFirst || n.cfg.NativeFirstCreate && start.Native != "" {
 		return start, nil
 	}
 	if b := sel.State.Boundary; b > 0 {

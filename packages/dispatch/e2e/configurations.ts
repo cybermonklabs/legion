@@ -72,10 +72,6 @@ export const stubProjects: Readonly<Record<string, StubProject>> = {
 
 export const stubProjectNames: readonly string[] = Object.keys(stubProjects);
 
-export const chromiumStubProjectNames: readonly string[] = stubProjectNames.filter(
-  (name) => stubProjects[name]?.engine === "chromium"
-);
-
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;

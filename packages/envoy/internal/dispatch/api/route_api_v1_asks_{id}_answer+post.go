@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -14,7 +13,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/asks/{id}/answer",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerThePerson},
 	Sight:   sightPath,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets. A reference inside code names nobody, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec. " +
 		projectNamesDescription + limitedLinkMentionDescription +
@@ -49,10 +48,10 @@ var _ = declareRoute(routeDecl{
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:             (*server).answerAsk,
+	GoingExempt:         "an answer records a person's answer to an ask in their name",
 	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:          scopeProject,
 	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	OAuthScopes:         routeScopeSet{model.ScopePerson},
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
@@ -60,4 +59,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: askMentionResponse{}, Request: answerAskInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
+	DecisionBlockExempt: "refusing a person's answer text would stop the person answering the ask, which the rule exists to keep possible; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
 })

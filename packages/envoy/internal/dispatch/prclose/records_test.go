@@ -25,6 +25,7 @@ func TestCloseAttemptAnswers(t *testing.T) {
 		commitsOff = "commits refused"
 	)
 	get, post, patch := http.MethodGet, http.MethodPost, http.MethodPatch
+	open := serialDoneCases(t)
 	for _, tc := range []struct {
 		state, answer                      string
 		methods                            []string
@@ -52,29 +53,27 @@ func TestCloseAttemptAnswers(t *testing.T) {
 		{refused, locked, []string{get}, "open", 1, 0, false, true, false},
 	} {
 		t.Run(tc.state+" / "+tc.answer, func(t *testing.T) {
-			t.Parallel()
-			r := newRulesRig(t)
-			key := r.seedClose(1, "done", r.now)
+			r, pr, key := open(t)
 			r.exec(`insert into pull_request_closes (repo, number, issue_key, rule, status, entry_event, entered_at,
 				comment_id, commented_at, refused_at, close_sent_at)
-				select $1, 1, $2, 'done', 'done', id, created_at,
-					case when $3 then 901 end, case when $3 then created_at end, case when $4 then now() end,
-					case when $5 then now() end
-				from events where issue_key = $2 and type = 'issue.closed'`, testRepo, key, tc.state != unknown, tc.state == refused, tc.answer == reopened)
+				select $1, $2, $3, 'done', 'done', id, created_at,
+					case when $4 then 901 end, case when $4 then created_at end, case when $5 then now() end,
+					case when $6 then now() end
+				from events where issue_key = $3 and type = 'issue.closed'`, testRepo, pr, key, tc.state != unknown, tc.state == refused, tc.answer == reopened)
 			switch tc.answer {
 			case person:
-				r.github.personEvent(1, "closed", r.now.Add(time.Second))
+				r.github.personEvent(pr, "closed", r.now.Add(time.Second))
 			case reopened:
 				r.github.mu.Lock()
-				r.github.appCloseEvent(1, r.now.Add(time.Second))
+				r.github.appCloseEvent(pr, r.now.Add(time.Second))
 				r.github.mu.Unlock()
-				r.github.personEvent(1, "reopened", r.now.Add(2*time.Second))
+				r.github.personEvent(pr, "reopened", r.now.Add(2*time.Second))
 			case merged:
-				r.github.amendPull(1, func(p *rulesPull) { p.state = "merged" })
+				r.github.amendPull(pr, func(p *rulesPull) { p.state = "merged" })
 			case locked:
-				r.github.amendPull(1, func(p *rulesPull) { p.locked = true })
+				r.github.amendPull(pr, func(p *rulesPull) { p.locked = true })
 			case commitsOff:
-				r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
+				r.github.amendPull(pr, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
 			}
 			r.github.mu.Lock()
 			switch tc.answer {
@@ -100,17 +99,17 @@ func TestCloseAttemptAnswers(t *testing.T) {
 			r.github.mu.Unlock()
 
 			r.pass()
-			r.assertPullMethods(1, tc.methods...)
+			r.assertPullMethods(pr, tc.methods...)
 			if tc.state == commented && (tc.answer == person || tc.answer == reopened) {
-				r.assertIssueEventPages(1, "1")
+				r.assertIssueEventPages(pr, "1")
 			} else {
-				r.assertIssueEventPages(1)
+				r.assertIssueEventPages(pr)
 			}
-			r.assertGitHubState(1, tc.wantGitHub)
-			r.assertCloseCounts(1, key, 1, tc.comments, tc.closes)
+			r.assertGitHubState(pr, tc.wantGitHub)
+			r.assertCloseCounts(pr, key, 1, tc.comments, tc.closes)
 			var dropped, deferred, sent bool
 			must(t, r.pool.QueryRow(r.ctx, `select dropped_at is not null, refused_at is not null, close_sent_at is not null
-				from pull_request_closes where number = 1`).Scan(&dropped, &deferred, &sent))
+				from pull_request_closes where repo = $1 and number = $2`, testRepo, pr).Scan(&dropped, &deferred, &sent))
 			if dropped != tc.wantDropped || deferred != tc.wantRefused || sent != tc.wantSent {
 				t.Errorf("dropped, refused, sent = %v, %v, %v; want %v, %v, %v", dropped, deferred, sent, tc.wantDropped, tc.wantRefused, tc.wantSent)
 			}
@@ -120,7 +119,7 @@ func TestCloseAttemptAnswers(t *testing.T) {
 					wantPosts = 1
 				}
 				r.github.mu.Lock()
-				posted := len(r.github.comments[1])
+				posted := len(r.github.comments[pr])
 				r.github.mu.Unlock()
 				if posted != wantPosts {
 					t.Errorf("comments stored on GitHub = %d, want %d", posted, wantPosts)

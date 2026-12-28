@@ -291,6 +291,23 @@ func TestAPagedSuiteRunOrAnnotationListThatGainsAPageBehindANotModifiedIsComplet
 	}
 }
 
+func TestUnchangedFullAnnotationPageAllowsAnEmptyProbe(t *testing.T) {
+	t.Parallel()
+	client, github := newLinkGitHub(t)
+	token := linkToken(t, client)
+	github.addAnnotations(100)
+	want := linkIDs("failure annotation", 1, 100)
+	linkRead(t, "first", linkAnnotations, client, token, want)
+	first := github.take()
+	linkRead(t, "unchanged", linkAnnotations, client, token, want)
+	second := github.take()
+	linkRevalidated(t, first, second, nil)
+	if len(second) != 2 || second[0].status != http.StatusNotModified ||
+		second[1].page != "annotations page 2" || second[1].status != http.StatusOK {
+		t.Fatalf("the unchanged listing asked for %+v; want a replay and an empty probe", second)
+	}
+}
+
 func TestAPagedFileOrPullListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

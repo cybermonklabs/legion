@@ -20,6 +20,7 @@ const PrivateNamesCheck = "private-names"
 
 type IssueResults struct {
 	Read               bool
+	DependsOnCI        bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string

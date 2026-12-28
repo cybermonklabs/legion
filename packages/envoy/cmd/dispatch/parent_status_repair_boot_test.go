@@ -242,7 +242,7 @@ func requireRepairBootRunning(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	select {
 	case <-process.Exited:
-		t.Fatalf("Dispatch exited during its boot. %s", process.exitCause())
+		t.Fatalf("Dispatch exited during its boot. %s", process.exitCause(testwait.ReadingContext(t)))
 	default:
 	}
 }

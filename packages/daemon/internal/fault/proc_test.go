@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -137,6 +138,32 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	}
 	t.Run("memory guard scan reads", testProcScanReads)
 	t.Run("probes waits and signals", testProcErrnos)
+}
+
+func TestAProcListingThatRepeatsANameGivesEachNameOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"1", "12", "204", "self"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1", "12", "204", "self"}
+	repeated := []os.DirEntry{listed[0], listed[0], listed[1], listed[2], listed[2], listed[2], listed[3]}
+	var got []string
+	for _, entry := range fault.ProcEntries(repeated) {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ProcEntries of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
+	if got := fault.ProcNames([]string{"204", "1", "self", "12", "204", "1"}); !slices.Equal(got, want) {
+		t.Errorf("ProcNames of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
 }
 
 type procCapture struct{ stat, link, fd string }

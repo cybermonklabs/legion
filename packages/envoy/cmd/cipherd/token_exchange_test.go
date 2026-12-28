@@ -1530,7 +1530,8 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		"BROKER_EXCHANGE_ISSUE_CREATE_PODS="+podAccount+"="+controllerPod,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount,
 	)
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 1})
 	live := newLiveBroker(broker.Addr, key)
 

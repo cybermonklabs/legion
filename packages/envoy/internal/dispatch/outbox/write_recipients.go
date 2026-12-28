@@ -44,6 +44,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		if err != nil {
 			break
 		}
+		item.event, item.asksUnfollow = asPublished(item.event)
 		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
 			item.owner = "owned"
 			item.item, err = envelope(item.event, item.slug, nil)
@@ -90,14 +91,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
-			if destinationKey(dest.subject) == ownerTopicKey {
-				answer.Subjects = append(answer.Subjects, dest.subject)
-				continue
-			}
 			if dest.role == "" {
-				if recipient, ok := sessionRecipient(dest.subject); ok {
-					answer.Items = append(answer.Items, recipient)
-				}
+				routedTo(&answer, dest.subject)
 				continue
 			}
 			resolution, ok := resolved[dest.role]
@@ -129,7 +124,13 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	return result, errors.Join(failures...)
 }
 
-func sessionRecipient(subject string) (model.WriteRecipient, bool) {
+func routedTo(answer *model.WriteEventDestinations, subject string) {
+	if destinationKey(subject) == ownerTopicKey {
+		answer.Subjects = append(answer.Subjects, subject)
+		return
+	}
 	id, ok := subjectnames.AgentSession(subject)
-	return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}, ok
+	if ok {
+		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+	}
 }

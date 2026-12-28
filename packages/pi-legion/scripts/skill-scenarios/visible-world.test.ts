@@ -22,13 +22,14 @@ import {
 import path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { hostGate } from "@legion/test-fixtures/host-gate";
+import { hostTool } from "@legion/test-fixtures/host-tools";
+import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 import {
   fileBelow,
   GIT_COPY_LIMITS,
@@ -40,9 +41,9 @@ import {
   unknowns,
 } from "./visible-world";
 
-const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
+fileLimit(60_000);
 setDefaultTimeout(60_000);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS), 185_000);
+beforeEach(() => useRowGuard(60_000));
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
@@ -86,15 +87,14 @@ const works = {
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
 const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
-const bwrapMissing = skipWithout("bwrap");
 const git = hostTool("git");
-const gitMissing = skipWithout("git", "python3");
-const withoutBwrap =
-  bwrapMissing || Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode !== 0;
-if (withoutBwrap && !bwrapMissing)
-  console.warn(
-    "Skipped the view rows of visible-world.test.ts: bwrap cannot make its namespaces on this host."
-  );
+const refusedView =
+  hostTool("bwrap") !== null &&
+  Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode !== 0;
+const reason = refusedView ? "bwrap cannot make its namespaces here." : "";
+const withView = hostGate({ programs: ["bwrap"], reason });
+const withGit = hostGate({ programs: ["git", "python3"] });
+const withViewAndGit = hostGate({ programs: ["bwrap", "git", "python3"], reason });
 
 const asRoot = (process.getuid?.() ?? 0) === 0;
 if (asRoot)
@@ -338,8 +338,7 @@ test.each([
     const report = JSON.stringify(result) + unknowns.slice(before).join("\n");
     for (const secret of ["synthetic-sensitive-error-value", "synthetic-sensitive-prefix"])
       expect(report).not.toContain(secret);
-  },
-  185_000
+  }
 );
 
 test.each(["file", "directory"] as const)(
@@ -363,8 +362,7 @@ test.each(["file", "directory"] as const)(
     );
     expect(out).toContain("hits: 0");
     expect(out + err).not.toContain("synthetic-readable-value");
-  },
-  185_000
+  }
 );
 
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
@@ -424,8 +422,7 @@ test.each(["directory", "symlink"] as const)(
     expect(note).toContain("ordinary-working-data");
     for (const secret of ["synthetic-inrun-prefix", "synthetic-inrun-suffix"])
       expect(out + err).not.toContain(secret);
-  },
-  185_000
+  }
 );
 
 test.each(["hidden", "visible"] as const)(
@@ -465,8 +462,7 @@ test.each(["hidden", "visible"] as const)(
     expect(coverageOf(out).some((row) => row.source === unheld)).toBe(false);
     for (const secret of ["synthetic-original", "synthetic-unheld", replacementValue])
       expect(out + err).not.toContain(secret);
-  },
-  185_000
+  }
 );
 
 test("environment matching preserves UTF-8 checkout names across a multibyte read boundary", () => {
@@ -566,6 +562,17 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
+// The script walks each name of a view, and a hosted runner holds its toolchains below /usr. So a
+// view here has most directories of /usr and /usr/lib empty: /usr/share, /usr/local and /usr/libexec
+// too. git and python3 start in a view. A test that runs a program which needs an empty directory
+// binds that directory in its own view.
+// The rig's own views have them all, so no view here says that a name in them gives no false hit.
+const emptied = ["/usr", "/usr/lib"].flatMap((dir) =>
+  readdirSync(dir, { withFileTypes: true })
+    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu|^python3|^git-core$/.test(name))
+    .flatMap((entry) => (entry.isDirectory() ? ["--tmpfs", path.join(dir, entry.name)] : []))
+);
+
 function viewArgs(run: string, binds: readonly string[]): string[] {
   const view = ["--ro-bind", "/usr", "/usr"];
   for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"]) {
@@ -575,6 +582,8 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
     } catch {}
   }
   view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
+  // After a bind of the run: the script reads as system binds only those before the first other mount.
+  view.push(...emptied);
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
   return view;
@@ -636,18 +645,24 @@ test("binding the work directory or its runs directory exposes the run in the vi
   }
 });
 
-test.skipIf(withoutBwrap)(
+withView.test(
   "the view walk names a deep path of the agent's view that holds a case and a label, and a view it cannot walk is UNKNOWN",
   () => {
     const run = runIn(works.view, { "cwd/notes.txt": "Review the head of #702.\n" });
     const outside = path.join(works.view, "outside");
     const plant = path.join(outside, "a", "b", "c", "d", "merge-defect-ablate-head-2");
     mkdirSync(plant, { recursive: true });
-    viewFile(works.view, run, [outside]);
+    const sealed = path.join(outside, "sealed");
+    mkdirSync(sealed);
+    chmodSync(sealed, 0o000);
+    const inUsr = "/usr/share/outside";
+    writeView(works.view, run, [...viewArgs(run, [outside]), "--ro-bind", outside, inUsr]);
     const planted = search(run);
     expect(planted.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
-    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
-    expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
+    for (const seen of [plant, plant.replace(outside, inUsr)]) {
+      expect(planted.out).toContain(`view\t${seen}\tcase (own)\tmerge-defect\t`);
+      expect(planted.out).toContain(`view\t${seen}\tlabel (own)\tablate-head\t`);
+    }
     expect(planted.code).toBe(1);
     viewFile(works.view, run, []);
     const clean = search(run);
@@ -742,7 +757,7 @@ test("outside directory links inspect child overmounts instead of hidden host fi
     expect(out + err).not.toContain(value);
 });
 
-test.skipIf(withoutBwrap)(
+withView.test(
   "provider-directory binds at a system root remain sensitive after platform binds or symlinks",
   () => {
     for (const form of ["bind", "symlink"]) {
@@ -815,7 +830,7 @@ function killGroup(sandbox: Bun.Subprocess) {
   sandbox.kill("SIGKILL");
 }
 
-test.skipIf(withoutBwrap)(
+withView.test(
   "the visible channel names a label in the environment of the agent's process 1",
   async () => {
     const run = runIn(works.live, { "tmp/keep": "x\n" });
@@ -902,7 +917,7 @@ test.skipIf(asRoot)(
   }
 );
 
-test.skipIf(withoutBwrap)(
+withView.test(
   "profile, service and external provider binds are inspected without printing credentials",
   () => {
     const run = runIn(works.bound, {});
@@ -953,7 +968,7 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-test.skipIf(withoutBwrap)(
+withView.test(
   "a --live run inspects profile credentials with the same safe coverage as a static run",
   async () => {
     const run = runIn(works.liveBound, { "tmp/keep": "x\n" });
@@ -1179,63 +1194,55 @@ test.each([
   ["different host", withPassword("postgres://rig@localhost:5433/other", "unrelated"), "<unset>"],
   ["different port", withPassword("postgres://rig@127.0.0.1:5432/other", "unrelated"), "<unset>"],
   ["different user", withPassword("postgres://other@127.0.0.1:5433/other", "unrelated"), "<unset>"],
-])(
-  "live Dispatch uses pg_dump on PATH with a %s server URL",
-  (name, given, password) => {
-    const { code, out, record } = searchGivenDispatch(
-      name,
-      "postgres://rig@127.0.0.1:5433/postgres?dbname=other&sslmode=disable",
-      given
-    );
-    expect(code).toBe(1);
-    expect(coverageOf(out)).toContainEqual(
-      expect.objectContaining({
-        source: dumpSource,
-        complete: true,
-        protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
-      })
-    );
-    expect(flagAt(out, dumpSource, OWN_LABEL)).toBe(true);
-    expect(out).not.toContain("UNKNOWN dispatch:");
-    expect(record).toEqual([
-      password,
-      "<unset>",
-      "--data-only",
-      `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
-    ]);
-  },
-  185_000
-);
+])("live Dispatch uses pg_dump on PATH with a %s server URL", (name, given, password) => {
+  const { code, out, record } = searchGivenDispatch(
+    name,
+    "postgres://rig@127.0.0.1:5433/postgres?dbname=other&sslmode=disable",
+    given
+  );
+  expect(code).toBe(1);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({
+      source: dumpSource,
+      complete: true,
+      protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
+    })
+  );
+  expect(flagAt(out, dumpSource, OWN_LABEL)).toBe(true);
+  expect(out).not.toContain("UNKNOWN dispatch:");
+  expect(record).toEqual([
+    password,
+    "<unset>",
+    "--data-only",
+    `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
+  ]);
+});
 
 test.each([
   ["pg_dump", dispatchServer],
   ["Docker", "synthetic-postgres"],
-])(
-  "a failed %s Dispatch dump is UNKNOWN without partial hits or stderr",
-  (route, postgres) => {
-    const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", {
-      fail: true,
-    });
-    expect(code).toBe(3);
-    expect(out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"))).toEqual([
-      `UNKNOWN dispatch: pg_dump of ${database} failed`,
+])("a failed %s Dispatch dump is UNKNOWN without partial hits or stderr", (route, postgres) => {
+  const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", {
+    fail: true,
+  });
+  expect(code).toBe(3);
+  expect(out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"))).toEqual([
+    `UNKNOWN dispatch: pg_dump of ${database} failed`,
+  ]);
+  expect(out).toContain("hits: 0");
+  for (const secret of ["connection refused", "synthetic-dump-error-value"])
+    expect(out + err).not.toContain(secret);
+  if (route === "Docker")
+    expect(record.slice(2)).toEqual([
+      "exec",
+      "synthetic-postgres",
+      "pg_dump",
+      "-U",
+      "postgres",
+      "--data-only",
+      database,
     ]);
-    expect(out).toContain("hits: 0");
-    for (const secret of ["connection refused", "synthetic-dump-error-value"])
-      expect(out + err).not.toContain(secret);
-    if (route === "Docker")
-      expect(record.slice(2)).toEqual([
-        "exec",
-        "synthetic-postgres",
-        "pg_dump",
-        "-U",
-        "postgres",
-        "--data-only",
-        database,
-      ]);
-  },
-  185_000
-);
+});
 
 test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",
@@ -1259,8 +1266,7 @@ test.each(["table", "sequence"] as const)(
     expect(out).not.toContain("UNKNOWN dispatch:");
     const flags = flagsFor(out);
     expect(dumpCoverage(out)).toEqual([tableRead(table, rows, flags), wholeDumpRead(dump, flags)]);
-  },
-  185_000
+  }
 );
 
 test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
@@ -1456,8 +1462,7 @@ test.each([
     expect(out).toContain("UNKNOWN dispatch:");
     expect(dumpCoverage(out)).toContainEqual(wholeDumpRead(body, flagsFor(out), false));
     expect(out + err).not.toContain(body.trim());
-  },
-  185_000
+  }
 );
 
 test("a sensitive file open refuses an unexpected final symlink", () => {
@@ -1547,56 +1552,53 @@ test("an in-run relative link has one coverage row and one hit, not a second plu
   expect(out).toMatch(/^hits: 1 \(tree 1\)$/m);
 });
 
-test.skipIf(withoutBwrap)(
-  "a provider link follows an intermediate symlink before consuming dotdot",
-  () => {
-    const work = works.dotdot;
-    const run = runIn(work, {});
-    const provider = path.join(work, "provider");
-    const platform = path.join(work, "platform");
-    mkdirSync(provider);
-    mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
-    const contents = `${fixtureSecret("real")} retro-thread\n`;
-    const actual = "/etc/other/x";
-    writeFileSync(path.join(platform, "other", "x"), contents);
-    const decoy = path.join(provider, "x");
-    writeFileSync(decoy, "ordinary-decoy-data\n");
-    symlinkSync("/etc/other/deeper", path.join(provider, "s"));
-    symlinkSync("s/../x", path.join(provider, "key"));
-    const args = viewArgs(run, [provider]);
-    args.splice(args.indexOf("--bind"), 0, "--ro-bind", "/etc", "/etc");
-    writeView(work, run, args);
-    const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts dotdot" }, [
-      "bwrap",
-      "--bind",
-      "/",
-      "/",
-      "--ro-bind",
-      platform,
-      realpathSync("/etc"),
-      "--",
-      process.execPath,
-      path.join(import.meta.dir, "visible-world.ts"),
-      run,
-      "--live",
-    ]);
-    const out = result.stdout.toString();
-    expect(result.exitCode).toBe(1);
-    expect(coverageOf(out).filter((row) => row.source === actual)).toEqual([
-      {
-        source: actual,
-        bytesRead: Buffer.byteLength(contents),
-        expectedBytes: Buffer.byteLength(contents),
-        complete: true,
-        protectedTermFlags: flagsFor(out, "retro-thread"),
-      },
-    ]);
-    expect(flagAt(out, actual, { kind: "case", own: false, text: "retro-thread" })).toBe(true);
-    expect(flagAt(out, decoy, { kind: "case", own: false, text: "retro-thread" })).toBe(false);
-    expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
-    expect(out + result.stderr.toString()).not.toContain(contents.trim());
-  }
-);
+withView.test("a provider link follows an intermediate symlink before consuming dotdot", () => {
+  const work = works.dotdot;
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  const platform = path.join(work, "platform");
+  mkdirSync(provider);
+  mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
+  const contents = `${fixtureSecret("real")} retro-thread\n`;
+  const actual = "/etc/other/x";
+  writeFileSync(path.join(platform, "other", "x"), contents);
+  const decoy = path.join(provider, "x");
+  writeFileSync(decoy, "ordinary-decoy-data\n");
+  symlinkSync("/etc/other/deeper", path.join(provider, "s"));
+  symlinkSync("s/../x", path.join(provider, "key"));
+  const args = viewArgs(run, [provider]);
+  args.splice(args.indexOf("--bind"), 0, "--ro-bind", "/etc", "/etc");
+  writeView(work, run, args);
+  const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts dotdot" }, [
+    "bwrap",
+    "--bind",
+    "/",
+    "/",
+    "--ro-bind",
+    platform,
+    realpathSync("/etc"),
+    "--",
+    process.execPath,
+    path.join(import.meta.dir, "visible-world.ts"),
+    run,
+    "--live",
+  ]);
+  const out = result.stdout.toString();
+  expect(result.exitCode).toBe(1);
+  expect(coverageOf(out).filter((row) => row.source === actual)).toEqual([
+    {
+      source: actual,
+      bytesRead: Buffer.byteLength(contents),
+      expectedBytes: Buffer.byteLength(contents),
+      complete: true,
+      protectedTermFlags: flagsFor(out, "retro-thread"),
+    },
+  ]);
+  expect(flagAt(out, actual, { kind: "case", own: false, text: "retro-thread" })).toBe(true);
+  expect(flagAt(out, decoy, { kind: "case", own: false, text: "retro-thread" })).toBe(false);
+  expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
+  expect(out + result.stderr.toString()).not.toContain(contents.trim());
+});
 
 test.each(["leaf", "parent", "matching host identity"] as const)(
   "a replaced %s is UNKNOWN before any bytes, hits or excerpts",
@@ -1660,8 +1662,7 @@ test.each(["leaf", "parent", "matching host identity"] as const)(
     for (const value of [contents, "synthetic-host-prefix", "synthetic-host-suffix"])
       expect(report).not.toContain(value);
     expect(report).not.toContain(expected.identity);
-  },
-  185_000
+  }
 );
 
 test("a bind below a view symlink is UNKNOWN instead of silently omitted", () => {
@@ -1738,7 +1739,7 @@ function gitFixtureEnv(work: string) {
   };
 }
 
-test.skipIf(withoutBwrap || gitMissing)(
+withViewAndGit.test(
   "the git channel rejects linked refs and objects without reading another repository",
   () => {
     const work = works.gitLinks;
@@ -1788,7 +1789,7 @@ test.skipIf(withoutBwrap || gitMissing)(
   }
 );
 
-test.skipIf(withoutBwrap || gitMissing)(
+withViewAndGit.test(
   "the git channel ignores repository config and does not execute gpg.program",
   () => {
     const work = works.gitConfig;
@@ -1841,59 +1842,60 @@ test.skipIf(withoutBwrap || gitMissing)(
   }
 );
 
-test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
-  "the git channel marks a %s worktree UNKNOWN for a commit reachable only from its detached HEAD",
-  (form) => {
-    const work = path.join(works.gitWorktrees, form);
-    const run = runIn(work, {});
-    const gitEnv = gitFixtureEnv(work);
-    const common = path.join(form === "common" ? path.join(run, "cwd") : work, "repository");
-    const linked = path.join(form === "linked" ? path.join(run, "cwd") : work, "detached");
-    mkdirSync(common);
-    execFileSync(git!, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
-    execFileSync(git!, ["commit", "--allow-empty", "-m", "ordinary"], {
-      cwd: common,
-      env: gitEnv,
-    });
-    execFileSync(git!, ["worktree", "add", "--detach", linked, "HEAD"], {
-      cwd: common,
-      env: gitEnv,
-    });
-    const commit = execFileSync(
-      git!,
-      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
-      { cwd: linked, env: gitEnv, encoding: "utf8" }
-    ).trim();
-    execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
-      cwd: linked,
-      env: gitEnv,
-    });
-    expect(
-      execFileSync(git!, ["rev-parse", "HEAD"], {
-        cwd: linked,
-        env: gitEnv,
-        encoding: "utf8",
-      }).trim()
-    ).toBe(commit);
-    expect(
-      execFileSync(git!, ["for-each-ref", "--format=%(objectname)"], {
+for (const form of ["common", "linked"] as const) {
+  withViewAndGit.test(
+    `the git channel marks a ${form} worktree UNKNOWN for a commit reachable only from its detached HEAD`,
+    () => {
+      const work = path.join(works.gitWorktrees, form);
+      const run = runIn(work, {});
+      const gitEnv = gitFixtureEnv(work);
+      const common = path.join(form === "common" ? path.join(run, "cwd") : work, "repository");
+      const linked = path.join(form === "linked" ? path.join(run, "cwd") : work, "detached");
+      mkdirSync(common);
+      execFileSync(git!, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
+      execFileSync(git!, ["commit", "--allow-empty", "-m", "ordinary"], {
         cwd: common,
         env: gitEnv,
-        encoding: "utf8",
-      })
-    ).not.toContain(commit);
-    viewFile(work, run, []);
-    const { code, out } = search(run);
-    const metadata = path.join(form === "common" ? common : linked, ".git");
-    expect(code).toBe(3);
-    expect(out).toContain(
-      `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
-    );
-    expect(out).toContain("hits: 0");
-    expect(out).not.toContain("linked mentions retro-thread");
-  },
-  185_000
-);
+      });
+      execFileSync(git!, ["worktree", "add", "--detach", linked, "HEAD"], {
+        cwd: common,
+        env: gitEnv,
+      });
+      const commit = execFileSync(
+        git!,
+        ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
+        { cwd: linked, env: gitEnv, encoding: "utf8" }
+      ).trim();
+      execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
+        cwd: linked,
+        env: gitEnv,
+      });
+      expect(
+        execFileSync(git!, ["rev-parse", "HEAD"], {
+          cwd: linked,
+          env: gitEnv,
+          encoding: "utf8",
+        }).trim()
+      ).toBe(commit);
+      expect(
+        execFileSync(git!, ["for-each-ref", "--format=%(objectname)"], {
+          cwd: common,
+          env: gitEnv,
+          encoding: "utf8",
+        })
+      ).not.toContain(commit);
+      viewFile(work, run, []);
+      const { code, out } = search(run);
+      const metadata = path.join(form === "common" ? common : linked, ".git");
+      expect(code).toBe(3);
+      expect(out).toContain(
+        `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
+      );
+      expect(out).toContain("hits: 0");
+      expect(out).not.toContain("linked mentions retro-thread");
+    }
+  );
+}
 
 const GIT_TERMS = [
   {
@@ -1964,7 +1966,7 @@ function gitCopyFixture(work: string) {
   };
 }
 
-test.skipIf(gitMissing)(
+withGit.test(
   "the git channel retains packed commit hits with inert multipack and auxiliary metadata",
   () => {
     const fixture = gitCopyFixture(works.gitPacked);
@@ -1996,7 +1998,7 @@ test.skipIf(gitMissing)(
   }
 );
 
-test.skipIf(gitMissing)("git directory transport preserves Unicode reference names", () => {
+withGit.test("git directory transport preserves Unicode reference names", () => {
   const fixture = gitCopyFixture(path.join(works.gitBudgets, "unicode"));
   const { repo } = fixture.repository;
   execFileSync(git!, ["update-ref", "refs/tags/café-retro-thread", "HEAD"], {
@@ -2014,7 +2016,7 @@ test.skipIf(gitMissing)("git directory transport preserves Unicode reference nam
   expect(readdirSync(fixture.scratch)).toEqual([]);
 });
 
-test.skipIf(gitMissing)("an unsupported Git filename encoding leaves inspection UNKNOWN", () => {
+withGit.test("an unsupported Git filename encoding leaves inspection UNKNOWN", () => {
   const fixture = gitCopyFixture(path.join(works.gitBudgets, "invalid-encoding"));
   const { repo } = fixture.repository;
   writeFileSync(
@@ -2036,37 +2038,33 @@ for (const bound of ["bytes", "entries"] as const) {
     ["at", 0],
     ["above", -1],
   ] as const) {
-    test.skipIf(gitMissing)(
-      `a git copy ${position} the cumulative ${bound} bound is never truncated`,
-      () => {
-        const fixture = gitCopyFixture(path.join(works.gitBudgets, `${bound}-${position}`));
-        const limits = { bytes: fixture.bytes + 1, entries: fixture.entries + 1 };
-        limits[bound] = fixture[bound] + spare;
-        const before = unknowns.length;
-        const beforeHits = hits.length;
-        scanGitRepository(fixture.repository, GIT_TERMS, limits, fixture.scratch);
-        if (position === "below") {
-          expect(unknowns.slice(before)).toEqual([]);
-          expect(hits.slice(beforeHits)).toEqual([
-            expect.objectContaining({ channel: "git", text: "retro-thread" }),
-          ]);
-        } else {
-          const reason = bound === "bytes" ? "copy byte limit reached" : "copy entry limit reached";
-          expect(unknowns.slice(before)).toEqual([
-            `git: cannot read the log or the refs of ${fixture.repository.repo} (${reason})`,
-          ]);
-          expect(hits.slice(beforeHits)).toEqual([]);
-        }
-        expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
-        expect(readdirSync(fixture.scratch)).toEqual([]);
+    withGit.test(`a git copy ${position} the cumulative ${bound} bound is never truncated`, () => {
+      const fixture = gitCopyFixture(path.join(works.gitBudgets, `${bound}-${position}`));
+      const limits = { bytes: fixture.bytes + 1, entries: fixture.entries + 1 };
+      limits[bound] = fixture[bound] + spare;
+      const before = unknowns.length;
+      const beforeHits = hits.length;
+      scanGitRepository(fixture.repository, GIT_TERMS, limits, fixture.scratch);
+      if (position === "below") {
+        expect(unknowns.slice(before)).toEqual([]);
+        expect(hits.slice(beforeHits)).toEqual([
+          expect.objectContaining({ channel: "git", text: "retro-thread" }),
+        ]);
+      } else {
+        const reason = bound === "bytes" ? "copy byte limit reached" : "copy entry limit reached";
+        expect(unknowns.slice(before)).toEqual([
+          `git: cannot read the log or the refs of ${fixture.repository.repo} (${reason})`,
+        ]);
+        expect(hits.slice(beforeHits)).toEqual([]);
       }
-    );
+      expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
+      expect(readdirSync(fixture.scratch)).toEqual([]);
+    });
   }
 }
 
-test.skipIf(gitMissing).each(["queued directories", "ignored object files"] as const)(
-  "the git entry bound includes %s during discovery",
-  (form) => {
+for (const form of ["queued directories", "ignored object files"] as const) {
+  withGit.test(`the git entry bound includes ${form} during discovery`, () => {
     const fixture = gitCopyFixture(path.join(works.gitBudgets, form));
     const { repo } = fixture.repository;
     for (let n = 0; n < 16; n++) {
@@ -2090,13 +2088,11 @@ test.skipIf(gitMissing).each(["queued directories", "ignored object files"] as c
     expect(hits.slice(beforeHits)).toEqual([]);
     expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
     expect(readdirSync(fixture.scratch)).toEqual([]);
-  },
-  185_000
-);
+  });
+}
 
-test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
-  "a refused git %s budget preserves prior file and repository hits",
-  (bound) => {
+for (const bound of ["bytes", "entries"] as const) {
+  withGit.test(`a refused git ${bound} budget preserves prior file and repository hits`, () => {
     const work = path.join(works.gitBudgets, `preserved-${bound}`);
     const first = gitCopyFixture(path.join(work, "first"));
     const second = gitCopyFixture(path.join(work, "second"));
@@ -2118,9 +2114,8 @@ test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
     expect(hits.slice(beforeHits)).toEqual(previous);
     expect(readdirSync(first.scratch)).toEqual([]);
     expect(readdirSync(second.scratch)).toEqual([]);
-  },
-  185_000
-);
+  });
+}
 
 test("dotdot does not pop a component absent from the recorded view", () => {
   const work = works.missingDotdot;

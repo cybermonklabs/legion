@@ -7,8 +7,9 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { holdHandOff, type WritePress } from "../components/focus-place";
+import { holdHandOff, pressWriteOut, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
+import { notingReads, untilAnswered } from "./query-client";
 
 export function unsettledReason(deadlineMs: number): string {
   return onlineManager.isOnline() ? requestTimeoutMessage(deadlineMs) : NETWORK_ERROR_MESSAGE;
@@ -26,6 +27,18 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefi
   };
   read.then(settled, settled);
   return promise;
+}
+
+/**
+ * Runs `read`, the reads after a write that does not go through `useKeyedWrite`. `press` lasts until
+ * each query that it reads again has an answer (`notingReads`), and until its own promise settles.
+ */
+export function pressThroughReads<T>(client: QueryClient, press: WritePress, read: () => T): T {
+  const reads: Promise<void>[] = [];
+  const own = notingReads(client, reads, read);
+  if (own instanceof Promise) reads.push(own.catch(() => undefined));
+  if (reads.length > 0) void Promise.all(reads).then(pressWriteOut(press));
+  return own;
 }
 
 interface BoundHold {
@@ -98,6 +111,7 @@ function boundHoldsOf(client: QueryClient): BoundHolds {
 }
 
 async function holdRead(
+  client: QueryClient,
   holds: BoundHolds,
   hash: string,
   row: string | undefined,
@@ -108,6 +122,11 @@ async function holdRead(
   try {
     await holds.wait(hash, row, read);
   } finally {
+    const out = pressWriteOut(press);
+    void read
+      .catch(() => undefined)
+      .then(() => untilAnswered(client, hash))
+      .then(out);
     answered();
   }
 }
@@ -118,7 +137,7 @@ export function holdReadThrough(
   read: Promise<unknown>,
   press: WritePress
 ): Promise<void> {
-  return holdRead(boundHoldsOf(client), hashKey(readKey), undefined, read, press);
+  return holdRead(client, boundHoldsOf(client), hashKey(readKey), undefined, read, press);
 }
 
 function useUnsettledRead(
@@ -131,7 +150,8 @@ function useUnsettledRead(
     press: WritePress
   ) => Promise<void>,
 ] {
-  const holds = boundHoldsOf(useQueryClient());
+  const client = useQueryClient();
+  const holds = boundHoldsOf(client);
   const hash = hashKey(readKey);
   const subscribe = useCallback(
     (listener: () => void) => holds.subscribe(hash, listener),
@@ -141,8 +161,8 @@ function useUnsettledRead(
   const latest = useSyncExternalStore(subscribe, snapshot, snapshot);
   const holdThrough = useCallback(
     (row: string | undefined, read: Promise<unknown>, press: WritePress) =>
-      holdRead(holds, hash, row, read, press),
-    [hash, holds]
+      holdRead(client, holds, hash, row, read, press),
+    [client, hash, holds]
   );
   return [latest, holdThrough];
 }

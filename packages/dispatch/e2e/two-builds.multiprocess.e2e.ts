@@ -14,6 +14,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
+  createAsk,
   createBroadcast,
   createComment,
   createIssue,
@@ -40,7 +41,6 @@ import { controlRow } from "./filters";
 import {
   binaryB,
   type DispatchProcess,
-  dispatchProcesses,
   pinnedTo,
   processPinCookie,
   processPinHeader,
@@ -158,6 +158,7 @@ interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
   readonly document: string;
+  readonly inheritedAsk: string;
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
@@ -165,6 +166,8 @@ interface Seeded {
 }
 
 async function seedEveryRoute(): Promise<Seeded> {
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
     {
       model: "stand-in-command-bar",
@@ -184,10 +187,19 @@ async function seedEveryRoute(): Promise<Seeded> {
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
+    priority: 1,
     spec: `# Rollout\n\n${shown.spec}`,
     title: shown.issue,
   });
-  await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const child = await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const inheritedAsk = await createAsk(
+    child.key,
+    {
+      options: [{ label: "Proceed" }, { label: "Wait" }],
+      question: "Can the rollout proceed?",
+    },
+    messageAuthor
+  );
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
@@ -265,6 +277,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     agentArtifact,
     broadcast: broadcast.id,
     document: document.artifact.slug,
+    inheritedAsk: inheritedAsk.id,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
@@ -279,6 +292,7 @@ interface Visit {
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
   readonly asks?: string;
+  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -319,6 +333,10 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
+const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
+
+const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -327,10 +345,23 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
+  const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
+  const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   return [
-    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
-      loads: ["compose"],
+      after: async (page) => {
+        if (!tooltipPopup) return;
+        const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
+        const words = `P1, from ${seed.issue}`;
+        await expect(tag).toHaveAccessibleName(words);
+        await tag.hover();
+        await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
+      },
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
+    {
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
       route: "/",
       shows: (page) => [
@@ -619,6 +650,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
+      after: async (page) => {
+        if (!prList) return;
+        await page.getByRole("button", { exact: true, name: "List" }).click();
+        await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+      },
       route: "/delivery",
       shows: (page) => [
         page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
@@ -640,6 +676,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
+      after: async (page) => {
+        const search = searchBar(page);
+        if (answersInBar) {
+          await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+        }
+        await search.getByRole("combobox", { name: "Search" }).press("Escape");
+        await expect(search).toBeHidden();
+      },
       asks: askedInBar,
       loads: ["answer-card"],
       press: (page) => page.getByRole("button", { name: /^Search/ }),
@@ -882,13 +926,14 @@ async function walk(
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
+          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
     }
@@ -1240,11 +1285,12 @@ async function roll(
             { intervals: [20, 50, 100] }
           )
           .toBe(true);
+        if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
       if (problems.length > 0) {
@@ -1313,7 +1359,7 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
   page,
 }) => {
   const missing = "/assets/index-missing.js";
-  for (const target of dispatchProcesses) {
+  for (const target of ["a", "b"] as const) {
     const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
     await page.setExtraHTTPHeaders(pinnedTo(target));
     const response = await page.goto(missing);
@@ -1329,7 +1375,7 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
       .filter((request) => request.path === missing)
       .map((request) => request.upstream),
     "each process answered the request pinned to it"
-  ).toEqual(dispatchProcesses);
+  ).toEqual(["a", "b"]);
 });
 
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";

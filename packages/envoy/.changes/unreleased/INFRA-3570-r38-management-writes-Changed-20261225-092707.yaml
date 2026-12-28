@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  In a project whose proven sessions are on, Dispatch takes a write that takes work away from Legion
+  only from a person or the project's proven controller, whether or not
+  `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists the project: a move of an issue Legion runs to
+  `triage`, `icebox`, `backlog` or `done`, and any change of its parent (a clear, each open child
+  that `unlink_children` would take off, or a move). Any other writer, an architect or the shared
+  token among them, gets 403 `STATUS_WRITE_NOT_PERMITTED`. Three exceptions remain: only the
+  listed-project rule judges the daemon's status writes (its lifecycle writes and the controller's
+  or operator's `set_status`), so outside a listed project the daemon still makes them all; in a
+  project that rule does not list, the managing architect moves its child in `todo` or in flight
+  to `backlog`; and the managing architect moves work under another issue of its own tree.
+time: 2026-12-25T09:27:07Z
+custom:
+  Issue: INFRA-3570

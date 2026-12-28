@@ -997,7 +997,7 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(words));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));

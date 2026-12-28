@@ -23,8 +23,8 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -393,14 +393,22 @@ func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
 //nolint:paralleltest // The SDK reads credentials and profiles from the process environment.
 func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 	_, public := testnats.User(t)
-	for _, args := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}, {"check", "--expect-account", awsAccount}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		args []string
+	}{
+		{"check", []string{"check"}},
+		{"generate", []string{"generate"}},
+		{"verify with a public key", []string{"verify", "--public-key", public}},
+		{"check with an expected account", []string{"check", "--expect-account", awsAccount}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			f := newFakeAWS(t)
 			server := serve(t, f)
 			setAWSEnv(t, server.URL)
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-			code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), args...)
+			code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), row.args...)
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
 			require.Equal(t, "refused: "+awsSecret+": no usable AWS credentials; log in or set AWS_PROFILE\n", errs)

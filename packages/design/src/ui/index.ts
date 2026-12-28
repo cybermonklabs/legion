@@ -55,6 +55,7 @@ export {
   DialogTrigger,
   type DialogTriggerProps,
 } from "./Dialog";
+export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export {
   Description,
   ErrorText,
@@ -69,6 +70,17 @@ export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
+export {
+  Listbox,
+  ListboxAction,
+  type ListboxActionProps,
+  type ListboxMark,
+  ListboxOption,
+  type ListboxOptionProps,
+  type ListboxProps,
+  ListboxSearch,
+  type ListboxSearchProps,
+} from "./Listbox";
 export {
   Menu,
   MenuCheckboxItem,
@@ -134,5 +146,6 @@ export {
   Tabs,
   type TabsProps,
 } from "./Tabs";
+export { TextButton, type TextButtonProps } from "./TextButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";

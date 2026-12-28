@@ -421,15 +421,6 @@ func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase)
 	return stands
 }
 
-func (l *issueBranchAfterMergeLive) holdsIn(key string, want phase.Phase) phase.Phase {
-	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if stands := l.d.state().Issues[key].Phase; stands != want {
-			return stands
-		}
-	}
-	return want
-}
-
 func (l *issueBranchAfterMergeLive) check(name string, body func()) {
 	(&ownerStepsLive{ownerStepsRig: l.ownerStepsRig}).check(name, body)
 }

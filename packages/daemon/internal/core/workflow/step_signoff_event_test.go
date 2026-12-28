@@ -288,8 +288,7 @@ func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {
 		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
 		{ID: 8, Kind: EffectAwaitAgent, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "b", Place: 4, Phase: Retro,
 			Report: Handoff{Role: Architect}, Accepted: 2}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 300, ClaimAgent: cImplementer}},
-		{ID: 9, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/b/4/implementer/agent-wait", Episode: 8, Owner: owner,
-			WorkLimit: core.StartBound}},
+		{ID: 9, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/b/4/implementer/agent-wait", Episode: 8, Owner: owner}},
 		stepEnd(10, StepRecord{Task: "b", Place: 3, Role: Architect, Result: ResultPassed}),
 	}
 	settled, effects := Step(both, NewSettle(300))

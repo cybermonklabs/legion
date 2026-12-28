@@ -675,6 +675,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			waitingOnce.Do(func() { outcome <- "waiting for the parked appends" })
 		}
 		shutDown := make(chan error, 1)
+		drainToGiveUp(t, rig.service)
 		go func() {
 			err := rig.service.Shutdown(context.Background())
 			shutDown <- err

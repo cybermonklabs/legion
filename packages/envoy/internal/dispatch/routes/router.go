@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -157,6 +158,7 @@ type AppContextOptions struct {
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	IssueStreamBound             time.Duration
 	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
@@ -293,6 +295,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		IssueStreamBound:             opts.IssueStreamBound,
 		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
@@ -423,6 +426,7 @@ const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
 	ctx           *AppContext
+	noRooms       bool
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
@@ -450,30 +454,65 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
-// New returns an http.Handler that serves all dispatch routes, and the API server's background
+// APIMount mounts the API's routes on a mux and answers the API server's background work: the
+// composition of the modules (app.MountAPI) in a process, which package routes cannot import,
+// since no package below app imports app, or api.Register in a test of routes' own.
+type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
+
+// New returns an http.Handler for the process's roles, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
-// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
-// everything else (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext) (http.Handler, api.Background) {
+// publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
+// delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
+// everything else (resolveClientAddress), so no check reads a request before it. The API's routes
+// are the ones mount mounts (APIMount).
+func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux)
-	handler := r.endAPIV1(mux, r.enforceCookieOrigin(mux))
-	if ctx.devSignInHost != "" {
-		handler = requireHost(ctx.devSignInHost, handler)
+	r, background := mountOn(ctx, mux, mount, set)
+	var handler http.Handler = mux
+	switch {
+	case set.Has(roles.API):
+		handler = r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+		if ctx.devSignInHost != "" {
+			handler = requireHost(ctx.devSignInHost, handler)
+		}
+	case set.Has(roles.Rooms):
+		docSocket := r.enforceCookieOrigin(mux)
+		if ctx.devSignInHost != "" {
+			docSocket = requireHost(ctx.devSignInHost, docSocket)
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if _, pattern := mux.Handler(req); pattern != "" {
+				docSocket.ServeHTTP(w, req)
+				return
+			}
+			mux.ServeHTTP(w, req)
+		})
 	}
 	return r.resolveClientAddress(handler), background
 }
 
-func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
+// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
+// and answers the API server's background work, so a mux that keeps what is mounted on it reads
+// the server's routes from the mounting itself.
+func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
+	_, background := mountOn(ctx, mux, mount, set)
+	return background
+}
+
+func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
 	r := newRouter(ctx)
-	shares := ctx.apiDeps.Shares
-	deps := r.ctx.apiDeps
+	r.noRooms = !set.Has(roles.Rooms)
+	deps := ctx.apiDeps
+	deps.ProcessRoles = set
+	if !set.Has(roles.API) {
+		return r, mount(mux, ctx.lifetime, deps)
+	}
+	shares := deps.Shares
 	deps.ReferenceReadGate = r.gateAPIV1Member
-	background := api.Register(mux, r.ctx.lifetime, deps)
+	background := mount(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -1102,6 +1141,10 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		docSocket := opensDocumentSocket(req)
+		if docSocket && r.noRooms {
+			next.ServeHTTP(w, req)
+			return
+		}
 		personRoute := docSocket || (req.Method == http.MethodPost &&
 			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -156,7 +155,7 @@ func (r *Rig) ContenderURL(contender int) string {
 }
 
 // start starts a run's three servers and installs the hooks. It skips t as root.
-func start(t *testing.T, memoryStore bool) *Rig {
+func start(t *testing.T) *Rig {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
@@ -164,21 +163,13 @@ func start(t *testing.T, memoryStore bool) *Rig {
 	if natsserver.VERSION != "2.15.4" {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
-	var cluster *testnats.Cluster
-	if memoryStore && runtime.GOOS == "linux" && os.Getenv("TEST_TMPDIR") == "" {
-		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
-	} else {
-		cluster = testnats.StartCluster(t, 3)
-	}
-	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
+	return &Rig{Cluster: testnats.StartCluster(t, 3), Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
-	memoryStore := c.EveryCopyOnMemoryFilesystem && run.Fault == EveryCopy &&
-		(run.Placement == BeforeReads || c.Shape == BeforeLanding)
-	rig := start(t, memoryStore)
+	rig := start(t)
 	c.Provision(t, rig)
 	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)

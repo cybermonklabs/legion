@@ -328,6 +328,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return false
 			}
+			carried.copyOmitted(item)
 			return true
 		}
 		for _, item := range items {

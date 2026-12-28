@@ -64,7 +64,8 @@ var NonRoomCommitSites = map[string]string{
 
 var CommitNothingApplies = []string{
 	"Service.warmLiveDocument", "settlement.take", "Service.docTree", "Service.VerifyMark",
-	"Service.captureLiveTextAndAuthors", "Service.closeRoomInstance", "Service.retireSettlementRoom",
+	"Service.captureLiveTextAndAuthors", "Service.closeRoomInstance", "Service.closePinnedRoom",
+	"Service.retireSettlementRoom",
 }
 
 var CommitNothingTransactions = []string{

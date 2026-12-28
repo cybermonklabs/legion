@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Submit a report for the current launch and its binding_id. The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +

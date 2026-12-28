@@ -33,6 +33,9 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"ListsClause over a project no list names":                ListsClause("'OTHER'", "$1"),
 		"IssueProjectClause over a missing key":                   IssueProjectClause("null::text", "$1"),
 		"IssueProjectClause over no issue":                        IssueProjectClause("'NOPE-1'", "$1"),
+		"IssueKeyHiddenClause over a missing key":                 IssueKeyHiddenClause("null::text", "$1"),
+		"IssueKeyHiddenClause over no issue":                      IssueKeyHiddenClause("'NOPE-1'", "$1"),
+		"IssueKeyHiddenClause over no issue of a hidden project":  IssueKeyHiddenClause("'OTHER-1'", "$1"),
 		"ItemOwnerClause over no owner":                           ItemOwnerClause("null::text", "null::uuid", "$1"),
 		"ItemOwnerClause over a missing document":                 ItemOwnerClause("null::text", "'00000000-0000-4000-8000-000000000000'::uuid", "$1"),
 		"MessageClause over a message on no issue and of no node": MessageClause("message_row", "$1"),
@@ -40,10 +43,16 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"BroadcastClause over a missing broadcast":                BroadcastClause("null::uuid", "$1"),
 		"BroadcastClause over a broadcast nobody sent":            BroadcastClause("'00000000-0000-4000-8000-000000000003'::uuid", "$1"),
+		"ResultClause over a result on missing issues":            ResultClause("result_row", "$1"),
+		"StoreNodeClause over a hidden project":                   StoreNodeClause("'OTHER'", "null::text[]", "$1"),
+		"StoreNodeClause over another's parties":                  StoreNodeClause("null::text", "array['person:dave@example.com', 'session:session-of-nobody']", "$1"),
+		"StoreNodeClause over no project and null parties":        StoreNodeClause("null::text", "null::text[]", "$1"),
+		"StoreNodeClause over no project and empty parties":       StoreNodeClause("null::text", "'{}'::text[]", "$1"),
 	}
 	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
 		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
-		(select null::text as project_key, null::text as session_id) document_row`
+		(select null::text as project_key, null::text as session_id) document_row,
+		(select 'NOPE-1'::text as issue_key, 'NOPE-2'::text as check_issue_key) result_row`
 	for viewerName, viewer := range viewers {
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {

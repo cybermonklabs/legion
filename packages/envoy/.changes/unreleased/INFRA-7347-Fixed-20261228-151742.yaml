@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch removes a session's follow of an issue when one of its two reads of the session's topics
+  answers 404. A removal asks Envoy's listener once for each of the issue's two subjects. A 404 to
+  either one used to end it with `SUBSCRIBER_NOT_FOUND`, or to complete an older removal of the
+  same session, and the follow stayed. Now the removal takes the topics the other read finds.
+time: 2026-12-28T15:17:42Z
+custom:
+    Issue: INFRA-7347

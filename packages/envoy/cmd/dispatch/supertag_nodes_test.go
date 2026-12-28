@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -758,7 +758,7 @@ func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
 func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	t.Helper()
 	var index bytes.Buffer
-	if err := api.WriteRouteIndex(&index, 1); err != nil {
+	if err := app.WriteRouteIndex(&index, 1); err != nil {
 		t.Fatalf("read the route table: %v", err)
 	}
 	type indexedRoute struct {
@@ -773,7 +773,7 @@ func requireNoRouteOrCommandWritesAType(t *testing.T) {
 		t.Fatalf("read the route index: %v", err)
 	}
 	var indexV2 bytes.Buffer
-	if err := api.WriteRouteIndex(&indexV2, 2); err != nil {
+	if err := app.WriteRouteIndex(&indexV2, 2); err != nil {
 		t.Fatalf("read the /api/v2 route table: %v", err)
 	}
 	var tableV2 struct {
@@ -1010,7 +1010,7 @@ func setPointerTargets(t *testing.T, ctx context.Context, pool *store.Pool, targ
 
 func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, stage, requirement string, listed map[blockPointer]bool) {
 	t.Helper()
-	in, err := refs.Edges(ctx, pool, model.Actor{}, refs.Query{Direction: "in", Kind: "block", ID: requirement})
+	in, err := refs.Edges(ctx, pool, model.ServerReader, refs.Query{Direction: "in", Kind: "block", ID: requirement})
 	if err != nil {
 		t.Fatalf("%s: read the edges in at %s: %v", stage, requirement, err)
 	}
@@ -1025,7 +1025,7 @@ func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, 
 			want = 1
 			shown++
 		}
-		out, err := refs.Edges(ctx, pool, model.Actor{}, refs.Query{Direction: "out", Kind: "artifact", ID: pointer.document})
+		out, err := refs.Edges(ctx, pool, model.ServerReader, refs.Query{Direction: "out", Kind: "artifact", ID: pointer.document})
 		if err != nil {
 			t.Fatalf("%s: read the edges out of %s: %v", stage, pointer.document, err)
 		}

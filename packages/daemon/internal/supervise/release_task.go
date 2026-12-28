@@ -26,19 +26,31 @@ If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1 and 
 The daemon starts your process again in a new pod, in this same session, after the daemon starts again. The daemon holds your next task until then. Do not start new work now.`, at, round, issue)
 }
 
-func (m *Machine) ReleaseAnswered(ctx context.Context, round string) error {
+func (m *Machine) ReleaseAnswered(ctx context.Context, round string, generation uint64, session string, answered func()) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "ReleaseAnswered"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
+	if pass, err := m.fenceRequest("ready_for_update", generation, session); !pass {
+		return err
+	}
 	p := m.claim.Pending
 	if p == nil || !p.PhaseAssignment || (!p.Prompted && p.ConfirmedAt.IsZero()) {
+		if answered != nil {
+			answered()
+		}
 		return nil
 	}
 	m.invalidateWork(fmt.Sprintf("%s:%d:%s", round, p.Generation, p.ID))
 	m.log.Info("supervise: the role answered the project release's ask while its phase assignment could be in its turn; that turn's result certifies no completion",
 		"round", round, "delivery", p.ID)
-	return m.persist(ctx)
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	if answered != nil {
+		answered()
+	}
+	return nil
 }

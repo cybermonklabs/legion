@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
+import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
@@ -200,10 +201,11 @@ async function sessionStart(raw: unknown): Promise<void> {
   }
 
   const chosen = sessionConfigFile("codex", process.env)
+  const session = registeredCodexSession(process.env) ?? input.session_id
   let commandKept = false
   const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {
     cwd: input.cwd,
-    session: input.session_id,
+    session,
     commands: () => {
       if (timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS) return "run"
       commandKept = true
@@ -229,13 +231,13 @@ async function sessionStart(raw: unknown): Promise<void> {
   const read = leavesReadToReader(dispatch)
     ? await openAsksFromReader({
         entry: readerEntryBeside(import.meta.url),
-        session: input.session_id,
+        session,
         cwd: input.cwd,
         host: "codex",
         dispatchUrl: dispatch.url,
         waitMs: asksMs,
       })
-    : await readOpenAsks(dispatch, input.session_id, {
+    : await readOpenAsks(dispatch, session, {
         deadlineMs: asksMs,
         userAgent: CODEX_HOOKS_USER_AGENT,
       })

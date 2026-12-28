@@ -155,9 +155,9 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 }
 
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
-	grant, err := s.goingGrantOf(r)
+	grant, err := grantedRun(r)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if _, ok := s.actingPerson(w, r); !ok {

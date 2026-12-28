@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -139,7 +141,7 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 		return err == nil && entry.BrokerToken
 	})
 	m := &sessionRelays{sessions: rig.deps.sessions, private: private}
-	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent}); got.action != frameDrop {
+	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent, Data: nil}); got.action != frameDrop {
 		t.Errorf("after a registration with a token naming INFRA: action %d (%q), want a drop", got.action, got.reason)
 	}
 }
@@ -381,6 +383,54 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 				t.Errorf("the session's frame after PRIV's is %s, want INFRA's %s", next.item.EventID, marker.EventID)
 			}
 		})
+	}
+}
+
+// TestAnUnreadableAgentRecordOfAPrivateIssueReadsAsNoAgentToAnOutsider: the watch of each listing ends
+// before the private issue's agents, and the bucket's leader lists the record of one of them and finds
+// no message there.
+func TestAnUnreadableAgentRecordOfAPrivateIssueReadsAsNoAgentToAnOutsider(t *testing.T) {
+	t.Parallel()
+	unreadable := legionAgentEntry("ses_priv_unreadable", "PRIV-7", "architect")
+	sibling := legionAgentEntry("ses_priv_sibling", "PRIV-7", "architect")
+	noAgent := legionAgentEntry("ses_priv_nobody", "PRIV-8", "architect")
+	rig := newPrivateRig(t)
+	agents := withLegionAgent(t, rig.deps, unreadable)
+	putLegionAgent(t, agents, sibling)
+	rig.makePrivate(t, "PRIV")
+	token := rig.namedToken(privIntruder, "INFRA")
+
+	ended := kvwatchtest.StartEndedWatches(t, rig.deps.client.Conn.ConnectedUrl(), bus.LegionAgentBucket)
+	unread := kvwatchtest.StartUnreadKeys(t, ended, bus.LegionAgentBucket)
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	if err := agents.Reopen(testwait.Context(t), conn); err != nil {
+		t.Fatalf("open the registry through the relays: %v", err)
+	}
+	for _, row := range []struct {
+		name, key string
+		path      func(legionagents.Entry) string
+	}{
+		{"issue", "issue.PRIV-7." + unreadable.SessionID, func(of legionagents.Entry) string { return "/v1/legion/agents?issue=" + of.Issue }},
+		{"role token", "role." + unreadable.RoleToken + "." + unreadable.SessionID, func(of legionagents.Entry) string { return "/v1/legion/agents/roles/" + of.RoleToken }},
+		{"session", "role." + unreadable.RoleToken + "." + unreadable.SessionID, func(of legionagents.Entry) string { return "/v1/legion/agents/sessions/" + of.SessionID }},
+	} {
+		var reads atomic.Int64
+		unread.Miss(row.key, -1)
+		unread.Before(func(key string, _ int) {
+			if key == row.key {
+				reads.Add(1)
+			}
+		})
+		answer := rig.call(t, http.MethodGet, token, row.path(sibling), "")
+		if reads.Load() == 0 {
+			t.Errorf("the %s read asked the leader for no %s, so it met no unreadable record", row.name, row.key)
+		}
+		none := rig.call(t, http.MethodGet, token, row.path(noAgent), "")
+		want := strings.ReplaceAll(none.Body.String(), noAgent.SessionID, sibling.SessionID)
+		if answer.Code != none.Code || answer.Body.String() != want {
+			t.Errorf("the %s read answers %d %s, want the answer of an issue with no agent, %d %s", row.name, answer.Code, answer.Body.String(), none.Code, want)
+		}
 	}
 }
 

@@ -704,10 +704,17 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
+func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration, broken func() string) {
 	r.t.Helper()
 	r.clock.advance(d)
 	r.awaitPodPass(trace, r.clock.Now())
+	var fault string
+	if testwait.Holds(2*pauseRigTick, testwait.Poll, func() bool {
+		fault = broken()
+		return fault != ""
+	}) {
+		r.t.Fatal(fault)
+	}
 }
 
 func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {

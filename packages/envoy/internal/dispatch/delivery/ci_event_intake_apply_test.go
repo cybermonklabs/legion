@@ -390,8 +390,8 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 // reads the head again: a first check_run delivery of a run at the head marks the issue once; a
 // second delivery of the same run with the same content, under a delivery id of its own, changes
 // nothing the record serves and marks nothing; a delivery of a run at another head marks nothing
-// for the issue. The marks are cleared once the intake has bound, so a mark its bind made is not
-// read as the first delivery's.
+// for the issue. The marks are cleared once the marking of the intake's bind has ended, so its mark
+// is not read as the first delivery's.
 //
 // Mutant: CIIntake.commit does not call cievents.MarkOwed (the first delivery marks nothing; fails).
 func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *testing.T) {
@@ -409,7 +409,7 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 		t.Fatalf("store octo-org/octo-repo#41 at %s: %v", head, err)
 	}
 	r.start()
-	r.awaitBound()
+	awaitOpenHeadsMarked(t, func() []map[string]any { return loggedRecords(r.logs) }, 1)
 	marks := func(delivery, body string) int {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
@@ -433,41 +433,6 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 	}
 	if parked := r.parkedCount(""); parked != 0 {
 		t.Errorf("the deliveries left %d parked rows, want none: each is applied", parked)
-	}
-}
-
-// The CI intake marks owed the check states of every issue that holds an open pull request when it
-// takes the hold, before it reads one message: the build before it writes the record from the CI
-// lane with no mark, and holds this durable until this process takes it over, so without the mark
-// the settler never reads those heads again (cievents.MarkOpenHeadsOwed, as the delivery intake's take-over
-// makes it).
-//
-// Mutant: tryBind makes no mark (the issue is unmarked once the intake has bound; fails).
-func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
-	t.Parallel()
-	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	ctx := t.Context()
-	head := strings.Repeat("ef", 20)
-	issue := seedHeadIssue(t, ctx, r.pool, 42)
-	readAt := time.Now()
-	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
-		Repo: "octo-org/octo-repo", Number: 42, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: "https://github.com/octo-org/octo-repo/pull/42", EventAt: &readAt, CheckedAt: &readAt,
-	}); err != nil {
-		t.Fatalf("store octo-org/octo-repo#42 at %s: %v", head, err)
-	}
-	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
-		t.Fatalf("clear the marks the head's own write made: %v", err)
-	}
-	r.start()
-	r.awaitBound()
-	var count int
-	if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
-		t.Fatalf("count the marks of %s: %v", issue, err)
-	}
-	if count == 0 {
-		t.Errorf("the intake that took the hold left %s unmarked, want its open head marked owed", issue)
 	}
 }
 

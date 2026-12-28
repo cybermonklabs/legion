@@ -406,12 +406,19 @@ func (r *bootRun) prepare() {
 			thumbprint, generation = keyThumbprint(t, bootFixtureKey(t, "replaced key of "+role.session)), 0
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_, err := seed.RegisterPodSession(ctx, role.pod, role.podToken, role.session, thumbprint, generation)
+		var err error
+		testwait.Holds(30*time.Second, 21*time.Millisecond, func() bool {
+			if err != nil && ctx.Err() != nil {
+				return true
+			}
+			_, err = seed.RegisterPodSession(ctx, role.pod, role.podToken, role.session, thumbprint, generation)
+			var refused *cipher.APIError
+			return !errors.As(err, &refused) || refused.Status != http.StatusTooManyRequests
+		})
 		cancel()
 		if err != nil {
 			t.Fatalf("setup: the fixture's row of %s: %v", role.session, err)
 		}
-		time.Sleep(21 * time.Millisecond)
 	}
 	for _, role := range r.originals[600 : 600+bootLoadRoles] {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

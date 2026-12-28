@@ -51,13 +51,13 @@ parts among them, a bun_test or bun_script_test (bazel/bun/defs.bzl), and a tool
 not under block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says
 what such a test cannot also be.
 
-requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
-executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
-no-remote-exec to each, so a new one cannot forget it, and to no other test.
+requires-docker, requires-userns and requires-ptrace tests run where the CI job itself runs, never
+on a remote executor, which has no Docker, gives no unprivileged user namespace and can refuse
+ptrace: test_tags adds no-remote-exec to each, so a new one cannot forget it, and to no other test.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
+load("@rules_itest//:itest.bzl", "ServiceTestLauncherInfo", "service_test", "service_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
@@ -69,7 +69,10 @@ REQUIRES_DOCKER = "requires-docker"
 
 REQUIRES_USERNS = "requires-userns"
 
+REQUIRES_PTRACE = "requires-ptrace"
+
 NO_REMOTE_EXEC = "no-remote-exec"
+_LOCAL_ONLY = [REQUIRES_DOCKER, REQUIRES_USERNS, REQUIRES_PTRACE]
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
@@ -126,21 +129,22 @@ def docker_images_check(target, tags, images, env = {}):
 def without_docker(tags):
     """Remove the Docker contract from a part that starts none of its base's images: requires-docker,
     and the requires-network and no-remote-exec it brought (test_tags); a part that still needs user
-    namespaces gets no-remote-exec back from test_tags."""
+    namespaces or ptrace gets no-remote-exec back from test_tags."""
     if REQUIRES_DOCKER not in tags:
         return tags
     return without(tags, [REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC])
 
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox,
-    and no-remote-exec to a requires-docker or requires-userns target and to no other.
+    and no-remote-exec to a requires-docker, requires-userns or requires-ptrace target and to no
+    other.
 
     requires-docker keeps requires-network for the runner's Docker ports and is never made
     external; its loaders are inputs of its key. Other requires-network tests stay external;
     cacheable lifts only the external added for no-sandbox or local.
     """
     tags = without(list(tags or []), [NO_REMOTE_EXEC])
-    local_only = [NO_REMOTE_EXEC] if REQUIRES_DOCKER in tags or REQUIRES_USERNS in tags else []
+    local_only = [NO_REMOTE_EXEC] if any([tag in tags for tag in _LOCAL_ONLY]) else []
     if REQUIRES_DOCKER in tags:
         reason = _docker_tags_refusal(tags)
         if reason:
@@ -299,26 +303,26 @@ def job_url_inherit(env_inherit, tags):
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
     service = ctx.attr.service
-    env = service[RunEnvironmentInfo]
-    runfiles = ctx.runfiles(files = [ctx.executable.service]).merge(service[DefaultInfo].default_runfiles)
+    launcher = service[ServiceTestLauncherInfo]
+    runfiles = ctx.runfiles(files = [launcher.launcher]).merge(service[DefaultInfo].default_runfiles)
     runfiles = runfiles.merge(ctx.attr._deadline[DefaultInfo].default_runfiles)
     return [DefaultInfo(runfiles = runfiles), RunEnvironmentInfo(
-        environment = env.environment,
-        inherited_environment = env.inherited_environment,
+        environment = launcher.environment,
+        inherited_environment = launcher.inherited_environment,
     )]
 
 timed_service_test = rule(
     implementation = _timed_service_impl,
     test = True,
     attrs = {
-        "service": attr.label(mandatory = True, executable = True, cfg = "target"),
+        "service": attr.label(mandatory = True, providers = [ServiceTestLauncherInfo]),
         "data": attr.label_list(allow_files = True),
         "_deadline": attr.label(default = "//bazel/sh:deadline.sh", executable = True, cfg = "target", allow_single_file = True),
     },
 )
 
 def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, **kwargs):
-    """Run a service_test and all its startup and cleanup under the hard deadline."""
+    """Run the service launcher and all its startup and cleanup under the hard deadline."""
     timed_service_test(
         name = name,
         service = service,
@@ -418,9 +422,9 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
-    The service runner passes the arguments and server URLs. With a deadline it is a
-    `<name>_service` executable; the timed test is the only test target. The owner runs
-    under block-network unless service_test_tags says otherwise.
+    The service runner passes the arguments and server URLs. With a deadline the public
+    test owns the private `<name>_service` launcher's runfiles. The owner runs under
+    block-network unless service_test_tags says otherwise.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
     runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).

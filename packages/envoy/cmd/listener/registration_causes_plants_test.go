@@ -507,6 +507,7 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		rig.hooks.afterFilterUpdate.set(nil)
 		requireCauseLogged(t, rig, s, causeFormerUnnarrowed, unnarrowed)
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
+		awaitKeptHandoversIdle(t, rig.deps.delivery, causeControllerRole)
 		c.wire.syncConsumer(t, rig.deps.consumers.consumers)
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
 		c.fullThenUnchanged(t, s, "a takeover of the session's controller role whose narrowing was left undone "+where)

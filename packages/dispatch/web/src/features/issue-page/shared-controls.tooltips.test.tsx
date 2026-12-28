@@ -472,7 +472,7 @@ const MOUNTS: readonly Mount[] = [
         <Pill>3</Pill>
         <LabelPill>api</LabelPill>
         <LabelPill selected>2 unread replies</LabelPill>
-        <StatusPill>In progress</StatusPill>
+        <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
   },

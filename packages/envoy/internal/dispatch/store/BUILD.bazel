@@ -7,6 +7,27 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+RANKERS = {
+    "postgres": (
+        "store_bm25_ranker_test",
+        [
+            "TestACreationOfPgTextsearchWaitsForAnotherSessions",
+            "TestAMoveIsReadFromItsRecordAlone",
+        ],
+    ),
+    "postgres17": (
+        "store_builtin_ranker_test",
+        [
+            "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
+            "TestTheRepackLineNamesOnlyVersionsBelow170",
+        ],
+    ),
+}
+
+# keep
+_READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -20,7 +41,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
@@ -28,6 +48,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -50,7 +71,11 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + _READS_REST_ON + [
+            test
+            for _, tests in RANKERS.values()
+            for test in tests
+        ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -74,24 +99,11 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/commitid",
-        "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -99,27 +111,17 @@ go_test(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
-        "//packages/envoy/internal/dispatch/goingplan",
-        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/legion/metrics",
-        "//packages/envoy/internal/dispatch/mergebot",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/searchorigin",
-        "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/store/storetest/checkwords",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
@@ -130,7 +132,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
@@ -166,6 +167,41 @@ go_test(
         tools = ["postgresql"],
     )
     for name, test in ISOLATED.items()
+]
+
+# keep
+go_test_part(
+    name = "store_reads_rest_on_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        services = [service],
+        shared = service == "postgres",
+        tags = ["cpu:3"],
+    )
+    for service, (name, tests) in RANKERS.items()
 ]
 
 # keep

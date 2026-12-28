@@ -15,7 +15,7 @@ import (
 func TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "43", "8888888888888888888888888888888888888888"}
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	hold := testnats.StartReplyHold(t, serverURL(t))
 	t.Cleanup(hold.Restore)
 	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
