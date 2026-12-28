@@ -113,11 +113,16 @@ const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 const phaseStartRow = `kind = 'supervise'
 	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
+var startOfAHeldClaim = builtSQL(`exists (select from claim_holds hold where hold.consumed_at is null
+	and hold.token = ` + supervisedClaimSQL("outbox") + `)`)
+
 func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
 	}
-	project, _ := claim.ProjectToken(claim.ProjectOfKey(row.Issue))
+	if _, err := claim.ProjectToken(claim.ProjectOfKey(row.Issue)); err != nil {
+		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
+	}
 	if _, err := tx.Exec(ctx, `with issue_claims as materialized (
 			select token, project, issue, state, release_stopped from claims where issue = $1),
 		owed as (
@@ -133,9 +138,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 						and payload->>'role' <> ($2::jsonb)->>'role'
 						and payload->>'role' = any($6::text[]) and ($2::jsonb)->>'role' = any($6::text[]), false)
 					and (lease_until is null or lease_until <= $3)
-					and not exists (select from claim_holds hold where hold.consumed_at is null
-						and hold.token = case when outbox.payload ? 'claim' then outbox.payload->>'claim'
-							else 'legion-' || $9 || '-' || lower($1) || '-' || (outbox.payload->>'role') end)
+					and not `+string(startOfAHeldClaim)+`
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
 			returning attempts, next_at, last_error, created_at, payload),
@@ -176,7 +179,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
-		string(supervise.StateQueued), string(claim.RoleArchitect), project); err != nil {
+		string(supervise.StateQueued), string(claim.RoleArchitect)); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
