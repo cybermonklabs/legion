@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -314,6 +315,15 @@ func ConnectEnd(t testing.TB) (time.Time, bool) {
 
 func TimeoutUntil(end time.Time) time.Duration {
 	return time.Duration(max(1, int64(time.Until(end)/time.Second))) * time.Second
+}
+
+func LockTimeoutUntil(end time.Time, bounded bool) time.Duration {
+	const largest = math.MaxInt32 * time.Millisecond
+	if !bounded {
+		return largest
+	}
+	remaining := min(time.Until(end), largest)
+	return min(max(remaining.Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
 }
 
 type AdminPool struct {

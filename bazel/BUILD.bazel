@@ -18,6 +18,7 @@ exports_files(
     visibility = [
         "//bazel/casecap:__pkg__",
         "//bazel/go:__pkg__",
+        "//tools/inventory:__pkg__",
     ],
 )
 

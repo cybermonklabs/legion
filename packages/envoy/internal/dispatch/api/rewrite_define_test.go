@@ -315,6 +315,9 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.kind != "" {
 		group.Model.Endpoint.Kind = options.kind
 	}
+	if options.clock == nil {
+		options.clock = clock.Real()
+	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
@@ -2094,9 +2097,11 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
 	const meaning = "The database holds the record of every deployment before it is sent."
+	rest, release := heldReply(t)
 	rig := newRewriteRig(t, nil, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{
 		Text:       `{"definitions":[{"words":"store","meaning":"` + meaning + `","links":[]}]}`,
 		ChunkDelay: 250 * time.Millisecond,
+		Rest:       rest,
 	}})
 	ask := rig.ask("The store keeps the deploy record.")
 	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions",
@@ -2110,7 +2115,7 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	if other.Code != http.StatusNotFound || !strings.Contains(other.Body.String(), "DEFINITION_NOT_FOUND") {
 		t.Fatalf("another person's stream = %d %s, want DEFINITION_NOT_FOUND", other.Code, other.Body)
 	}
-	own := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+	own := streamUntilDrafted(t, rig.handler, target, "alice", release)
 	if own.Code != http.StatusOK || own.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("own stream = %d %q %s", own.Code, own.Header().Get("Content-Type"), own.Body)
 	}

@@ -11,6 +11,7 @@ import { codexInboxDirectory, inboxContext, putInbox, takenBy } from "../src/cod
 import { readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { readTakenMessages } from "../src/taken-messages"
+import { neverEnds } from "./codex-role-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -297,7 +298,9 @@ test.skipIf(nativeBinary === undefined)(
         }), { mode: 0o600 })
 
         const inbox = codexInboxDirectory(pluginData, thread.id)
-        const phaseSource = { home, sessionID: thread.id, claimToken, generation: 1 }
+        const phaseSource = {
+          home, sessionID: thread.id, claimToken, generation: 1, retryLockedUntil: neverEnds,
+        }
         for (const status of ["completed", "failed"] as const) {
           if (status === "failed") await writeFile(failHook, "")
           const contextTag = `The fixture recorded ${status}.`

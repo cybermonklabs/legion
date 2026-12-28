@@ -81,8 +81,7 @@ func (o *Outbox) watchExpiryPass(ctx context.Context, changed <-chan struct{}, r
 			return expiryPassFinished
 		}
 		sent := o.clock.Now()
-		answer := make(chan error, 1)
-		go func() { answer <- o.deps.Publisher.WindowUntil(nil).Probe(probeTimeout) }()
+		answer := probeInBackground(o.deps.Publisher.WindowUntil(nil))
 		var err error
 		select {
 		case <-ctx.Done():

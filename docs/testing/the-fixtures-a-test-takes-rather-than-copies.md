@@ -42,6 +42,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The longest wait recorded only grows, so the last collateral line of a red package run names the longest the binary recorded, and its first give-up line in time order need not name the wait that used the deadline up: the end of a wait whose caller leaves a spare of more than 30 s comes before the wait that holds the binary gives up, so a wait begun past that end fails first.
   A loop that is not a wait-for keeps its body:
   one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
+  In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
+  Where the work under test runs on a fake clock, the check advances that clock or runs in a `testing/synctest` bubble.
 
 - The goroutine stacks and the collateral line a testwait give-up prints after its failure line, and the reading inside that line, are one body for both modules, `packages/envoy/testwait`, as `clitest` is one:
   it imports only the standard library, so a program that links a `testwait` package links no test-support package through it, and `packages/daemon` imports it through its `replace` of `packages/envoy`, so a test binary that links both modules' `internal/testwait` keeps one record of their waits.
@@ -61,6 +63,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - `packages/envoy/testwait`'s `Describe` prints the last reading a give-up's failure text carries (`last read`, in `Until`'s and in Envoy's `UntilPolling`, `UntilChanged` and `Next`): as `%+v` prints it at its top level; below the top it reads a basic value or calls a `Format`, `Error` or `String` method behind a pointer of an exported field, which prints `<nil>` where it is nil and its address otherwise, and it reads nothing behind an unexported field, an anonymous embedding of an unexported type among them, or behind any value below one, that embedding's exported fields included (it calls no method of such a value and follows no pointer it holds, which prints as its address), and no struct, slice or map behind any pointer below the top.
   A reading that holds such an exported pointer to a value a goroutine still writes must be a snapshot its caller takes, copied while it holds that value's lock.
   The reading stops at 4 KiB as the line prints it, with a mark that says it was cut there.
+
+- A read inside an Envoy wait runs under `packages/envoy/internal/testwait`'s `ReadingContext`, made once before the wait, and returns its error into the reading rather than failing the test.
+  `Context` ends at the moment the wait gives up, and the wait reads once more after that moment to print its last reading, so a read under `Context` fails in the very reading the give-up prints; `ReadingContext` ends `CleanupShare` later, still inside the binary's own alarm.
+  A reading inside `InHelper`, which has no test, takes `MainReadingContext` and cancels it once the wait returns.
+  A package keeps no copy of its own.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
