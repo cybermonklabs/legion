@@ -1,0 +1,3 @@
+./internal/dispatch/api	TestAResultsReadAnswersBesideAnOpenHeadWriteOfItsCommit	10m
+./internal/dispatch/routes	TestGitHubProxyAnswersBesideAnOpenWriteOfThePullRequest	10m
+./internal/dispatch/delivery	TestAReadKeepsNoAnswerThatItWouldWaitFor	10m

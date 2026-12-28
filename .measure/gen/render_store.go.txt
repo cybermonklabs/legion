@@ -1,0 +1,116 @@
+package store
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+func PrivateRender(dir string, columns, dropped map[string]string, claims, claimsDown string) error {
+	files := os.DirFS(dir)
+	owned, err := os.ReadFile("owned.txt")
+	if err != nil {
+		return err
+	}
+	others := strings.Fields(string(owned))
+	put := func(stage string, migrations []RowSecurityMigration, err error) error {
+		if err != nil {
+			return fmt.Errorf("%s: %w", stage, err)
+		}
+		for _, m := range migrations {
+			for way, sql := range map[string]string{"up": m.Up, "down": m.Down} {
+				if sql == "" {
+					continue
+				}
+				path := filepath.Join(dir, "migrations", m.Name+"."+way+".sql")
+				if slices.Contains(others, filepath.Base(path)) {
+					if held, _ := os.ReadFile(path); string(held) != sql {
+						fmt.Println("OWNED DIFFERS", m.Name+"."+way, len(held), len(sql), "(not written)")
+					}
+					continue
+				}
+				if err := os.WriteFile(path, []byte(sql), 0o644); err != nil {
+					return err
+				}
+			}
+			fmt.Println(stage, m.Name, len(m.Up), len(m.Down))
+		}
+		return nil
+	}
+	one := func(name, sql string, err error) ([]RowSecurityMigration, error) {
+		return []RowSecurityMigration{{Name: name, Up: sql}}, err
+	}
+	content, err := RowSecurityContentMigrations()
+	if err != nil {
+		return err
+	}
+	for _, m := range content {
+		held, err := os.ReadFile(filepath.Join(dir, "migrations", m.Name+".up.sql"))
+		if err != nil || string(held) != m.Up {
+			fmt.Println("CONTENT DIFFERS", m.Name, err, len(held), len(m.Up))
+		}
+	}
+	for name, render := range map[string]func() (string, error){
+		"20261226000502_retained_document_revisions": RowSecurityDocumentRevisionsSQL,
+		"20261226000504_issue_sessions_parent":       func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) },
+		"20261227043000_session_tuple_marks":         func() (string, error) { return RowSecuritySessionTuplesSQL(contentFinalRegistry()) },
+	} {
+		sql, err := render()
+		held, _ := os.ReadFile(filepath.Join(dir, "migrations", name+".up.sql"))
+		if err != nil || string(held) != sql {
+			fmt.Println("CONTENT DIFFERS", name, err, len(held), len(sql), "(not written)")
+		}
+	}
+	type stage struct {
+		name   string
+		render func() ([]RowSecurityMigration, error)
+	}
+	for _, s := range []stage{
+		{"columns", RowSecurityRepositoryColumnMigrations},
+		{"graph", RowSecurityGraphMigrations},
+		{"live", func() ([]RowSecurityMigration, error) { return rowSecurityLiveMigrations(files) }},
+		{"delivery", func() ([]RowSecurityMigration, error) {
+			return RowSecuritySettledDeliveryMigrations(deliveryMigrationRegistry)
+		}},
+		{"mapping", func() ([]RowSecurityMigration, error) {
+			sql, err := RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry)
+			return one(repositoryMappingRowSecurity, sql, err)
+		}},
+		{"items", func() ([]RowSecurityMigration, error) {
+			return RowSecurityRepositoryItemMigrations(columns, dropped, claims, claimsDown)
+		}},
+		{"catalogue", func() (migrations []RowSecurityMigration, err error) {
+			rendered, err := SharedCatalogueMigrations()
+			for _, m := range rendered {
+				migrations = append(migrations, RowSecurityMigration{Name: m.Name, Up: m.Up, Down: m.Down})
+			}
+			return migrations, err
+		}},
+		{"locks", func() ([]RowSecurityMigration, error) {
+			sql, err := RowSecurityGraphLocksSQL(RowSecurityClasses)
+			return []RowSecurityMigration{{Name: "20261227064932_graph_source_locks", Up: sql, Down: "drop function " + graphSourceLockIdentity + ";\n"}}, err
+		}},
+		{"rows", RowSecurityRepositoryRowMigrations},
+		{"events", RowSecurityRepositoryEventMigrations},
+		{"joined", func() ([]RowSecurityMigration, error) { return rowSecurityJoinedMigrations(files) }},
+		{"main", RowSecurityMainTableMigrations},
+	} {
+		migrations, err := s.render()
+		if err := put(s.name, migrations, err); err != nil {
+			return err
+		}
+	}
+	var faults []string
+	for name := range RowSecurityClasses {
+		if err := RowSecurityClasses.refuseUnstatedSource(name); err != nil {
+			faults = append(faults, err.Error())
+		}
+	}
+	slices.Sort(faults)
+	for _, fault := range faults {
+		fmt.Println("FAULT", fault)
+	}
+	return nil
+}

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/store/item_claim_marks_request.go
++++ b/packages/envoy/internal/dispatch/store/item_claim_marks_request.go
+@@ -9,8 +9,6 @@
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgconn"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+-
+-	"github.com/sjawhar/envoy/poolguard"
+ )
+ 
+ const (
+@@ -69,7 +67,7 @@
+ 		return
+ 	}
+ 	// The commit gave its connection back, but the guard counts it until the caller's statement has ended.
+-	free := poolguard.ForConcurrentWorker(WithoutBeforeCommit(context.WithoutCancel(ctx)))
++	free := WithoutBeforeCommit(context.WithoutCancel(ctx))
+ 	settle, cancel := context.WithTimeout(free, itemClaimRequestSettleBound)
+ 	defer cancel()
+ 	var hides bool
