@@ -18,7 +18,8 @@
 //! holds, for a load that ends at once; with no word there is no program to start. Where `hold.txt` is there, the plug-in
 //! keeps from its start until its end what a tool with a pool keeps: it takes a lock on `state/hold.lock`, which it waits
 //! for, and hands it to a worker that sleeps, and it makes a temporary directory of its own. Before that it adds a line to
-//! `state/starts.log` with how many entries that directory had, and the worker's process ID to `state/workers.log`.
+//! `state/starts.log` with how many entries that directory had, and the worker's process ID to `state/workers.log`. Where
+//! `mute.txt` is there, it says nothing at a start after `state/greeted` was written, as it is at its first start.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -158,6 +159,13 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.first().is_some_and(|one| one == "load") {
         return load_alone();
+    }
+    if Path::new("mute.txt").exists() {
+        // A plug-in that says which plug-in it is at its first start and never after: it waits until its input ends.
+        if Path::new("state/greeted").exists() {
+            return stdin().lock().lines().for_each(drop);
+        }
+        std::fs::create_dir_all("state").and_then(|()| std::fs::write("state/greeted", "")).expect("its state");
     }
     let this = std::env::current_exe().expect("this").display().to_string();
     let named = |words: String| json!(words.split_whitespace().collect::<Vec<_>>());

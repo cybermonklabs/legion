@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What the engine asks of a language. [`Program`] asks a program; a test or a tool in Rust can answer by itself.
 pub trait Plugin {
@@ -134,6 +134,14 @@ impl Names {
     }
 }
 
+/// How long a program may take to say which plug-in it is, from its start: two minutes, or the seconds that
+/// `INCREMENTAL_GREETING_S` says. A plug-in that loads its project first takes seconds; one that never says it would hold
+/// the run for good.
+pub fn greeting_limit() -> Duration {
+    let named = std::env::var("INCREMENTAL_GREETING_S").ok().and_then(|seconds| seconds.parse().ok());
+    Duration::from_secs(named.unwrap_or(120))
+}
+
 /// A plug-in that is a program.
 pub struct Program {
     command: Vec<OsString>,
@@ -153,6 +161,10 @@ pub struct Program {
     places: BTreeMap<String, String>,
     load: Option<Load>,
     ended: u64,
+    /// When this process of the program started, and how many processes of it started: its first line has to come within
+    /// [`greeting_limit`] of its start.
+    launched: Instant,
+    starts: u32,
     /// Where the thread that reads its lines takes the times of each `ran` line.
     clock: Arc<Mutex<Option<Clock>>>,
 }
@@ -200,6 +212,8 @@ impl Program {
             places: BTreeMap::new(),
             ended: 0,
             load: None,
+            launched: Instant::now(),
+            starts: 1,
             clock,
         })
     }
@@ -215,16 +229,30 @@ impl Program {
         Ok((failed, self.process.whole(&parts)))
     }
 
-    /// Takes the first line of the program, which says which plug-in it is.
+    /// Takes the first line of the program, which says which plug-in it is. Where it does not come within
+    /// [`greeting_limit`] of the start of this process, the process is ended, and the error names it and which start it was.
     pub fn greet(&mut self) -> Result<()> {
-        match self.next(None)? {
-            Some(Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, load }) => {
+        let limit = greeting_limit();
+        let Some(first) = self.next(Some(self.launched + limit))? else {
+            self.process.kill();
+            let start = match self.starts {
+                1 => "first".to_owned(),
+                2 => "second".to_owned(),
+                n => format!("{n}th"),
+            };
+            let within = limit.as_secs();
+            return Err(
+                self.wrong(&format!("it did not say which plug-in it is within {within} s of its {start} start"))
+            );
+        };
+        match first {
+            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, load } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
                 (self.places, self.load) = (places, load);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
-            Some(Reply::Plugin { speaks, .. }) => {
+            Reply::Plugin { speaks, .. } => {
                 Err(self.wrong(&format!("it speaks version {speaks} of the messages, and the engine speaks {SPEAKS}")))
             }
             _ => Err(self.wrong("its first line does not say which plug-in it is")),
@@ -467,6 +495,7 @@ impl Plugin for Program {
         self.process.kill();
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
+        (self.launched, self.starts) = (Instant::now(), self.starts + 1);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;

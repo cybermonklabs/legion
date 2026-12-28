@@ -230,6 +230,7 @@ Name a program that loads the project in the same way:
   Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that rests on the load runs, after what it needs, and each behind it is decided again.
   The load program does not start again in that run.
   Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
+  Each start of your program has to say which plug-in it is within two minutes of its start, or within the seconds that `INCREMENTAL_GREETING_S` says. Else the engine ends that process and ends with an error that names it and which start it was. A load program that does not say it in time is a load that does not hold.
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
   Where the load program does not start, no unit that rests on the load is kept in that run.
 - Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.

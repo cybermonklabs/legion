@@ -190,6 +190,8 @@ impl Started for Child {
 }
 
 /// Kills each process below this one. Each is first stopped, so that none starts another one while this looks for them.
+/// What escapes it: a process that left the tree before, as its parent ended and init took it in (a daemon that forked
+/// twice), and all of them where the program `kill` is not on `PATH`, which leaves them alive and says nothing.
 fn kill_below(pid: u32) {
     let mut all: Vec<u32> = Vec::new();
     for _ in 0..100 {

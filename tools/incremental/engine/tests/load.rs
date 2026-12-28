@@ -399,6 +399,49 @@ fn a_unit_kept_before_the_load_did_not_hold_is_reported_once_as_run_and_only_aft
     assert_eq!(String::from_utf8_lossy(&killed.stdout), "", "printed before the load was confirmed");
 }
 
+/// Runs the engine with a greeting limit of 2 s, and gives how it ended and its standard error. A run that does not end
+/// within a minute fails the test: the engine waits for good.
+fn run_greeted(project: &Project) -> (bool, String) {
+    let mut command = project.command(&[]);
+    command.env("INCREMENTAL_GREETING_S", "2").stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut engine = command.spawn().unwrap();
+    let began = Instant::now();
+    while engine.try_wait().unwrap().is_none() {
+        if began.elapsed() > Duration::from_secs(60) {
+            engine.kill().unwrap();
+            panic!("the run did not end: the engine waits for a first line that never comes");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ended = engine.wait_with_output().unwrap();
+    (ended.status.success(), String::from_utf8_lossy(&ended.stderr).into_owned())
+}
+
+/// A plug-in that never says which plug-in it is, at its first start or at its second, after the load did not hold: the
+/// engine ends it after the limit, and ends with an error that names it and the start. A load program that does not say
+/// it within the limit is a load that does not hold, and the run ends well.
+#[test]
+fn a_program_that_does_not_say_which_plug_in_it_is_within_the_limit_ends_the_wait() {
+    let silent = "it did not say which plug-in it is within 2 s of its";
+    let first = Project::new(&[("a", "one")]);
+    first.scratch.write("mute.txt", "");
+    first.scratch.write("state/greeted", "");
+    let (good, errors) = run_greeted(&first);
+    let plugin = env!("CARGO_BIN_EXE_loader-plugin");
+    assert!(!good && errors.contains(&format!("plug-in {plugin}: {silent} first start")), "{errors}");
+    let second = Project::new(&[("a", "one")]);
+    second.run();
+    second.scratch.write("mute.txt", "");
+    second.scratch.write("differ.txt", "");
+    let (good, errors) = run_greeted(&second);
+    assert!(!good && errors.contains(&format!("plug-in loader: {silent} second start")), "{errors}");
+    let load = Project::new(&[("a", "one")]);
+    load.run();
+    load.scratch.write("slow.txt", "");
+    let (good, errors) = run_greeted(&load);
+    assert!(good && errors.contains(NOT_KEPT) && errors.contains(&format!("{silent} first start")), "{errors}");
+}
+
 /// A store as an older engine left it: `loads` has a record of the load in the last form that it wrote, of which all that
 /// the load read still holds, and `sets` has a file. A run ends well, starts the load, and decides each unit on this run's
 /// answers; nothing fails because of these files. `collect` removes both directories.
