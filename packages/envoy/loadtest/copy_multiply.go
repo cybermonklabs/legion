@@ -44,6 +44,7 @@ const (
 	copyStepScrub      = "scrub"
 	copyStepMaps       = "maps"
 	copyStepShift      = "shift"
+	copyStepTitleCheck = "title-check"
 	copyStepDropIndex  = "dropindex"
 	copyStepReplicate  = "replicate"
 	copyStepRooms      = "rooms"
@@ -173,6 +174,10 @@ func (p copyProgress) mark(ctx context.Context, q copyExecer, step, table string
 		}
 		raw = encoded
 	}
+	return p.markRaw(ctx, q, step, table, replica, raw)
+}
+
+func (p copyProgress) markRaw(ctx context.Context, q copyExecer, step, table string, replica int, raw []byte) error {
 	_, err := q.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record, done_at)
 		values ($1, $2, $3, $4, $5::jsonb, clock_timestamp())
 		on conflict (copy_id, step, table_name, replica) do update set record = excluded.record`,
@@ -659,7 +664,15 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.dropEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
+	logger := newLogger("copy")
+	titleCheck, err := startCopyTitleCheck(ctx, database.Pool, progress, rec, logger)
+	if err != nil {
+		return err
+	}
 	if err := mp.shiftTimes(ctx); err != nil {
+		return err
+	}
+	if err := titleCheck.run(ctx, database.Pool, opts.TitleCheckAccept); err != nil {
 		return err
 	}
 	if err := mp.finishSeededKind(ctx); err != nil {
@@ -686,7 +699,14 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.numbers(ctx); err != nil {
 		return err
 	}
-	return mp.rebuild(ctx)
+	if err := mp.rebuild(ctx); err != nil {
+		return err
+	}
+	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
+		return err
+	}
+	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
+	return nil
 }
 
 func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) error) (bool, error) {

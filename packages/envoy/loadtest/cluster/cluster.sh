@@ -364,6 +364,7 @@
 #   cluster.sh copy --namespace NS --private-projects KEYS|none
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
 #                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
+#                   [--title-check-accept LIST]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
 #       source and the copy, in five steps, every loadgen step run in the runner pod, which
@@ -406,7 +407,11 @@
 #       fill section times the fill. A missing or malformed flag is refused by name before any
 #       step. A refused target guard ends copy with the guard's message, exit 1, and no Dispatch
 #       scaled above 0. copy creates and deletes no database but dispatch_rank.
-#       --private-projects 'none' means no private project. The runner leaves copy.json,
+#       --private-projects 'none' means no private project. --title-check-accept LIST passes
+#       the multiply's -title-check-accept: comma-separated table.column or schema.table.column
+#       entries, each a column the multiply's title check named, holding a person's own public
+#       text, which a resumed copy then goes on past (README.md, the title check); any other value,
+#       '*' among them, is refused by name before any step. The runner leaves copy.json,
 #       copy-steps.json, census-<snapshot>.md and the two rankings in its step directory /work/copy;
 #       the Job has no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
@@ -806,7 +811,7 @@
 #       (503 SEARCH_ITEMS_NOT_FILLED).
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ --dump-stage-gib N [restore's flags]
-#                   --private-projects KEYS|none [copy's --multiple, --baseline-*]
+#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
@@ -3861,6 +3866,7 @@ copy_run() {
   [ "$private" = none ] || for key in ${private//,/ }; do private_count=$((private_count + 1)); done
   note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
+  [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail+=" -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
 
   github_fake_start
@@ -6722,7 +6728,7 @@ replay_mix_schedule_check() {
 }
 
 copy_check_opts() {
-  local cmd=$1 defaults=$2 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} key flag v
+  local cmd=$1 defaults=$2 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} key flag v id='[A-Za-z_][A-Za-z0-9_]*' column
   local -A base=([documents]=$BASELINE_DOCUMENTS_DEFAULT [comments]=$BASELINE_COMMENTS_DEFAULT [asks]=$BASELINE_ASKS_DEFAULT)
   COPY_MULTIPLE=0
   if [ -n "$multiple" ]; then
@@ -6746,6 +6752,11 @@ copy_check_opts() {
       [[ $key =~ ^[A-Z][A-Z0-9]*$ ]] || die "$cmd: --private-projects '$private' holds '$key', which is not a project key (uppercase letters and digits, beginning with a letter) or 'none'"
     done
   fi
+  COPY_TITLE_CHECK_ACCEPT=${OPT[title-check-accept]:-}
+  column="$id\\.$id(\\.$id)?"
+  column="^$column(,$column)*\$"
+  [ -z "$COPY_TITLE_CHECK_ACCEPT" ] || [[ $COPY_TITLE_CHECK_ACCEPT =~ $column ]] ||
+    die "$cmd: --title-check-accept '$COPY_TITLE_CHECK_ACCEPT' is not a comma-separated list of table.column or schema.table.column, the columns the copy's title check names; it takes no pattern such as '*'"
 }
 
 copy_snapshot() {
@@ -6814,7 +6825,7 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline title-check-accept" "resume" "$@"
   positional 0 "no positional arguments"
   local private=${OPT[private-projects]:-} resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
@@ -8544,7 +8555,7 @@ reuse_check_complete() {
 }
 
 cmd_tenfold() {
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed" "$@"
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
@@ -8609,8 +8620,8 @@ cmd_tenfold() {
   fi
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"
-    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build" ] ||
-      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point and --build-start; give one or the other"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}" ] ||
+      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point, --build-start and --title-check-accept; give one or the other"
   else
     copy_check_opts tenfold true
     if [ "$database" = cloudsql ]; then

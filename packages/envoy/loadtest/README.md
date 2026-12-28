@@ -223,6 +223,13 @@ Private Markdown keeps typed joins, sparse history and delta bases; checkpoints 
 Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` in their place to reuse a finished copy (`start`, `tenfold`); a copy in the pod is new each run.
 
+**The title check.** Before the time shift scrubs actors' origins and session titles, `loadgen copy` samples up to 200 session titles, from the newest 100,000 events' actor origins and `session_titles`, and up to 200 origin directories, from those origins' `cwd`: values of 24 characters or more, not x's alone, and no Legion `Legion <role> · <KEY>` title. The values stay in its memory.
+After the shift, before any replica, it reads every text, JSON, text-array and bytea column of every table outside the system schemas once, four tables at a time, and counts the rows holding a sampled value as written or JSON-escaped, ASCII letters in any case.
+It leaves out the schema `loadtest_copy`, which holds the multiply's snapshots of rows from before the shift; the copy refuses to end, and `-check-complete` to pass, while that schema exists.
+The log gives the sample sizes, each table's time, the total and the result; step `title-check` of `loadtest_copy_progress` and *copy.json*'s `title_check` record the sizes, the columns holding a value with their counts and the accepted ones, never a value.
+A column holding one stops the copy before its replicas, naming each `table.column` (`schema.table.column` outside `public`) with its count; after reading them, resume with `-title-check-accept LIST` (`cluster.sh copy` or `tenfold --title-check-accept`), naming each column that holds a person's own public text, and the resume reads the recorded count.
+A copy whose sample is empty stops, and no flag passes it, as does one resumed after its shift with no check recorded; a seed copy whose sample is empty records the check as skipped.
+
 **Where each run goes.** Runs are Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
 The deployment's controller, never a developer's or issue's pod, submits `cluster.sh run-job` manifests.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
