@@ -655,8 +655,10 @@
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
-//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     moves (lockSessionMoves), a project's proven-sessions setting, exclusive for its writers and
+//     shared for status and parent writes (lockProvenSessions, lockProvenSessionsShared), and the
+//     row of the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx)
+//     or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
 //     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
 //     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock), which a move that met a contended rank key also
@@ -729,7 +731,9 @@
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
 // registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold each lock wait past
-// a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound, the registry's
+// a role default of 200 ms. The tests of the room's append and of the decision step's boot read
+// inside the wait's transaction that it runs under no statement_timeout.
+// TestALockWaitKeepsATransactionsOwnBound, the registry's
 // TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
