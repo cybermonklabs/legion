@@ -6,9 +6,8 @@ body: |-
   status `done` is refused with `409 FOREIGN_CHILD_OPEN` while a child of another project is in any
   status but `done`, `icebox` included. With status `retro`, a child in `icebox` still counts as
   closed. The refusal text says both. A verified close request, which the Legion daemon's
-  `close_root` queues, is refused `CLOSE_CHILD_OPEN` while any issue beneath the issue, at every
-  depth, is not `done`, so a grandchild left open beneath a child a person moved to `done` holds the
-  close; the reason names each one.
+  `close_root` queues, is refused `CLOSE_CHILD_OPEN` while any direct child of the issue is not
+  `done`; the reason names each one.
 time: 2026-12-27T20:34:06Z
 custom:
   Issue: pr13713

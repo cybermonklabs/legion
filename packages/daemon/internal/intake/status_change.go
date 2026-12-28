@@ -14,6 +14,7 @@ type StatusChange struct {
 	Changed           bool
 	Actor             dispatch.Actor
 	DaemonActor       bool
+	Requester         claim.Role
 	CancelledCloseSeq int64
 	FoldedCloseSeq    int64
 	StatusRole        claim.Role
@@ -56,6 +57,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if change.Actor.Kind == "session" && !change.DaemonActor {
 		change.StatusRole = sessionStatusRole(change.Actor.ID, change.Changed, issue.StatusRole)
 	}
+	change.Requester = statusRequester(event, change.Changed, issue.StatusRole)
 	return change, nil
 }
 
@@ -64,6 +66,16 @@ func sessionStatusRole(session string, moved bool, role string) claim.Role {
 		return ""
 	}
 	return claim.RoleController
+}
+
+// statusRequester names the controller as the author of a status change that Dispatch marked
+// status_role controller, when the controller's own session wrote it.
+func statusRequester(event dispatchEvent, changed bool, role string) claim.Role {
+	if changed && role == string(claim.RoleController) && event.Actor.Kind == "session" &&
+		event.Actor.ID != "" && !event.daemonActor() {
+		return claim.RoleController
+	}
+	return ""
 }
 
 func statusChanged(typ string, changed []string) bool {

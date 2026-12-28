@@ -69,7 +69,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	for _, fact := range []intake.Fact{
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
 		intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
-		intake.DispatchApprovalMoved{}, intake.DispatchReport{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.ProjectResumed{}, intake.SignalDeadline{},
+		intake.DispatchApprovalMoved{}, intake.DispatchReport{}, intake.DispatchConsumerPosition{}, intake.ProjectResumed{}, intake.SignalDeadline{},
 		intake.ProjectUpdated{Project: testProject, Seq: 4},
 		intake.ForeignIssue{Key: "OTHER-1", Seq: 4, Status: "todo", Blockers: []string{"LEGION-900"}},
 		intake.RankDecisionRead{}, intake.RankExpired{},
@@ -82,7 +82,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.GateRequestFound{},
 		intake.CatchUpApplied{}, intake.LingerExpired{}, intake.LingerDeadline{}, intake.OwedPass{}, intake.DaemonBooted{},
 		intake.OwnersAcceptanceRepair{}, intake.CheckReport{}, intake.CheckWakeDue{}, intake.CheckLookEnded{},
-		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
+		intake.CheckBound{}, intake.RetroReport{}, intake.ListenerWake{},
 		intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 		intake.GoalCheckDue{},

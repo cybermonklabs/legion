@@ -125,6 +125,8 @@
 ["TestAHeldChildWhoseLinksAreTakenOffStarts"]	300
 ["TestAHeldIssueThatLeavesEndsItsHeldStep"]	300
 ["TestAHeldMoveCountsAsTodayAndFiresNoHook"]	300
+["TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen"]	300
+["TestAHeldStartEndsTheLookItHolds"]	300
 ["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]	300
 ["TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine"]	300
 ["TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree"]	300
@@ -210,7 +212,6 @@
 ["TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent"]	300
 ["TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses"]	300
 ["TestAPendingBasisOpensBesideARowAnEarlierReleaseMoved"]	300
-["TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow"]	300
 ["TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog"]	300
 ["TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion"]	300
 ["TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody"]	300
@@ -253,19 +254,9 @@
 ["TestAProductionChecksLookRaisesNoEntry"]	300
 ["TestAQuestionWaitUnderGateOffIsLeftAsItIs"]	300
 ["TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson"]	300
-["TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker"]	300
 ["TestAReadyGrandchildCountsForSignOffUnderASignedOffRoot"]	300
-["TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep"]	300
 ["TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask"]	300
 ["TestAReadyStartReadsThePlanTwice"]	300
-["TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask"]	300
-["TestAReadyThatGivesAWorkerNoTaskNamesTheRule"]	300
-["TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask"]	300
-["TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask"]	300
-["TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask"]	300
-["TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing"]	300
-["TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask"]	300
-["TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep"]	300
 ["TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting"]	300
 ["TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner"]	300
 ["TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo"]	300
@@ -282,7 +273,6 @@
 ["TestARegistrationMirrorsTheRequestItReadAtItsSequence"]	300
 ["TestARegistrationOfAnOpenBasisStepAgainKeepsTheMomentItOpened"]	300
 ["TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep"]	300
-["TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis"]	300
 ["TestARegistrationOnAPendingBasisLeavesTheStepClosed"]	300
 ["TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused"]	300
 ["TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused"]	300
@@ -324,6 +314,10 @@
 ["TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue"]	300
 ["TestAResumedStepNamesItsTasksPullRequest"]	300
 ["TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne"]	300
+["TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep"]	300
+["TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep"]	300
+["TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies"]	300
+["TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue"]	300
 ["TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt"]	300
 ["TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes"]	300
 ["TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"]	300
@@ -355,6 +349,7 @@
 ["TestARowOfNoStepBecomesTheRowOfTheRolesStep"]	300
 ["TestARunNamesItsStepsCommits"]	300
 ["TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain"]	300
+["TestARunStillOpenAfterTheMergeHoldsTheNextChange"]	300
 ["TestARunWithNoPlanRowsWalksTodaysDefaultSteps"]	300
 ["TestARunWithNoPullRequestNamesNone"]	300
 ["TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused"]	300
@@ -367,11 +362,9 @@
 ["TestASendWritesTheWorkingCopyLineUpToItsLineBreak"]	300
 ["TestASessionHandingTheLastQuestionToTheAgentAnswersTheWait"]	300
 ["TestASessionStoreFaultIsToldOnTheIssueAndToTheController"]	300
-["TestASessionsTodoOnAHeldRootKeepsTheHold"]	300
 ["TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy"]	300
 ["TestASignOffBeforeAnotherStepAcceptsNothing"]	300
 ["TestASignOffNamesItsTask"]	300
-["TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound"]	300
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300
 ["TestAStaleLateCountIsDroppedWithALine"]	300
 ["TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce"]	300
@@ -382,7 +375,7 @@
 ["TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch"]	300
 ["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]	300
 ["TestAStartReadsItsTasksPullRequestOnce"]	300
-["TestAStateEventReachesTheRecordThroughTheEngine"]	300
+["TestAStatusThatTurnsGreenLeavesNoRedName"]	300
 ["TestAStepIDIsStableAndDistinct"]	300
 ["TestAStepOfASecondTaskNamesItsOwnWorkingCopy"]	300
 ["TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce"]	300
@@ -532,6 +525,7 @@
 ["TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm"]	300
 ["TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText"]	300
 ["TestAnUnplaceableChangesRequestIsNeitherToldNorRecorded"]	300
+["TestAnUnpromptedPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskOfItsPhase"]	300
 ["TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed"]	300
 ["TestAnUnreportedLastLookClosesTheCheckAsNotRun"]	300
 ["TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts"]	300
@@ -551,7 +545,6 @@
 ["TestBackwardRowsOfEachLineAreItsOwnPairs"]	300
 ["TestBoundTextSaysTheBoundAsASentenceDoes"]	300
 ["TestChangedStepListTakesHoldAtTheNextBoot"]	300
-["TestCheckLookEndedEndsASilentLook"]	300
 ["TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry"]	300
 ["TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed"]	300
 ["TestClearGenerationClearsTheWaitTheArchitectsEntryKept"]	300
@@ -576,7 +569,6 @@
 ["TestEachRegistrationOfTheSpecStepWritesItsViewFact"]	300
 ["TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing"]	300
 ["TestEachResumePathReachesEachRunningStep"]	300
-["TestEachResumeStartNamesItsStepsAgent"]	300
 ["TestEachRowOfACheckActsOnTheCheckItNames"]	300
 ["TestEachSeedsReadDecidesOnlyItsOwnStepsWait"]	300
 ["TestEachStartWritesOneStepRunRow"]	300
@@ -584,8 +576,7 @@
 ["TestEachTaskLabelIsALineTheTaskWrites"]	300
 ["TestEachTaskOfAParentGetsTheStartItsChildrenHeld"]	300
 ["TestEachTaskOfAWaitingParentStandsAtTheStartItHolds"]	300
-["TestEachTaskWithImplementationWorkKeepsItsWorkOrTheVersionIsRefused"]	300
-["TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim"]	300
+["TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit"]	300
 ["TestEachTasksReviewGetsTheCommitOfItsOwnLastReview"]	300
 ["TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders"]	300
 ["TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun"]	300
@@ -714,22 +705,14 @@
 ["TestTheBootGivesEveryOpenCheckItsGeneration"]	300
 ["TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart"]	300
 ["TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted"]	300
-["TestTheBootResumesEachTasksSuspendedClaimOfOneRole"]	300
 ["TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands"]	300
 ["TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks"]	300
 ["TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks"]	300
 ["TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfItsRolesOwnClaim"]	300
-["TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun"]	300
-["TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask"]	300
-["TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce"]	300
 ["TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped"]	300
 ["TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedThatServesBoth"]	300
 ["TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake"]	300
 ["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]	300
-["TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300
-["TestTheBootsResumeRaisesNoEntry"]	300
-["TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow"]	300
-["TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting"]	300
 ["TestTheBoundStartsTheLastLookWhoseNothingClosesTheCheckAsNotRun"]	300
 ["TestTheBoundsHoldAcrossARestartOfTheDaemon"]	300
 ["TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith"]	300
@@ -825,7 +808,6 @@
 ["TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent"]	300
 ["TestThePromotionsStartRaisesTheEntryAndWritesItsTask"]	300
 ["TestTheReadersOfWhereATaskStandsReadItsPlace"]	300
-["TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300
 ["TestTheRecordOfAReturnNamesThePlaceItReturnsTo"]	300
 ["TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps"]	300
 ["TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite"]	300
@@ -849,7 +831,6 @@
 ["TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised"]	300
 ["TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers"]	300
 ["TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep"]	300
-["TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun"]	300
 ["TestTheSecondStepOfStepWritesItsOwnAgentsRecord"]	300
 ["TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly"]	300
 ["TestTheStartAndTheEndOfARunShareAnIDAcrossARestart"]	300

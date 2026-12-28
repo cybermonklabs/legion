@@ -66,7 +66,6 @@ func TestANativeStopNoticeOfAHeldIssueDispatchShowsDoneTakesNoReceipt(t *testing
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1004: notice}},
 				log: map[string][]json.RawMessage{held: {edit(1), edit(2), edit(3), notice}}, snapshot: &snapshot}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			queue := nativeStopQueue(t, pool, records, board, engine)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			if err := queue.reconcile(ctx, intake.IssueHint{Issue: held, Kind: intake.StopReachedEventType, Event: 1004, Revision: 4}); err != nil {

@@ -44,7 +44,6 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 		_, err := records.HoldStopSeq(ctx, tx, writeChild, writeRoot, 1)
 		return err
 	})
-	w.engine.UseTaskSynchronize()
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},

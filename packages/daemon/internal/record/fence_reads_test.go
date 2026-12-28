@@ -94,10 +94,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}})
 			return err
 		},
-		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
-			return err
-		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
 			return err
@@ -288,7 +284,6 @@ var silentRefusals = []string{
 	"record Postgres.PutHandover",
 	"record Postgres.PutIssue",
 	"record Postgres.PutMergeSnapshot",
-	"record Postgres.PutReleaseRetry",
 	"record Postgres.PutReviewAssignment",
 	"record Postgres.PutRunWait",
 	"record Postgres.PutStanding",
@@ -342,11 +337,9 @@ var silentEmpty = []string{
 	"record Postgres.ArchitectEntries",
 	"record Postgres.ArchitectLaunches",
 	"record Postgres.AssignmentsFor",
-	"record Postgres.CheckStatesSeqs",
 	"record Postgres.ClaimKeptDecisions",
 	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
-	"record Postgres.ControllerNoticesPending",
 	"record Postgres.DeclaredWaitReleases",
 	"record Postgres.DesignChangesOf",
 	"record Postgres.DesignHistoryUnreadOf",
@@ -364,8 +357,7 @@ var silentEmpty = []string{
 	"record Postgres.PhasesOf",
 	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
-	"record Postgres.ProjectClaims",
-	"record Postgres.ProveUnmergedHeads",
+	"record Postgres.ProveCarriedUnmergedHeads",
 	"record Postgres.PullRequestSetsAndMergesOf",
 	"record Postgres.PullRequestSetsOf",
 	"record Postgres.PullRequestsOf",
@@ -381,7 +373,6 @@ var silentEmpty = []string{
 	"record Postgres.SubmittedReviewOf",
 	"record Postgres.SweepPassedFailures",
 	"record Postgres.TaskPullRequestRowsOf",
-	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
 	"store Store.GrantClaim",
@@ -449,6 +440,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	const lanes = 4
 	var reads [lanes]map[string]bool
+	var scoped [lanes]int
 	t.Run("calls", func(t *testing.T) {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("lane_%d", lane+1), func(t *testing.T) {
@@ -461,6 +453,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 					reading[name] = checkFenceRead(t, st, trace, name, calls[name])
 				}
 				reads[lane] = reading
+				scoped[lane] = trace.Scoped()
 			})
 		}
 	})
@@ -488,6 +481,14 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			fenced++
 		}
 	}
+	statements := 0
+	for _, count := range scoped {
+		statements += count
+	}
+	if statements == 0 {
+		t.Fatal("the SQL tracer saw no statements under a tree scope")
+	}
+	t.Logf("the SQL tracer saw %d statements under a tree scope", statements)
 	t.Logf("called %d functions; %d of them read tree state across the project", count, fenced)
 }
 

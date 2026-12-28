@@ -43,7 +43,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	listedMove := fact
 	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
-	listedResume := !e.taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
+	listedResume := !taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
 		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
@@ -112,7 +112,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}
-	taskClose := e.taskSynchronize && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
+	taskClose := taskSynchronize && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
@@ -130,7 +130,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
-		if listedResume || !e.taskSynchronize && authorizedStoppedTodo(*issue, fact) {
+		if listedResume || !taskSynchronize && authorizedStoppedTodo(*issue, fact) {
 			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
 				return intake.Result{}, err
 			}
@@ -325,9 +325,10 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // controllerStatusWrite is a status move the project's controller made: the daemon's own write the
-// controller asked for, or a move Dispatch itself attributed to the controller's session.
+// controller asked for, a move Dispatch itself attributed to the controller's session, or a status
+// Dispatch marked status_role controller that intake reads as the controller's request.
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
-	return fact.ControllerMove() || fact.ControllerStatusMove
+	return fact.ControllerMove() || fact.ControllerStatusMove || fact.Requester == claim.RoleController
 }
 
 // TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to

@@ -172,7 +172,6 @@ func TestANativeControllersParkOfAVerifyingChildKeepsItsVerificationAndReleasesI
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, ProductionCheckRole: check.Role},
 		quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	board := &nativeStopBoard{events: map[int64]json.RawMessage{
 		1002: nativeStatusMove(child, 2, dispatch.Actor{Kind: "session", ID: "ses-controller"}, "backlog",
 			map[string]any{"parent": root, "rank": "V", "labels": []string{}, "status_role": string(claim.RoleController)}),

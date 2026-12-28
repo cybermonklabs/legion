@@ -120,12 +120,24 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     ]);
   },
   reportWorkflowRun: (client) =>
-    client.reportWorkflowRun("DSP-1", "00000000-0000-4000-8000-000000000001", {
+    client.reportWorkflowRun(
+      "DSP-1",
+      "00000000-0000-4000-8000-000000000001",
+      {
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000002",
+        summary: "Tests pass.",
+        verdict: "pass",
+        body: "{}",
+      },
+      undefined,
+      "bound-report-attempt"
+    ),
+  readWorkflowRunReportReceipt: (client) =>
+    client.readWorkflowRunReportReceipt("DSP-1", "00000000-0000-4000-8000-000000000001", {
       launch: 1,
       binding_id: "00000000-0000-4000-8000-000000000002",
-      summary: "Tests pass.",
-      verdict: "pass",
-      body: "{}",
+      receiptId: "00000000-0000-4000-8000-000000000003",
     }),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>

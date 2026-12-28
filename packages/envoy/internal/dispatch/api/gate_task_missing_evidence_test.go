@@ -54,28 +54,34 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 			h.Origin.Push(t, work, current)
 			writeHead(t, f.database, repo, pull, current, "open", f.issue.Key)
 			verifyFixturePullRepository(t, f.database, repo, pull)
-			finish := func(task, session, commit, verdict, body string) {
+			// finish binds task at commit and reports. A number of 0 binds the task to the repository
+			// alone. Dispatch binds a launch to the pull request only at the pull request's head and,
+			// for a check, only at the reported commit of the work it checks on that pull request.
+			finish := func(task, session, commit, verdict, body string, number int) {
 				t.Helper()
 				attempt := f.take(t, task, f.team)
 				worker := f.worker(t, session)
 				binding := uuid.NewString()
-				wantStatus(t, "bind "+task+" to the pull request at its revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+				wantStatus(t, "bind "+task+" at its revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
 					"team_run": f.team, "session": session, "agent_key": session, "binding_id": binding,
-					"repository": repo, "pull_request": pull, "revision": commit, "readiness_revision": f.launchRevision(t, attempt),
+					"repository": repo, "pull_request": number, "revision": commit, "readiness_revision": f.launchRevision(t, attempt),
 				}), http.StatusOK)
 				f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Completed " + task, Verdict: verdict, Commit: commit, Body: body})
 			}
 			switch tc {
 			case "missing_pass":
-				finish("join", "session-joiner", current, "pass", "")
+				finish("join", "session-joiner", current, "pass", "", pull)
 			case "stale_standing_pass":
-				finish("join", "session-joiner", current, "pass", "")
-				finish("review", "session-reviewer", earlier, "pass", "{}")
+				finish("join", "session-joiner", current, "pass", "", pull)
+				// The review passed the earlier revision. The plan gives the review no pull request,
+				// so it binds to the repository alone, as the daemon binds such a check: on the pull
+				// request it could bind only at the head, current.
+				finish("review", "session-reviewer", earlier, "pass", "{}", 0)
 			case "wrong_delivery_head":
-				finish("join", "session-joiner", earlier, "pass", "")
+				finish("join", "session-joiner", earlier, "pass", "", pull)
 			case "failed_check":
-				finish("join", "session-joiner", current, "pass", "")
-				finish("review", "session-reviewer", current, "fail", "{}")
+				finish("join", "session-joiner", current, "pass", "", pull)
+				finish("review", "session-reviewer", current, "fail", "{}", pull)
 			}
 			snapshot := f.workflow(t)
 			join, review := taskSlotIn(t, snapshot, "join").Key, taskSlotIn(t, snapshot, "review").Key
@@ -155,8 +161,12 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	h.Origin.Push(t, work, head)
 	writeHead(t, f.database, repo, pull, head, "open", f.issue.Key)
 	verifyFixturePullRepository(t, f.database, repo, pull)
-	attempt := f.take(t, "implementer", f.team)
+	// The owner's tasks run in the architect's session, which the daemon publishes as the issue's
+	// architect. Only that session may work a task whose agent is the owner.
 	worker := f.worker(t, "session-owner")
+	wantStatus(t, "the daemon names the owner's session as the architect", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
+		map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: worker.Token}}}), http.StatusOK)
+	attempt := f.take(t, "implementer", f.team)
 	binding := uuid.NewString()
 	wantStatus(t, "bind the owner's work to the pull request", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
 		"team_run": f.team, "session": "session-owner", "agent_key": "owner", "binding_id": binding,
@@ -306,7 +316,10 @@ func TestMergeEvidenceNamesAJoinedInputPassedAtAnEarlierRevision(t *testing.T) {
 	run("b", "author-b", "session-b", b, "", 0)
 	run("joined", "author-j", "session-j", head, "pass", pull)
 	run("b-joined-review", "reviewer-b", "session-review-b", head, "pass", pull)
-	run("a-review", "reviewer-a", "session-review-a", passedA, "pass", pull)
+	// a-review passed A's earlier revision. The plan gives it no pull request, so it binds to the
+	// repository alone, as the daemon binds such a check: on the pull request it could bind only at
+	// the head.
+	run("a-review", "reviewer-a", "session-review-a", passedA, "pass", 0)
 	snapshot := decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read the joined workflow",
 		rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
 	keyA, keyJoined, keyReview := taskSlotIn(t, snapshot, "a").Key, taskSlotIn(t, snapshot, "joined").Key, taskSlotIn(t, snapshot, "a-review").Key

@@ -42,7 +42,6 @@ func TestATaskRootReopenRecordsTheMoveItsEventProves(t *testing.T) {
 					defer mu.Unlock()
 					rereads = append(rereads, key)
 				}}, log, workflowtest.Core)
-			engine.UseTaskSynchronize()
 			admission := New(record.NewStore(), engine, 1, testProject, log)
 			admission.now = func() time.Time { return fixedNow }
 			stored := record.Issue{

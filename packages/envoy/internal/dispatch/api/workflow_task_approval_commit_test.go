@@ -179,6 +179,11 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 // head recorded after the reads, or a move of the recorded base after them, makes the write
 // answer moved and write nothing: join's receipt stays pass and every pass stands.
 //
+// The head write leaves a check-scope mark (check_state_pull_scope_owed). Until the settler
+// publishes the scope it owes, no check set of the issue is current, so the tester's pass waits
+// (TaskWorkflow.TestingDecision). The settler's round publishes after its return (settleRound),
+// so the moved rows read the passes after that publication, made with no return (publish).
+//
 // Red control: rc8-lock-trusts-the-outside-reads compares the open head alone under the lock; the
 // carry_recorded and base_moved rows then write the stale receipt.
 func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
@@ -221,6 +226,7 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 				t.Fatalf("the write under the lock answered moved=%t, %v; want moved=%t", got, err, c.change != nil)
 			}
 			if c.change != nil {
+				r.publish(t)
 				r.requireStanding(t, moved, false)
 				return
 			}
@@ -240,20 +246,17 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 // join keeps its one attempt, and the return answers not held.
 //
 //   - same_head_correction: the report-returns route refuses the review's receipt with 409
-//     RUN_REPORT_CONFLICT, because a placed task launch changes disposition only to applied
-//     (workflow_reports.go:755-757); the receipt stays accepted with decision pass. The task
-//     path's correction is the daemon's downgrade retirement of launch 1 that names the receipt
-//     obsolete (workflow_reports.go:366-370, 397-421): the receipt is returned and launch 1 is
-//     retired. The review's pass no longer stands and the gate refuses at H, naming
-//     task_check:review. The reviewer then reports its corrected pass at H on launch 2; the
-//     stored rows are the first receipt returned and the correction accepted with decision pass,
-//     the review's attempt holds the correction, and the gate passes at H again.
+//     RUN_REPORT_CONFLICT, because a task receipt can be applied but never returned
+//     (workflowstore.SetRunReportDisposition). The receipt stays accepted with decision pass, the
+//     review's pass stands, and the gate passes at H. A task launch holds one current receipt
+//     and a later launch of the same attempt cannot replace it (acceptRunReport), so the task
+//     path has no correction of a pass at the same head.
 //   - same_head_cancellation: the daemon applies the review's pass, then retires its launch 1 with
 //     cancel=true. The receipt stays applied with decision pass, the launch is retired, the pass
 //     still stands, and the gate passes at H.
 //
-// Red controls: rc11-returned-report-still-counts reads returned reports into the snapshot
-// (same_head_correction fails: the returned pass still stands); rc12-cancel-withdraws-the-pass
+// Red controls: rc11-task-receipt-returns lets SetRunReportDisposition return a task receipt
+// (same_head_correction fails: the return route answers 200); rc12-cancel-withdraws-the-pass
 // stops a pass from standing when its launch is retired (same_head_cancellation fails).
 func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *testing.T) {
 	for _, change := range []string{"same_head_correction", "same_head_cancellation"} {
@@ -271,40 +274,6 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 				}
 				if state, decision := r.reportRow(t, r.reviewReceipt); state != report.Accepted || decision != "pass" {
 					t.Fatalf("after the refused return the review receipt %s is %s with decision %q; want accepted and pass", r.reviewReceipt, state, decision)
-				}
-				retired := decodeBody[report.Retirement](t, wantStatus(t, "the daemon returns the review's receipt and retires its launch",
-					f.call(t, http.MethodDelete, "/runs/"+r.review+"/launches/1?downgrade=true&obsolete_receipt="+r.reviewReceipt, f.daemon, nil),
-					http.StatusOK))
-				if !retired.Retired || retired.Receipt != nil {
-					t.Fatalf("the downgrade retirement answered %+v; want launch 1 retired and no standing receipt", retired)
-				}
-				r.settle(t)
-				if state, _ := r.reportRow(t, r.reviewReceipt); state != report.Returned {
-					t.Fatalf("the review receipt %s is %s after the downgrade retirement; want returned", r.reviewReceipt, state)
-				}
-				if a := taskAttemptIn(t, f.workflow(t), r.review); a.PassStands {
-					t.Fatalf("the returned review pass %s still stands: %+v", r.reviewReceipt, a)
-				}
-				r.requireGate(t, "while the review's pass is returned", head, false, "task_check:review")
-				r.requireDeliveryKept(t, head)
-				binding := r.launchAt(t, r.review, r.reviewer, head, true, 2)
-				corrected := decodeBody[report.Receipt](t, wantStatus(t, "the reviewer reports its corrected pass at the same head on launch 2",
-					f.call(t, http.MethodPut, "/runs/"+r.review+"/report", r.reviewer, report.Submission{
-						Launch: 2, BindingID: binding,
-						Facts: report.Facts{Summary: "Review pass, corrected", Verdict: "pass", Commit: head, Body: "{}"},
-					}), http.StatusOK))
-				if corrected.ID == "" || corrected.ID == r.reviewReceipt || corrected.Commit != head || corrected.Launch != 2 {
-					t.Fatalf("the correction answered %+v; want a new receipt on launch 2 at %s", corrected, head)
-				}
-				r.settle(t)
-				if state, _ := r.reportRow(t, r.reviewReceipt); state != report.Returned {
-					t.Fatalf("the first review receipt %s is %s after the correction; want returned", r.reviewReceipt, state)
-				}
-				if state, decision := r.reportRow(t, corrected.ID); state != report.Accepted || decision != "pass" {
-					t.Fatalf("the corrected review receipt %s is %s with decision %q; want accepted and pass", corrected.ID, state, decision)
-				}
-				if a := taskAttemptIn(t, f.workflow(t), r.review); !a.PassStands || a.Report == nil || a.Report.ID != corrected.ID {
-					t.Fatalf("the review's attempt after the correction = %+v; want it standing on %s", a, corrected.ID)
 				}
 			case "same_head_cancellation":
 				wantStatus(t, "the daemon applies the review's pass", f.call(t, http.MethodPut,
@@ -351,7 +320,7 @@ type approvalCommitRig struct {
 	worktree, base, reported            string
 	forward, tip                        string
 	gate                                *GateReader
-	settler                             *checkStatesSettler
+	settler, publisher                  *checkStatesSettler
 	join, review, test, accept          string
 	receipt, reviewReceipt, testReceipt string
 	reviewBinding                       string
@@ -397,6 +366,8 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	if r.settler.taskGate == nil {
 		t.Fatal("the settler has no task gate")
 	}
+	r.publisher = newCheckStatesSettler(deps, nil, checkStatesTestSchedule, checkStatesHooks{})
+	r.publisher.taskGate = nil
 
 	// The tester's check set: one ordinary Verification check, which the settler publishes from
 	// the results recorded through the results route.
@@ -487,8 +458,20 @@ func (r *approvalCommitRig) readHead(t *testing.T, head, baseRef string) {
 
 func (r *approvalCommitRig) settle(t *testing.T) {
 	t.Helper()
+	settleRounds(t, r.settler, r.f.issue.Key)
+}
+
+// publish runs the settler's rounds with no task gate: it publishes the check states and the
+// check scope that the stored rows owe, and it makes no return (returnUncarriedTaskHeads).
+func (r *approvalCommitRig) publish(t *testing.T) {
+	t.Helper()
+	settleRounds(t, r.publisher, r.f.issue.Key)
+}
+
+func settleRounds(t *testing.T, settler *checkStatesSettler, issue string) {
+	t.Helper()
 	for range 8 {
-		more, err := r.settler.settleRound(t.Context(), r.f.issue.Key)
+		more, err := settler.settleRound(t.Context(), issue)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,12 +491,6 @@ func (r *approvalCommitRig) run(t *testing.T, attempt string, worker tourCaller,
 // launch confirms attempt's first launch at head, on the pull request when onPull, and returns its binding.
 func (r *approvalCommitRig) launch(t *testing.T, attempt string, worker tourCaller, head string, onPull bool) string {
 	t.Helper()
-	return r.launchAt(t, attempt, worker, head, onPull, 1)
-}
-
-// launchAt confirms launch number of attempt at head, on the pull request when onPull, and returns its binding.
-func (r *approvalCommitRig) launchAt(t *testing.T, attempt string, worker tourCaller, head string, onPull bool, number int) string {
-	t.Helper()
 	binding := uuid.NewString()
 	launch := map[string]any{
 		"team_run": r.f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
@@ -522,8 +499,8 @@ func (r *approvalCommitRig) launchAt(t *testing.T, attempt string, worker tourCa
 	if onPull {
 		launch["pull_request"] = settlementPull
 	}
-	wantStatus(t, fmt.Sprintf("confirm launch %d at %s", number, head), r.f.call(t, http.MethodPut,
-		fmt.Sprintf("/runs/%s/launches/%d", attempt, number), r.f.daemon, launch), http.StatusOK)
+	wantStatus(t, "confirm launch 1 at "+head, r.f.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1", r.f.daemon, launch), http.StatusOK)
 	return binding
 }
 

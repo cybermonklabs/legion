@@ -99,7 +99,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case ClosedChildCheckNotice:
 		p := value.Proof
-		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" || value.ResendOf != 0 ||
+		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" ||
+			value.Resends < 0 || value.ResendOf < 0 || (value.ResendOf > 0) != (value.Resends > 0) ||
 			!claim.IsIssueKey(p.Parent) || p.Parent == issue || !claim.IsIssueKey(p.Tree) || p.Tree == issue ||
 			p.ParentTask == "" || p.Generation == 0 || p.CloseEvent <= 0 || p.CloseSeq <= 0 ||
 			p.ResultEvent <= 0 || p.ResultEvent == p.CloseEvent || p.ResultSeq <= p.CloseSeq || p.ResultID == "" {
@@ -394,14 +395,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
 			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
-		}
-	case CheckLook:
-		if value.Look <= 0 {
-			return fmt.Errorf("check look bound requires the look it bounds")
-		}
-	case RetroBound:
-		if value.Generation == 0 {
-			return fmt.Errorf("retro bound requires the run it bounds")
 		}
 	case PhaseEnded:
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {

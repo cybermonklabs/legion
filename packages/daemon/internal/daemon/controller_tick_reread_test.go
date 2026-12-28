@@ -125,7 +125,9 @@ func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	return state.Unread.Reason
 }
 
-func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T) {
+// A failed read wakes no controller either: the controller gets only the creation, close and priority-change
+// feeds (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
+func TestThePeriodicTurnQueuesNoControllerNoticeWhenTheDispatchReadFails(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	registerProjectController(t, pool, "CAPTURE")
@@ -137,8 +139,8 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if notices := tickNotices(t, pool); notices != 1 {
-		t.Fatalf("tick controller notices = %d after a failed read, want the one wake the tick always carries", notices)
+	if notices := tickNotices(t, pool); notices != 0 {
+		t.Fatalf("tick controller notices = %d after a failed read, want none: the tick wakes no controller", notices)
 	}
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v, want the root still waiting: a failed read tells the daemon nothing new", slotted)

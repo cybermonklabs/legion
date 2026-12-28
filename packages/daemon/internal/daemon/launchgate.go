@@ -71,6 +71,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		if stopped {
 			return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
+		w.admissionWaits.Store(issue.Key, c.Token)
 		allowed, err := store.ReadOnly(ctx, w.pool, "read the architect's current local admission",
 			func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				var allowed bool
@@ -86,6 +87,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		if !allowed {
 			return fmt.Errorf("the architect of %s no longer holds its admission: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
+		w.admissionWaits.CompareAndDelete(issue.Key, c.Token)
 		return nil
 	}
 	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
@@ -119,6 +121,34 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
+}
+
+func (w *workflowRuntime) wakeAdmittedArchitect(issue string) {
+	token, waits := w.admissionWaits.Load(issue)
+	if !waits {
+		return
+	}
+	go func() {
+		held, err := store.ReadOnly(w.life, w.pool, "read whether the issue of a waiting architect launch holds its slot",
+			func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				var held bool
+				err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&held)
+				return held, err
+			})
+		if err != nil {
+			if w.life.Err() == nil {
+				w.log.Warn("the read of whether a waiting architect launch holds its slot failed; the launch keeps its relaunch timer",
+					"issue", issue, "error", err)
+			}
+			return
+		}
+		if !held || !w.admissionWaits.CompareAndDelete(issue, token) {
+			return
+		}
+		if m, ok := w.outbox.supervisor.Machine(token.(claim.Token)); ok {
+			m.RetryWaitingLaunch()
+		}
+	}()
 }
 
 type architectStart struct {

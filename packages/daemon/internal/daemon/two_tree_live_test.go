@@ -246,8 +246,9 @@ type twoTreeObservation struct {
 }
 
 type twoTreeSeenPane struct {
-	boot int
-	pane twoTreePane
+	boot             int
+	pane             twoTreePane
+	launchSourceRoot string
 }
 
 type twoTreeHarness struct {
@@ -603,6 +604,9 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
 	h.observe("pane", twoTreePaneEvidence(pane))
 	seen := h.seenPanes[token]
+	if seen.pane.ShimPID != pane.ShimPID || seen.pane.HostPID != pane.HostPID || seen.pane.HostStart != pane.HostStart {
+		seen.launchSourceRoot = h.currentServer.Root
+	}
 	if seen.pane.ShimPID != pane.ShimPID || seen.pane.Session != pane.Session {
 		seen.boot = h.bootCount
 	}

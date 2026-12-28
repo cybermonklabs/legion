@@ -130,25 +130,6 @@ func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry
 	}
 }
 
-func assertStartForCountsTheQueuedStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
-	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		store := record.NewStore()
-		root, err := store.Issue(t.Context(), tx, returnIssue)
-		if err != nil {
-			return err
-		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, role)})
-		if err != nil {
-			return err
-		}
-		if StartFor(runs[token], *root, 1, stands) {
-			t.Fatalf("StartFor says the %s needs a start, want the queued one the slot holds counted", role)
-		}
-		return nil
-	})
-}
-
 func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: returnIssue, Index: 0, AdmittedAt: now})
@@ -241,7 +222,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			tc.seed(t, pool)
-			token := seedReturningWorker(t, pool, tc.role)
+			seedReturningWorker(t, pool, tc.role)
 			engine := tc.engine()
 
 			applyRefusingNothing(t, pool, engine, tc.fact)
@@ -259,7 +240,6 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				t.Fatalf("the %s's task %q, want the last transition's, naming %q", tc.role, task, tc.task)
 			}
 			assertOwesOneStart(t, pool, tc.role, entry, task, engine.now())
-			assertStartForCountsTheQueuedStart(t, pool, tc.role, token, tc.want)
 			assertTheSlotDeliversOnce(t, pool, tc.role, entry, task, engine.now())
 		})
 	}

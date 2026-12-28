@@ -216,7 +216,7 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 		}
 	}
 
-	tick(t, pool, admission, "tick")
+	applyFactPass(t, pool, admission, "fact")
 
 	for _, row := range rows {
 		if !row.retried {

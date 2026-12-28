@@ -814,7 +814,8 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
-		Placement: placement, ReadinessRevision: slot.ReadinessRevision}
+		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
+		DurableReports: v2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.reviewComparison, write.reviewComparisonSupported)
 	if err != nil {
 		return nil, taskWriteError(err)
@@ -1050,10 +1051,14 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		}
 		return nil
 	}
+	if submitted == nil && facts.Verdict == "fail" && facts.ReturnTo == nil {
+		return validateMergerReturn(workflow, attempt, placement, facts)
+	}
 	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
 		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||
 		facts.Verdict != "" || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
-		return errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request")
+		return errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
+			"or returns the work it merges with a failed verdict, its head and no pull_request")
 	}
 	pull := workflow.Pull(submitted.Repository, submitted.Number)
 	if pull == nil || pull.State == "open" {
@@ -1086,6 +1091,34 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	}
 	if !attributed {
 		return errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
+	}
+	return nil
+}
+
+// validateMergerReturn accepts a bound merger's own return of the work it merges only for a
+// required check that failed at that work's unchanged head on its open, assigned pull request
+// (R13, R23). A merger reports an incidental defect without returning work, so a return with no
+// recorded failure is refused, and a later one after the failure is recorded is a fresh decision.
+func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+	source, pull, failed := workflow.MergerReturnChecks(attempt)
+	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
+		return errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
+	}
+	if pull == nil || pull.State != "open" || !strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest {
+		return errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
+	}
+	if facts.Commit != pull.Head {
+		return errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
+	}
+	if len(facts.FailedTasks) > 1 || len(facts.FailedTasks) == 1 && facts.FailedTasks[0] != source.Task && facts.FailedTasks[0] != source.TaskKey {
+		return errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
+	}
+	if source.Report.Commit != pull.Head {
+		return errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
+	}
+	if len(failed) == 0 {
+		return errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
+			"a merger reports an incidental defect without returning work", pull.Head)
 	}
 	return nil
 }

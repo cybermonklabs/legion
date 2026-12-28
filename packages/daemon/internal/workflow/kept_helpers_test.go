@@ -59,9 +59,6 @@ func assertNoRetroQueued(t *testing.T, pool *pgxpool.Pool, key string, mark int6
 	if steps, _, _ := retroStepsSince(t, pool, key, mark); len(steps) != 0 {
 		t.Fatalf("retro step starts of %s since its close = %+v, want none", key, steps)
 	}
-	if bounds := rowsSince(t, pool, key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
-		t.Fatalf("retro_bound rows of %s since its close = %d, want none", key, len(bounds))
-	}
 }
 
 func assertNothingActed(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
@@ -650,14 +647,6 @@ type waitRig struct {
 
 func assertRunRetroOpen(t *testing.T, pool *pgxpool.Pool, key string, run uint64, agent string, bound time.Time, mark int64) {
 	t.Helper()
-	bounds := rowsSince(t, pool, key, string(record.OutboxKindRetroBound), mark)
-	if len(bounds) != 1 || !bounds[0].nextAt.Equal(bound) {
-		t.Fatalf("retro_bound rows of %s since its close = %+v, want one due at %s", key, bounds, bound)
-	}
-	var payload record.RetroBound
-	if err := json.Unmarshal(bounds[0].payload, &payload); err != nil || payload.Generation != run {
-		t.Fatalf("the retro_bound row of %s = %s (%v), want it of run %d", key, bounds[0].payload, err, run)
-	}
 	row, found := runRetroOf(t, pool, key, run)
 	if !found || !row.open() || row.boundAt == nil || !row.boundAt.Equal(bound) || row.agent != agent {
 		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open, by %s, bound at %s", key, run, row, found, agent, bound)

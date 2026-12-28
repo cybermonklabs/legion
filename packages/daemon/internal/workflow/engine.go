@@ -71,11 +71,14 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
-	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
 var _ intake.Handler = (*Engine)(nil)
+
+// taskSynchronize is true on every engine: S6 runs the task workflow everywhere, and the task import
+// rollback that kept the old flow is gone (CoreDeletions f9cb6f34 and 7d3844d1 are now S6's own behaviour).
+const taskSynchronize = true
 
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
@@ -101,18 +104,9 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log, taskSynchronize: true}
+	e := &Engine{store: store, cfg: cfg, log: log}
 	e.coreEvents = core(store, e)
 	return e
-}
-
-func (e *Engine) UseTaskSynchronize() {
-	e.taskSynchronize = true
-}
-
-// TaskSynchronized reports whether the task workflow owns the project's phase workers' steps.
-func (e *Engine) TaskSynchronized() bool {
-	return e != nil && e.taskSynchronize
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
@@ -165,7 +159,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DispatchAskRestored:
 		return e.dispatchAskRestored(ctx, tx, fact)
 	case intake.DispatchCheckState:
-		return e.checkState(ctx, tx, fact)
+		return intake.Result{}, nil
 	case intake.DefectReport:
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:
@@ -222,14 +216,14 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checkLookEnded(ctx, tx, fact)
 	case intake.CheckWakeDue:
 		return e.checkWakeDue(ctx, tx, fact)
+	case intake.CheckWakeRescheduled:
+		return e.checkWakeRescheduled(ctx, tx, fact)
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
 	case intake.DispatchResultChanged:
 		return e.resultWhileParked(ctx, tx, fact)
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
-	case intake.RetroBoundEnded:
-		return e.retroBoundEnded(ctx, tx, fact)
 	case intake.ListenerWake:
 		return e.listenerWake(ctx, tx, fact)
 	case intake.WaitDeclared:

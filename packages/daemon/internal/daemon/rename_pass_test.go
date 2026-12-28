@@ -246,10 +246,9 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	}
 	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "cleared_pull_requests": {written: 2},
 		"production_checks": {written: 1}, "repo_notes": {written: 2}, "merge_snapshot": {written: 1}, "pull_request_links": {},
-		"review_assignments": {written: 1}}
-	addEmptyFlowRenameTallies(want)
+		"review_assignments": {written: 1}, "flow_runs": {}, "flow_merge_observations": {written: 2}, "flow_legacy_repos": {written: 1}}
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
-		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
+		t.Errorf("table lines of the first boot = %+v, want %+v: the boot's record seeds the merges of %s-1 and %s-2 and their repository before the pass", got, want, p, p)
 	}
 
 	d.stop()
@@ -302,10 +301,10 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 		t.Errorf("failure lines = %+v, want one WARN line naming %s and the database's refusal", failed, refused)
 	}
 	want := map[string]renameTableTally{"issues": {written: 1, failed: 1, left: 1}, "pull_requests": {failed: 1, left: 1},
-		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "review_assignments": {},
+		"flow_runs": {}, "flow_merge_observations": {left: 1}, "flow_legacy_repos": {left: 1}}
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
-		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
+		t.Errorf("table lines of the first boot = %+v, want %+v: the seeded merge of %s and its repository keep the old name while %s does", got, want, refused, refused)
 	}
 
 	d.stop()
@@ -319,10 +318,10 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 		t.Errorf("%s's stored names after the next boot = %v, want each on %s", refused, names, renameTo)
 	}
 	want = map[string]renameTableTally{"issues": {written: 1}, "pull_requests": {written: 1}, "cleared_pull_requests": {}, "production_checks": {},
-		"repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "review_assignments": {}}
-	addEmptyFlowRenameTallies(want)
+		"repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "review_assignments": {},
+		"flow_runs": {}, "flow_merge_observations": {written: 1}, "flow_legacy_repos": {written: 1}}
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
-		t.Errorf("table lines of the next boot = %+v, want %+v", got, want)
+		t.Errorf("table lines of the next boot = %+v, want %+v: the write of %s carries its seeded merge and its repository to the new name", got, want, refused)
 	}
 }
 

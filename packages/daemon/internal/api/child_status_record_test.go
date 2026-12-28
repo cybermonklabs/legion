@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -124,8 +123,7 @@ func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. Write backlog, icebox or done on the child in Dispatch (dispatch issue-update --issue <KEY> --status <status>). " +
-		"Add --reason when the status is done. The daemon takes the move from the Dispatch event of that write. " + record.EndChildRule
+	const reason = "This route is removed. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int
@@ -162,86 +160,39 @@ func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
 	}
 }
 
-func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
-	t.Parallel()
-	h, handlers, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
-		ResolvedRepo: "acme/widgets", ActorSession: architect.session}
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "owner-backlog", backlog, handlers...); err != nil {
-		t.Fatalf("apply the root architect's backlog of the child: %v", err)
+func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
+	t.Helper()
+	var got *record.Issue
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		got, err = record.NewStore().Issue(context.Background(), tx, key)
+		return err
+	}); err != nil {
+		t.Fatalf("read %s: %v", key, err)
 	}
-	shown := statuses.issues[statusChild]
-	shown.Status, shown.LastSeq = "backlog", 5
-	statuses.issues[statusChild] = shown
-	out := recordedChild(t, h, statusChild)
-	if out == nil || out.Phase != phase.Done || out.Status != "backlog" || out.LastDispatchSeq != 5 || out.Generation != 1 {
-		t.Fatalf("the child after its owning architect's backlog = %#v, want it out of the workflow (phase done, status backlog) at the write's sequence 5", out)
-	}
-	planners := superviseRows(t, h, "start", claim.RolePlanner)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
-	}
-	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
-	}
-	rerun := recordedChild(t, h, statusChild)
-	if rerun == nil || rerun.Phase != phase.Admitted || rerun.Status != "todo" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) admitted and todo until its task-admission read, at its write's sequence 6", rerun)
-	}
-	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners {
-		t.Fatalf("planner start rows = %d, want the %d before the rerun: admission starts no positional planner", got, planners)
-	}
-
-	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))
+	return got
 }
 
-func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *testing.T) {
-	t.Parallel()
-	h, handlers, statuses := statusHarness(t)
-	grant := controllerGrant(t, h)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
+func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
+	t.Helper()
+	rows := map[string]int{}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		found, err := tx.Query(context.Background(), `select kind, count(*) from outbox where issue = $1 group by kind`, issue)
+		if err != nil {
+			return err
+		}
+		defer found.Close()
+		for found.Next() {
+			var kind string
+			var count int
+			if err := found.Scan(&kind, &count); err != nil {
+				return err
+			}
+			rows[kind] = count
+		}
+		return found.Err()
+	}); err != nil {
+		t.Fatalf("read the outbox rows of %s: %v", issue, err)
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: statusChild, status: "backlog", seq: 4}) {
-		t.Fatalf("Dispatch writes = %#v, want the child's backlog", statuses.writes)
-	}
-	parked := recordedChild(t, h, statusChild)
-	if parked == nil || parked.Phase != phase.Done || parked.Status != "backlog" || parked.LastDispatchSeq != 5 {
-		t.Fatalf("the child's record once set_status answered = %#v, want it parked at its write's sequence 5", parked)
-	}
-	if got := superviseRows(t, h, "end_session", claim.RolePlanner); got != 1 {
-		t.Fatalf("planner suspend rows = %d, want the move to stop the planner once", got)
-	}
-
-	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "backlog"))
-}
-
-func TestAnArchitectCannotRerunAChildAfterItsOwnPersonStop(t *testing.T) {
-	t.Parallel()
-	h, handlers, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	shown := statuses.issues[statusChild]
-	shown.Status, shown.LastSeq = "backlog", shown.LastSeq+1
-	statuses.issues[statusChild] = shown
-	fact := statusEcho(shown.LastSeq, shown.Status)
-	fact.DaemonActor, fact.ClaimKnown, fact.PersonActor, fact.StatusChanged = false, false, "smoke", true
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "person-stop-child", fact, handlers...); err != nil {
-		t.Fatal(err)
-	}
-	settleOwedPasses(t, h.store.Pool(), handlers...)
-	before := recordedChild(t, h, statusChild)
-	if before.Phase != phase.Done || before.Status != "backlog" || before.StoppedBy != statusChild {
-		t.Fatalf("the person's backlog left %+v, want done/backlog stopped by %s", before, statusChild)
-	}
-	req := map[string]any{"grantId": architect.grant(t), "issue": statusChild}
-	refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", req, nil), http.StatusConflict, "CHILD_STOPPED")
-	after := recordedChild(t, h, statusChild)
-	if len(statuses.writes) != 0 || after.Phase != before.Phase || after.Generation != before.Generation || after.StoppedBy != before.StoppedBy {
-		t.Fatalf("rerun after a person's backlog: %d Dispatch writes and record %+v; want no writes or re-entry", len(statuses.writes), after)
-	}
+	return rows
 }

@@ -107,7 +107,6 @@ postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 omp_invocation: /opt/legion/bin/omp
 omp_launch_prefix: [/usr/bin/env, OMP_FIXTURE=1]
-worker_stall_backstop_hours: {implementer: 6, tester: 8}
 role_config_files:
   implementer: [/etc/legion/implementer-overlay.yml]
 projects:
@@ -270,8 +269,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
-	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
-		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
@@ -347,10 +344,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				PartPlace: 1, PartLength: 1, HoldsSlot: &notSlot,
 				Reason: "It stands in the line so that the body carries this kind and this part.",
 			},
-			Why:             &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
-			MemoryGroup:     groupWords[i%len(groupWords)],
-			MemoryDrawMode:  string(modeWords[i%len(modeWords)]),
-			ArchitectStalls: []record.ArchitectStallArm{stallWords[i%len(stallWords)]},
+			Why:            &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
+			MemoryGroup:    groupWords[i%len(groupWords)],
+			MemoryDrawMode: string(modeWords[i%len(modeWords)]),
 		}
 		if i < len(roleWords) {
 			wakes = append(wakes, WakeWaiting{Claim: claim.Token("legion-values-" + key), Issue: key, Role: roleWords[i],
@@ -479,8 +475,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
-				PhaseBackwardResponse{}, SignOffResponse{}),
+			roots:  typesOf(EmptyResponse{}, GateRegisterResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		AnswerFreshSession: {roots: typesOf(FreshSessionResponse{}), bodies: []any{FreshSessionResponse{
@@ -491,11 +486,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerTurnOutcome: {roots: typesOf(claim.TurnOutcomeResponse{}), bodies: []any{claim.TurnOutcomeResponse{
 			RefusedRun: 3,
-		}}},
-		AnswerWaveRelease: {roots: typesOf(WaveReleaseResponse{}), bodies: []any{WaveReleaseResponse{
-			Released: []string{"LEGION-209", "LEGION-211"},
-			Started:  []string{"LEGION-209"},
-			Held:     []HeldChild{{Issue: "LEGION-211", BlockedBy: []string{"LEGION-210"}}},
 		}}},
 		AnswerRefusal: {
 			roots: typesOf(claim.Refusal{}, Failure{}, PauseFailure{}, PlanRefusal{}),
@@ -578,7 +568,7 @@ func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
 		}
 	}
 	for _, answer := range Answers() {
-		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords; got != want {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords || answer.ID == AnswerWaveRelease; got != want {
 			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
 		}
 	}
@@ -1178,6 +1168,11 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+
+	{answer: AnswerState, path: "issues.*.architectStalls"}:   architectStallsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
 }
 
 const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
@@ -1185,6 +1180,10 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const architectStallsNoLongerWritten = "engine-timers-removed (20261228093502): the daemon marks no architect stall, so no issue " +
+	"carries the key; an issue that held no arm always left it out (api.Issue's `architectStalls,omitempty`), and every " +
+	"reader since entryTimesContract takes it as optional (architectStalls: z.array(...).optional() in the contracts' legionIssue)"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
 	t.Parallel()
@@ -1221,15 +1220,12 @@ type answerField struct {
 }
 
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
-	{answer: AnswerWaveRelease, field: declaredField{typ: "record.BlockedIssue", name: "cycle"}}: heldChildNamesNoCycle,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
 }
-
-const heldChildNamesNoCycle = "release_children builds each held child from its blocked_by links alone (releaseOutcome), so it names no children-first cycle, which only the state's `admission.blocked` and the tick notice carry"
 
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"
 
@@ -1365,6 +1361,9 @@ var keyPathsNoLongerWritten = map[string]string{
 	"strandedClaims.*.state": "claim-suspension-removed (20261225163407)",
 	"suspendedBy":            "claim-suspension-removed (20261225163407)",
 	"suspensionHeldBy":       "claim-suspension-removed (20261225163407)",
+
+	"issues.*.architectStalls.*": "engine-timers-removed (20261228093502)",
+	"architectStalls.*":          "engine-timers-removed (20261228093502)",
 }
 
 func sortedAnswerFields[V any](fields map[answerField]V) []answerField {

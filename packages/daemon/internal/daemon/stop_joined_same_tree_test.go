@@ -166,7 +166,6 @@ func (r *gcRig) expireLinger(root string) {
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return until.Add(time.Minute) }}, quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, handlers: []intake.Handler{engine}, engine: engine}
 	if err := runner.execute(r.t.Context(), row); err != nil {
 		r.t.Fatalf("run the linger close of %s past its deadline %s: %v", root, until, err)

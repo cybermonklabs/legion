@@ -203,7 +203,7 @@ func (e *Engine) StartAdmittedChildArchitect(ctx context.Context, tx pgx.Tx, iss
 func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}
-	if e.taskSynchronize && start.Readmission != nil && !record.OnNextChange(issue) {
+	if start.Readmission != nil && !record.OnNextChange(issue) {
 		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 		if err != nil {
 			return record.SuperviseRequest{}, err

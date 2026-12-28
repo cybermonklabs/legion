@@ -1236,7 +1236,8 @@ func TestPlanDependencyHoldsWhileTheDefaultBranchIsUnknown(t *testing.T) {
 // qualified's task can start on the other planned merge alone. Whole-issue admission keeps the
 // planned merge owed (store.IssueBlockerDeliveryJoin) until the producer's verified close, so
 // whole stays held with the producer among its blockers. The first task is a writer that merges:
-// a task that produces work must report a commit.
+// a task that produces work must report a commit. A writer has no handoff phase
+// (report.HandoffPhase), so its report carries no handoff body.
 func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmission(t *testing.T) {
 	tour := newRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)
@@ -1249,7 +1250,7 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmissio
 		"/tasks/"+key+"/take", w.producer.daemon, takeTaskBody(w.team, uuid.NewString(), w.producer.revision(t, "first"))), http.StatusOK))
 	binding := w.producer.confirm(t, attempt.Attempt, w.team, w.worker)
 	wantStatus(t, "report the writer's pass with no commit", w.producer.submit(t, attempt.Attempt, binding, w.worker,
-		report.Facts{Summary: "Wrote the notes", Body: "{}"}), http.StatusOK)
+		report.Facts{Summary: "Wrote the notes"}), http.StatusOK)
 	secondHead, secondMerge := deliveryHeadSHA(71), strings.Repeat("e", 40)
 	w.report(t, "second", 71, secondHead)
 	w.land(t, 71, secondHead, "main", secondMerge, true)

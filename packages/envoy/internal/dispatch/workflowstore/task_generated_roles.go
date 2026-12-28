@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -229,7 +230,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) {
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
@@ -293,6 +294,36 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 		}
 	}
 	return false
+}
+
+// forwardMergeKeepsChecks applies R27 to the merger's check hold (PullChecksAllowMerge): a merge of
+// the protected base into the pull request keeps the valid passes of its checks that CI does not
+// run. The published state of such a check at the forward head has no result, because its pass is
+// at the head the source reported. The gate carries that pass (carryManualChecks) and records the
+// source's joined approval at this exact head and base only when every applicable check passed
+// there. The check settler runs the gate again on each owed mark and withdraws the approval when a
+// carried result is retracted or a check fails. So while the approval stands, a scoped check with
+// no CI case and no result at the forward head counts as passed. A recorded failure, a CI check that
+// did not pass, and a scope not yet published for this head still hold the merger.
+func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPull) bool {
+	if source.Report == nil || pull.Head == source.Report.Commit || !w.HasJoinedApproval(pull, source.Report.ID) ||
+		!slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
+		return false
+	}
+	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)
+	ids, known := w.scopedPullChecks(set, w.checkFacts(set), pull)
+	if !known {
+		return false
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
+			return check.ID == id && check.Cursor != 0 && (check.State == model.PassStandsYes ||
+				check.CI == "" && check.State == model.PassStandsNo && check.Reason == model.PassSubjectReasonNoResult)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {

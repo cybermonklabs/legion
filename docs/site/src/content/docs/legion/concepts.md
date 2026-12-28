@@ -425,9 +425,9 @@ it marks with a comment that begins `Parked by Legion while it waits on:`, and t
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself, one another agent's session parked, or one an operator
-parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
-spec as above, or asks the controller to start it. The controller says so in a comment, and the
+other park, a root you parked yourself or one another agent's session parked, stays parked until a
+person sets the root to `todo` or approves its spec as above; the controller moves no parked root.
+The controller says so in a comment, and the
 architect then starts with the decision. When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:
 the controller answers it on its ask from the issue's record, or says that setting the root to
@@ -926,19 +926,23 @@ A time at or after the check's own bound starts no look of its own, because the 
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
 A boot can reissue the current look if its only saved task cannot reach the role that reports it.
-A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
-operator or the controller put on the agent — starts the next look two hours later. An agent
-whose claim fails, in a look or after it ended, backs the check off: the next look comes two
-hours later after the first such look, and twice as long after each failed look in a row after it
-(four hours, eight, and so on, never past the check's bound), until a look the agent reports sets
-it back to two hours. That look tries the agent once more, with one attempt left of the budget its
-failure spent, so an agent that cannot start is launched once a look rather than a whole budget's
-worth of times; a failure that spent no budget, a provider error's, starts a fresh run. The
-architect is told of each such failure, with its cause, how the agent's last pod ended and when the
-next look tries it. An operator's `legion claims retry`, or the controller's retry or fresh session,
-gives the agent its whole budget again. A look that began before a pause of the project ended
-counts its two hours from the resume, or from its agent's last ready after the resume where that is
-later, and counts nothing while that agent is still starting.
+No time ends a look:
+it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
+or when the check closes,
+so an agent in a turn finishes that turn.
+A look whose start is held starts the next look two hours later.
+An agent whose claim fails, in a look or after it ended, backs the check off:
+the next look comes two hours later after the first such look,
+and twice as long after each failed look in a row after it
+(four hours, eight, and so on, never past the check's bound),
+until a look the agent reports sets it back to two hours.
+That look tries the agent once more, with one attempt left of the budget its failure spent,
+so an agent that cannot start is launched once a look rather than a whole budget's worth of times;
+a failure that spent no budget, a provider error's, starts a fresh run.
+The architect is told of each such failure, with its cause, how the agent's last pod ended
+and when the next look tries it.
+An operator's `legion claims retry`, or the controller's retry or fresh session,
+gives the agent its whole budget again.
 The whole check is bounded at `production_check_hours` (336, fourteen days, by default), counted
 from its open: the look at that bound, if it starts, is the last.
 On the last look, a requirement still unobserved is `pending`, which closes the check as not run,
@@ -993,10 +997,11 @@ open child of the same parent carries is pending and goes to no one. If the issu
 its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
 next change.
 
-The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
-starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
-as the close left it. `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro
-step.
+The retro ends when its agent reports, its claim fails, or the issue moves to another run.
+Only a report rates the plan.
+The retro leaves the issue's closed status in place.
+A live retro that has yet to report can stay open indefinitely and keep its agent and pod.
+`dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
 with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
@@ -1038,8 +1043,7 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
 Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them, but not an architect's `rerun_child`) clears the count: each launches the claim at
+issue (a move of it, or of its tree's root, back to `todo`) clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
@@ -1096,11 +1100,9 @@ in — the tool, the call id the stream's start and end frames pair by, when the
 once it has, when it ended, with the arguments' length and a fingerprint of them, never their
 text, since a shell command routinely holds a credential. It is what says a worker mid-turn is
 still moving, and a call that carries a start and no end is the shape a turn that stopped moving
-leaves behind. The daemon's own backstop reads that record and nothing else before it ends such a
-turn (`worker_stall_backstop_hours` in
-[legion.yaml](/legion/legion/running-legion/#legionyaml)), and a person reads the same record
-three ways: `legion state`'s `agents in a tool call` line, which names each working claim in an
-open call by issue and role ([Observe](/legion/legion/running-legion/#observe)); `legion claims
+leaves behind. A person reads that record three ways: `legion state`'s `agents in a tool call`
+line, which names each working claim in an open call by issue and role
+([Observe](/legion/legion/running-legion/#observe)); `legion claims
 list`, whose last column is that call for each claim, the project controller's — which is on no
 issue, and so on no part of the `legion state` line — included; and `GET /legion/v1/state`, the
 bytes `legion state --json` prints, under `issues.<KEY>.architect.step` and

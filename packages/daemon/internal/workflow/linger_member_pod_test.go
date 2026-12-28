@@ -91,7 +91,6 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 func newLingeringMemberCheckRig(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
-	rig.engine.UseTaskSynchronize()
 	until := rig.now.Add(30 * 24 * time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
@@ -340,7 +339,6 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
-			rig.engine.UseTaskSynchronize()
 			rig.seedRoot(phase.Implementing, "in_progress")
 			rig.seedChild(waitChild, phase.Merging, "retro")
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {

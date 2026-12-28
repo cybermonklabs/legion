@@ -65,7 +65,7 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 	"After each move, read the child back (dispatch read --issue <KEY>)."
 
-const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
+const StatusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
 
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
@@ -127,7 +127,7 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 	if err != nil {
 		return "", nil, err
 	}
-	return recordAcceptance(ancestor, recorded, true), recorded, nil
+	return recordAcceptance(ancestor, recorded, true, true), recorded, nil
 }
 
 func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
@@ -159,7 +159,7 @@ func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 		return "", err
 	}
 	dispatchStatus := !held && recorded != nil
-	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
+	return recordAcceptance(ancestor, recorded, dispatchStatus, false), nil
 }
 
 func shownAccepted(ancestor, status string) string {
@@ -183,13 +183,13 @@ func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (
 	return recorded, nil
 }
 
-func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
+func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus, recordedDone bool) string {
 	switch {
 	case recorded == nil:
 		return ""
 	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
 		return shownAccepted(ancestor, recorded.DispatchStatus)
-	case recorded.Status == DoneStatus:
+	case recordedDone && recorded.Status == DoneStatus:
 		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
 	case Accepted(*recorded):
 		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
@@ -227,13 +227,6 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 		above = append(above, root)
 	}
 	return above
-}
-
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
-	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
 func chainOf(byKey, above map[string]Issue) map[string]Issue {

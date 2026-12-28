@@ -737,7 +737,7 @@ func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, 
 func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	switch ev := ev.(type) {
 	case stream.Hello:
-		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation}
+		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, TurnEnds: ev.TurnEnds}
 		if ev.AgentSecrets != nil {
 			hello.AgentSecrets = &supervise.AgentSecretsIdentity{Thumbprint: ev.AgentSecrets.Thumbprint, PodToken: ev.AgentSecrets.PodToken}
 		}
@@ -745,7 +745,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.TurnStart:
 		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
 	case stream.TurnEnd:
-		return supervise.StreamTurnEnd{Claim: ev.Claim}, nil
+		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
 	case stream.ToolStep:
 		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil

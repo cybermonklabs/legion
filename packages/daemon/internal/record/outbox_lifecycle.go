@@ -137,22 +137,11 @@ type CheckWakeDue struct {
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
-type CheckLook struct {
-	Look     int       `json:"look"`
-	OpenedAt time.Time `json:"openedAt,omitzero"`
-}
-
-func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
+// CheckWakeEventPrefix identifies processed outbox wake events before their rows settle.
+const CheckWakeEventPrefix = "check-wake:"
 
 type CheckBound struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 }
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
-
-type RetroBound struct {
-	Generation uint64 `json:"generation"`
-	Task       string `json:"task,omitempty"`
-}
-
-func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

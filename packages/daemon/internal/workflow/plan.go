@@ -187,6 +187,9 @@ func unprepared(stored *record.StoredPlan, task record.PlanTask) bool {
 	steps := stored.Steps[task.Task]
 	merges := stored.TaskMerges(task.Task)
 	implements := slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Type == plan.TypeImplementation })
+	if stored.TaskAttestations && !implements && slices.ContainsFunc(steps, record.AttestingStep) {
+		return false
+	}
 	return needsOwnBranch(merges, len(task.Needs), implements) &&
 		carriedPreparation(task.Task, steps, merges, len(task.Needs), planStepOf) != ""
 }

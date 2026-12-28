@@ -1536,7 +1536,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	var id int64
 	inTx(t, st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow("LEGION-208", CheckLook{Look: 1}, now)
+		row, err := NewOutboxRow("LEGION-208", WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"}, now)
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
 		must(t, tx.QueryRow(ctx, "select id from outbox").Scan(&id))
@@ -1724,9 +1724,9 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		runningSuspend = enqueue(tx, "LEGION-208", suspend, now)
 		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1}, now)
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
-		runningRead = enqueue(tx, "LEGION-209", CheckLook{Look: 1}, now)
+		runningRead = enqueue(tx, "LEGION-209", WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"}, now)
 		fencedStart = enqueue(tx, "LEGION-209", start, now.Add(-time.Minute))
-		enqueue(tx, "LEGION-210", CheckLook{Look: 1}, now.Add(time.Minute))
+		enqueue(tx, "LEGION-210", WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"}, now.Add(time.Minute))
 		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
 		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "end_session", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
@@ -1905,7 +1905,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("retro", "testing", ""))
-		enqueue(tx, "LEGION-208", CheckLook{Look: 1})
+		enqueue(tx, "LEGION-208", WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"})
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
 		enqueue(tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
 	})
@@ -1915,13 +1915,13 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 		return outboxKeys(rows)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "check_look:LEGION-208", "supervise:LEGION-208:start", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "wait_due:LEGION-208", "supervise:LEGION-208:start", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows = %v, want %v", got, want)
 		}
 		if got, want := due(tx, "LEGION-209", nil), []string{"notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows of LEGION-209 = %v, want %v", got, want)
 		}
-		if got, want := due(tx, "", []OutboxKind{OutboxKindCheckLook, OutboxKindNotice}), []string{"check_look:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", []OutboxKind{OutboxKindWaitDue, OutboxKindNotice}), []string{"wait_due:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due ancestry read and notice rows = %v, want %v", got, want)
 		}
 		if got, want := due(tx, "LEGION-208", LaneKinds(LaneBoard)), []string{"dispatch_status:LEGION-208:testing"}; !reflect.DeepEqual(got, want) {
@@ -3000,19 +3000,6 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	if _, err := st.PutClaimAndDelivery(ctx, held, task); err != nil {
 		t.Fatalf("record the tester's claim and the task it holds: %v", err)
 	}
-	turnStarted := time.Date(2026, 11, 12, 7, 0, 0, 0, time.UTC)
-	stepped := turnStarted.Add(30 * time.Minute)
-	if known, err := st.PutClaimStep(ctx, tester, supervise.StepRecord{At: stepped, TurnStartedAt: turnStarted}); err != nil || !known {
-		t.Fatalf("record the step of the tester's claim = %t, %v", known, err)
-	}
-	reported := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	reminder := reported.Add(10 * time.Minute)
-	if known, err := st.PutClaimActivity(ctx, tester, held.Generation, claim.SessionActivity{At: reported,
-		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}},
-		Phase:          claim.PhaseActivity{NextReminderAt: &reminder},
-	}); err != nil || !known {
-		t.Fatalf("record the activity of the tester's claim = %t, %v", known, err)
-	}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-208', '{"op": "bogus", "tree": "LEGION-208", "role": "tester", "generation": 1}', 0, now(), '')`)
@@ -3033,14 +3020,6 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 		}
 		if read.UpdateRound != supervise.PodRound("a-pod-uid") {
 			t.Fatalf("the round the tester's claim is in = %q, want the pod round the fixture wrote", read.UpdateRound)
-		}
-		if !read.Step.At.Equal(stepped) || !read.Step.TurnStartedAt.Equal(turnStarted) || !read.Step.LastStep().Equal(stepped) {
-			t.Fatalf("the step record of the tester's claim = %+v, want the step at %s inside the turn begun at %s the fixture wrote",
-				read.Step, stepped, turnStarted)
-		}
-		if !read.ActivityAt.Equal(reported) || !read.ActivityBackground || !read.ActivityNextReminderAt.Equal(reminder) {
-			t.Fatalf("the activity of the tester's claim = %s, background %v, reminder %s, want the report of background work at %s with its reminder due at %s",
-				read.ActivityAt, read.ActivityBackground, read.ActivityNextReminderAt, reported, reminder)
 		}
 		if _, found := claims[merger]; found {
 			t.Fatalf("the answer holds %s, a role the store has no claim of", merger)

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -140,4 +141,42 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the eight the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
+}
+
+func TestTaskRetroRecordsSurviveRollingBackStepRecords(t *testing.T) {
+	t.Parallel()
+	r, root, mark, _ := twoMergingRetros(t)
+	r.at(2 * time.Minute)
+	for _, tc := range []struct {
+		task  string
+		agent claim.Agent
+	}{{"a", "implementer"}, {"b", "implementer-2"}} {
+		mustTake(t, "report task "+tc.task+"'s retro", r.apply("retro-"+tc.task, intake.RetroReport{
+			Issue: root.Key, Generation: root.Generation, Task: tc.task, Claim: agentClaim(t, root.Key, tc.agent),
+		}))
+	}
+	if bounds := rowsSince(t, r.pool, root.Key, "retro_bound", mark); len(bounds) != 0 {
+		t.Fatalf("before the rollback, queued retro bounds = %d; want none: no clock ends a retro", len(bounds))
+	}
+
+	rollBackStepRecords(t, r.pool)
+	rollForwardStepRecords(t, r.pool)
+
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		retros, err := r.engine.store.RetrosOfRun(t.Context(), tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		if len(retros) != 2 {
+			t.Fatalf("retro records after roll-forward = %+v; want both task-owned reports", retros)
+		}
+		for i, task := range []string{"a", "b"} {
+			retro := retros[i]
+			if retro.Task != task || retro.EndedAt == nil || !retro.EndedAt.Equal(r.engine.now()) ||
+				retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
+				t.Fatalf("retro of task %s after roll-forward = %+v; want its report still recorded", task, retro)
+			}
+		}
+		return nil
+	})
 }

@@ -720,9 +720,6 @@ const legionIssue = z.object({
   phaseEntryRole: optionalString,
   entryQueuedAt: optionalTimestamp,
   entryConfirmedAt: optionalTimestamp,
-  architectStalls: z
-    .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate"]))
-    .optional(),
   treeMovedAt: optionalTimestamp,
   quietHours: z.number().nonnegative().optional(),
   assignments: z.array(legionAssignment).optional(),
@@ -1901,16 +1898,6 @@ export const LegionHandoffCompleteResponse = /* @__PURE__ */ lazySchema(
   "LegionHandoffCompleteResponse",
   () => z.object({})
 );
-export const LegionWaveReleaseResponse = /* @__PURE__ */ lazySchema(
-  "LegionWaveReleaseResponse",
-  () =>
-    z.object({
-      released: z.array(nonEmptyString).optional(),
-      started: z.array(issueKey).optional(),
-      held: z.array(legionBlockedIssue).optional(),
-    })
-);
-
 const legionAnsweredPause = /* @__PURE__ */ lazySchema("legionAnsweredPause", () =>
   z.object({
     id: z.number().int().positive().optional(),
@@ -2146,15 +2133,6 @@ export const LegionReviewSubmitResponse = /* @__PURE__ */ lazySchema(
     })
 );
 
-export const LegionIssueStatusRequest = /* @__PURE__ */ lazySchema("LegionIssueStatusRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issue: nonEmptyString,
-    status: z.enum(["todo", "backlog", "icebox"]),
-    expectedSequence: z.number().int().positive(),
-  })
-);
-
 export const LegionProjectPauseRequest = /* @__PURE__ */ lazySchema(
   "LegionProjectPauseRequest",
   () =>
@@ -2196,6 +2174,28 @@ export const LegionProjectP0BoundClearRequest = /* @__PURE__ */ lazySchema(
       grantId: nonEmptyString,
       reason: nonEmptyString,
     })
+);
+
+const checkRescheduleFields = () => ({
+  issue: issueKey,
+  openedAt: timestamp,
+  looks: z.number().int().nonnegative(),
+  wakeAt: timestamp,
+});
+
+export const LegionCheckRescheduleRequest = /* @__PURE__ */ lazySchema(
+  "LegionCheckRescheduleRequest",
+  () => z.strictObject({ grantId: nonEmptyString, ...checkRescheduleFields() })
+);
+
+export const LegionOperatorCheckRescheduleRequest = /* @__PURE__ */ lazySchema(
+  "LegionOperatorCheckRescheduleRequest",
+  () => z.strictObject(checkRescheduleFields())
+);
+
+export const LegionCheckRescheduleResponse = /* @__PURE__ */ lazySchema(
+  "LegionCheckRescheduleResponse",
+  () => z.object({ wakeAt: timestamp })
 );
 
 const oneGiveUp = /* @__PURE__ */ lazySchema("oneGiveUp", () => ({
@@ -2275,13 +2275,6 @@ export const LegionGateRegisterRequest = /* @__PURE__ */ lazySchema(
     })
 );
 
-export const LegionWaveReleaseRequest = /* @__PURE__ */ lazySchema("LegionWaveReleaseRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issues: z.array(nonEmptyString),
-  })
-);
-
 export const LegionPhaseBackwardRequest = /* @__PURE__ */ lazySchema(
   "LegionPhaseBackwardRequest",
   () =>
@@ -2333,13 +2326,6 @@ export const LegionRootCloseRequest = /* @__PURE__ */ lazySchema("LegionRootClos
     grantId: nonEmptyString,
     issue: nonEmptyString,
     reason: nonEmptyString,
-  })
-);
-
-export const LegionChildRequest = /* @__PURE__ */ lazySchema("LegionChildRequest", () =>
-  z.strictObject({
-    grantId: nonEmptyString,
-    issue: nonEmptyString,
   })
 );
 
@@ -2566,7 +2552,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionGrantResponse: ["grantId"],
   LegionControllerNoticeResponse: ["issue", "notice"],
   LegionErrorResponse: ["error", "code"],
-  LegionWaveReleaseResponse: ["held[].issue"],
   LegionProjectPauseResponse: [
     "pause.by|0.kind",
     "pause.by|1.kind",

@@ -460,6 +460,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
 		case "GET /api/v2/issues/LEGION-209/workflow":
 			body := teamJSON
 			if teamStopped.Load() {
@@ -482,6 +484,11 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			}
 			writeOutsideTaskTestJSON(t, w, current)
 		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1":
+			if r.URL.RawQuery != "report_write_route=reports" {
+				t.Errorf("outside launch confirmation did not request the durable report binding: %s", r.URL)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			var binding report.Binding
 			if err := json.NewDecoder(r.Body).Decode(&binding); err != nil || binding.TeamRun != team.TeamRun || binding.ReadinessRevision != 7 || binding.BindingID == "" {
 				t.Errorf("confirmation = %+v, %v", binding, err)
@@ -489,7 +496,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				return
 			}
 			confirmed.Add(1)
-			_ = json.NewEncoder(w).Encode(report.Confirmation{Placement: &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue}})
+			writeOutsideTaskTestJSON(t, w, report.Confirmation{
+				Placement:        &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue},
+				ReportWriteRoute: "reports",
+			})
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/close":
 			var request dispatch.TaskReleaseClose
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun ||

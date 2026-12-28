@@ -61,7 +61,6 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 		t.Fatal(err)
 	}
 	queue.lifecycleHandlers = []intake.Handler{engine}
-	engine.UseTaskSynchronize()
 	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
 	defer consumers.Close()
 

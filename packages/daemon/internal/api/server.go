@@ -108,7 +108,6 @@ type Options struct {
 	ClaimTasks           ClaimTaskReader
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
-	StatusWriteRead      func(ctx context.Context, route, issue string)
 	Pause                PauseService
 	P0BoundConfigured    *int
 	PodReleases          PodReleaseConfirmer
@@ -191,7 +190,6 @@ type server struct {
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
 	gateRead                 func(ctx context.Context, issue string)
-	statusWriteRead          func(ctx context.Context, route, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	completions              workflowcore.CompletionRunner
@@ -290,7 +288,6 @@ func newServer(opts Options) *server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
-		statusWriteRead:          opts.StatusWriteRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,
@@ -375,7 +372,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
-		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
@@ -387,7 +383,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
-		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
@@ -397,7 +392,9 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
-		{"POST /legion/v1/children/rerun", s.rerunChild},
+		{"POST /legion/v1/issues/status", s.removedStatusRoute},
+		{"POST /legion/v1/waves/release", s.removedWaveReleaseRoute},
+		{"POST /legion/v1/children/rerun", s.removedChildRerunRoute},
 		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
@@ -405,6 +402,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
+		{"POST " + checkRescheduleRoute, s.controllerCheckReschedule},
 		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
 		{"GET /legion/v1/issues/pod-release-records", s.stateReader(s.podReleaseRecords)},
 
@@ -427,6 +425,7 @@ func (s *server) routes() []route {
 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
+		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},
 		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
 		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 

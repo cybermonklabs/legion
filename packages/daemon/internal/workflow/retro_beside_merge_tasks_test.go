@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func parentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
@@ -163,4 +165,42 @@ func twoMergingRetros(t *testing.T) (*retroRig, record.Issue, int64, func()) {
 	r.at(time.Minute)
 	give("b", &b)
 	return r, root, mark, func() { give("b", &b) }
+}
+
+func TestAFailedClaimEndsOnlyItsOwnTasksRetro(t *testing.T) {
+	t.Parallel()
+	r, root, mark, _ := twoMergingRetros(t)
+	key := root.Key
+	if bounds := rowsSince(t, r.pool, key, "retro_bound", mark); len(bounds) != 0 {
+		t.Fatalf("queued retro bounds = %d; want none: no clock ends a retro", len(bounds))
+	}
+	failed := func(agent claim.Agent) intake.ClaimFailed {
+		return intake.ClaimFailed{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, agent),
+			Reason: "the pod ended", Cause: supervise.CauseDied}
+	}
+
+	r.at(25 * time.Hour)
+	if _, ends, _ := retroStepsSince(t, r.pool, key, mark); len(ends) != 0 {
+		t.Fatalf("a day after the retros opened, ends %+v; want both retros still open", ends)
+	}
+	mustTake(t, "a's agent's failed claim", r.apply("a-failed", failed("implementer")))
+	_, ends, ratings := retroStepsSince(t, r.pool, key, mark)
+	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Result == nil || *ends[0].Result != string(ResultStopped) || len(ratings) != 0 {
+		t.Fatalf("a's agent's failed claim published ends %+v and ratings %+v; want only a stopped", ends, ratings)
+	}
+	if retro := retroOfTaskNow(t, r, key, root.Generation, "a"); retro == nil || retro.Open() || retro.EndedBy != record.RetroEndAgentGone {
+		t.Fatalf("a's retro after its agent's failed claim = %+v; want it ended with its agent gone", retro)
+	}
+
+	r.at(25*time.Hour + time.Minute)
+	mustTake(t, "a's agent's failed claim again", r.apply("a-failed-again", failed("implementer")))
+	if _, replayEnds, _ := retroStepsSince(t, r.pool, key, mark); len(replayEnds) != 1 {
+		t.Fatalf("a's agent's second failed claim ended another retro: %+v", replayEnds)
+	}
+	mustTake(t, "b's agent's failed claim", r.apply("b-failed", failed("implementer-2")))
+	_, ends, ratings = retroStepsSince(t, r.pool, key, mark)
+	if len(ends) != 2 || ends[1].Task != "b" || ends[1].Result == nil || *ends[1].Result != string(ResultStopped) || len(ratings) != 0 {
+		t.Fatalf("after both failed claims, ends %+v and ratings %+v; want b stopped after a with no rating", ends, ratings)
+	}
+	issueStandsIn(t, r.pool, key, phase.Merging)
 }

@@ -86,7 +86,7 @@ func TestNativeMergerGetsCapacityForAnUnboundRetainedMerge(t *testing.T) {
 	testReturnedTaskCapacity(t, nativeMergerReturns)
 }
 
-func TestReopenedDependencyInvalidatesAdmissionAtTheSameIssueRevision(t *testing.T) {
+func TestReopenedDependencyInvalidatesAdmissionByItsEligibilityEvent(t *testing.T) {
 	testFreshGrantAfterDispatchChange(t, reopenBeforeGrant)
 }
 
@@ -450,9 +450,11 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 		if after.Revision <= before.Revision || after.Status != "backlog" || after.Admission.Eligible {
 			t.Fatalf("the later stop did not park the candidate at its new revision: %+v", after)
 		}
-	} else if after.Revision != before.Revision || after.Admission.Eligible || !slices.Contains(after.Admission.BlockedBy, blocker) {
-		t.Fatalf("reopening the dependency must change only eligibility: wanted revision %d and blocker %s, got revision %d and %+v",
-			before.Revision, blocker, after.Revision, after.Admission)
+	} else if after.Revision != before.Revision+1 || after.Admission.Eligible || !slices.Contains(after.Admission.BlockedBy, blocker) {
+		t.Fatalf("reopening the dependency must move the candidate one revision and block it: wanted revision %d and blocker %s, got revision %d and %+v",
+			before.Revision+1, blocker, after.Revision, after.Admission)
+	} else {
+		onlyEligibilityMoved(t, board.base, candidate, blocker, before.Revision)
 	}
 	if answer != wantAnswer {
 		t.Fatalf("Dispatch answered the earlier grant for revision %d with %d, want %d", before.Revision, answer, wantAnswer)
@@ -748,6 +750,24 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 		if slot.Attempt == "" || len(view.Attempts) != 1 {
 			t.Fatalf("%s after promotion has attempts %+v, want one Dispatch attempt for its tester", key, view.Attempts)
 		}
+	}
+}
+
+func onlyEligibilityMoved(t *testing.T, baseURL, issue, blocker string, revision int64) {
+	t.Helper()
+	var events []scratchEvent
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+issue+"/events", nil, &events)
+	moved := slices.DeleteFunc(events, func(event scratchEvent) bool { return event.Seq != revision+1 })
+	var eligibility struct {
+		Key           string   `json:"key"`
+		Eligible      *bool    `json:"eligible"`
+		UnmetBlockers []string `json:"unmet_blockers"`
+	}
+	if len(moved) != 1 || moved[0].Seq != revision+1 || moved[0].Type != "issue.eligibility_changed" ||
+		json.Unmarshal(moved[0].Payload, &eligibility) != nil || eligibility.Key != issue ||
+		eligibility.Eligible == nil || *eligibility.Eligible || !slices.Equal(eligibility.UnmetBlockers, []string{blocker}) {
+		t.Fatalf("the events of %s at revision %d = %+v, want one issue.eligibility_changed naming %s as its one unmet blocker",
+			issue, revision+1, moved, blocker)
 	}
 }
 

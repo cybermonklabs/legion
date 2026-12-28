@@ -2730,19 +2730,66 @@ export class DispatchClient {
     issue: string,
     run: string,
     input: WorkflowRunReportInput,
+    signal: AbortSignal | undefined,
+    requestKey: string
+  ): Promise<WorkflowRunReportReceipt> {
+    return this.#workflowRunReport(issue, run, input, { requestKey }, signal);
+  }
+
+  async readWorkflowRunReportReceipt(
+    issue: string,
+    run: string,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id"> & { readonly receiptId: string },
     signal?: AbortSignal
   ): Promise<WorkflowRunReportReceipt> {
+    const { receiptId, ...report } = input;
+    return this.#workflowRunReport(issue, run, report, { receiptId }, signal);
+  }
+
+  async #workflowRunReport(
+    issue: string,
+    run: string,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id">,
+    request: { readonly requestKey: string } | { readonly receiptId: string },
+    signal: AbortSignal | undefined
+  ): Promise<WorkflowRunReportReceipt> {
+    const runId = run.toLowerCase();
+    const path = ["api", "v2", "issues", issue, "runs", runId, "reports"];
+    const receiptId = "receiptId" in request ? request.receiptId.toLowerCase() : undefined;
+    const retryWords =
+      receiptId === undefined
+        ? "Send the same handoff_complete call again to get its receipt."
+        : "Read the same report receipt again.";
     const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
     let answer: unknown;
     try {
-      answer = await this.#json(
-        "PUT",
-        ["api", "v2", "issues", issue, "runs", run, "report"],
-        input,
-        undefined,
-        signal
-      );
+      answer =
+        "requestKey" in request
+          ? await this.#json("PUT", path, input, undefined, signal, {}, {
+              [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+            })
+          : await this.#json(
+              "GET",
+              [...path, request.receiptId.toLowerCase()],
+              undefined,
+              undefined,
+              signal
+            );
     } catch (error) {
+      if (
+        receiptId === undefined &&
+        (error instanceof DispatchNoRouteError ||
+          isNoRoute(error) ||
+          (error instanceof DispatchServiceError &&
+            error.fromDispatch &&
+            error.status === 404 &&
+            error.code === "NO_ROUTE" &&
+            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
+      ) {
+        throw new Error(
+          "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
+        );
+      }
       if (
         error instanceof DispatchServiceError &&
         error.fromDispatch &&
@@ -2753,22 +2800,19 @@ export class DispatchClient {
           new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
         );
       }
-      throw new Error(
-        "Dispatch did not confirm the task report. " +
-          "Send the same handoff_complete call again to get its receipt."
-      );
+      throw new Error(`Dispatch did not confirm the task report. ${retryWords}`);
     }
     const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
     if (
       !parsed.success ||
       parsed.data.issue !== issue ||
-      parsed.data.run !== run ||
-      parsed.data.launch !== input.launch
+      parsed.data.run !== runId ||
+      parsed.data.launch !== input.launch ||
+      (receiptId === undefined
+        ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
+        : parsed.data.id !== receiptId)
     ) {
-      throw new Error(
-        "Dispatch did not return a receipt for this task report. " +
-          "Send the same handoff_complete call again to get its receipt."
-      );
+      throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
     }
     const redactValues = (fields: Record<string, unknown>): void => {
       for (const field in fields) {

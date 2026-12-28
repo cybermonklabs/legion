@@ -53,6 +53,13 @@ func (r *ownerStepsRig) childInBacklog() string {
 	return created.Key
 }
 
+func (r *ownerStepsRig) moveChildToTodo(child string) {
+	r.t.Helper()
+	var moved createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, &moved)
+	r.relayIssueEvent(child, "todo", "issue.updated", moved)
+}
+
 func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.StoredPlan {
 	r.t.Helper()
 	ctx := context.Background()

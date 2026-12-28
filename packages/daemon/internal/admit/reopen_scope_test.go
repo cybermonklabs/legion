@@ -23,7 +23,6 @@ import (
 func TestNativeReopenCarriesItsRequestIndependentlyOfTheLateFailure(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	admission.engine.UseTaskSynchronize()
 	const root, result = "LEGION-REOPEN-SCOPE", "a45df778-7cbd-44bf-88a8-904d3f019d26"
 	const older = "46b9281f-d609-45a2-b310-a6c77ed36863"
 	const scope = "Change only the published handover instructions."
@@ -88,7 +87,6 @@ func TestNativeReopenCarriesItsRequestIndependentlyOfTheLateFailure(t *testing.T
 func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	admission.engine.UseTaskSynchronize()
 	const root = "LEGION-897"
 	const reopenSeq = 16
 	putIssue(t, pool, record.Issue{

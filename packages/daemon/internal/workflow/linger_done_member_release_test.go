@@ -77,7 +77,6 @@ func rootDoneCloseReleasesDoneMembers(t *testing.T, taskSync bool) {
 	closed := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.closed", Status: record.DoneStatus, Title: root.Title, Rank: root.Rank, DaemonActor: true}
 	if taskSync {
-		engine.UseTaskSynchronize()
 		verified := time.Now()
 		closed.VerifiedCloseAt = &verified
 	}

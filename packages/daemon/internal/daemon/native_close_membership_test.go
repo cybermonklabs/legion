@@ -149,7 +149,6 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 			})
 			client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 			engine := workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			admission := admit.New(r.records, engine, 1, r.cfg.Project, quietLogger())
 			work := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, records: r.records,
 				engine: engine, log: quietLogger(), now: time.Now}

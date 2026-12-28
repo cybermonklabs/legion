@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -249,7 +250,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
 	back := returnClause(returns)
-	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
+	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open. A child leaves the workflow when it closes, or when an authorized person or the project controller moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself. "+coreworkflow.StartChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
@@ -315,9 +316,13 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if hold.Readmission, err = e.queuedReadmission(ctx, tx, s, role, worker); err != nil {
 			return false, err
 		}
-		if undeliveredStart(issue, stands, role, owed) {
+		stopped := fmt.Sprintf("the admission pass stopped the %s's %s phase", role, stands)
+		switch {
+		case undeliveredStart(issue, stands, role, owed):
 			hold.Cause = fmt.Sprintf("its start of %s was written and had not reached the %s", stands, role)
-		} else {
+		case !phaseTaken(issue, entry):
+			hold.Cause = stopped
+		default:
 			var named claim.Token
 			if recordsSteps(issue) {
 				project, err := claim.ProjectToken(issue.Project)
@@ -328,7 +333,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 					return false, err
 				}
 			}
-			hold.Cause, hold.Ended, hold.EndedClaim = fmt.Sprintf("the admission pass stopped the %s's %s phase", role, stands), role, worker
+			hold.Cause, hold.Ended, hold.EndedClaim = stopped, role, worker
 			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role, Claim: named,
 				Generation: issue.Generation, Phase: stands, Entry: entry.Entry.Entry}); err != nil {
 				return false, err
@@ -400,6 +405,10 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 		}
 	}
 	return false
+}
+
+func phaseTaken(issue record.Issue, entry record.Run) bool {
+	return !recordsSteps(issue) || (entry.Entry.Entry > 0 && entry.Ref.Generation() == issue.Generation)
 }
 
 func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -646,8 +655,7 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	var ending string
 	if requester == claim.RoleArchitect {
-		ending = fmt.Sprintf("Act on the children: release one that should run, or move one out from under %s to an issue outside its tree or to no parent. %s %s",
-			issue.Key, otherProjectChild, endChildWords)
+		ending = "Act on the children. " + coreworkflow.StartChildWords + " " + coreworkflow.RedistributeChildWords + " " + otherProjectChild + " " + endChildWords
 	} else {
 		ending = fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", issue.Key)
 	}

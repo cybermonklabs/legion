@@ -23,7 +23,7 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
@@ -59,8 +59,8 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 	}
 
 	called := len(rig.rt.Calls())
-	rig.written("rerun", childAt("todo", 4))
-	rig.written("rerun-redelivered", childAt("todo", 4))
+	rig.personMoves("rerun", childAt("todo", 4), doorRootArchitect)
+	rig.personMoves("rerun-redelivered", childAt("todo", 4), doorRootArchitect)
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	if child.Phase != phase.Planning || child.Generation <= started.Generation {
@@ -80,7 +80,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 
 	rig.boot(doorChild, claim.RoleArchitect, before.Session)
 	rig.drain()
-	rig.written("rerun-replayed-after-launch", childAt("todo", 4))
+	rig.personMoves("rerun-replayed-after-launch", childAt("todo", 4), doorRootArchitect)
 	rig.drain()
 	if got := launchesSince(rig.rt, token, called); len(got) != 1 {
 		t.Fatalf("the duplicate resume delivery launched the child's architect %d times, want one launch total", len(got))
@@ -94,7 +94,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTodo(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
@@ -126,7 +126,7 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 	}
 
 	called := len(rig.rt.Calls())
-	rig.written("rerun", childAt("todo", 4))
+	rig.personMoves("rerun", childAt("todo", 4), doorRootArchitect)
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || len(launchesSince(rig.rt, token, called)) != 0 {
 		t.Fatalf("the child after its architect's rerun = %s stopped by %q with launches %+v; want it still held by %s with nothing launched",

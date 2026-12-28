@@ -72,9 +72,9 @@ type doneByChecksIssueSpec struct {
 
 type doneByChecksRig struct {
 	*stepRecordsRig
-	standIn                             *doneByChecksGitHub
-	controllerSession, controllerSecret string
-	readAfterDispatchMerge              bool
+	standIn                *doneByChecksGitHub
+	controllerSession      string
+	readAfterDispatchMerge bool
 }
 
 func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
@@ -116,7 +116,6 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
-	r.controllerSecret = registered.Secret
 	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }

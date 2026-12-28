@@ -153,7 +153,6 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 				snapshot: &snapshot,
 			}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			queue := nativeStopQueue(t, pool, records, board, engine)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			before := ends()
@@ -285,7 +284,6 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			}
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored}, log: map[string][]json.RawMessage{root: tc.log}, snapshot: &snapshot}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			queue := nativeStopQueue(t, pool, records, board, engine)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			read := func() {
@@ -368,7 +366,6 @@ func TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty(t *testing.T) {
 		pageErr:         unreachable,
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	queue := nativeStopQueue(t, pool, records, board, engine)
 	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 	read := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3}

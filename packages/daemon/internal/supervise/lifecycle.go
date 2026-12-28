@@ -252,6 +252,24 @@ func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func
 	m.arm(TimerRelaunch, wait, "")
 }
 
+// RetryWaitingLaunch tries at once the launch that waits out its relaunch timer, as when the admission
+// its start waited for is given. It answers whether a launch waited; a launch that waits for a report
+// or waits out its launch failures keeps its timer.
+func (m *Machine) RetryWaitingLaunch() bool {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "RetryWaitingLaunch"
+	a, armed := m.timers[TimerRelaunch]
+	if !armed || m.evicted.Load() || m.relaunch == nil || m.relaunch.report != (ReportWait{}) || !m.relaunch.until.IsZero() {
+		return false
+	}
+	if a.cancel != nil {
+		a.cancel.Stop()
+	}
+	go m.fire(Timer{Claim: m.claim.Token, Kind: TimerRelaunch, Generation: m.claim.Generation, Seq: a.seq, DeliveryID: a.deliveryID})
+	return true
+}
+
 func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
 	m.disarm(TimerRelaunch)
 	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),

@@ -258,8 +258,7 @@ func retroEndSparesSecondClaim(t *testing.T) {
 		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, checkOpened); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,
-			checkOpened.Add(RetroAfterCloseBound), want, 0)
+		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, want, 0)
 	})
 	mark := lastOutboxID(t, rig.pool)
 	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,
@@ -425,48 +424,6 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-func suspendedOwnerReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		role claim.Role
-		seed func(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact)
-	}{
-		{"the boot's resume by rule", claim.RoleImplementer, seedBootsSuspendedStep},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			const key = "LEGION-208"
-			pool := migratedPool(t)
-			engine, id, fact := tc.seed(t, pool)
-			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
-				t.Fatalf("apply %s: %v", id, err)
-			}
-			second, own := walkSecondAgent(t, key, tc.role), claim.Token(treeRoleToken(t, key, tc.role))
-			var named, ownStarts []record.SuperviseRequest
-			for _, start := range superviseRowsOf(t, pool, key, "start") {
-				token, err := start.ClaimOf("legion", key)
-				if err != nil {
-					t.Fatalf("read the claim of a start of %s: %v", key, err)
-				}
-				switch token {
-				case second:
-					named = append(named, start)
-				case own:
-					ownStarts = append(ownStarts, start)
-				}
-			}
-			if len(named) != 1 || named[0].Role != tc.role || !named[0].RuleResume {
-				t.Fatalf("%s queued the starts %+v naming the second claim %s, want one rule resume of the %s: queuedPhaseOwners must reach the stored suspended claim that works the step",
-					tc.name, named, second, tc.role)
-			}
-			if len(ownStarts) != 0 {
-				t.Fatalf("%s queued the starts %+v of the role's own claim %s, which works no step, want none beside the second claim's", tc.name, ownStarts, own)
-			}
-		})
-	}
-}
-
 func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -540,7 +497,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"leave names the second claim of a role of a leaving issue in its end_session row", leaveReachesSecondClaim},
 		{"beginLinger names the second claim of a role of a lingering tree's member in its end_session row", beginLingerReachesSecondClaim},
 		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
-		{"queuedPhaseOwners starts the second claim that works an ended owner's step", suspendedOwnerReachesSecondClaim},
 		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })

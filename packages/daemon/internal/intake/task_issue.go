@@ -29,7 +29,9 @@ type IssueHint struct {
 	Event     int64
 	Kind      string
 	Reload    bool
+	Labelled  bool
 	Lifecycle bool
+	Priority  bool
 }
 
 type taskRootReopen struct {
@@ -72,12 +74,17 @@ type taskLifecyclePayload struct {
 	Changed           []string `json:"changed"`
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
+	Labels            []string `json:"labels"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
 	var payload taskLifecyclePayload
 	err := json.Unmarshal(event.Payload, &payload)
 	return payload, err
+}
+
+func (p taskLifecyclePayload) labelsTriageIssue() bool {
+	return p.Status == "triage" && slices.Contains(p.Changed, "labels") && dispatch.CarriesLegionLabel(p.Labels)
 }
 
 func taskIssueParked(status string) bool {
@@ -87,6 +94,12 @@ func taskIssueParked(status string) bool {
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" ||
 		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) changesPriority() bool {
+	return slices.ContainsFunc(p.Changed, func(field string) bool {
+		return field == "priority" || field == "resolved_priority" || field == "priority_from"
+	})
 }
 
 type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
@@ -976,7 +989,9 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		if err != nil {
 			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
+		hint.Labelled = payload.labelsTriageIssue()
 		hint.Lifecycle = payload.canChangeWork()
+		hint.Priority = payload.changesPriority()
 	}
 	return hint, true, nil
 }

@@ -92,6 +92,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/report",
     ],
 )
 

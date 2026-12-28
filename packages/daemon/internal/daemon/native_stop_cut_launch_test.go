@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,7 +35,7 @@ const (
 )
 
 // A role natively stopped while the outbox launches the start that carries its next entry must stay stopped: the
-// entry sweep and the admission pass that follow must queue no start for it. The outbox finishes the cut row
+// fact's pass and the admission pass that follow must queue no start for it. The outbox finishes the cut row
 // before it hands the claim the entry's task (outbox.go, ErrStartStopped), so the claim stays one entry behind.
 func TestNativeStopCutLaunchStartsNoRoleAgain(t *testing.T) {
 	t.Parallel()
@@ -75,22 +76,22 @@ func TestNativeStopCutLaunchStartsNoRoleAgain(t *testing.T) {
 				t.Fatalf("after the stop the claim is %s, locator %v, session %q; want queued, released, session %q kept",
 					after.State, after.Locator, after.Session, before.Session)
 			}
-			// The given entry is a diagnostic, not the property: a fix may record the cut entry as given or may make the sweep
-			// see the stop. Either way the sweep and the tick below must queue no start.
+			// The given entry is a diagnostic, not the property: a fix may record the cut entry as given or may make the pass
+			// see the stop. Either way the pass and the tick below must queue no start.
 			t.Logf("after the cut launch the claim's given entry is %d in memory and %d stored (the start row carried entry %d)",
 				after.GivenEntryOf(claim.RoleTester), r.storedGiven(), nativeCutEntry)
 			if rows := r.starts(); rows != 0 {
 				t.Fatalf("the cut start row is left in the outbox: %d start rows, want 0", rows)
 			}
 
-			r.sweep("native-cut-sweep")
+			r.pass("native-cut-pass")
 			if rows := r.starts(); rows != 0 {
-				t.Errorf("the entry sweep queued %d start rows for the natively stopped %s of %s, want none: the stop must hold",
+				t.Errorf("the fact's pass queued %d start rows for the natively stopped %s of %s, want none: the stop must hold",
 					rows, claim.RoleTester, nativeCutMember)
 			}
 			r.tick("native-cut-tick")
 			if rows := r.starts(); rows != 0 {
-				t.Errorf("after the entry sweep and an admission tick the natively stopped %s of %s has %d start rows, want none",
+				t.Errorf("after the fact's pass and an admission tick the natively stopped %s of %s has %d start rows, want none",
 					claim.RoleTester, nativeCutMember, rows)
 			}
 		})
@@ -107,9 +108,9 @@ func TestNativeStopCutLaunchStartsNoRoleAgain(t *testing.T) {
 			t.Fatalf("after the uncut launch the claim's given entry is %d, want %d: the rig's start row did not hand over its entry",
 				given, nativeCutEntry)
 		}
-		r.sweep("uncut-sweep")
+		r.pass("uncut-pass")
 		if rows := r.starts(); rows != 0 {
-			t.Fatalf("after the uncut launch the entry sweep queued %d start rows, want none: a start in the stopped cases would not be the cut's",
+			t.Fatalf("after the uncut launch the fact's pass queued %d start rows, want none: a start in the stopped cases would not be the cut's",
 				rows)
 		}
 	})
@@ -117,11 +118,11 @@ func TestNativeStopCutLaunchStartsNoRoleAgain(t *testing.T) {
 		t.Parallel()
 		r := newNativeCutRig(t)
 		if rows := r.starts(); rows != 0 {
-			t.Fatalf("start rows before the sweep = %d, want 0", rows)
+			t.Fatalf("start rows before the pass = %d, want 0", rows)
 		}
-		r.sweep("never-ran-sweep")
+		r.pass("never-ran-pass")
 		if rows := r.starts(); rows != 1 {
-			t.Fatalf("the entry sweep queued %d start rows for the queued %s one entry behind, want 1: without it the no-start check of the stopped cases could not fail",
+			t.Fatalf("the fact's pass queued %d start rows for the queued %s one entry behind, want 1: without it the no-start check of the stopped cases could not fail",
 				rows, claim.RoleTester)
 		}
 	})
@@ -187,7 +188,6 @@ func newNativeCutRig(t *testing.T) *nativeCutRig {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
 		now: time.Now, stateDir: t.TempDir(), handlers: []intake.Handler{&claimFailures{}}}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	r := &nativeCutRig{t: t, ctx: ctx, pool: pool, records: records, claims: claims, sup: sup, m: m, token: token, runner: runner,
 		engine: engine, admission: admission, onSpawn: func(f func(context.Context) error) { rt.OnSpawn = f }}
@@ -261,13 +261,29 @@ func (r *nativeCutRig) starts() int {
 	return n
 }
 
-// sweep runs the daemon's own entry sweep tick (workflowRuntime.applyEntrySweep): it reads the sweep's candidates,
-// reads Dispatch's plan answers for them, asks the gate, and applies intake.EntrySweep to the workflow and admission.
-func (r *nativeCutRig) sweep(string) {
+// pass applies a fact naming the member, with Dispatch's plan answer for it read first, and then pays each admission
+// pass that fact owes through the daemon's own owed pass (workflowRuntime.applyOwedAdmissionPass). A pass a fact
+// naming an issue caused is the one that runs the entry repair (resumeSlottedEntries, owedWorkerEntries).
+func (r *nativeCutRig) pass(id string) {
 	r.t.Helper()
+	ctx := r.admission.ReadTaskAdmission(pg.Worker(r.ctx, pg.ClassSupervise), []string{nativeCutMember})
+	if _, err := intake.ApplyFact(ctx, r.pool, "catch-up", id, intake.CatchUpApplied{Issue: nativeCutMember}, r.engine, r.admission); err != nil {
+		r.t.Fatalf("apply the catch-up %s: %v", id, err)
+	}
 	w := &workflowRuntime{pool: r.pool, records: r.records, admission: r.admission, handlers: []intake.Handler{r.engine, r.admission},
 		dispatchProject: "LEGION", bootID: "native-cut-boot", log: quietLogger()}
-	w.applyEntrySweep(pg.Worker(r.ctx, pg.ClassSupervise), time.Now())
+	for paid := 0; ; paid++ {
+		owed, settled, last := r.admission.OwedPasses()
+		if owed <= settled {
+			return
+		}
+		if paid == 3 {
+			r.t.Fatalf("the owed passes after %s did not settle: owed %d, paid %d", id, owed, settled)
+		}
+		if _, err := w.applyOwedAdmissionPass(ctx, fmt.Sprintf("owed-pass:%s:%d", id, paid), intake.OwedPass{Since: last.Began}); err != nil {
+			r.t.Fatalf("pay the owed pass %d after %s: %v", paid, id, err)
+		}
+	}
 }
 
 func (r *nativeCutRig) tick(id string) {

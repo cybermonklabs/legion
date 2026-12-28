@@ -281,7 +281,6 @@
 ["TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued"]	300
 ["TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting"]	300
 ["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300
-["TestEachArchitectWakeArmSaysWordsOfItsOwn"]	300
 ["TestEachGiveUpIsCountedInExactlyOneNotice"]	300
 ["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300
 ["TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads"]	300
@@ -323,7 +322,6 @@
 ["TestHashGateBasisTransitionsReadThePersonsOwnApproval"]	300
 ["TestHashGateOpenRule"]	300
 ["TestHashGatePersonsOwnApprovalHoldsTheStep"]	300
-["TestHeadStatesReadsEachCheckAsItWasPut"]	300
 ["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300
 ["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300
 ["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300
@@ -385,7 +383,6 @@
 ["TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading"]	300
 ["TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem"]	300
 ["TestOwnersNewestPlanReadsOnlyAnOwnersGift"]	300
-["TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations"]	300
 ["TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites"]	300
 ["TestPauseDueIndexMatchesPauseHolds"]	300
 ["TestPauseHeldRowsNamesAKeyedClaim"]	300
@@ -401,7 +398,6 @@
 ["TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry"]	300
 ["TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery"]	300
 ["TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree"]	300
-["TestProjectClaimsSelectsRequestedIssuesAndProject"]	300
 ["TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites"]	300
 ["TestPutDispatchIssueTakesOnlyAFresherObservation"]	300
 ["TestPutDispatchIssueWritesNothingWithoutASequence"]	300
@@ -480,7 +476,6 @@
 ["TestTaskReferencesKeepIssueAndGeneration"]	300
 ["TestTheArchitectEntryWaitRoundTrips"]	300
 ["TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds"]	300
-["TestTheArchitectWakeMarkTellsOncePerArmAndRun"]	300
 ["TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised"]	300
 ["TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut"]	300
 ["TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren"]	300
@@ -490,7 +485,6 @@
 ["TestTheBootQueuesTheAttestationsOfOpenRuns"]	300
 ["TestTheBootResetAnswersEachStepWhoseAnswerItMoves"]	300
 ["TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest"]	300
-["TestTheCheckStatesCursorIsRaisedAndNeverLowered"]	300
 ["TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration"]	300
 ["TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn"]	300
 ["TestTheClaimAStartRunsAStepOnIsTheClaimOfItsPlanStep"]	300

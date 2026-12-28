@@ -79,7 +79,6 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 			snapshot:        &snapshot,
 		}
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-		engine.UseTaskSynchronize()
 		queue := nativeStopQueue(t, pool, records, board, engine)
 		queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 		before := ends()
@@ -111,7 +110,6 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 			snapshot:        &snapshot,
 		}
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-		engine.UseTaskSynchronize()
 		queue := nativeStopQueue(t, pool, records, board, engine)
 		queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 
@@ -132,7 +130,6 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 		backlog := nativeParkMove(2, person, "backlog", "")
 		board := nativeParkBoard(map[int64]json.RawMessage{1002: backlog, 1003: nativeParkMove(3, person, "todo", ""), 1004: notice(nativeParkChild, 4)})
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-		engine.UseTaskSynchronize()
 		queue := nativeStopQueue(t, pool, records, board, engine)
 		if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
 			t.Fatal(err)
@@ -160,7 +157,6 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 		backlog := nativeParkMove(2, person, "backlog", "")
 		board := nativeParkBoard(map[int64]json.RawMessage{1002: backlog, 1003: notice(nativeParkChild, 3), 1004: nativeParkMove(4, person, "todo", "")})
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-		engine.UseTaskSynchronize()
 		queue := nativeStopQueue(t, pool, records, board, engine)
 		if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
 			t.Fatal(err)

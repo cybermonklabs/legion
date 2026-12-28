@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // joinedInputRig is one issue whose joined task merges inputs that each passed on a pull request of
@@ -328,19 +329,33 @@ func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
 // TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest follows a review of a joined input that
 // passed on the input's own pull request while CI still ran at the reviewed head, so the review
 // waits on its checks. Before that CI ends, the input's pull request takes a forward merge of main,
-// or closes: it never merges, because the joined pull request carries the input. When the joined
-// pull request holds the review's report, the review reads its checks there, and the end of the CI
-// settles the review's pass. When no joined pull request holds the report, the review keeps reading
-// the input's pull request, which no longer stands at the reviewed head, and keeps waiting.
+// or closes: it never merges, because the joined pull request carries the input. Once the pull
+// request of the joined task, which joins the reviewed input, is open, the review reads its own CI
+// at the reviewed commit and names the joined pull request. That is so where the joined head is
+// the reviewed commit, where it is a join commit on that commit, and where it lacks that commit.
+// The end of the CI then settles the review to a standing pass. The gate's joined containment
+// proof still decides the joined merge: where the joined head lacks the reviewed commit, the gate
+// names the standing review a missing task check, and the joined pull request carries nothing.
+// When no joined pull request joins the input, the review keeps reading the input's pull request,
+// which no longer stands at the reviewed head, and keeps waiting.
 func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
+	const (
+		joinedAtInput = "the joined head is the reviewed commit"
+		joinCommit    = "the joined head is a join commit on the reviewed commit"
+		joinedApart   = "the joined head lacks the reviewed commit"
+		noJoin        = "no joined pull request"
+	)
 	for _, tc := range []struct {
-		name        string
-		forward     bool
-		joinedHolds bool
+		name    string
+		forward bool
+		joined  string
 	}{
-		{name: "a forward merge moved the input pull request", forward: true, joinedHolds: true},
-		{name: "the input pull request closed before the joined merge", joinedHolds: true},
-		{name: "no joined pull request holds the review", joinedHolds: false},
+		{name: "a forward merge moved the input pull request", forward: true, joined: joinedAtInput},
+		{name: "the input pull request closed before the joined merge", joined: joinedAtInput},
+		{name: "a join commit on the input after its forward merge", forward: true, joined: joinCommit},
+		{name: "a join commit on the input after it closed", joined: joinCommit},
+		{name: "the joined head does not contain the reviewed commit", joined: joinedApart},
+		{name: "no joined pull request joins the input", joined: noJoin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
@@ -384,21 +399,31 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			} else {
 				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
 			}
-			joinedHead := aHead
-			if !tc.joinedHolds {
-				joinedHead = r.commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
+			var joinedHead string
+			if tc.joined != noJoin {
+				switch tc.joined {
+				case joinedAtInput:
+					joinedHead = aHead
+				case joinCommit:
+					joinedHead = r.commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
+				case joinedApart:
+					joinedHead = r.commit(t, r.base, "Join a apart from its reviewed commit", map[string]string{"a.txt": "a\n", "joined.txt": "joined\n"})
+				}
+				if contains := r.contains(t, joinedHead, aHead); contains == (tc.joined == joinedApart) || (joinedHead == aHead) != (tc.joined == joinedAtInput) {
+					t.Fatalf("joined head %s for %q: contains the reviewed commit %s=%t", joinedHead, tc.joined, aHead, contains)
+				}
+				r.open(t, joinedPull, "joined", joinedHead)
+				r.run(t, "joined", "session-joined", joinedHead, joinedPull, "")
 			}
-			r.open(t, joinedPull, "joined", joinedHead)
-			r.run(t, "joined", "session-joined", joinedHead, joinedPull, "")
 			current := r.workflow(t)
 			input := current.Pull(mergewindowtest.Repo, aPull)
 			if input == nil || tc.forward && (input.State != "open" || input.Head == aHead) || !tc.forward && input.State != "closed" {
 				t.Fatalf("the input pull request is %+v, want it moved by the forward merge (%t) or closed", input, tc.forward)
 			}
-			if tc.joinedHolds {
-				reviewIs("the joined pull request holds the review while CI runs", report.TaskWaiting, joinedPull, "checks_pending", "ci-ok")
+			if tc.joined == noJoin {
+				reviewIs("no joined pull request joins the input while CI runs", report.TaskWaiting, aPull, "pull_not_current")
 			} else {
-				reviewIs("no joined pull request holds the review while CI runs", report.TaskWaiting, aPull, "pull_not_current")
+				reviewIs("the joined pull request joins the input while CI runs", report.TaskWaiting, joinedPull, "checks_pending", "ci-ok")
 			}
 
 			// The CI at the reviewed head ends. That owes this review a read of its checks, and the
@@ -424,10 +449,31 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 					t.Fatal("the settlement after the CI ended still owed work after five rounds")
 				}
 			}
-			if tc.joinedHolds {
-				reviewIs("the CI ended", report.TaskPass, joinedPull, "checks_complete")
-			} else {
+			if tc.joined == noJoin {
 				reviewIs("the CI ended", report.TaskWaiting, aPull, "pull_not_current")
+				return
+			}
+			reviewIs("the CI ended", report.TaskPass, joinedPull, "checks_complete")
+			if tc.joined != joinedApart {
+				return
+			}
+			// The review's own CI credits the joined merge with nothing: the gate's joined containment
+			// proof finds the reviewed commit outside the joined head, so it names the review.
+			reviewKey := taskSlotIn(t, r.workflow(t), "a-review").Key
+			gate, err := NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
+			if err != nil {
+				t.Fatalf("the gate's answer for #%d at %s: %v", joinedPull, joinedHead, err)
+			}
+			want := []workflowstore.MissingEvidence{{Kind: workflowstore.MissingTaskCheck, Task: reviewKey, Slug: "a-review", Expected: joinedHead, Found: aHead}}
+			if got := evidenceOfKind(gate.MissingEvidence, workflowstore.MissingTaskCheck); gate.EvidenceHead != joinedHead || !slices.Equal(got, want) {
+				t.Fatalf("the gate at %s, which lacks the reviewed commit %s, names the task checks %+v at %s; want %+v", joinedHead, aHead, got, gate.EvidenceHead, want)
+			}
+			var carried bool
+			if err := r.database.Pool.QueryRow(t.Context(), `
+				select exists (select from workflow_task_carried_heads
+				where issue_key = $1 and repository = lower($2) and pull_request = $3 and receipt_id = $4::uuid)`,
+				r.issue.Key, mergewindowtest.Repo, joinedPull, review.ID).Scan(&carried); err != nil || carried {
+				t.Fatalf("#%d at %s, which lacks the reviewed commit, carries the review %s=%t: %v", joinedPull, joinedHead, review.ID, carried, err)
 			}
 		})
 	}

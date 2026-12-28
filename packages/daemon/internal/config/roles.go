@@ -56,9 +56,6 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
 		return err
 	}
-	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
-		return err
-	}
 	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
 	for index, hook := range cfg.Hooks {
 		for _, role := range hook.Roles {

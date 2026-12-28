@@ -173,6 +173,7 @@ type issueWriteCall struct {
 	fields         updateIssueInput
 	gates          []issueDesignGate
 	closeRead      *closeCheckRead
+	closeRetry     *closeLockRetry
 	outliving      context.Context
 	adviceRoute    string
 	comment        *issueComment
@@ -249,7 +250,18 @@ func parkPlansStop(prior, status string) bool {
 // waiting issue may not see.
 var issueEligibilityActor = model.Actor{Kind: "system", ID: "issue-eligibility"}
 
-func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ issueWriteResult, attemptErr error) {
+	requestCtx := ctx
+	if call.closeRetry != nil && call.closeRetry.ctx != nil {
+		ctx = call.closeRetry.ctx
+	}
+	readingClose := true
+	defer func() {
+		if readingClose && call.closeRetry != nil && call.closeRetry.ctx != nil && call.closeRetry.ctx.Err() != nil &&
+			requestCtx.Err() == nil && errors.Is(attemptErr, context.DeadlineExceeded) {
+			attemptErr = errCloseLocksContended
+		}
+	}()
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
 	restoreRank := mutation != nil && mutation.rank != nil
@@ -397,7 +409,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 		if call.close != nil {
-			s.settleIssueBeforeClose(call.outliving, key)
+			settleCtx := call.outliving
+			if call.closeRetry.ctx != nil {
+				settleCtx = ctx
+			}
+			s.settleIssueBeforeClose(settleCtx, key)
 			read, err := s.readVerifiedCloseChecks(ctx, key)
 			if err != nil {
 				return issueWriteResult{}, err
@@ -422,11 +438,49 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+	var tx pgx.Tx
+	exact := verifiedRead.readsExactBranches()
+	if exact {
+		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
+			return issueWriteResult{}, err
+		}
+		if call.closeRetry.ctx == nil {
+			call.closeRetry.ctx, call.closeRetry.stop = s.clock().WithTimeout(ctx, closeLockRetryWindow)
+		}
+		tx, err = pool.BeginTxWithAcquireBound(requestCtx, call.closeRetry.ctx, options)
+		if errors.Is(err, store.ErrAcquireWait) {
+			return issueWriteResult{}, errCloseLocksContended
+		}
+	} else {
+		tx, err = pool.BeginTx(ctx, options)
+	}
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
+	readingClose = false
+	ctx = requestCtx
 	defer tx.Rollback(ctx)
+	var oldLockTimeout string
+	takingCloseLocks := exact
+	if exact {
+		if err := tx.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&oldLockTimeout); err != nil {
+			return issueWriteResult{}, fmt.Errorf("read the lock timeout for verified close: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
+			return issueWriteResult{}, fmt.Errorf("bound locks for verified close: %w", err)
+		}
+		defer func() {
+			var lock *pgconn.PgError
+			var rank *boardrank.Contended
+			if takingCloseLocks && (errors.As(attemptErr, &lock) && lock.Code == "55P03" || errors.As(attemptErr, &rank)) {
+				attemptErr = errCloseLocksContended
+			}
+		}()
+	}
+	if err := verifiedRead.lockDeployInputs(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}
@@ -623,6 +677,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
 	}
 	if call.close != nil {
+		if exact {
+			if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, oldLockTimeout); err != nil {
+				return issueWriteResult{}, fmt.Errorf("restore the lock timeout for verified close writes: %w", err)
+			}
+			takingCloseLocks = false
+		}
 		answered, err := s.judgeVerifiedClose(ctx, tx, before, call.close, verifiedRead, call.writer)
 		if err != nil {
 			return issueWriteResult{}, err

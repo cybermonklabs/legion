@@ -958,10 +958,10 @@ func requireFoldedChild(t *testing.T, w *workflowRuntime, seq int64, check recor
 		count(*) filter (where kind = $2),
 		count(*) filter (where (kind = $3 and payload->>'body' like '%before the checks of its goal closed it%')
 			or (kind = $4 and payload->>'kind' = 'child-closed')),
-		count(*) filter (where kind in ($5, $6) or (kind = $7 and payload->>'op' = 'start'))
+		count(*) filter (where kind = $5 and payload->>'op' = 'start')
 		from outbox where issue = $1`, writeChild, string(record.OutboxKindDispatchStatus),
-		string(record.OutboxKindDispatchMessage), string(record.OutboxKindNotice), string(record.OutboxKindCheckLook),
-		string(record.OutboxKindRetroBound), string(record.OutboxKindSupervise)).Scan(&statusWrites, &receipts, &launches); err != nil {
+		string(record.OutboxKindDispatchMessage), string(record.OutboxKindNotice),
+		string(record.OutboxKindSupervise)).Scan(&statusWrites, &receipts, &launches); err != nil {
 		t.Fatal(err)
 	}
 	if statusWrites != 0 || receipts != 0 || launches != 0 {

@@ -194,6 +194,43 @@ func deathWithRefusedLaunch(state supervise.ClaimState, task bool) func(*onItsWa
 	}
 }
 
+func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
+	return func(r *onItsWayRig) (string, time.Time) {
+		role, state := claim.RoleImplementer, supervise.StateWorking
+		if kind == "plugin" {
+			state = supervise.StateIdle
+		}
+		if kind == "registration" {
+			state = supervise.StateRegistered
+		}
+		h := r.machine(role, state, func(c *supervise.Claim) {
+			if kind == "plugin" {
+				c.PluginContract = 23
+			}
+		})
+		raised := h.clock.Now()
+		c := h.m.Claim()
+		switch kind {
+		case "repoint":
+			h.observe(runtime.StaleAddress, nil)
+		case "plugin":
+			h.handle(supervise.StalePlugin{Claim: c.Token, Trigger: "sweep"})
+		case "registration":
+			if err := h.m.Handle(r.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
+				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 23}); err == nil {
+				r.t.Fatal("the stale registration was not refused")
+			}
+		}
+		h.parked()
+		h.clock.advance(time.Minute)
+		h.observe(verdict, nil)
+		h.clock.advance(time.Minute)
+		h.observe(verdict, nil)
+		h.parked()
+		return "working", raised
+	}
+}
+
 func takeBackRefusedBeforeStart(r *onItsWayRig) (string, time.Time) {
 	h := r.machine(claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 		taskQueuedAt(r.before(150 * time.Minute))(c)
@@ -343,27 +380,6 @@ func canceledLiveReplacementDoesNotDateLaterWork(r *onItsWayRig) (string, time.T
 	h.observe(runtime.Gone, nil)
 	h.parked()
 	return "working", h.clock.Now()
-}
-
-func forgottenStallReplacementDoesNotDateLaterWork(verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
-	return func(r *onItsWayRig) (string, time.Time) {
-		h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
-		c := h.m.Claim()
-		h.handle(supervise.StallBackstop{Claim: c.Token, Bound: time.Minute,
-			Deadline: c.Step.LastStep().Add(time.Minute), Step: c.Step})
-		h.parked()
-		h.clock.advance(time.Minute)
-		h.handle(supervise.StreamToolStep{Claim: c.Token, Tool: "bash", CallID: "resumed-turn"})
-		h.handle(supervise.StreamTurnEnd{Claim: c.Token})
-		end := h.clock.Now()
-		r.wantSlot("the process resumed and ended its turn under the backstop park", "idle", end)
-		h.restart()
-		r.wantSlot("the restart forgot the backstop park", "idle", end)
-		h.clock.advance(time.Minute)
-		raised := h.clock.Now()
-		h.observe(verdict, nil)
-		return "working", raised
-	}
 }
 
 func parkedDeathRelaunchSurvivesStoreOutage(r *onItsWayRig) (string, time.Time) {

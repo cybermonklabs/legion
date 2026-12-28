@@ -7,7 +7,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -129,5 +135,82 @@ func TestPinnedProductionTesterAttachesToCompatibleReviewerPod(t *testing.T) {
 	if err != nil || tester.Sandbox == nil || tester.Sandbox.PodUID != reviewer.Sandbox.PodUID || len(g.workspaceReadsSent()) != 0 {
 		t.Fatalf("the production tester did not attach without inspecting the reviewer's Pod %s: locator %+v, reads %v, error %v",
 			reviewer.Sandbox.PodUID, tester, g.workspaceReadsSent(), err)
+	}
+}
+
+func TestPinnedProductionTesterKeepsALivePodMissingFromTheInformer(t *testing.T) {
+	t.Parallel()
+	var taken tookLaunches
+	g := supersededIssue(t, withOptions(func(o *Options) { o.LaunchTook = taken.record }))
+	spec := workerSpec(t)
+	spec.ReviewHead = strings.Repeat("b", 40)
+	spec.WaitForPodRound = true
+	g.connectRunning(otherToken, 1)
+	g.launcher(spec.Claim)
+	const oldPod = "uid-pod-old"
+	name := SandboxName(spec.Claim)
+	got := g.r.storedPod(name)
+	if got == nil || string(got.UID) != oldPod || got.Status.Phase != corev1.PodRunning {
+		t.Fatalf("missing the original running reviewer Pod: %+v", got)
+	}
+	before, err := g.r.readSandbox(g.ctx, name)
+	if err != nil || before == nil {
+		t.Fatalf("read the original Sandbox: %+v, %v", before, err)
+	}
+	if err := g.r.pods.GetStore().Delete(got); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := g.r.apiPod(g.ctx, name); err != nil || current == nil || string(current.UID) != oldPod || g.r.storedPod(name) != nil {
+		t.Fatalf("the stale informer witness needs a live API Pod and no cached Pod: %+v, %v", current, err)
+	}
+	loc, err := g.r.Spawn(g.ctx, spec)
+	var wait *runtime.AwaitingPodRound
+	if !errors.Is(err, runtime.ErrTaskPodHeld) || !errors.As(err, &wait) || wait.Pod.Sandbox == nil ||
+		wait.Pod.Sandbox.PodUID != oldPod || wait.Pod.Claim != spec.Claim || loc.Sandbox != nil {
+		t.Fatalf("production replaced or missed the live API Pod: locator=%+v error=%v", loc, err)
+	}
+	after, err := g.r.readSandbox(g.ctx, name)
+	pod, podErr := g.r.apiPod(g.ctx, name)
+	if err != nil || podErr != nil || after == nil || after.UID != before.UID || after.mode() != before.mode() ||
+		pod == nil || string(pod.UID) != oldPod || len(taken.all()) != 0 {
+		t.Fatalf("the old Sandbox or reviewer Pod changed before its round: Sandbox=%+v err=%v; Pod=%+v err=%v; taken=%v",
+			after, err, pod, podErr, taken.all())
+	}
+}
+
+func TestPinnedProductionTesterDoesNotBindToATerminatingPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	spec := workerSpec(t)
+	spec.ReviewHead = strings.Repeat("b", 40)
+	spec.WaitForPodRound = true
+	var prepared bool
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		prepared = true
+		return nil
+	}
+	g.launcher(spec.Claim)
+	name := SandboxName(spec.Claim)
+	current := g.pod(name)
+	if current == nil || string(current.UID) != reviewer.Sandbox.PodUID || current.Status.Phase != corev1.PodRunning {
+		t.Fatalf("missing the running reviewer Pod: %+v", current)
+	}
+	terminating := current.DeepCopy()
+	terminating.DeletionTimestamp = &metav1.Time{Time: g.r.now()}
+	var freshReads atomic.Int32
+	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if action.(k8stesting.GetAction).GetName() != name {
+			return false, nil, nil
+		}
+		if freshReads.Add(1) == 1 {
+			return true, current.DeepCopy(), nil
+		}
+		return true, terminating.DeepCopy(), nil
+	})
+	loc, err := g.r.Spawn(g.ctx, spec)
+	if !errors.Is(err, runtime.ErrTaskPodHeld) || prepared || loc.Sandbox != nil || freshReads.Load() < 2 {
+		t.Fatalf("production must hold on the actual same-UID terminating Pod before preparing: locator=%+v error=%v prepared=%t reads=%d",
+			loc, err, prepared, freshReads.Load())
 	}
 }

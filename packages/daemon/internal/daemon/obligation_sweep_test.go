@@ -19,8 +19,6 @@ const obligationOutboxSweep = time.Second
 
 const obligationSweepWait = time.Minute + obligationOutboxSweep
 
-const bootOnlySweepPeriod = 24 * time.Hour
-
 type obligationSweepRig struct {
 	*stepRecordsRig
 	clock *hourClock

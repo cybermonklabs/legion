@@ -405,6 +405,7 @@ test("Claude sends a bound review using the head in the report, not the review c
         run,
         launch: 2,
         binding_id: binding,
+        report_write_route: "reports",
         phase: "reviewing",
         branch: "legion/LEGION-208.part",
       },
@@ -414,7 +415,7 @@ test("Claude sends a bound review using the head in the report, not the review c
   expect(sent).toEqual([
     {
       method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${run}/report`,
+      path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
       body: {
         launch: 2,
         binding_id: binding,
@@ -471,7 +472,7 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
   const input = {
     op: "handoff_complete",
     summary: receipt.summary,
-    task_report: { run, launch: 2, binding_id: binding, phase: "step" },
+    task_report: { run, launch: 2, binding_id: binding, phase: "step", report_write_route: "reports" },
   }
   const reason = "The plan matched the work."
   await expect(
@@ -483,14 +484,14 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
   expect(sent).toEqual([
     {
       method: "PUT",
-      path: `/api/v2/issues/${claim.issue}/runs/${run}/report`,
+      path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
       body: {
         launch: 2, binding_id: binding, summary: receipt.summary, rating: 5, rating_reason: reason,
       },
     },
     {
       method: "PUT",
-      path: `/api/v2/issues/${claim.issue}/runs/${run}/report`,
+      path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
       body: { launch: 3, binding_id: binding, summary: receipt.summary },
     },
   ])

@@ -30,14 +30,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !e.taskSynchronize {
-		if err := e.startQueuedOwners(ctx, tx, owners, "boot"); err != nil {
-			return intake.Result{}, err
-		}
-		if err := e.startReleaseStopped(ctx, tx, owners); err != nil {
-			return intake.Result{}, err
-		}
-	}
 	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
 }
 
@@ -85,44 +77,7 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 	if held.Project != e.cfg.Project || !held.Ended() {
 		return intake.Result{}, fmt.Errorf("pause %d is not an ended pause of %s", fact.Pause, e.cfg.Project)
 	}
-	if e.taskSynchronize {
-		return intake.Result{}, nil
-	}
-	owners, err := e.queuedPhaseOwners(ctx, tx)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.startQueuedOwners(ctx, tx, owners, "resume")
-}
-
-func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
-	for _, owner := range owners.queued {
-		issue, at := owner.scope.issue, owner.scope.at()
-		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
-			e.logOnCommit(ctx, "workflow: the "+by+" leaves a queued claim that owns its issue's phase to the boot's relaunch of its unfinished launch",
-				"issue", issue.Key, "role", owner.role, "phase", at)
-			continue
-		}
-		if !StartFor(owner.run, owner.root, issue.Generation, at) {
-			continue
-		}
-		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
-		if err != nil {
-			return err
-		}
-		behind, err := e.startQueuedOwner(ctx, tx, owner, entry)
-		if err != nil {
-			return err
-		}
-		if behind {
-			e.logOnCommit(ctx, "workflow: the "+by+" starts a queued claim behind the entry its run names on that entry's work",
-				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry)
-			continue
-		}
-		e.logOnCommit(ctx, "workflow: the "+by+" starts a queued claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
-			"phase", at)
-	}
-	return nil
+	return intake.Result{}, nil
 }
 
 func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {

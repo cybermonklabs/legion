@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -93,23 +92,6 @@ func endDied(observation runtime.Observation) string {
 	return told + runtimeDetail + account
 }
 
-func endStalled(bound time.Duration, inTurn bool) string {
-	if inTurn {
-		return stalledTurnCause + bound.String()
-	}
-	return stalledClaimCause + bound.String()
-}
-
-func endedPastBound(bound time.Duration) string {
-	return pastBoundCause + bound.String() + ", so the daemon ended it"
-}
-
-const (
-	stalledTurnCause  = "its turn showed no progress for "
-	stalledClaimCause = "its claim showed no progress for "
-	pastBoundCause    = "its turn stayed open longer than "
-)
-
 const endEnded = "the daemon ended its session"
 
 func keepsWakePlace(cause string) bool {
@@ -121,8 +103,7 @@ func stopsFirst(cause string) bool {
 	case endStalePlugin, endRepointed:
 		return true
 	}
-	return strings.HasPrefix(cause, stalledTurnCause) || strings.HasPrefix(cause, stalledClaimCause) ||
-		strings.HasPrefix(cause, pastBoundCause)
+	return false
 }
 
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }

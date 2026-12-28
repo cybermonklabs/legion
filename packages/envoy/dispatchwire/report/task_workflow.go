@@ -200,6 +200,7 @@ type AttemptLaunch struct {
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
 	ScopeEndedAt      *time.Time        `json:"scope_ended_at,omitempty"`
 	RoleType          string            `json:"role_type,omitempty"`
+	ReportWriteRoute  string            `json:"report_write_route,omitempty" enum:"reports"`
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`

@@ -108,7 +108,7 @@ func (settleOwer) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, er
 func (settleOwer) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (s settleOwer) SettleFact(ctx context.Context, _ pgx.Tx) error {
-	s.a.oweOnce(ctx, true)
+	s.a.oweOnce(ctx, true, false)
 	return nil
 }
 
@@ -406,10 +406,10 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 	seedWaiting(t, pool, first, "A")
 	seedMirror(t, pool, first, "todo")
 	seedMirror(t, pool, blocker, "in_progress")
-	applySweep(t, pool, admission, "sweep")
+	applyLingerDeadline(t, pool, admission, "deadline")
 	before := admissionEvents(t, pool)
 	if len(before) == 0 {
-		t.Fatal("the sweep wrote no first block")
+		t.Fatal("the linger deadline wrote no first block")
 	}
 	reads.live = 0
 
@@ -442,6 +442,96 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 	}
 }
 
+func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
+	t.Parallel()
+	const held, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
+	link := intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: first,
+		Rank: "B", HandedOver: handed, Blockers: []string{blocker}}
+	owedPass := func(t *testing.T, pool *pgxpool.Pool, a *Admission, _ []intake.Handler) {
+		t.Helper()
+		if applied := settleOwedPasses(t, pool, a); applied != 1 {
+			t.Fatalf("%d owed passes paid the owes, want one", applied)
+		}
+	}
+	listed := func(t *testing.T, pool *pgxpool.Pool, a *Admission, handlers []intake.Handler) {
+		t.Helper()
+		applyUnsettled(t, pool, "supervise", "daemon-booted", intake.DaemonBooted{}, handlers...)
+		if applied := settleOwedPasses(t, pool, a); applied != 0 {
+			t.Fatalf("%d owed passes followed the listed fact's pass, want none: it paid every owe", applied)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		paused bool
+		owing  intake.Fact
+		pay    func(t *testing.T, pool *pgxpool.Pool, a *Admission, handlers []intake.Handler)
+		judged bool
+	}{
+		{name: "paused, a fact that wrote nothing owes, the owed pass pays", paused: true, owing: theWake, pay: owedPass},
+		{name: "paused, a fact that wrote nothing owes, a listed fact pays", paused: true, owing: theWake, pay: listed},
+		{name: "paused, a link owes, the owed pass pays", paused: true, owing: link, pay: owedPass, judged: true},
+		{name: "paused, a link owes, a listed fact pays", paused: true, owing: link, pay: listed, judged: true},
+		{name: "running, a fact that wrote nothing owes, the owed pass pays", owing: theWake, pay: owedPass, judged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission, reads := passCounted(t, 1)
+			reads.Store = publishingStore()
+			handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+			seedWaiting(t, pool, held, "A")
+			seedWaiting(t, pool, first, "B")
+			seedMirror(t, pool, held, "todo")
+			seedMirror(t, pool, first, "todo")
+			seedMirror(t, pool, blocker, "in_progress")
+			seedNoRankRoute(t, pool)
+			admission.HoldForCatchUp(held)
+			applyLingerDeadline(t, pool, admission, "deadline")
+			if tc.paused {
+				pauseTestProject(t, pool, fixedNow)
+			}
+			admission.ReleaseCatchUp(held)
+			applyUnsettled(t, pool, "fact", "the-owing-fact", tc.owing, handlers...)
+			if owed, paid := owedCounts(admission); owed != 2 || paid != 0 {
+				t.Fatalf("the release and the fact left the owed count %d and the count paid %d, want 2 and 0: each owes a pass", owed, paid)
+			}
+			before := admissionEvents(t, pool)
+			if len(before) == 0 {
+				t.Fatal("the linger deadline wrote no first block")
+			}
+			reads.live = 0
+
+			tc.pay(t, pool, admission, handlers)
+
+			after := admissionEvents(t, pool)
+			if (reads.live > 0) != tc.judged {
+				t.Fatalf("the paying pass read the project's live records %d times, want a read = %t", reads.live, tc.judged)
+			}
+			want := 0
+			if tc.judged {
+				want = 1
+			}
+			if got := len(after) - len(before); got != want {
+				t.Fatalf("the paying pass queued %d admission events, want %d: the block judged once where it moved", got, want)
+			}
+			if got, want := decodedBlock(t, after[len(after)-1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
+				t.Fatalf("the last block written is %v, want the block the state serves, %v", got, want)
+			}
+			if owed, paid := owedCounts(admission); owed != paid {
+				t.Fatalf("the paying pass left the owed count %d above the count paid, %d", owed, paid)
+			}
+
+			reads.live = 0
+			applyUnsettled(t, pool, "envoy", "a-later-wake", theWake, handlers...)
+			settleOwedPasses(t, pool, admission)
+			if got := len(admissionEvents(t, pool)) - len(after); reads.live != 0 || got != 0 {
+				t.Fatalf("a later fact that wrote nothing and the pass it owes read the project %d times and queued %d admission events, want neither: the block was judged once",
+					reads.live, got)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	t.Parallel()
@@ -453,7 +543,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	timer := timed(admission)
 	seedNoRankRoute(t, pool)
-	applySweep(t, pool, admission, "sweep")
+	applyLingerDeadline(t, pool, admission, "deadline")
 	before := len(admissionEvents(t, pool))
 
 	applyUnsettled(t, pool, "dispatch", "arrive", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",

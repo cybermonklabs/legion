@@ -75,7 +75,6 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 		putOutboxIssue(t, w.pool, w.records, root)
 	}
 	putOutboxIssue(t, w.pool, w.records, child)
-	w.engine.UseTaskSynchronize()
 	snaps := &listedProofSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
 		Revision: child.LastDispatchSeq, Labeled: child.HandedOver, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
 	queue, err := newTaskIssueQueue(w, snaps, snaps.apply)

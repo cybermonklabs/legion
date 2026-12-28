@@ -8,9 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -41,6 +40,7 @@ func TestJoinedReviewUsesItsOwnRunAfterAnEarlierReviewStep(t *testing.T) {
 		t.Fatalf("joined review row = %+v at %d, want step 3", row, position)
 	}
 }
+
 func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 	t.Parallel()
 	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{

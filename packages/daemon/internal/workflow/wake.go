@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -164,38 +163,4 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	}
 	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
 	return 0, architect, err
-}
-
-func settlementWorker(s TaskScope, role claim.Role, runs []record.Run) (claim.Token, error) {
-	if !recordsSteps(s.issue) {
-		return "", nil
-	}
-	var last record.Run
-	found := false
-	for _, run := range runs {
-		if run.Ref.Task() != s.taskID || run.Role != role {
-			continue
-		}
-		if run.Mark == record.RunOpen {
-			last, found = run, true
-			break
-		}
-		if !found || run.StartedAt.After(last.StartedAt) {
-			last, found = run, true
-		}
-	}
-	if found {
-		project, err := claim.ProjectToken(s.issue.Project)
-		if err != nil {
-			return "", err
-		}
-		if worker, ours := last.ClaimOf(project); ours {
-			return worker, nil
-		}
-		return "", fmt.Errorf("read the %s worker for task %s of %s: its stored run names no claim of project %s", role, s.walk.Task, s.issue.Key, project)
-	}
-	if s.walk.Stored && !taskWorks(s.walk, role) {
-		return "", fmt.Errorf("read the %s worker for task %s of %s: the plan removed its step and no stored run names its worker", role, s.walk.Task, s.issue.Key)
-	}
-	return entryWorker(s, role, record.Run{})
 }

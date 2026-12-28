@@ -48,7 +48,6 @@ func TestAnOutboxHandOverReadmitsOnlyOnTheMoveItsEventProves(t *testing.T) {
 		t.Fatalf("seed the hand-over: %v", err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	handlers := admit.Handlers(records, "LEGION", engine, admission)
 

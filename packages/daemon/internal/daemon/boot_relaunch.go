@@ -140,6 +140,23 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}
+	if c.State == supervise.StateLaunching && c.NativeTaskStartBinding != "" {
+		if index := slices.IndexFunc(launches, func(launch store.SavedTaskLaunch) bool {
+			return nativeTaskStartIsUnbound(c, launch)
+		}); index >= 0 {
+			launch := launches[index]
+			released, err := m.ReleaseUnboundTaskStart(ctx, c.Generation, c.NativeTaskStartBinding, func(ctx context.Context) (bool, error) {
+				current, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+				if errors.Is(err, store.ErrTaskCustodyChanged) {
+					return false, nil
+				}
+				return nativeTaskStartIsUnbound(c, current), err
+			})
+			if released || err != nil {
+				return true, err
+			}
+		}
+	}
 	finder, ok := s.runtime.(runtime.TaskProcessFinder)
 	if !ok {
 		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
@@ -164,7 +181,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				}); err != nil {
 					return true, err
 				}
-				_, err = m.ReleaseUnfinishedLaunch(ctx)
+				_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
 				return true, err
 			}
 		}
@@ -185,8 +202,13 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
 		return true, err
 	}
-	_, err = m.ReleaseUnfinishedLaunch(ctx)
+	_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
 	return true, err
+}
+
+func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	return launch.BindingID == c.NativeTaskStartBinding && launch.Claim == c.Token && launch.Issue == c.Issue &&
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
 // taskProcessSearchOwed answers whether the reservation that records this claim's standalone

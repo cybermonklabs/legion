@@ -58,6 +58,7 @@ type taskWorkflowSnapshot struct {
 			Session           string `json:"session"`
 			ReadinessRevision int64  `json:"readiness_revision"`
 			RoleType          string `json:"role_type"`
+			ReportWriteRoute  string `json:"report_write_route"`
 		} `json:"launches"`
 		Report      *report.Receipt `json:"report"`
 		Decision    string          `json:"decision"`

@@ -74,7 +74,6 @@ func newNativeReadmitRig(t *testing.T, log []json.RawMessage, readErr error) *na
 	})
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	handlers := admit.Handlers(records, "LEGION", engine, admission)
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{nativeReadmitKey: log}, logErrs: map[string]error{nativeReadmitKey: readErr}}

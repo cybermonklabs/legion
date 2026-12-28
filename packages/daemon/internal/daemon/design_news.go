@@ -386,7 +386,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
 			}
-			if start.Role != claim.RoleArchitect && r.engine.TaskSynchronized() {
+			if start.Role != claim.RoleArchitect {
 				held, err := taskClaimHeldTx(ctx, tx, start.Token)
 				if err != nil {
 					return err
@@ -552,6 +552,12 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 		return false, fmt.Errorf("read whether the merger of %s is owed news no start can carry yet: %w", issue.Key, err)
 	}
 	return unrecorded, nil
+}
+
+func (w *workflowRuntime) reconcileDesignNewsAtBoot(ctx context.Context, budget time.Duration) error {
+	bounded, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	return w.queueOwedDesignNews(bounded)
 }
 
 func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {

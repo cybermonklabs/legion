@@ -53,7 +53,6 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 	if seed != nil {
 		seedCatchUp(t, w.pool, seed)
 	}
-	w.engine.UseTaskSynchronize()
 	snaps := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
 		Revision: applied, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
 	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })

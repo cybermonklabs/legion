@@ -427,7 +427,6 @@ func (r *gcRig) start() {
 	t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
 		quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	w := &workflowRuntime{pool: r.pool, dispatch: r.board, dispatchProject: "LEGION", projectID: "legion", records: r.records,
 		engine: engine, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, r.board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })

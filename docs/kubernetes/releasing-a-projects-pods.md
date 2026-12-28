@@ -166,7 +166,7 @@ It stops if that daemon still holds the project at the end of the wait (`takePro
 So the release stays unended while the restarted daemon waits, and its boot ends the release only once it holds the project.
 The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it kept, with the daemon's spawn: an owner of an open step through the boot's start of each queued owner (`startQueuedOwners`, `packages/daemon/internal/workflow/resume.go`), and every other claim through `startReleaseStopped` (`packages/daemon/internal/workflow/resume_release.go`):
 
-- a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
+- a phase owner that stands behind the entry its phases row names is sent that entry's work;
 
 - a phase owner level with its entry starts with its phase's resume task, unless its session completed that assignment: the release's taking its answer marks the assignment that answer's turn held as interrupted, as an update round's answer does (`ReleaseAnswered`, `packages/daemon/internal/supervise/release_task.go`), so a turn the release's ask ended counts as no completion and the owner is given the task again;
 

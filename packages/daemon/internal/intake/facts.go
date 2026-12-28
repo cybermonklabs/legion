@@ -697,10 +697,6 @@ type ControllerTick struct {
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
-type EntrySweep struct{}
-
-func (EntrySweep) namedIssue() (string, bool) { return "", false }
-
 type LingerDeadline struct{}
 
 func (LingerDeadline) namedIssue() (string, bool) { return "", false }
@@ -1194,6 +1190,10 @@ type CheckWakeDue struct {
 	WakeAt      time.Time
 	Reason      string
 	RecheckHold bool `json:",omitempty"`
+
+	// The outbox sets these for wakes without a timestamp, which cannot fence on WakeAt.
+	LegacyRowID      int64  `json:"-"`
+	LegacyLeaseToken string `json:"-"`
 }
 
 func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
@@ -1203,12 +1203,20 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 		Reason: wake.Reason, RecheckHold: wake.RecheckHold}
 }
 
+type CheckWakeRescheduled struct {
+	Issue    string
+	OpenedAt time.Time
+	Looks    int
+	WakeAt   time.Time
+}
+
+func (f CheckWakeRescheduled) namedIssue() (string, bool) { return f.Issue, true }
+
 type CheckLookEnded struct {
-	Issue     string
-	Look      int
-	Cause     string
-	OpenedAt  time.Time
-	StartHeld bool `json:",omitempty"`
+	Issue    string
+	Look     int
+	Cause    string
+	OpenedAt time.Time
 }
 
 func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -1230,14 +1238,6 @@ type RetroReport struct {
 }
 
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
-
-type RetroBoundEnded struct {
-	Issue      string
-	Generation uint64
-	Task       string
-}
-
-func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 
 type ListenerWake struct {
 	Kind    string
