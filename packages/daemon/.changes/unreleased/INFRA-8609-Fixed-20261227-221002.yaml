@@ -4,8 +4,10 @@ body: |-
     still run. Where neither role-init nor the launcher could look for what the role left, the
     launcher answered OK and the role's next agent could start beside the earlier one. The launcher
     now answers that it cannot tell, starts no other generation of the role, and looks again every
-    second. A process whose state cannot be read no longer counts as gone, and a role-init that the
-    launcher can neither hold nor look under is kept in the same way. The daemon tries the launch again, and each refused try counts as a launch failure.
+    second. A process whose state cannot be read no longer counts as gone. Where the launcher cannot
+    open a new role-init's user namespace, it refuses the start, keeps that role-init in the same way
+    and tries again every second. The daemon tries the launch again, and each refused try counts as a
+    launch failure.
 time: 2026-12-27T22:10:02Z
 custom:
     Issue: INFRA-8609
