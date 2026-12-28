@@ -929,12 +929,34 @@ func (e *Engine) leaveStoppedMember(ctx context.Context, tx pgx.Tx, member recor
 	return e.endTaskWithLeave(ctx, tx, &member, status)
 }
 
-func stopReaches(issue record.Issue) bool {
-	shown := issue.DispatchStatus
-	if shown == "" {
-		shown = issue.Status
+// stopReaches answers which of the issues a stop may mark it reaches: each Dispatch shows at a status
+// but done, by the newest Dispatch observation of it, the blockers mirror's row or the issue's own,
+// read in the stop's transaction. The local walk and a received stop both decide by it.
+func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]bool, error) {
+	if len(issues) == 0 {
+		return nil, nil
 	}
-	return shown != record.DoneStatus
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	rows, err := e.store.DispatchIssuesOf(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the Dispatch mirror of the issues a stop may reach: %w", err)
+	}
+	mirrored := make(map[string]record.DispatchIssueRow, len(rows))
+	for _, row := range rows {
+		mirrored[row.Key] = row
+	}
+	reaches := make(map[string]bool, len(issues))
+	for _, issue := range issues {
+		var row *record.DispatchIssueRow
+		if found, ok := mirrored[issue.Key]; ok {
+			row = &found
+		}
+		reaches[issue.Key] = record.StopShownStatus(issue, row) != record.DoneStatus
+	}
+	return reaches, nil
 }
 
 func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, status, stopBy string) error {
@@ -985,7 +1007,12 @@ func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Is
 	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
 		root = members[i]
 	}
-	open := slices.DeleteFunc(record.Beneath(issue, members), func(member record.Issue) bool { return member.StoppedBy != "" || !stopReaches(member) })
+	beneath := record.Beneath(issue, members)
+	reaches, err := e.stopReaches(ctx, tx, beneath...)
+	if err != nil {
+		return record.Issue{}, nil, err
+	}
+	open := slices.DeleteFunc(beneath, func(member record.Issue) bool { return member.StoppedBy != "" || !reaches[member.Key] })
 	return root, open, nil
 }
 
@@ -1042,6 +1069,7 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 
 type treeStop struct {
 	root    record.Issue
+	reached bool
 	members []record.Issue
 }
 
@@ -1102,6 +1130,10 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 }
 
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue) ([]treeStop, []string, error) {
+	reaches, err := e.stopReaches(ctx, tx, roots...)
+	if err != nil {
+		return nil, nil, err
+	}
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
 	for _, below := range roots {
@@ -1109,8 +1141,9 @@ func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue)
 		if err != nil {
 			return nil, nil, err
 		}
-		trees = append(trees, treeStop{root: below, members: open})
-		if below.StoppedBy == "" && stopReaches(below) {
+		reached := below.StoppedBy == "" && reaches[below.Key]
+		trees = append(trees, treeStop{root: below, reached: reached, members: open})
+		if reached {
 			keys = append(keys, below.Key)
 		}
 		for _, member := range open {
@@ -1125,7 +1158,7 @@ func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, sta
 		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, by); err != nil {
 			return err
 		}
-		if tree.root.StoppedBy != "" || !stopReaches(tree.root) {
+		if !tree.reached {
 			continue
 		}
 		if !tree.root.Lingers() && tree.root.Phase != phase.Done {
@@ -1149,8 +1182,11 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, e.stopBeneathUnrecorded(ctx, tx, fact)
 	}
 	held := issue.StoppedBy != ""
-	if !held && !stopReaches(*issue) {
-		return intake.Result{}, nil
+	if !held {
+		reaches, err := e.stopReaches(ctx, tx, *issue)
+		if err != nil || !reaches[issue.Key] {
+			return intake.Result{}, err
+		}
 	}
 	if fact.BySeq <= 0 {
 		return intake.Result{}, unsequencedStop(fact)

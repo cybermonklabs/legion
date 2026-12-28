@@ -138,6 +138,20 @@ func ChildShownStatus(child DispatchIssueRow, recorded *Issue) string {
 	return child.Status
 }
 
+// StopShownStatus is the status Dispatch shows for an issue a stop may reach, by the newest Dispatch
+// observation of it: the blockers mirror's row against the record's own, by the rule of
+// ChildShownStatus. With neither, the record's own status stands in.
+func StopShownStatus(recorded Issue, mirrored *DispatchIssueRow) string {
+	shown := recorded.DispatchStatus
+	if mirrored != nil && mirrored.Status != "" {
+		shown = ChildShownStatus(*mirrored, &recorded)
+	}
+	if shown == "" {
+		shown = recorded.Status
+	}
+	return shown
+}
+
 func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 	return child != nil && OutOfWorkflow(child.Status) && !ClosedMemberTodo(*child, row.Status, row.Seq) &&
 		!(child.Behind(row.Seq) && row.Status != child.DispatchStatus)

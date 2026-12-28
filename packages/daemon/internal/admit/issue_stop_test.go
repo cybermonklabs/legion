@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -189,11 +190,28 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t *testing.T) {
 	t.Parallel()
 	const (
-		beneathClosed = "LEGION-8"
-		closedLeaf    = "LEGION-9"
-		unshownOpen   = "LEGION-10"
-		unshownDone   = "LEGION-11"
+		beneathClosed  = "LEGION-8"
+		closedLeaf     = "LEGION-9"
+		unshownOpen    = "LEGION-10"
+		unshownDone    = "LEGION-11"
+		mirrorReopened = "LEGION-12"
+		mirrorClosed   = "LEGION-13"
+		mirrorOlder    = "LEGION-14"
 	)
+	mirrorOf := func(t *testing.T, pool *pgxpool.Pool, keys ...string) map[string]record.DispatchIssueRow {
+		t.Helper()
+		rows := map[string]record.DispatchIssueRow{}
+		inTx(t, pool, func(tx pgx.Tx) {
+			read, err := record.NewStore().DispatchIssuesOf(context.Background(), tx, keys)
+			if err != nil {
+				t.Fatalf("read the mirror of %v: %v", keys, err)
+			}
+			for _, row := range read {
+				rows[row.Key] = row
+			}
+		})
+		return rows
+	}
 	for _, reopened := range []bool{false, true} {
 		for _, stopped := range []string{ownerRoot, ownerChild} {
 			t.Run(fmt.Sprintf("the stop of %s, the closed issue reopened to icebox: %t", stopped, reopened), func(t *testing.T) {
@@ -205,7 +223,33 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 					issues[unshownOpen].DispatchStatus = ""
 					issues[unshownDone] = ownedMember(unshownDone, ownerChild, "J", phase.Done, record.DoneStatus)
 					issues[unshownDone].DispatchStatus = ""
+					issues[mirrorReopened] = ownedMember(mirrorReopened, ownerChild, "K", phase.Done, record.DoneStatus)
+					issues[mirrorClosed] = ownedMember(mirrorClosed, ownerChild, "L", phase.Implementing, "in_progress")
+					issues[mirrorOlder] = ownedMember(mirrorOlder, ownerChild, "M", phase.Implementing, "in_progress")
+					issues[mirrorOlder].LastDispatchSeq = 3
 				})
+				ticked := []string{mirrorReopened, mirrorClosed, mirrorOlder}
+				rows := map[string]record.Issue{}
+				for _, key := range ticked {
+					rows[key] = issue(t, rig.pool, key)
+				}
+				observed := []intake.IssueStatus{
+					{Key: mirrorReopened, Project: testProject, Status: "icebox", Seq: 2, Parent: ownerChild},
+					{Key: mirrorClosed, Project: testProject, Status: record.DoneStatus, Seq: 2, Parent: ownerChild},
+					{Key: mirrorOlder, Project: testProject, Status: record.DoneStatus, Seq: 2, Parent: ownerChild},
+				}
+				applyAsTheDaemon(t, rig.pool, rig.admission, "controller", "tick-rereads", intake.ControllerTick{Observed: observed}, rig.engine)
+				mirrored := mirrorOf(t, rig.pool, ticked...)
+				for _, seen := range observed {
+					row, was, now := mirrored[seen.Key], rows[seen.Key], issue(t, rig.pool, seen.Key)
+					if row.Status != seen.Status || row.Seq != seen.Seq {
+						t.Fatalf("premise: the mirror of %s after the controller's tick holds %q at %d; want the tick's %q at %d", seen.Key, row.Status, row.Seq, seen.Status, seen.Seq)
+					}
+					if now.Status != was.Status || now.Phase != was.Phase || now.DispatchStatus != was.DispatchStatus || now.LastDispatchSeq != was.LastDispatchSeq {
+						t.Fatalf("premise: the record of %s after the controller's tick stands at %s/%s, Dispatch's %q at %d; want it as before the tick, %s/%s, Dispatch's %q at %d",
+							seen.Key, now.Phase, now.Status, now.DispatchStatus, now.LastDispatchSeq, was.Phase, was.Status, was.DispatchStatus, was.LastDispatchSeq)
+					}
+				}
 				closed := issue(t, rig.pool, ownerGrandchild)
 				rig.applyEvent("closed-by-a-person", intake.DispatchIssue{Key: ownerGrandchild, ResolvedRepo: closed.Repo, Seq: closed.LastDispatchSeq + 1,
 					Type: "issue.closed", Status: record.DoneStatus, Title: closed.Title, Rank: closed.Rank, Parent: ownerChild, PersonActor: "smoke", StatusChanged: true})
@@ -230,14 +274,16 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 						closedLeaf, got.Phase, got.Status, got.DispatchStatus)
 				}
 				rig.personMove(stopped, "backlog", stopped == ownerRoot)
-				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: ""}
+				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: "",
+					mirrorReopened: stopped, mirrorClosed: "", mirrorOlder: stopped}
 				if reopened {
 					want[ownerGrandchild] = stopped
 				}
+				mirrored = mirrorOf(t, rig.pool, slices.Sorted(maps.Keys(want))...)
 				for _, key := range slices.Sorted(maps.Keys(want)) {
 					if got := issue(t, rig.pool, key); got.StoppedBy != want[key] {
-						t.Errorf("%s, at %s here and %q in Dispatch, is stopped by %q after the person's backlog of %s; want %q",
-							key, got.Status, got.DispatchStatus, got.StoppedBy, stopped, want[key])
+						t.Errorf("%s, at %s here, %q in Dispatch at %d and %q in the mirror at %d, is stopped by %q after the person's backlog of %s; want %q",
+							key, got.Status, got.DispatchStatus, got.LastDispatchSeq, mirrored[key].Status, mirrored[key].Seq, got.StoppedBy, stopped, want[key])
 					}
 				}
 			})
