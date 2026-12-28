@@ -53,6 +53,7 @@ type overrides struct {
 	stopBudget              time.Duration
 	controllerFirstWake     time.Duration
 	controllerTicks         <-chan time.Time
+	keeperTicks             <-chan time.Time
 	keptSweepTicks          <-chan time.Time
 	idleTick                time.Duration
 	mergeStateRetry         time.Duration
@@ -91,8 +92,6 @@ type overrides struct {
 	paneUser                *paneUserHost
 	streamListen            func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
-	strandedReported        func()
-	strandedReportContext   func(context.Context) context.Context
 	beforeServingLatched    func(ctx context.Context)
 	pluginRelaunchable      *bool
 	checkLaunch             func(context.Context, supervise.Claim) error
@@ -107,7 +106,7 @@ type overrides struct {
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	bootSupervisor          func(*supervisor)
-	keepRetiredMachines     bool
+	keepOverMachines        bool
 	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
@@ -202,6 +201,7 @@ type plan struct {
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
+	keeperTicks             <-chan time.Time
 	claimIndexRetry         func(attempt int) time.Duration
 	stopBudget              time.Duration
 	secretsEnroller         supervise.Enroller
@@ -210,10 +210,9 @@ type plan struct {
 	plugins                 *runtime.PluginInstall
 	pluginsSource           string
 	secretsLogin            *cipher.Client
-	strandedReported        func()
-	strandedReportContext   func(context.Context) context.Context
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
+	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
@@ -309,13 +308,12 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		strandedReportContext: o.strandedReportContext,
-		beforeServingLatched:  o.beforeServingLatched,
-		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
+		beforeServingLatched: o.beforeServingLatched,
+		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,

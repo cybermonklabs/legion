@@ -1,0 +1,24 @@
+# nats-render-check-inputs-empty: the render's check's inputs carry no stream or consumer names, captures or family rows from the layout.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/inputs-from-the-layout
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -237,18 +237,7 @@
+ 		Streams:   map[string][]string{},
+ 		Consumers: map[string][]string{},
+ 		Captures:  map[string][]string{},
+-		Families:  reviewed.Families(),
+ 	}
+-	for _, a := range in.Layout.Accounts {
+-		if a.JetStream == nil {
+-			continue
+-		}
+-		c.Streams[a.Name] = a.JetStream.Streams
+-		c.Consumers[a.Name] = in.AccountConsumers[a.Name]
+-		for _, stream := range a.JetStream.Streams {
+-			c.Captures[a.Name] = append(c.Captures[a.Name], in.Captures[stream]...)
+-		}
+-	}
+ 	return c
+ }
+ 
