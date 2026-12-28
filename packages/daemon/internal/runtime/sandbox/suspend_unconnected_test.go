@@ -86,11 +86,18 @@ func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 
 func launcherRig(t *testing.T, connect string) (*rig, runtime.Locator) {
 	t.Helper()
+	return launcherRigWith(t, connect, []corev1.ContainerStatus{{
+		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}})
+}
+
+// launcherRigWith is launcherRig with the pod's container statuses given: none for a Running pod
+// whose status has no row for its role container.
+func launcherRigWith(t *testing.T, connect string, statuses []corev1.ContainerStatus) (*rig, runtime.Locator) {
+	t.Helper()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
-	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-	}}})
+	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: statuses})
 	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, connect}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
 		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
@@ -153,6 +160,7 @@ func TestAnExitReportedBeforeALauncherLostContactEndsTheGeneration(t *testing.T)
 	for _, tc := range []struct {
 		what      string
 		connect   string
+		noStatus  bool
 		reported  func(loc runtime.Locator) shimwire.LauncherState
 		want      runtime.ObservationKind
 		afterTurn bool
@@ -168,11 +176,19 @@ func TestAnExitReportedBeforeALauncherLostContactEndsTheGeneration(t *testing.T)
 			want: runtime.Gone, detail: "then its launcher lost contact with this daemon"},
 		{what: "the current stream, the recorded generation ran", connect: current, reported: ran,
 			want: runtime.Uncertain, detail: "launcher is disconnected"},
+		{what: "the current stream with no container status, the recorded generation exited", connect: current, noStatus: true, reported: exited,
+			want: runtime.Gone, detail: "then its launcher lost contact with this daemon"},
+		{what: "the current stream with no container status, the recorded generation ran", connect: current, noStatus: true, reported: ran,
+			want: runtime.Uncertain, detail: "Running has no status for container roles"},
 	} {
 		for _, order := range []string{"its stream closes, then it says its hello again", "it says its hello again before its stream closes"} {
 			t.Run(tc.what+"/"+order, func(t *testing.T) {
 				t.Parallel()
-				g, loc := launcherRig(t, tc.connect)
+				var statuses []corev1.ContainerStatus
+				if !tc.noStatus {
+					statuses = []corev1.ContainerStatus{{Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+				}
+				g, loc := launcherRigWith(t, tc.connect, statuses)
 				if loc.Sandbox.Generation < 1 {
 					t.Fatalf("the recorded generation is %d, want one with an earlier generation below it", loc.Sandbox.Generation)
 				}
@@ -205,6 +221,51 @@ func TestAnExitReportedBeforeALauncherLostContactEndsTheGeneration(t *testing.T)
 				want("after that hello's stream closed before its report")
 			})
 		}
+	}
+}
+
+// The exit a launcher reported before its stream closed is kept only while the runtime watches the
+// claim: forgetting the claim, or its end under the watch, drops it, and a stream that closes after
+// that keeps none. The claim taken up again at the same pod and generation reads its launcher as
+// disconnected, not as an exit reported before.
+func TestALostExitGoesWithTheClaimsWatch(t *testing.T) {
+	t.Parallel()
+	forget := func(g *rig, _ runtime.Locator) { g.r.forget(workerToken) }
+	endUnderWatch := func(g *rig, loc runtime.Locator) { g.r.forgetIf(loc) }
+	for _, tc := range []struct {
+		what       string
+		drop       func(*rig, runtime.Locator)
+		closeFirst bool
+	}{
+		{what: "its stream closes, then the claim is forgotten", drop: forget, closeFirst: true},
+		{what: "the claim is forgotten, then its stream closes", drop: forget},
+		{what: "its stream closes, then the claim ends under its watch", drop: endUnderWatch, closeFirst: true},
+		{what: "the claim ends under its watch, then its stream closes", drop: endUnderWatch},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			g, loc := launcherRig(t, testOptions().StreamURL)
+			want := func(step string, kind runtime.ObservationKind, detail string) {
+				t.Helper()
+				if obs := g.observed(loc); obs.Kind != kind || !strings.Contains(obs.Detail, detail) {
+					t.Fatalf("%s: observed %s (%s), want %s naming %q", step, obs.Kind, obs.Detail, kind, detail)
+				}
+			}
+			g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation}})
+			g.r.launchers.mu.Lock()
+			reporting := g.r.launchers.sessions[workerToken]
+			g.r.launchers.mu.Unlock()
+			if tc.closeFirst {
+				reporting.close()
+				want("while the claim is watched", runtime.Gone, "then its launcher lost contact with this daemon")
+			}
+			tc.drop(g, loc)
+			reporting.close()
+			if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			want("after the claim left its watch and was taken up again", runtime.Uncertain, "role tester's launcher is disconnected")
+		})
 	}
 }
 
