@@ -1075,6 +1075,15 @@ dispatch_build_inner(
 )
 
 # keep
+label_flag(
+    name = "content_cutover_inputs",
+    build_setting_default = ":no_content_cutover_inputs",
+)
+
+# keep
+filegroup(name = "no_content_cutover_inputs")
+
+# keep
 content_cutover_builds(
     name = "content_cutover_builds",
     testonly = True,

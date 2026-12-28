@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//packages/envoy/cmd/dispatch:content_cutover_builds.bzl", "content_cutover_fixture")  # keep
 
 workspace_sources(name = "tree")
 
@@ -1443,12 +1444,9 @@ exports_files(
 )
 
 # keep
-go_tagged_inner(
+content_cutover_fixture(
     name = "api_content_cutover_fixture_inner",
     of = "api_issue_list_filters_test",
-    data = [],
-    standalone = True,
-    tag = "basebuild",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
