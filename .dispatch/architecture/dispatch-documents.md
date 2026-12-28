@@ -11,4 +11,9 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go
   - packages/envoy/dispatchwire/documents
   - packages/envoy/dispatchwire/events/documents.go
+  - packages/envoy/cmd/dispatch/boot_config_documents.go
+  - packages/envoy/cmd/dispatch/settings_documents.go
+  - packages/envoy/cmd/dispatch/settings_text_trees.go
+  - packages/envoy/cmd/dispatch/settings_documents_test.go
+  - packages/envoy/cmd/dispatch/settings_text_trees_test.go
 ---
