@@ -100,7 +100,6 @@ REPO.bazel     quality-class=config
 *.bzl          quality-class=config
 
 tests/models/**/faults/*.patch                     quality-class=test-data
-packages/envoy/internal/dispatch/legion/fencemodel/faults/*.patch quality-class=test-data
 tools/moves/registry/**/diffs/*.diff                quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
@@ -113,6 +112,7 @@ packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/daemon/docker/bazel.bazelrc               quality-class=config
 packages/daemon/internal/fixturegit/gitcache.gitconfig quality-class=config
 packages/daemon/internal/vwsclient/vwsv1/vws.proto   quality-class=vendored
+packages/envoy/internal/dispatch/legion/fencemodel/faults/*.patch quality-class=test-data
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
 packages/envoy/scripts/scrub-github-fixture        quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link

@@ -39,8 +39,6 @@ The drain does not wrap the outer service-token refusal.
 A client that sends `Expect: 100-continue` can wait for permission before sending its body, so an early answer must leave a body unread that no layer has begun to read.
 
 `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.
-`409 STALE_EPOCH` is not stored because it holds for the refused write's epoch alone: a later leader of the Legion daemon sends the same write under the same key at the fence's epoch, and it runs.
-What the refused write had already committed stays, so where a part of it had marked the key, the repeat of a status change runs the steps it still owes, and the repeat of any other write is answered from its recovery point or `409 KEY_COMMITTED`.
 Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from another of the person's credentials, and its answer must name the expiry of the personal token that sent it.
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.

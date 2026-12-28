@@ -89,18 +89,6 @@ Keep each GET whose read class writes state closed to a delegated token, because
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.
 An agent token is not a substitute, whatever scopes it holds; see the current-sign-in routes in the [HTTP API reference](/legion/dispatch/reference/api/).
 
-## Legion daemon tokens
-
-A write whose token proves the session `legion-daemon:<PROJECT>` is decided by that project's Legion fence, also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
-The daemon names its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and each new leader raises the fence with `PUT /api/v1/projects/{key}/legion/fence` ([HTTP API v1 reference](/legion/dispatch/reference/api-v1/)).
-[Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says what the fence guarantees and which work it does not cover.
-While a project's fence is 0, its daemon's write with no header passes, so that a daemon from before the fence keeps working until a leader raises it.
-Dispatch ignores the header on a write of any other credential, and only counts it, because nothing but the daemon's own token proves whose epoch it is.
-Open each transaction of a daemon's write through the store's pool, at read committed.
-The check in front of the handler cannot see a raise that lands while the write runs, so only the check before each `COMMIT` refuses the rest of that write; what committed before the raise stays.
-A refused commit can fail a document room, which then reloads the stored document; until it has, other operations on that document can answer `503 DOC_SERVICE_UNAVAILABLE`.
-Keep project names out of the fence's metrics, because anyone who reaches the port can read `/metrics`.
-
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.

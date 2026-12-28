@@ -2905,3 +2905,51 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 		http.StatusConflict, contracts.StaleEpochCode, "")
 	requirePublished("after the refused publication", 1)
 }
+
+func TestAFenceRefusalPastTheKeptSizeFreesItsKey(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusConflict, errorBody{Code: contracts.StaleEpochCode, Error: strings.Repeat("x", keyedAnswerKept)})
+	})
+	for run := int32(1); run <= 2; run++ {
+		answer := rig.send(t, "a", nil, "alice", "large-refusal")
+		if code, _ := refusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode || replayed(answer) || rig.runs.Load() != run {
+			t.Fatalf("send %d: status=%d code=%s replayed=%v after %d runs, want 409 %s from a run of its own", run, answer.Code, code, replayed(answer), rig.runs.Load(), contracts.StaleEpochCode)
+		}
+		if rows := rig.rows(t); rows != 0 {
+			t.Fatalf("send %d left %d rows of its key, want none", run, rows)
+		}
+	}
+}
+
+// A refusal of the Legion fence that failed a document room is the room's 503 to a request that
+// meets the room, unless it names the request's own project and epoch, which the fence stands above
+// too: that request answers 409 STALE_EPOCH, as its own refused commit does.
+func TestARoomTheFenceFailedIsItsFailureButAtTheRequestsOwnEpoch(t *testing.T) {
+	t.Parallel()
+	refused := &store.BeforeCommitError{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}
+	failedRoom := fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, refused)
+	stale, unavailable := apicode.StaleEpoch.V1Name(), apicode.DocServiceUnavailable.V1Name()
+	for _, test := range []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		status int
+		code   string
+	}{
+		{"the request's own refused commit", withFencedWrite(context.Background(), "FENCEA", 1), refused, http.StatusConflict, stale},
+		{"a room failed at the request's own epoch", withFencedWrite(context.Background(), "FENCEA", 1), failedRoom, http.StatusConflict, stale},
+		{"a room failed below the request's epoch", withFencedWrite(context.Background(), "FENCEA", 2), failedRoom, http.StatusServiceUnavailable, unavailable},
+		{"a room failed by another project's write", withFencedWrite(context.Background(), "FENCEB", 1), failedRoom, http.StatusServiceUnavailable, unavailable},
+		{"a room failed, met by no daemon write", context.Background(), failedRoom, http.StatusServiceUnavailable, unavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(test.ctx, http.MethodPatch, "/api/v1/issues/FENCEA-1", nil)
+			(&server{}).writeHandlerError(recorder, request, test.err)
+			if recorder.Code != test.status || !strings.Contains(recorder.Body.String(), `"code":"`+test.code+`"`) {
+				t.Fatalf("status=%d body=%s, want %d %s", recorder.Code, recorder.Body.String(), test.status, test.code)
+			}
+		})
+	}
+}

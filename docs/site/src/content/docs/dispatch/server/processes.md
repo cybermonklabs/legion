@@ -269,17 +269,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A restore that turns the bucket off instead runs with every server stopped ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
   Do not infer a file-backfill Job's completion from an apply returning when that Job carries `pulumi.com/skipAwait=true`.
 
-- **The role-holder set's revision.**
-  The `expected_revision` of an issue's role-holder set needs no acknowledgement: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
-
 - **The Legion fence.**
-  A raise of a fence answers `503 FENCE_NOT_CHECKED`, and names the processes, while a process of a build that does not check the fence is registered, because that process would still commit a deposed daemon's writes.
-  A process stopped as a deploy stops it deletes its registration; one that ends without that holds each raise back until a `worker` process prunes it, 10 to about 11 minutes after its last heartbeat.
-  Once a row of `legion_fences` holds an epoch above 0, do not roll Dispatch back past the release that brought the fence: a trigger of the database refuses such a build's registration (SQLSTATE `LF002`), because only the database can hold back a build that never reads the fence.
-  To go back past it, first delete every row of `legion_fences`, which leaves every daemon unfenced until it raises its fence again.
-  One window is accepted: a process of an earlier build whose registry connection alone fails for 10 minutes is pruned while it still serves, so after a raise it commits unfenced writes until it stops.
-  Write a process's row of `server_process_fence_protocols` before its `server_processes` row, in a statement of its own: the trigger on the second must see the first, and two writes of one statement give no such order.
-  Take the lock of the process's own `server_processes` row before both, so that a prune either waits for the registration or takes both rows before it.
+  A standing fence sets a rollback floor of its own ([Going back past a standing fence](/legion/dispatch/server/legion-fence/#going-back-past-a-standing-fence)).
 
 Use the commit pin rather than a movable release tag for the first-rollout compatibility build.
 In a same-source comparison, keep the control server unstamped: if both servers register the same commit, neither exercises paths that distinguish builds.

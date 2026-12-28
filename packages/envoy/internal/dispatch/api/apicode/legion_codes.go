@@ -66,6 +66,21 @@ var (
 	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict)
 )
 
+// The Legion fence's refusals that name a fault of the caller's own build or credential, which no
+// client can act on, so the contracts package names none of them.
+var (
+	// EpochInput refuses a Legion daemon's write whose Legion-Epoch does not parse, is sent twice,
+	// or names another project than the daemon's own.
+	EpochInput = both("EPOCH_INPUT", http.StatusBadRequest)
+	// FenceInput refuses a raise of a project's Legion fence whose epoch is no integer literal from
+	// 1 to 9223372036854775807.
+	FenceInput = both("FENCE_INPUT", http.StatusBadRequest)
+	// FenceWriter refuses a raise of a project's Legion fence by a caller that is not that
+	// project's daemon: a credential that proves no session legion-daemon:{key}, holds no
+	// legion-status, or holds person.
+	FenceWriter = both("FENCE_WRITER", http.StatusForbidden)
+)
+
 var (
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and
