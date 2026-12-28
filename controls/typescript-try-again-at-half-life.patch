@@ -1,0 +1,13 @@
+# typescript-try-again-at-half-life: the TypeScript client renews a token to try again at half of its life.
+--- a/packages/cipher-client/src/token-client.ts
++++ b/packages/cipher-client/src/token-client.ts
+@@ -411,8 +411,7 @@
+       }
+       const landed = this.#now();
+       const half = renewalAt(token.expiresAt.getTime(), landed);
+-      const renewsAt =
+-        token.pathProblem === PATH_TRY_AGAIN ? Math.min(half, landed + PATH_ASK_EVERY_MS) : half;
++      const renewsAt = half;
+       this.#held = { token, renewsAt };
+       this.#last = null;
+       this.#since = null;
