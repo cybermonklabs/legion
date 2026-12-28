@@ -8,7 +8,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 load(":harness_boundary.bzl", "harness_boundary_tests")
 
 # keep
-LAUNCHER_WSS_TESTS = [
+TLS_TESTS = [
+    "TestOperatorUsesTheConfiguredHTTPSIdentity",
     "TestTheLauncherCommandRefusesAWSSStreamItCannotVerifyBeforeItDials",
     "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
 ]
@@ -156,7 +157,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(LAUNCHER_WSS_TESTS),
+        anchored(TLS_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -293,14 +294,16 @@ go_test(
     ],
 )
 
+# The launcher's CA bundle and the operator's HTTPS daemon_url run in a small part, since PR ci runs
+# no medium test.
 go_test_part(
-    name = "legion_launcher_wss_test",
+    name = "legion_tls_test",
     size = "small",
     timeout = "short",
     of = "legion_test",
     args = [
         "-test.run",
-        anchored(LAUNCHER_WSS_TESTS),
+        anchored(TLS_TESTS),
     ],
     deadline = 60,
     tags = ["x86_64"],

@@ -2604,8 +2604,12 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 func TestDaemonTLSConfiguration(t *testing.T) {
 	t.Parallel()
 	const files = "tls_cert_file: tls/server.pem\ntls_key_file: tls/server.key\n"
+	// The half-pair cases name an https daemon_url, so only the rule that the two keys come together
+	// can refuse them.
+	const https = "daemon_url: https://daemon.example.test:13370\n"
 	for _, tc := range []struct{ name, settings, missing string }{
-		{"key missing", "tls_cert_file: tls/server.pem\n", "tls_key_file"},
+		{"key missing", https + "tls_cert_file: tls/server.pem\n", "tls_key_file"},
+		{"certificate missing", https + "tls_key_file: tls/server.key\n", "tls_cert_file"},
 		{"explicit HTTP", files + "daemon_url: http://daemon.example.test:13370\n", "https"},
 		{"default HTTP", files, "daemon_url"},
 	} {
@@ -2616,7 +2620,7 @@ func TestDaemonTLSConfiguration(t *testing.T) {
 			}
 		})
 	}
-	file := writeConfigFile(t, minimalFile+files+"daemon_url: https://daemon.example.test:13370\n")
+	file := writeConfigFile(t, minimalFile+files+https)
 	cfg, err := LoadForLookup(file, noEnv)
 	if err != nil {
 		t.Fatal(err)

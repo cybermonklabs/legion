@@ -96,9 +96,11 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 // Under INFRA-8609's launcher contract the launcher keeps one connection to the daemon for each
 // role, and the role's launcher_hello on that connection, with the role's own launcher token, is
 // what registers the role; no worker shim dials, so no hello2 reaches the daemon. A launcher of
-// three roles dials wss:// with a test CA: the two roles whose tokens the daemon holds are each
+// three roles dials wss:// with a test CA: the two roles whose tokens the test daemon holds are each
 // acknowledged on a connection of their own, which the launcher answers with its launcher_state,
-// and the role whose token the daemon no longer holds is refused and never registered.
+// and the third role sends the token its file still holds, which the test daemon no longer holds
+// and refuses. The daemon's own refusal of such a token (sandbox's launcher resolver) is tested in
+// sandbox_test.
 func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -185,11 +187,6 @@ func TestALauncherRegistersEachRoleOnItsOwnWSSConnection(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("builder's launcher_hello with a token the daemon no longer holds never reached the daemon")
-	}
-	select {
-	case got := <-registered:
-		t.Fatalf("role %s registered after the refusal; only tester and reviewer hold current tokens", got.hello.Role)
-	default:
 	}
 	if n := hello2s.Load(); n != 0 {
 		t.Fatalf("the daemon saw %d hello2 frames; the launcher registers each role with launcher_hello and no shim dials", n)
