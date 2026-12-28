@@ -1551,8 +1551,12 @@ test("a limited member must select projects and the dialog sends them with its e
     const submit = screen.getByRole("button", { name: "Create token" });
     await user.click(submit);
     expect(create).not.toHaveBeenCalled();
+    expect(submit).toHaveAccessibleDescription(
+      "Dispatch has not checked which projects the new token needs."
+    );
     identity.resolve();
     await screen.findByText("Choose at least one project.");
+    expect(submit).toHaveAccessibleDescription("The new token needs a project.");
     await user.click(submit);
     expect(create).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Projects for new token" }));
@@ -2700,6 +2704,32 @@ test.each([
     }
   }
 );
+
+test("a lost mint's offer says why it is held while what the caller may do cannot be read", async () => {
+  const lost = madeAt("lost", "reviewer", 60_000);
+  const page = await mintLostWith(userEvent.setup(), [lost, token], [true]);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled"));
+    answerRequests(
+      http.get("/api/v2/me", () =>
+        Response.json({ code: "INTERNAL", error: "not now" }, { status: 500 })
+      )
+    );
+    await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+    await waitFor(() =>
+      expect(replace).toHaveAccessibleDescription(
+        "Dispatch could not check what the new token may do."
+      )
+    );
+    expect(replace).toHaveAttribute("aria-disabled", "true");
+    expect(replace).not.toHaveAttribute("aria-busy");
+    await page.user.click(replace);
+    expect(page.asked).toHaveLength(0);
+  } finally {
+    page.restore();
+  }
+});
 
 test("a lost read-only mint is replaced by a read-only token", async () => {
   const lost: AgentToken = { ...madeAt("lost", "reviewer", 60_000), scopes: ["read", "person"] };

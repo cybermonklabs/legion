@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -21,8 +22,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -41,7 +40,6 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { settingsSubmitButton } from "./classes";
 import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
@@ -301,8 +299,11 @@ export function AgentTokensSection(): ReactNode {
     replacement !== null ||
     revokeToken.isPending ||
     createToken.isPending ||
-    !me.isSuccess ||
+    me.isPending ||
     (needsProjectRead && projects.isFetching);
+  const replaceRefused = me.isError
+    ? "Dispatch could not check what the new token may do."
+    : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -358,13 +359,9 @@ export function AgentTokensSection(): ReactNode {
             Create a token for an agent you run. Its writes are attributed to you.
           </p>
         </div>
-        <button
-          className={`shrink-0 ${settingsSubmitButton}`}
-          onClick={() => setNewTokenOpen(true)}
-          type="button"
-        >
+        <Button onClick={() => setNewTokenOpen(true)} variant="primary">
           New token
-        </button>
+        </Button>
       </div>
 
       {shownToken === undefined ? null : (
@@ -385,13 +382,9 @@ export function AgentTokensSection(): ReactNode {
             >
               {shownToken.token}
             </code>
-            <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              onClick={copyToken}
-              type="button"
-            >
+            <Button onClick={copyToken} variant="primary">
               Copy token
-            </button>
+            </Button>
           </div>
           {copyStatus === "idle" ? null : (
             <p
@@ -509,15 +502,18 @@ export function AgentTokensSection(): ReactNode {
               Select a project and make a new token. Revoke the old token once the new one works.
             </p>
           ) : replaceable.length === 1 && candidates.length === 1 ? (
-            <button
-              className={settingsSubmitButton}
-              {...heldPress(replacing, () => {
-                if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
-              })}
-              type="button"
+            <Button
+              onClick={
+                heldPress(replacing, () => {
+                  if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
+                }).onClick
+              }
+              pending={replacing}
+              refused={replaceRefused}
+              variant="primary"
             >
               Revoke it and mint another
-            </button>
+            </Button>
           ) : (
             <>
               <p className={`text-sm ${textSecondaryOnCanvas}`}>
@@ -534,13 +530,14 @@ export function AgentTokensSection(): ReactNode {
               <ul className="space-y-2">
                 {replaceable.map((token) => (
                   <li key={token.id}>
-                    <button
-                      className={settingsSubmitButton}
-                      {...heldPress(replacing, () => void replaceLost(token))}
-                      type="button"
+                    <Button
+                      onClick={heldPress(replacing, () => void replaceLost(token)).onClick}
+                      pending={replacing}
+                      refused={replaceRefused}
+                      variant="primary"
                     >
-                      Revoke the one created {new Date(token.created_at).toLocaleString()}
-                    </button>
+                      {`Revoke the one created ${new Date(token.created_at).toLocaleString()}`}
+                    </Button>
                   </li>
                 ))}
               </ul>
