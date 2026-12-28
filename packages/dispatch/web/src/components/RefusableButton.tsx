@@ -1,17 +1,30 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
 
-import { pagePaperBg, pageSend, primaryButton } from "../theme/classes";
 import {
+  cardHoverBorder,
+  pagePaperBg,
+  pageSend,
+  primaryButton,
+  primaryButtonDisabled,
+} from "../theme/classes";
+import {
+  borderDefault,
   pageInkFill,
   pageLineBorder,
   pageMutedText,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonCompact,
+  textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { dsControlBox } from "./design-controls";
 import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 const LOOKS = {
+  card: `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`,
   "page-send": pageSend,
   primary: primaryButton,
   secondary: secondaryButton,
@@ -19,6 +32,8 @@ const LOOKS = {
 } as const;
 
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
+  card: `${dsControlBox} font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  "card-secondary": `${dsControlBox} border font-medium ${pageLineBorder} ${pageMutedText} refused:text-page-quiet`,
   "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   secondary: `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
@@ -98,3 +113,7 @@ export function RefusableButton({
 }
 
 export { PAGE_LOOKS };
+
+export function refusableLook(look: keyof typeof LOOKS, tooltips: boolean): string {
+  return (tooltips ? LOOKS : PAGE_LOOKS)[look];
+}

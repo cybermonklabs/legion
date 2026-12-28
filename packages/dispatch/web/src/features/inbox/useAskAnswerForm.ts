@@ -147,6 +147,7 @@ export interface AskAnswerForm {
   readonly answerOut: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
+  readonly clearChoice: () => void;
   readonly changing: boolean;
   readonly choiceShown: boolean;
   readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
@@ -770,6 +771,12 @@ export function useAskAnswerForm({
     setOtherSelected(false);
   };
 
+  const clearChoice = () => {
+    setQuestionChoice(false);
+    setSelected([]);
+    setOtherSelected(false);
+  };
+
   const toggleOther = () => {
     setQuestionChoice(false);
     if (displayedAsk.multiple) {
@@ -932,6 +939,7 @@ export function useAskAnswerForm({
     requiresReason,
     refusing,
     selectRealOption,
+    clearChoice,
     selected,
     sendAnswer,
     sendClarification,

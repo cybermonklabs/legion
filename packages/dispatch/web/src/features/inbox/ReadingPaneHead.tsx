@@ -1,4 +1,4 @@
-import { createContext, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { ApprovalGateLine, AskBlockArtifact, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
@@ -12,13 +12,11 @@ import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
 
 export function ApprovalLines({
+  after,
   gate,
-  review,
-  reviewDocument,
 }: {
+  after?: ReactNode;
   gate: readonly ApprovalGateLine[] | undefined;
-  review?: ReactNode;
-  reviewDocument?: string | undefined;
 }): ReactNode {
   if (gate === undefined || gate.length === 0) return null;
   return (
@@ -27,7 +25,7 @@ export function ApprovalLines({
       className="flex w-full min-w-0 flex-col gap-1"
       data-inbox-approval-lines=""
     >
-      {gate.map((line) => {
+      {gate.map((line, index) => {
         const step = gateStepLabel(line.step);
         const state = line.approval?.state ?? "draft";
         return (
@@ -39,16 +37,13 @@ export function ApprovalLines({
             {step === undefined ? null : (
               <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
             )}
-            {reviewDocument === line.artifact_id ? (
-              review
-            ) : (
-              <span
-                className={approvalPillClassName(state)}
-                data-inbox-approval-state={gateLineState(state)}
-              >
-                {gateLineWords(line.approval)}
-              </span>
-            )}
+            <span
+              className={approvalPillClassName(state)}
+              data-inbox-approval-state={gateLineState(state)}
+            >
+              {gateLineWords(line.approval)}
+            </span>
+            {index === 0 ? after : null}
           </li>
         );
       })}
@@ -94,7 +89,10 @@ function issueDocumentOf(ask: InboxRow): IssueDocument | undefined {
   return undefined;
 }
 
-export function openPagePath(ask: InboxRow, sectionBlockId: string | undefined): string | undefined {
+export function openPagePath(
+  ask: InboxRow,
+  sectionBlockId: string | undefined
+): string | undefined {
   const issueKey = askIssueKey(ask);
   const blockId = sectionBlockId ?? ask.block_id ?? ask.anchor?.block_id;
   if (issueKey !== null) {
@@ -116,10 +114,3 @@ export function openPagePath(ask: InboxRow, sectionBlockId: string | undefined):
   });
   return atBlock(buildReferencePath(route), blockId);
 }
-
-export interface HeadReviews {
-  readonly failed: (askId: string) => void;
-  readonly sent: (askId: string) => void;
-}
-
-export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);

@@ -57,9 +57,9 @@ import {
   mockCommentThreadReads,
 } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
 import { ReadingPane } from "./ReadingPane";
-import { ReadingPaneHead } from "./ReadingPaneHead";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 
 beforeAll(async () => {
@@ -317,10 +317,8 @@ function PhoneSlots({
     };
   }, [mark, menu]);
   return (
-    <ReadingViewSlotsContext
-      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
-    >
-      {children}
+    <ReadingViewSlotsContext value={true}>
+      <StripMarkHost value={mark}>{children}</StripMarkHost>
     </ReadingViewSlotsContext>
   );
 }
@@ -442,6 +440,27 @@ function approvalAsk(
   });
 }
 
+function FootApprove({
+  artifact,
+  ask,
+  onAnswered,
+}: {
+  artifact: Artifact;
+  ask: InboxRow;
+  onAnswered: (id: string) => void;
+}): ReactNode {
+  const documents = useRequestDocuments(ask.approval, true);
+  return (
+    <ApprovalRequestReview
+      artifact={artifact}
+      ask={ask}
+      documents={documents}
+      look="foot"
+      onAnswered={onAnswered}
+    />
+  );
+}
+
 const EARLIER_APPROVAL = {
   at: "2026-10-01T00:00:00Z",
   by: { id: "alice", kind: "user" },
@@ -468,15 +487,7 @@ test("Approve hands the focus on once its write lands", async () => {
             <main>
               <button type="button">Resize reading pane</button>
               {selected ? (
-                <ReadingPaneHead
-                  artifact={artifact}
-                  ask={ask}
-                  onAnswered={onAnswered}
-                  onNextChange={undefined}
-                  onSkipToAnswer={undefined}
-                  sectionBlockId={undefined}
-                  viewer="alice"
-                />
+                <FootApprove artifact={artifact} ask={ask} onAnswered={onAnswered} />
               ) : null}
             </main>
           </AskAssignWritesProvider>

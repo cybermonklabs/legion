@@ -10,7 +10,6 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
@@ -25,6 +24,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useDraftUpload } from "../artifacts/ArtifactUpload";
+import { AskAvatar } from "../ask-body/ask-agent";
 import {
   MentionField,
   type MentionFieldHandle,
@@ -32,7 +32,6 @@ import {
 } from "../conversation/MentionField";
 import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { AskAvatar } from "../ask-body/ask-agent";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -49,8 +48,9 @@ import {
   useQuoteIntake,
   useQuotePlacement,
 } from "../threads/quote-reply";
+import { RepliesHead } from "../threads/RepliesHead";
 import { threadLayout } from "../threads/thread-layout";
-import { THREAD_ORDER_LABELS, type ThreadOrder, useThreadOrder } from "../threads/thread-order";
+import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
@@ -130,9 +130,7 @@ const AskReply = memo(function AskReply({
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
             <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
           </span>
-          {reference === undefined ? null : (
-            <CopyRefButton className="ml-auto" route={reference} />
-          )}
+          {reference === undefined ? null : <CopyRefButton className="ml-auto" route={reference} />}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
           {replyBody === undefined ? words : replyBody(comment, words)}
@@ -573,25 +571,9 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {!framed || replies.length === 0 ? null : (
-        <div className="flex flex-wrap items-center gap-2" data-quote-skip="" data-thread-head="">
-          <span className={`text-xs font-semibold ${pageQuietText}`}>
-            {replies.length} {replies.length === 1 ? "reply" : "replies"}
-          </span>
-          {replies.length < 2 ? null : (
-            <button
-              aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-              className={`${dsGhostControl} ${pageQuietText}`}
-              data-thread-order={order}
-              onClick={() => setOrder(order === "oldest" ? "newest" : "oldest")}
-              type="button"
-            >
-              <OrderIcon />
-              {THREAD_ORDER_LABELS[order]}
-            </button>
-          )}
-        </div>
-      )}
+      {framed ? (
+        <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
+      ) : null}
       {composerFirst ? composer : fold}
       {replyList}
       {composerFirst ? fold : composer}

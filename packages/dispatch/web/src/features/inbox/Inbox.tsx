@@ -242,7 +242,7 @@ import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { ApprovalLines, type HeadReviews, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, openPagePath } from "./ReadingPaneHead";
 import {
   INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
@@ -1144,9 +1144,9 @@ function useInboxReads(): number {
 
 /** The row to keep where the reader last saw it (`seen`), if any: one kept for the reader
  *  (`kept`) - the row under their hand, or one whose Assign to me, hand-on, answer, decline,
- *  question back, reply or review from the reading column's head is out, which the Inbox holds
- *  (`AskAssignWritesProvider`, `useAskHandOnWrites`, `useOutstandingAnswerWrites`,
- *  `reviewedHere`) - or one whose snooze write is out (`snoozeOut`) - its own write, which the
+ *  question back or reply is out, which the Inbox holds (`AskAssignWritesProvider`,
+ *  `useAskHandOnWrites`, `useOutstandingAnswerWrites`) - or one whose snooze write is out
+ *  (`snoozeOut`) - its own write, which the
  *  Inbox holds too (`useAskSnoozeWrites`), or the bar's over the rows the reader marked. Dropped
  *  from the list: a kept row is kept where last seen, drawn as `current`, or as last seen while
  *  `current` is undefined - an answer or a decline takes its row out of the Inbox's read, an
@@ -1764,16 +1764,6 @@ function InboxBody({
   );
   /** Landings are explicit outcomes: a queued pick discarded or replaced was never saved. */
   const prioritizedHere = useRef<Set<string>>(new Set());
-  /** Tracks Request changes from the reading column's approval chip (`HeadReviewsContext`).
-   *  Approve is the request's own answer and uses `AskAnswerWritesContext` instead.
-   *
-   *  For each ask, `out` keeps the row in place while the review is pending (`askWriteOut`).
-   *  When Dispatch records the review, it answers the request. The row stays marked `landed`
-   *  until the next Inbox read removes it. The anchor treats the row as leaving from submit
-   *  through removal so the following rows move up without a scroll adjustment. A refusal or
-   *  stop clears the mark and leaves the row in place. Presses, write callbacks and the effect
-   *  below update the map, never the render. */
-  const reviewedHere = useRef<Map<string, "landed" | "out">>(new Map());
   /** Whether an ask write keeps its row where the reader saw it (`heldRow`) and names that row
    *  to the list's anchor as leaving. An Inbox Send follows the live read during its write only
    *  while the reading pane or view keeps that row's form (`ownSend`). */
@@ -1782,8 +1772,7 @@ function InboxBody({
     handOnsOut.has(id) ||
     (answersOut.has(id) && !ownSend.leaving(id)) ||
     declinesOut.has(id) ||
-    clarificationsOut.has(id) ||
-    reviewedHere.current.get(id) === "out";
+    clarificationsOut.has(id);
   /** Whether the reader's Assign to me or hand-on landed, rather than failed or stopped. Each
    *  kind is read against its own writes, so a refusal of one hides no landing of the other. */
   const takeLanded = (id: string): boolean =>
@@ -1823,22 +1812,6 @@ function InboxBody({
   const anchor = viewport.current?.interacted() ?? null;
   const [, setReleased] = useState(0);
   const release = useCallback(() => setReleased((count) => count + 1), []);
-  /** What the reading column's head tells this list of the reader's review (`reviewedHere`): the
-   *  same object on every render, since the review's write calls it after the head has gone. A
-   *  failure renders the list again, so a row the review alone kept is let go. */
-  const headReviews = useMemo<HeadReviews>(
-    () => ({
-      failed: (id) => {
-        if (reviewedHere.current.get(id) !== "out") return;
-        reviewedHere.current.delete(id);
-        setReleased((count) => count + 1);
-      },
-      sent: (id) => {
-        reviewedHere.current.set(id, "out");
-      },
-    }),
-    []
-  );
   /** The rows a press of the reader's on a band's fold toggle is folding shut, for the commit that
    *  folds the band: the press takes them off the list, so the list's anchor frees their space
    *  (`leaving` below) rather than hold the row at the list's centre against their going. Only
@@ -2049,11 +2022,10 @@ function InboxBody({
     },
     [dismissedRowIndex]
   );
-  /** Whether the reader's own answer to the row with this id has landed: their own send, a
-   *  decline (`ownSend.landed`), or a review from the column's head (`reviewedHere`). What tells
-   *  the column's hand-off that the item in the pane went with that answer (`useInboxHandOff`). */
-  const answerRecorded = (id: string): boolean =>
-    ownSend.landed(id) || reviewedHere.current.get(id) === "landed";
+  /** Whether the reader's own answer to the row with this id has landed: their own send or a
+   *  decline (`ownSend.landed`). What tells the column's hand-off that the item in the pane went
+   *  with that answer (`useInboxHandOff`). */
+  const answerRecorded = (id: string): boolean => ownSend.landed(id);
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
    *  selection reads (`usePaneSelection`). A write Dispatch refused or the reader stopped still
@@ -2063,12 +2035,11 @@ function InboxBody({
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
     dismissWrite.pending.has(id) ||
-    (ownSend.landed(id) && ownSend.tookRow(id)) ||
-    reviewedHere.current.get(id) === "landed";
+    (ownSend.landed(id) && ownSend.tookRow(id));
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
    *  it: their Send that takes its row (`ownSend.tookRow`), a Dismiss or a Move to Inbox, a Snooze
    *  (`snoozeTakes`), an Assign to me, a hand-on, a question back or a Priority pick
-   *  (`priorityTakes`) while it is out or once it landed, or a review from the column's head.
+   *  (`priorityTakes`) while it is out or once it landed.
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row here, so
    *  another write's removal of that row is no act of the reader's; one that may have been made
    *  takes it only while its press is still theirs (`writeStillTakes`). They are the writes' part
@@ -2085,8 +2056,7 @@ function InboxBody({
     clarificationsOut.has(id) ||
     takeLanded(id) ||
     askBackLanded(id) ||
-    priorityTakes(id) ||
-    reviewedHere.current.has(id);
+    priorityTakes(id);
   /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
    *  hand-on, an Answer or a decline, a question back, a Snooze of the row's own or the bar's, or
    *  a Priority pick of its issue - is out, landed, or ended leaving open whether it was made,
@@ -2344,16 +2314,13 @@ function InboxBody({
     return row?.kind === "ask" && row.ask.kind !== "approval" ? (row.ask.options?.length ?? 0) : 0;
   };
   // The reader's own Send waits for the server's read, and the selection's own settling hands it
-  // on when the row goes (`ownSend`). A decline, and a review from the column's head, hand it on
-  // here at the write's answer, and only while it is still the selected question: the list keeps
-  // the row where the reader saw it until the server decides their answer (`heldRow`), but a
-  // selection that moved on meanwhile - an approval reviewed from the head, a row they walked
-  // off - must not be pulled back off the row it moved to.
+  // on when the row goes (`ownSend`). A decline, and an approval's Approve, hand it on here at
+  // the write's answer, and only while it is still the selected question: the list keeps the row
+  // where the reader saw it until the server decides their answer (`heldRow`), but a selection
+  // that moved on meanwhile - a row they walked off - must not be pulled back off the row it
+  // moved to.
   const recordAnswered: AskAnswered = (id) => {
     ownSend.markOtherAnswer(id);
-    // A review from the column's head lands here too, and its row stays named until the read
-    // after it drops the row (`reviewedHere`).
-    if (reviewedHere.current.get(id) === "out") reviewedHere.current.set(id, "landed");
     if (keysOnShownRow && paneSelection.selectedNow.current === id) {
       paneSelection.select(paneSelection.nextAfterSelected());
     }
@@ -3836,12 +3803,6 @@ function InboxBody({
     const drawn = new Set(rows().map((row) => row.dataset.inboxRow ?? ""));
     const listed = new Set(listedRowIds());
     forgetDismissed((id) => listed.has(id));
-    // A landed review from the column's head names its row until the page no longer draws it, as
-    // a Dismiss Dispatch took does (`reviewedHere`): a read that has not dropped the row yet still
-    // draws it. The list's anchor reads this name, the bar's hand-off does not.
-    for (const [id, review] of reviewedHere.current) {
-      if (review === "landed" && !drawn.has(id)) reviewedHere.current.delete(id);
-    }
     if (adoptedInbox === inbox.data) readsDrawn.current = readsAnswered;
     const reads = readsDrawn.current;
     const names = snoozedHere.current;
@@ -3973,13 +3934,10 @@ function InboxBody({
     show: filter.show,
   });
   const sameQuery = presentedBands.current.query === listQuery;
-  // A row a landed review from the column's head still names is no row to hold for the hand
-  // either, as a row the reader answered is not (`reviewedHere`).
   const seen =
     handId === undefined ||
     ownSend.leaving(handId) ||
     leavingNow(handId) ||
-    reviewedHere.current.get(handId) === "landed" ||
     ownRemoval ||
     !(sameQuery || byId.has(handId))
       ? undefined
@@ -4802,20 +4760,16 @@ function InboxBody({
         (row) => row.kind === "answered" && row.answered.id === subject.answered.id
       );
     const someLeft = cardsLeft !== undefined || (subjectLeft && !askStillListed);
-    // The row's reading pane: the same one beside the list and in the reading view. Its head's
-    // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
       subject === undefined ? null : (
-        <HeadReviewsContext value={headReviews}>
-          <ReadingPane
-            onAnswered={answerDrawnRow}
-            openTiming={
-              openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
-            }
-            row={subject}
-            viewer={viewer}
-          />
-        </HeadReviewsContext>
+        <ReadingPane
+          onAnswered={answerDrawnRow}
+          openTiming={
+            openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+          }
+          row={subject}
+          viewer={viewer}
+        />
       );
     return frame(listColumn, subject, readingPane, left, { credentialElementTiming, someLeft });
   };
@@ -5151,9 +5105,7 @@ function InboxBody({
   // decline, a question back or a reply lets go of, which then leave the list where the read no
   // longer lists them there; the row of the reader's own Send, which can leave with a live read
   // before the POST responds only while its pane or view keeps the form (`ownSend.leaving`);
-  // the row of an approval request reviewed from the column's head, until the page no longer
-  // draws it (`reviewedHere`), since the read that
-  // drops it comes after the review lands; and the rows of a band the reader's press on its toggle
+  // and the rows of a band the reader's press on its toggle
   // folds shut (`folding`), in the commit that folds it. Nor does it hold the reader's row against
   // the rows that press brings back when it opens the band (`arriving`, `unfolding`), in the
   // commit that draws them: the toggle stays where the reader pressed it, and the rows after the
@@ -5190,7 +5142,6 @@ function InboxBody({
           leavingNow(id) ||
           askWriteOut(id) ||
           ownSend.leaving(id) ||
-          reviewedHere.current.has(id) ||
           replying.has(id) ||
           folding.current?.has(id) === true
         }

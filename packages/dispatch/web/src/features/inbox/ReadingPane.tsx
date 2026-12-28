@@ -4,7 +4,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -13,10 +12,11 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, AskApproval, InboxRow } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -24,6 +24,7 @@ import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
+import { useAgentText } from "../refs/AgentName";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import {
   ApprovalRequestReview,
@@ -42,7 +43,7 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, openPagePath } from "./ReadingPaneHead";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
@@ -98,31 +99,16 @@ function ApprovalFoot({
   note: () => string;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const reviews = useContext(HeadReviewsContext);
   const documents = useRequestDocuments(ask.approval, true);
   return (
-    <>
-      <ApprovalRequestReview
-        artifact={artifact}
-        ask={ask}
-        documents={documents}
-        look="foot"
-        note={note}
-        onAnswered={onAnswered}
-      />
-      <ApprovalChip
-        approve={false}
-        artifact={artifact}
-        layout="contents"
-        look="card"
-        onReviewFailed={() => reviews?.failed(ask.id)}
-        onReviewSent={() => reviews?.sent(ask.id)}
-        onReviewed={() => onAnswered(ask.id)}
-        pill={false}
-        reason={note}
-        variant="header"
-      />
-    </>
+    <ApprovalRequestReview
+      artifact={artifact}
+      ask={ask}
+      documents={documents}
+      look="foot"
+      note={note}
+      onAnswered={onAnswered}
+    />
   );
 }
 
@@ -169,14 +155,14 @@ function CardBody(flow: PaneFlowProps): ReactNode {
   );
 }
 
-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
-  const [marked, setMarked] = useState(false);
+function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
+  const [marked, setMarked] = useState(0);
   useEffect(() => {
     const drawn = content.current;
     if (drawn === null) {
       return;
     }
-    const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
+    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
     read();
     const watching = new MutationObserver(read);
     watching.observe(drawn, {
@@ -188,6 +174,42 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
     return () => watching.disconnect();
   }, [content]);
   return marked;
+}
+
+function MarkingLine({
+  approved,
+  marked,
+  name,
+  onNextChange,
+  version,
+}: {
+  approved: AskApproval["approved"];
+  marked: number;
+  name: string;
+  onNextChange: (() => void) | undefined;
+  version: number;
+}): ReactNode {
+  const agentText = useAgentText(approved?.by);
+  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
+  return (
+    <p
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      data-approval-marking=""
+    >
+      {approved === undefined || approved === null
+        ? `No change is marked: no earlier version of ${name} was approved`
+        : `${name} v${version}: ${
+            approved.by === undefined || approved.by === null
+              ? changes
+              : `${changes}, which ${agentText.label(approved.by)} approved`
+          }`}
+      {onNextChange === undefined ? null : (
+        <button className={dsGhostControl} onClick={onNextChange} type="button">
+          Next change
+        </button>
+      )}
+    </p>
+  );
 }
 
 function ApprovalBody({
@@ -322,13 +344,10 @@ function ApprovalBody({
       <AskCard
         approvalFoot={approvalFoot({ artifact, ask, onAnswered })}
         approvalState={
-          <div
-            className="flex flex-wrap items-center gap-x-2 gap-y-1"
-            data-inbox-approval-state=""
-          >
-            <ApprovalLines gate={gate} />
-            {documents.length === 0 ? null : <RequestDocumentList documents={documents} />}
-          </div>
+          <ApprovalLines
+            after={documents.length === 0 ? null : <RequestDocumentList documents={documents} />}
+            gate={gate}
+          />
         }
         ask={ask}
         documents={
@@ -337,33 +356,42 @@ function ApprovalBody({
               {opening ? (
                 <LoadingSkeleton label={`Opening ${approval.name}`} />
               ) : (
-                <VersionView
-                  artifactId={artifact.id}
-                  asks={[]}
-                  changeBaseline={changeBaseline}
-                  createdAt={
-                    (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                      ?.created_at
-                  }
-                  definePlace={documentPlace(artifact)}
-                  highlight={undefined}
-                  issueKey={artifact.issue_key}
-                  keyScope="inbox"
-                  owner={
-                    artifact.issue_key === null
-                      ? { project: artifact.project, slug: artifact.slug }
-                      : undefined
-                  }
-                  servedAsk={servedAsk}
-                  version={latestVersion}
-                />
+                <>
+                  <MarkingLine
+                    approved={approval.approved}
+                    marked={marked}
+                    name={approval.name}
+                    onNextChange={marked > 0 ? nextChange : undefined}
+                    version={latestVersion}
+                  />
+                  <VersionView
+                    artifactId={artifact.id}
+                    asks={[]}
+                    changeBaseline={changeBaseline}
+                    createdAt={
+                      (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                        ?.created_at
+                    }
+                    definePlace={documentPlace(artifact)}
+                    highlight={undefined}
+                    issueKey={artifact.issue_key}
+                    keyScope="inbox"
+                    owner={
+                      artifact.issue_key === null
+                        ? { project: artifact.project, slug: artifact.slug }
+                        : undefined
+                    }
+                    servedAsk={servedAsk}
+                    version={latestVersion}
+                  />
+                </>
               )}
             </ApprovalDocumentFloor>
           </div>
         }
         head={{
           ...head,
-          actions: { ...head.actions, onNextChange: marked ? nextChange : undefined },
+          actions: { ...head.actions, onNextChange: marked > 0 ? nextChange : undefined },
         }}
         holdsFoot
         initialThread={{ ask, ...ask.thread }}

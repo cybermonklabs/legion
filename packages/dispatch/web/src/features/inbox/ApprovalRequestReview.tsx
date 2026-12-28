@@ -145,7 +145,7 @@ export function RequestDocumentList({
         <li data-request-document={document.artifact_id} key={document.artifact_id}>
           <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
           <span className={textMutedOnCanvas}>v{document.version}</span>
-          {state === "pending" || state === "failed" ? null : (
+          {documents.length < 2 || state === "pending" || state === "failed" ? null : (
             <span className={state === "approved" ? successText : textMutedOnCanvas}>
               {` · ${APPROVAL_REQUEST_WORDS[state]}`}
             </span>

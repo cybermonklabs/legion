@@ -30,6 +30,7 @@ import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { dsControlBox } from "./design-controls";
+import { refusableLook } from "./RefusableButton";
 import { useTooltips } from "./tooltips";
 
 const ON_PAGE = {
@@ -78,7 +79,7 @@ export function SplitButton({
   onMenuOpenChange,
   wordsMark,
 }: {
-  action: string;
+  action?: string;
   actionBusy?: string;
   actionHeld?: boolean;
   actionMark?: Readonly<Record<string, string>>;
@@ -144,48 +145,58 @@ export function SplitButton({
       : ON_PAGE.live;
   return (
     <div
-      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${frameLook}`}
+      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${action === undefined ? "" : frameLook}`}
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
-      <button
-        aria-describedby={actionReasonId}
-        aria-disabled={cannotPress ? true : undefined}
-        className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm`} font-semibold ${actionLook}`}
-        data-ask-action=""
-        onClick={(event) => {
-          close();
-          if (isBusy) {
-            event.preventDefault();
-            return;
-          }
-          if (isRefused) {
-            event.preventDefault();
-            onActionRefusedPress?.();
-            return;
-          }
-          if (actionHeld) {
-            event.preventDefault();
-          }
-        }}
-        title={tooltips ? (actionRefusal ?? undefined) : undefined}
-        type="submit"
-        {...wordsMark}
-        {...actionMark}
-      >
-        {actionBusy ?? action}
-      </button>
-      {!isRefused || actionRefusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
-          {actionRefusal}
-        </span>
+      {action === undefined ? null : (
+        <>
+          <button
+            aria-describedby={actionReasonId}
+            aria-disabled={cannotPress ? true : undefined}
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm`} font-semibold ${actionLook}`}
+            data-ask-action=""
+            onClick={(event) => {
+              close();
+              if (isBusy) {
+                event.preventDefault();
+                return;
+              }
+              if (isRefused) {
+                event.preventDefault();
+                onActionRefusedPress?.();
+                return;
+              }
+              if (actionHeld) {
+                event.preventDefault();
+              }
+            }}
+            title={tooltips ? (actionRefusal ?? undefined) : undefined}
+            type="submit"
+            {...wordsMark}
+            {...actionMark}
+          >
+            {actionBusy ?? action}
+          </button>
+          {!isRefused || actionRefusalShownBy !== undefined ? null : (
+            <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
+              {actionRefusal}
+            </span>
+          )}
+          <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
+        </>
       )}
-      <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        className={`${look === "card" ? `${dsControlBox} rounded-l-none` : `${HALF} flex items-center rounded-r-[7px]`} px-2.5 ${chevronLook}`}
+        className={
+          look === "card"
+            ? action === undefined
+              ? refusableLook("card-secondary", tooltips)
+              : `${dsControlBox} rounded-l-none px-2.5 ${chevronLook}`
+            : `${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`
+        }
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
         onKeyDown={(event) => {

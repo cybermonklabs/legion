@@ -5,13 +5,8 @@ import type { ReactNode } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
-import { PostPreview } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
-import { EMPTY_CUT } from "../refs/task-comments";
 import { unreadWrites } from "../threads/thread-layout";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
@@ -19,32 +14,8 @@ import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
 import { ApprovalLines } from "./ReadingPaneHead";
-import { replyAskIssueHead, ThreadBody } from "./ThreadBody";
+import { FramedThread, replyAskIssueHead, ThreadBody } from "./ThreadBody";
 import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
-import { threadSubjectSource } from "./ThreadTitle";
-
-function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
-  const deleted = postDeletion(thread);
-  return (
-    <h2
-      className={`flex min-w-0 items-baseline gap-1 text-sm font-semibold ${textPrimaryOnCanvas}`}
-      data-inbox-thread-subject=""
-    >
-      <PostPreview
-        taskComments={EMPTY_CUT}
-        className="min-w-0"
-        deleted={deleted}
-        lines={1}
-        markdown={thread.subject}
-        source={threadSubjectSource(thread)}
-        surface="my-reply-subject"
-        tree={thread.subject_tree}
-        wholeText={!thread.subject_piece}
-      />
-      <EditedMark at={thread.edited_at} className="shrink-0" deleted={deleted} />
-    </h2>
-  );
-}
 
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
 
@@ -61,7 +32,6 @@ interface ThreadBodyProps {
 function ThreadBodyContent({
   askHead,
   body,
-  carded = false,
   fallback = false,
   quote,
   textChanged = false,
@@ -70,7 +40,6 @@ function ThreadBodyContent({
   return (
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
       {body === "ask" ? null : <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
-      {body !== "agent" && !carded ? <ThreadSubject thread={thread} /> : null}
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
@@ -94,7 +63,9 @@ function ThreadPaneCard({
   return (
     <article className={ASK_CARD_FRAME} data-inbox-thread-card={thread.thread_id}>
       <ThreadPaneHead thread={thread} />
-      <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
+      <div className="px-4 pt-3 pb-4 max-md:px-3">
+        <FramedThread value={true}>{children}</FramedThread>
+      </div>
     </article>
   );
 }

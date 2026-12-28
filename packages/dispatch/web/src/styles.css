@@ -1586,3 +1586,24 @@ html[data-issue-page-drawn]
 .dispatch-doc code::after {
   content: none;
 }
+
+[data-ask-documents] .dispatch-doc :is([data-block-id], [data-proof-block-type]) {
+  margin-top: 24px;
+  margin-bottom: 8px;
+}
+
+[data-ask-documents] .dispatch-doc :is([data-block-id], [data-proof-block-type]):first-child {
+  margin-top: 0;
+}
+
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type]):not(h1, h2, h3, h4, h5, h6) {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+[data-ask-documents] section[aria-label^="Document version"] > h2 {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}

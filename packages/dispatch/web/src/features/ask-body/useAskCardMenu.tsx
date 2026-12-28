@@ -11,12 +11,7 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
-import {
-  ASK_APPROVAL_WORDS,
-  ASK_FORM_WORDS,
-  ASK_HAND_ON_WORDS,
-  ASK_MENU_WORDS,
-} from "./ask-body-words";
+import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
@@ -34,9 +29,9 @@ export interface AskCardMenu {
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly splitButton: (state: {
     look?: "card";
+    menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
-    replies?: boolean;
   }) => ReactNode;
   readonly openDecline: (() => void) | undefined;
 }
@@ -263,21 +258,19 @@ export function useAskCardMenu({
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
     look,
+    menuOnly = false,
     onRefusedPress,
     reasonId,
-    replies = false,
   }: {
     look?: "card";
+    menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
-    replies?: boolean;
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        action={replies && asksBack ? ASK_APPROVAL_WORDS.reply : actionLabel}
-        actionBusy={
-          replies && asksBack && actionBusy !== undefined ? ASK_APPROVAL_WORDS.replying : actionBusy
-        }
+        action={menuOnly ? undefined : actionLabel}
+        actionBusy={actionBusy}
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}

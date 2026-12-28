@@ -12,7 +12,6 @@ import {
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
-import { dsControlBox } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
@@ -24,7 +23,6 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  cardHoverBorder,
   focusBorder,
   growingField,
   pageFailedText,
@@ -36,7 +34,6 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  borderDefault,
   card,
   dangerText,
   focusVisibleRing,
@@ -387,9 +384,6 @@ export interface ApprovalChipProps {
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
-  look?: "card";
-  pill?: boolean;
-  reason?: () => string;
   size?: "compact" | "default";
   onReviewed?(): void;
   onReviewSent?(): void;
@@ -409,12 +403,9 @@ export function ApprovalChip({
   artifact,
   keepActionsTogether = false,
   layout = "inline",
-  look,
   onReviewFailed,
   onReviewSent,
   onReviewed,
-  pill = true,
-  reason,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -646,7 +637,6 @@ export function ApprovalChip({
       className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
       ref={chipRef}
     >
-      {pill ? (
       <button
         aria-haspopup="dialog"
         className={approvalPillClassName(approval.state, size, page !== null)}
@@ -665,7 +655,6 @@ export function ApprovalChip({
       >
         {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
       </button>
-      ) : null}
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
           {!approve || approval.state === "approved" ? null : (
@@ -705,11 +694,9 @@ export function ApprovalChip({
           <button
             aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
-              look === "card"
-                ? `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`
-                : size === "compact"
-                  ? pageHeaderControl
-                  : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
+              size === "compact"
+                ? pageHeaderControl
+                : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {
@@ -745,7 +732,7 @@ export function ApprovalChip({
       {requestChangesOpen ? (
         <RequestChangesDialog
           error={changeRequestRefused ? review.error : null}
-          initialReason={formRefusal?.changesReason ?? reason?.()}
+          initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
           onClose={() => {
