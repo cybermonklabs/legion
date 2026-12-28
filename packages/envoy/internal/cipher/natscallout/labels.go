@@ -14,7 +14,7 @@ import (
 
 const labelKeyBytes = 32
 
-// NewLabel makes Deps.Label from key, the 32 random bytes that the broker's database holds. A label is
+// NewLabel makes the function of Deps.Label from key, the 32 random bytes that the login's database holds. A label is
 // envoy-<kind>: and 32 hex digits of a keyed hash over the kind and the id, so it tells an outsider
 // nothing, nobody without the key finds by trying what it stands for, and each database has its own.
 func NewLabel(key []byte) (func(kind, id string) string, error) {
@@ -31,20 +31,24 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 
 type record struct{ kind, id string }
 
-func (d Deps) labels(records ...record) []string {
+func (d Deps) labels(records ...record) ([]string, error) {
 	if d.Label == nil {
-		return nil
+		return nil, nil
+	}
+	label, read := d.Label()
+	if !read {
+		return nil, refuse(labelLoginDatabase, "the login's database has not been read since the auth service started")
 	}
 	labels := make([]string, 0, len(records))
 	for _, behind := range records {
 		if behind.id != "" {
-			labels = append(labels, d.Label(behind.kind, behind.id))
+			labels = append(labels, label(behind.kind, behind.id))
 		}
 	}
-	return labels
+	return labels, nil
 }
 
-func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) []string {
+func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]string, error) {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
 	return d.labels(
 		record{"token", answer.Records.Request},

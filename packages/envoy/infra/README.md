@@ -298,7 +298,7 @@ latest entry, named by its phase, gen and hold id, is not that hold's, and when 
 hold released, the released entry's gen with the two causes the route cannot tell apart: that
 entry put back from another history, or an older version of this hold's journal put back; or 400
 `bad_transition` naming the hold of a latest `held` entry that has no done record. The hand repair,
-by a database admin, starts by reading the named hold's rows (`select * from nats_hold_records
+by an admin of the database that holds the hold's rows, starts by reading the named hold's rows (`select * from nats_hold_records
 where hold_id = '<hold>'` and `select * from nats_hold_log where hold_id = '<hold>' order by gen`),
 then by cause:
 

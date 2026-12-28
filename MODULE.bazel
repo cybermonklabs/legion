@@ -459,6 +459,7 @@ change_base(
     names = ["*.up.sql"],
     paths = [
         "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/logindb/migrations/",
         "packages/envoy/internal/cipher/store/migrations/",
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",

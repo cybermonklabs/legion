@@ -28,7 +28,11 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, refused
 		}
 	}
-	decision.Labels = deps.sessionLabels(valid.answer, admission.Link)
+	labels, err := deps.sessionLabels(valid.answer, admission.Link)
+	if err != nil {
+		return Decision{}, err
+	}
+	decision.Labels = labels
 	return decision, nil
 }
 

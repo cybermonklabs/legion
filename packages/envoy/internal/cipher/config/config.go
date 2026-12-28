@@ -1062,8 +1062,9 @@ type Config struct {
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES,
-	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS,
+	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
+	// BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1213,10 +1214,18 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on.
 	//
+	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
+	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
+	// connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
+	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
+	// The broker starts also while this database is away. Until the broker has read it once, the hub
+	// admits the operator alone. The rows of one database do not follow to the other when the setting
+	// changes.
+	//
 	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
 	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
-	// paths are set again after a restore of the broker's database: no session is admitted, no token
+	// paths are set again after a restore of the login's database: no session is admitted, no token
 	// names a path, and the operator may set each session's path whatever is stored.
 	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
 	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
@@ -1456,6 +1465,8 @@ type NATSCallout struct {
 	Account                                string
 	ClickHouseIssuer                       string
 	SessionPaths                           NATSSessionPaths
+	LoginDatabaseURL                       string
+	LoginDatabaseIAM                       bool
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -2807,7 +2818,7 @@ const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
 const rdsHostSuffix = ".rds.amazonaws.com"
 
-func databaseIAM(databaseURL string) (bool, error) {
+func databaseIAM(setting, databaseURL string) (bool, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
 		return false, nil
@@ -2834,7 +2845,7 @@ func databaseIAM(databaseURL string) (bool, error) {
 		return false, nil
 	}
 	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("BROKER_DATABASE_URL signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", host, why)
+		return false, fmt.Errorf("%s signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", setting, host, why)
 	}
 	conn, err := pgconn.ParseConfig(databaseURL)
 	if err != nil {
@@ -2890,9 +2901,9 @@ func httpURLSetting(name, value string) error {
 	return nil
 }
 
-func databasePlaceholderNamed(databaseURL string) error {
+func databasePlaceholderNamed(setting, databaseURL string) error {
 	if strings.Contains(databaseURL, databasePasswordPlaceholder) {
-		return fmt.Errorf("BROKER_DATABASE_URL names the removed %s placeholder; %s", databasePasswordPlaceholder, noDatabasePassword)
+		return fmt.Errorf("%s names the removed %s placeholder; %s", setting, databasePasswordPlaceholder, noDatabasePassword)
 	}
 	return nil
 }
@@ -2906,14 +2917,14 @@ func requiredSetting(name, value string) error {
 
 func LoadDatabase(getenv func(string) string) (Config, error) {
 	cfg := Config{DatabaseURL: getenv("BROKER_DATABASE_URL")}
-	if err := databasePlaceholderNamed(cfg.DatabaseURL); err != nil {
+	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	if err := requiredSetting("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	var err error
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -2932,7 +2943,7 @@ func Load(getenv func(string) string) (Config, error) {
 			slog.Warn("broker: a removed setting is set, and the broker ignores it", "setting", ignored.name, "reason", ignored.reason)
 		}
 	}
-	if err := databasePlaceholderNamed(getenv("BROKER_DATABASE_URL")); err != nil {
+	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", getenv("BROKER_DATABASE_URL")); err != nil {
 		return Config{}, err
 	}
 	policyInputs, err := LoadPolicyInputs(getenv)
@@ -3037,7 +3048,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	publicURL, parseErr := url.Parse(cfg.PublicURL)
@@ -3296,6 +3307,9 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {

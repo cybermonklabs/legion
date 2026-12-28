@@ -105,7 +105,12 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 
 func (s *pathStand) operatorToken(t *testing.T) string {
 	t.Helper()
-	claims := s.cluster.Claims(pathOperator, pathHubAudience)
+	return s.hubToken(t, pathOperator)
+}
+
+func (s *pathStand) hubToken(t *testing.T, account string) string {
+	t.Helper()
+	claims := s.cluster.Claims(account, pathHubAudience)
 	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(10*time.Minute).Unix()
 	return s.cluster.Mint(t, s.key, claims)
 }

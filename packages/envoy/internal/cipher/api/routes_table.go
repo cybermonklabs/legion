@@ -1021,11 +1021,11 @@ func routes() []apiRoute {
 		// change to native under the transfer that made the session's change to legacy. from none with
 		// to legacy and no transfer stores a path only where the session has none and its newest change
 		// is not to native, records no change, and answers the path the session then has. from any is
-		// the operator's after a restore of the broker's database, and only while the broker's setting
-		// says that the restore is not finished: it stores the path whatever was stored, and a transfer
-		// with a place above the session's newest one records it as that move's change. While that
-		// setting stands every other request that is not invalid is 503 try_again with Retry-After, and
-		// so is a store that cannot be read.
+		// the operator's after a restore of the database that holds the paths, and only while the
+		// broker's setting says that the restore is not finished: it stores the path whatever was
+		// stored, and a transfer with a place above the session's newest one records it as that move's
+		// change. While that setting stands every other request that is not invalid is 503 try_again
+		// with Retry-After, and so is a store that cannot be read.
 		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
 		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
 		// database's clock), one page by session id, each with its path now and its newest change; one

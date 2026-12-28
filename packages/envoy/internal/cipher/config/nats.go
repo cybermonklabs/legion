@@ -168,6 +168,18 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	return nil
 }
 
+// NATSLoginDatabaseVariable names the database of the login's own tables (internal/cipher/logindb).
+const NATSLoginDatabaseVariable = "BROKER_NATS_LOGIN_DATABASE_URL"
+
+func loadNATSLoginDatabase(getenv func(string) string, settings *NATSCallout) (err error) {
+	settings.LoginDatabaseURL = strings.TrimSpace(getenv(NATSLoginDatabaseVariable))
+	if err := databasePlaceholderNamed(NATSLoginDatabaseVariable, settings.LoginDatabaseURL); err != nil {
+		return err
+	}
+	settings.LoginDatabaseIAM, err = databaseIAM(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
+	return err
+}
+
 func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Account, error) {
 	const setting = "BROKER_NATS_HOLD_READERS"
 	if strings.TrimSpace(raw) == "" {

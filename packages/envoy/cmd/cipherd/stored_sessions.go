@@ -28,7 +28,7 @@ func utcText(column string) string {
 // Each column a session name is stored in, and row, the SQL text that describes one row holding
 // a name: its key where the key is not the name itself, and the stored facts a cleanup reads
 // (state and times). It reports what the row holds and judges no liveness, and names no session.
-var storedSessionColumns = []struct{ table, column, row string }{
+var storedSessionColumns = []storedSessionColumn{
 	{"enrollments", "session_id", `concat('id=', id, ' revoked=', ` + utcText("revoked_at") + `, ' lease_expires=', ` + utcText("lease_expires_at") + `, ' created=', ` + utcText("created_at") + `)`},
 	{"requests", "session_id", `concat('id=', id, ' state=', state, ' created=', ` + utcText("created_at") + `)`},
 	{"oauth_session_bindings", "session", `concat('expires=', ` + utcText("expires_at") + `)`},
@@ -36,6 +36,10 @@ var storedSessionColumns = []struct{ table, column, row string }{
 	{"pod_session_registrars", "session_name", `concat('registered=', ` + utcText("registered_at") + `)`},
 	{"result_grants", "session", `concat('id=', id, ' expires=', ` + utcText("expires_at") + `, ' created=', ` + utcText("created_at") + `)`},
 	{"approve_grants", "session", `concat('id=', id, ' credential=', credential_id, ' expires=', ` + utcText("expires_at") + `, ' created=', ` + utcText("created_at") + `)`},
+}
+
+// The columns of the same kind in the NATS login's database (internal/cipher/logindb).
+var loginStoredSessionColumns = []storedSessionColumn{
 	{"session_paths", "session", `concat('path=', path, ' used=', ` + utcText("used_at") + `)`},
 	{"session_path_changes", "session", `concat('place=', place, ' transfer=', transfer, ' at=', ` + utcText("at") + `)`},
 	{"session_path_refusals", "session", `concat('transfer=', transfer, ' to=', to_path, ' error=', error, ' at=', ` + utcText("at") + `)`},
@@ -59,9 +63,23 @@ func sessionDigest(name string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+type storedSessionColumn struct{ table, column, row string }
+
+// storedSessions is the columns of one database.
+type storedSessions struct {
+	db      *pgxpool.Pool
+	columns []storedSessionColumn
+}
+
+func everyStoredSession(broker *pgxpool.Pool, login *loginDatabase) []storedSessions {
+	return []storedSessions{{broker, storedSessionColumns}, {login.Pool, loginStoredSessionColumns}}
+}
+
 // refusedStoredSession is one distinct refused name in one column, kept only to describe it.
 type refusedStoredSession struct {
-	table, column, row, name string
+	db *pgxpool.Pool
+	storedSessionColumn
+	name string
 }
 
 // unusableStoredSession describes one distinct refused name in one column without the name: its
@@ -100,11 +118,11 @@ func unusableSessionReason(name string) string {
 // Count each distinct non-empty name once per column. The same invalid name in two columns
 // requires two storage fixes, so it counts twice. The first maxDescribedUnusableSessions refused
 // names are kept to be described; the count covers all of them.
-func countUnusableStoredSessions(ctx context.Context, db *pgxpool.Pool) (int, []refusedStoredSession, error) {
+func countUnusableStoredSessions(ctx context.Context, stored storedSessions) (int, []refusedStoredSession, error) {
 	count := 0
 	var kept []refusedStoredSession
-	for _, c := range storedSessionColumns {
-		rows, err := db.Query(ctx, fmt.Sprintf(`select distinct %[2]s from %[1]s where %[2]s is not null and %[2]s <> ''`, c.table, c.column))
+	for _, c := range stored.columns {
+		rows, err := stored.db.Query(ctx, fmt.Sprintf(`select distinct %[2]s from %[1]s where %[2]s is not null and %[2]s <> ''`, c.table, c.column))
 		if err != nil {
 			return 0, nil, fmt.Errorf("read %s.%s: %w", c.table, c.column, err)
 		}
@@ -119,7 +137,7 @@ func countUnusableStoredSessions(ctx context.Context, db *pgxpool.Pool) (int, []
 			}
 			count++
 			if len(kept) < maxDescribedUnusableSessions {
-				kept = append(kept, refusedStoredSession{table: c.table, column: c.column, row: c.row, name: name})
+				kept = append(kept, refusedStoredSession{db: stored.db, storedSessionColumn: c, name: name})
 			}
 		}
 		rows.Close()
@@ -132,7 +150,7 @@ func countUnusableStoredSessions(ctx context.Context, db *pgxpool.Pool) (int, []
 
 // describeUnusableStoredSession reads, in one query, how many rows of the column hold the name and
 // up to maxUnusableSessionRows of them, found by the name's SHA-256.
-func describeUnusableStoredSession(ctx context.Context, db *pgxpool.Pool, r refusedStoredSession) (unusableStoredSession, error) {
+func describeUnusableStoredSession(ctx context.Context, r refusedStoredSession) (unusableStoredSession, error) {
 	digest := sessionDigest(r.name)
 	d := unusableStoredSession{
 		table: r.table, column: r.column, reason: unusableSessionReason(r.name),
@@ -140,7 +158,7 @@ func describeUnusableStoredSession(ctx context.Context, db *pgxpool.Pool, r refu
 	}
 	query := fmt.Sprintf(`select count(*) over (), %s from %s where `+sessionDigestSQL+` = $1 order by 2 limit %d`,
 		r.row, r.table, r.column, maxUnusableSessionRows)
-	rows, err := db.Query(ctx, query, digest)
+	rows, err := r.db.Query(ctx, query, digest)
 	if err != nil {
 		return d, err
 	}
@@ -157,8 +175,8 @@ func describeUnusableStoredSession(ctx context.Context, db *pgxpool.Pool, r refu
 
 // A slow or failed census must not delay broker startup or publish a zero it did not read. The
 // count and the gauge come first; a name that cannot be described gets a warning of its own and
-// leaves the count standing.
-func logUnusableStoredSessions(ctx context.Context, db *pgxpool.Pool, registry *metrics.Registry, log *slog.Logger) {
+// leaves the count standing. It waits for the login's database, so the count covers both.
+func logUnusableStoredSessions(ctx context.Context, broker *pgxpool.Pool, login *loginDatabase, registry *metrics.Registry, log *slog.Logger) {
 	var value atomic.Int64
 	value.Store(-1)
 	registry.NewOptionalGaugeFunc("broker_unusable_stored_session_names",
@@ -168,17 +186,29 @@ func logUnusableStoredSessions(ctx context.Context, db *pgxpool.Pool, registry *
 			return n, n >= 0
 		})
 	go func() {
-		reading, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		n, refused, err := countUnusableStoredSessions(reading, db)
-		if err != nil {
-			log.Warn("broker: the stored session names the session rule refuses could not be counted", "error", err)
+		select {
+		case <-login.ready:
+		case <-ctx.Done():
 			return
 		}
+		reading, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		n := 0
+		var refused []refusedStoredSession
+		for _, stored := range everyStoredSession(broker, login) {
+			counted, names, err := countUnusableStoredSessions(reading, stored)
+			if err != nil {
+				log.Warn("broker: the stored session names the session rule refuses could not be counted", "error", err)
+				return
+			}
+			n += counted
+			refused = append(refused, names...)
+		}
+		refused = refused[:min(len(refused), maxDescribedUnusableSessions)]
 		log.Info(unusableStoredSessionsMessage, "count", n)
 		value.Store(int64(n))
 		for _, r := range refused {
-			d, err := describeUnusableStoredSession(reading, db, r)
+			d, err := describeUnusableStoredSession(reading, r)
 			if err != nil {
 				log.Warn("broker: a stored session name the session rule refuses could not be described",
 					"table", d.table, "column", d.column, "sha256", d.sha256, "error", err)

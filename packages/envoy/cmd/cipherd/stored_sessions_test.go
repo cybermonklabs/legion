@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -39,8 +40,15 @@ func seedEnrollmentSessionName(t *testing.T, db *pgxpool.Pool, name string) uuid
 
 func countUnusable(t *testing.T, db *pgxpool.Pool) (int, error) {
 	t.Helper()
-	n, _, err := countUnusableStoredSessions(t.Context(), db)
+	n, _, err := countUnusableStoredSessions(t.Context(), storedSessions{db, storedSessionColumns})
 	return n, err
+}
+
+// loginIn is the login's tables in db, which are ready.
+func loginIn(db *pgxpool.Pool) *loginDatabase {
+	login := &loginDatabase{Store: &store.Store{Pool: db}, ready: make(chan struct{})}
+	close(login.ready)
+	return login
 }
 
 func TestCountUnusableStoredSessionsCountsOnlyNamesTheRuleRefuses(t *testing.T) {
@@ -79,13 +87,13 @@ func TestTheStoredSessionCensusReadsTheSessionPaths(t *testing.T) {
 		values ($1, 2, repeat('cd', 16), 'native', 'legacy', repeat('ab', 32), '2026-01-02T03:04:05Z', '2026-01-02T03:16:05Z', 'example-operator')`, invalid); err != nil {
 		t.Fatal(err)
 	}
-	_, refused, err := countUnusableStoredSessions(t.Context(), db)
+	_, refused, err := countUnusableStoredSessions(t.Context(), storedSessions{db, loginStoredSessionColumns})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows := map[string]string{}
 	for _, r := range refused {
-		d, err := describeUnusableStoredSession(t.Context(), db, r)
+		d, err := describeUnusableStoredSession(t.Context(), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +114,7 @@ func TestLogUnusableStoredSessionsLogsTheCountAlone(t *testing.T) {
 	seedEnrollmentSessionName(t, db, "session\u202eb")
 	capture := &logtest.Recorder{}
 	registry := metrics.New()
-	logUnusableStoredSessions(t.Context(), db, registry, slog.New(capture))
+	logUnusableStoredSessions(t.Context(), db, loginIn(db), registry, slog.New(capture))
 	const gauge = "broker_unusable_stored_session_names"
 	testwait.Until(t, "the startup count to appear in the gauge", func() (string, bool) {
 		text := string(registry.Text(gauge))
@@ -158,15 +166,15 @@ func (q *queryArgs) all() []any {
 // (expires_at infinity) is described too, and leaves the count standing.
 func TestLogUnusableStoredSessionsDescribesEachNameWithoutIt(t *testing.T) {
 	t.Parallel()
-	store := storetest.Open(t).Pool
+	stored := storetest.Open(t).Pool
 	const invalid, unbound = "session\u202eb", "bound session"
-	id := seedEnrollmentSessionName(t, store, invalid)
-	seedEnrollmentSessionName(t, store, "ada-devbox")
-	if _, err := store.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'account:example', 'infinity')`, unbound); err != nil {
+	id := seedEnrollmentSessionName(t, stored, invalid)
+	seedEnrollmentSessionName(t, stored, "ada-devbox")
+	if _, err := stored.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'account:example', 'infinity')`, unbound); err != nil {
 		t.Fatal(err)
 	}
 	traced := &queryArgs{}
-	config := store.Config()
+	config := stored.Config()
 	config.ConnConfig.Tracer = traced
 	db, err := pgxpool.NewWithConfig(t.Context(), config)
 	if err != nil {
@@ -174,7 +182,7 @@ func TestLogUnusableStoredSessionsDescribesEachNameWithoutIt(t *testing.T) {
 	}
 	t.Cleanup(db.Close)
 	capture := &logtest.Recorder{}
-	logUnusableStoredSessions(t.Context(), db, metrics.New(), slog.New(capture))
+	logUnusableStoredSessions(t.Context(), db, loginIn(db), metrics.New(), slog.New(capture))
 	const message = "broker: a stored session name the session rule refuses"
 	lines := map[string]map[string]slog.Value{}
 	testwait.Until(t, "a line that describes each refused name", func() (string, bool) {
