@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -28,7 +27,7 @@ func TestABootFinishesTheRecordOfAStartsMadeActBeforeItLaunchesTheStartAgain(t *
 			rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateLaunching, contract: api.DaemonAPIVersion()})
 			holder := &launchRounds{}
 			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook)
-			if err := holder.takes(rig.ctx, movedFacetTaken(rig, "launch-op-answer-lost", roundUnpushed, nil)); err != nil {
+			if err := holder.takes(rig.ctx, movedFacetTaken(rig, "launch-op-answer-lost")); err != nil {
 				t.Fatalf("the record of what the start's launch takes: %v", err)
 			}
 			if records := rig.replacementRecords(); records != 1 {
@@ -69,9 +68,6 @@ func TestABootFinishesTheRecordOfAStartsMadeActBeforeItLaunchesTheStartAgain(t *
 			if got := launches(); len(got) != 1 || got[0] != 0 {
 				t.Fatalf("the relaunch launched %d times, over %v standing records of the start's act; want one launch over none: the boot finishes the record before it relaunches",
 					len(got), got)
-			}
-			if told := booted.architectNotices(record.WorkspaceTakenNotice); len(told) != 1 {
-				t.Fatalf("the architect was told %d workspace-taken notices of the act, want the one finish", len(told))
 			}
 			if records := booted.replacementRecords(); records != 0 {
 				t.Fatalf("the daemon holds %d records of the start's act after the boot, want none", records)

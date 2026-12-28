@@ -224,7 +224,7 @@ func (s *supervision) releaseSiblings(ctx context.Context, held []heldSibling) {
 }
 
 func (s *supervision) forgetOwnTry(ctx context.Context, d runtime.Displacement) {
-	if d.Taken == nil || !d.Taken.Tells() {
+	if d.Taken == nil {
 		return
 	}
 	forgetting, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedWriteBound)

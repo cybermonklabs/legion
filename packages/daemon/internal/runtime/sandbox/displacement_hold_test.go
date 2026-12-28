@@ -185,7 +185,7 @@ func TestEveryForcedLaunchAsksTheDaemonBeforeItsFirstWriteToTheSandbox(t *testin
 	t.Run("a disk shape the launch does not render, over another role's live pod", func(t *testing.T) {
 		t.Parallel()
 		asks := &displacementAsks{name: SandboxName(workerToken), answer: waitAnswer}
-		g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.DisplacementHolds = asks.hold }))
+		g := supersededIssue(t, withOptions(func(o *Options) { o.DisplacementHolds = asks.hold }))
 		asks.g, asks.r = g, func() *Runtime { return g.r }
 		g.connectRunning(otherToken, 1)
 		asks.arm()

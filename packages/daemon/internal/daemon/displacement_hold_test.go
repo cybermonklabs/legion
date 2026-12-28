@@ -87,7 +87,7 @@ func (l *displacementLaunch) askAt(ctx context.Context, generation uint64, ident
 		}
 		op := l.rig.recordStartAct(podUpdateIssue, l.token, generation, start, runtime.VolumeAct("uid-sandbox"))
 		taken = &runtime.TakenPod{Operation: op, Claim: l.token, Generation: generation, Start: identity, Issue: podUpdateIssue,
-			PodUID: podUpdatePod, Act: runtime.VolumeAct("uid-sandbox"), Err: errors.New("the test's launch reads no workspace")}
+			PodUID: podUpdatePod, Act: runtime.VolumeAct("uid-sandbox")}
 		l.mu.Lock()
 		l.took = append(l.took, op)
 		l.mu.Unlock()
