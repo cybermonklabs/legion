@@ -100,6 +100,12 @@ settings; certificate contents are watched by the chart's reloader.
 While enabling WebSocket, a container that restarts after the ConfigMap changes but before its pod
 is replaced can fail to start because the old pod has not mounted the certificate Secret yet.
 
+A hub server has 60 minutes to start: its startup probe reads nats-server's `/healthz` every 10
+seconds and allows 360 failures. A server with a large store needs that time, and one that the
+kubelet restarts sooner has to begin again. The Kubernetes provider waits for a StatefulSet for 10
+minutes unless its `customTimeouts` say otherwise, so a deploy can end in an error while a server
+is still starting.
+
 ### Inputs
 
 | Input | Default | What it is |
@@ -117,6 +123,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
 | `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
+| `natsComputeClassName` | none | The name, a DNS subdomain of at most 63 characters, of an existing GKE ComputeClass that the hub pods select by the node label `cloud.google.com/compute-class`. No other pod of the component does. Name only a class whose rules name machine types: the hub pods may then hold more than 6.5 GiB of memory per CPU (see [Sizing](#sizing)). The component does not read the class. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
@@ -146,8 +153,8 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists,
-  `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
+  `natsComputeClassName`, `priorityClassName`, `notificationsRetention`, an entry of any of the
+  three namespace lists, `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
   `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
   `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
@@ -177,6 +184,8 @@ input:
   not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
   limit needs, naming both inputs (see [Sizing](#sizing));
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
+- a `natsComputeClassName` that is not a DNS subdomain of at most 63 characters, the empty string
+  and GKE's built-in classes with a capital letter, such as `Balanced`, included;
 - a `priorityClassName` that is empty, not a DNS subdomain, or in the `system-` prefix Kubernetes
   reserves for its own `system-cluster-critical` and `system-node-critical`;
 - no `clientNamespaces`, and an entry of any namespace list that is not a DNS label or repeats an
@@ -724,10 +733,17 @@ pod has no sized input at all: its two fixed containers, the tailscale container
 the ratio and the ceilings. The hub pod counts nats-server with the reloader's `50m`
 and `64Mi` and the exporter's `50m` and `128Mi`, so `5Gi` at the default `natsCpu` of 1 makes a
 pod of `1100m` and `5312Mi`, about 4.7 GiB per CPU, and a larger `natsMemory` may need `natsCpu`
-raised with it: the refusal names `natsCpu` then. The listener pod holds the listener container
-alone, so `<l>.cpu` and `<l>.memory` are that pod's whole request and
-meet the floors, the ratio and the ceilings on their own. Each of those two refusals names the
-listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
+raised with it: the refusal names `natsCpu` then.
+
+The 6.5 GiB are the bound of Autopilot's general-purpose nodes. With `natsComputeClassName` the hub
+pod runs on the machines that its class names, so the component does not hold it to that bound:
+`48Gi` at `natsCpu` 5 is accepted. Every other bound above still holds. The component cannot see
+whether the class names machine types; on a class that names none, Autopilot may raise the pod's
+CPU instead.
+
+The listener pod holds the listener container alone, so `<l>.cpu` and `<l>.memory` are that pod's
+whole request and meet the floors, the ratio and the ceilings on their own. Each of those two
+refusals names the listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
 declared at, `listener` or `tailnet.listener`.
 
 ### Metrics and alerts

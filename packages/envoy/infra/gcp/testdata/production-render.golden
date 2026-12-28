@@ -7307,6 +7307,10 @@
                       "cpu": "1",
                       "memory": "5Gi"
                     }
+                  },
+                  "startupProbe": {
+                    "failureThreshold": 360,
+                    "periodSeconds": 10
                   }
                 },
                 "fullnameOverride": "example-nats",
@@ -8805,6 +8809,10 @@
                       "cpu": "1",
                       "memory": "5Gi"
                     }
+                  },
+                  "startupProbe": {
+                    "failureThreshold": 360,
+                    "periodSeconds": 10
                   }
                 },
                 "fullnameOverride": "example-nats",
@@ -11173,6 +11181,10 @@
                       "cpu": "1",
                       "memory": "5Gi"
                     }
+                  },
+                  "startupProbe": {
+                    "failureThreshold": 360,
+                    "periodSeconds": 10
                   }
                 },
                 "fullnameOverride": "example-nats",
