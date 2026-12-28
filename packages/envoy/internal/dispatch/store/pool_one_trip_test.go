@@ -399,7 +399,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			return nil
 		})
 		mustClose(t, pool.SendBatchInOneTrip(atCut, &batch))
-		checkTrips(t, before, []string{"begin read only"}, []string{first}, []string{readOnly}, []string{"rollback"})
+		checkTrips(t, before, []string{"begin read only"}, []string{first, readOnly}, []string{"rollback"})
 	})
 	t.Run("large arguments through release", func(t *testing.T) {
 		const overwrite = "select cardinality(array[$1::int])"
@@ -482,7 +482,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		}
 		mustClose(t, results)
 	}
-	t.Run("transaction keeps its snapshot and ignores the call context cut", func(t *testing.T) {
+	t.Run("transaction opened with no cut keeps its snapshot and is refused under one", func(t *testing.T) {
 		tx, err := pool.BeginTx(poolguard.WithTransactionTracking(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
 			t.Fatal(err)
@@ -499,8 +499,16 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		mustClose(t, pool.SendTxBatchInOneTrip(ctx, tx, &pgx.Batch{}))
 		readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 			return pool.SendTxBatchInOneTrip(ctx, tx, batch)
-		}, atCut, initial)
+		}, ctx, initial)
 		checkTrips(t, before, []string{bodySQL, first})
+		before = at()
+		var past pgx.Batch
+		past.Queue(bodySQL, comment)
+		var refused *asof.RefusedAtCutError
+		if err := pool.SendTxBatchInOneTrip(atCut, tx, &past).Close(); !errors.As(err, &refused) {
+			t.Fatalf("a batch under a cut on a transaction opened with none: %v, want an *asof.RefusedAtCutError", err)
+		}
+		checkTrips(t, before)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -529,11 +537,11 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 					return pool.SendTxBatchInOneTrip(ctx, tx, batch)
 				}, ctx, "old body")
-				trips = checkTrips(t, before, []string{bound}, []string{first})
+				trips = checkTrips(t, before, []string{bound, first})
 			} else {
 				before := at()
 				readBody(t, pool.SendBatchInOneTrip, atCut, "old body")
-				trips = checkTrips(t, before, []string{"begin read only"}, []string{bound}, []string{first}, []string{"rollback"})[1:]
+				trips = checkTrips(t, before, []string{"begin read only"}, []string{bound, first}, []string{"rollback"})[1:]
 			}
 			statement := trips[0].Statements[0]
 			if id, ok := statement.Text(0); !ok || id != comment {
@@ -720,8 +728,6 @@ func optioned(first, second string, option any) *pgx.Batch {
 	return batch
 }
 
-// underTheCutDecorator is a pool opened with pool's own configuration under the cut decorator, as
-// cmd/dispatch opens the pool it serves from.
 func underTheCutDecorator(t *testing.T, pool *store.Pool) *store.Pool {
 	t.Helper()
 	opened, err := pgxpool.NewWithConfig(t.Context(), pool.Config())

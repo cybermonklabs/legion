@@ -624,52 +624,29 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []readStage
 	}
 	snapshot := -1
 	for _, stage := range want {
-		if sameReadStage(stage, readStage{beginSnapshot}) || sameReadStage(stage, readStage{commitRead}) {
-			if at >= len(stages) || !sameReadStage(stages[at], stage) {
-				t.Errorf("want %v at exchange %d: %v", stage, at+1, read.exchanges)
-				return
-			}
-			if snapshot >= 0 && read.stageConnections[at] != read.stageConnections[snapshot] {
-				t.Errorf("cut snapshot moved connections before its commit: %v", read.exchanges)
-			}
-			snapshot = -1
-			if stage[0] == beginSnapshot {
-				snapshot = at
-			}
-			at++
-			continue
+		opens := sameReadStage(stage, readStage{beginSnapshot})
+		sent := []readStage{stage}
+		if snapshot < 0 && !opens {
+			sent = []readStage{{beginRead}, stage, {rollbackRead}}
 		}
-		first, end := at, at+len(stage)
-		if snapshot < 0 {
-			first, end = at+1, at+len(stage)+2
-			if end > len(stages) || !sameReadStage(stages[at], readStage{beginRead}) || !sameReadStage(stages[end-1], readStage{rollbackRead}) {
-				t.Errorf("want one read-only transaction of %v at exchange %d: %v", stage, at+1, read.exchanges)
-				return
-			}
-		} else if end > len(stages) {
-			t.Errorf("want %v in the cut snapshot at exchange %d: %v", stage, at+1, read.exchanges)
+		end := at + len(sent)
+		if end > len(stages) || !slices.EqualFunc(stages[at:end], sent, sameReadStage) {
+			t.Errorf("want %v in one read-only transaction at exchange %d: %v", sent, at+1, read.exchanges)
 			return
 		}
-		connection := at
+		first := at
 		if snapshot >= 0 {
-			connection = snapshot
+			first = snapshot
 		}
-		var statements readStage
-		for index := first; index < end; index++ {
-			if read.stageConnections[index] != read.stageConnections[connection] {
+		for index := at; index < end; index++ {
+			if read.stageConnections[index] != read.stageConnections[first] {
 				t.Errorf("cut stage moved connections before its transaction ended: %v", read.exchanges)
 			}
-			if snapshot < 0 && index == end-1 {
-				break
-			}
-			statement := stages[index]
-			if len(statement) != 1 {
-				t.Errorf("a cut sent several statements at once: %v; exchanges: %v", statement, read.exchanges)
-			}
-			statements = append(statements, statement...)
 		}
-		if !sameReadStage(statements, stage) {
-			t.Errorf("cut stage = %v, want %v; exchanges: %v", statements, stage, read.exchanges)
+		if opens {
+			snapshot = at
+		} else if sameReadStage(stage, readStage{commitRead}) {
+			snapshot = -1
 		}
 		at = end
 	}

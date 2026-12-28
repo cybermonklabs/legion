@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SendBatchInOneTrip sends the batch in one exchange without preparing named statements, unless a
-// decorator the pool was opened with sends it another way. Parameters use their Go types' text
-// encodings, as in pgx.QueryExecModeExec, and a statement whose arguments lead with an option of
-// pgx's is refused. Close the results to finish the batch and release its connection.
+// SendBatchInOneTrip sends the batch in one exchange without preparing named statements. Parameters
+// use their Go types' text encodings, as in pgx.QueryExecModeExec, and a statement whose arguments
+// lead with an option of pgx's is refused. Close the results to finish the batch and release its
+// connection.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
@@ -42,20 +42,19 @@ func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.
 	})
 }
 
-// SendTxBatchInOneTrip sends the batch on a transaction opened on this pool without ending it. A
-// transaction that a decorator wrapped sends the batch itself, whatever the call's context carries,
-// and one that cannot is refused: the connection under it would send what the decorator never saw.
+// SendTxBatchInOneTrip sends the batch on a transaction opened on this pool without ending it. The
+// decorator that wrapped the transaction unwraps it. A transaction that is still another's wrapper
+// is refused: the connection under it would send what the wrapper never saw.
 func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if err := refuseOneTripOptions(batch); err != nil {
 		return errBatchResults{err: err}
 	}
-	switch t := tx.(type) {
-	case interface {
-		SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-	}:
-		return t.SendBatchInOneTrip(ctx, batch)
-	case *trackedTx:
-		tx = t.Tx
+	return p.conn.SendTxBatchInOneTrip(ctx, tx, batch)
+}
+
+func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+	if tracked, ok := tx.(*trackedTx); ok {
+		tx = tracked.Tx
 	}
 	if _, plain := tx.(*pgxpool.Tx); !plain {
 		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
@@ -66,7 +65,7 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 	if batch.Len() == 0 {
 		return &oneTripResults{}
 	}
-	return startOneTrip(ctx, batch, p.batchTracer, tx.Conn(), func() {})
+	return startOneTrip(ctx, batch, c.p.batchTracer, tx.Conn(), nil)
 }
 
 func refuseOneTripOptions(batch *pgx.Batch) error {
@@ -172,7 +171,7 @@ func (r *oneTripResults) Query() (pgx.Rows, error) {
 
 func (r *oneTripResults) QueryRow() pgx.Row {
 	rows, _ := r.Query()
-	return oneTripRow{rows: rows}
+	return batchRow{rows: rows}
 }
 
 func (r *oneTripResults) Close() error {
@@ -267,21 +266,4 @@ func (r *oneTripRows) Values() ([]any, error) {
 		r.Close()
 	}
 	return values, err
-}
-
-type oneTripRow struct{ rows pgx.Rows }
-
-func (r oneTripRow) Scan(dest ...any) error {
-	defer r.rows.Close()
-	if !r.rows.Next() {
-		if err := r.rows.Err(); err != nil {
-			return err
-		}
-		return pgx.ErrNoRows
-	}
-	if err := r.rows.Scan(dest...); err != nil {
-		return err
-	}
-	r.rows.Close()
-	return r.rows.Err()
 }

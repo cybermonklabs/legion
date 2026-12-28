@@ -149,8 +149,6 @@ func TestDumpTheV1Answers(t *testing.T) {
 	t.Logf("wrote %d answers from %d GET rows", answers, len(rows))
 }
 
-// requireTheCutLeavesOutALaterReply fails a dump whose server answers the present at a cut: both
-// commits would then answer alike, and the comparison would test no cut.
 func requireTheCutLeavesOutALaterReply(t *testing.T, world *driveWorld, state v1AnswerState) {
 	t.Helper()
 	present := "/api/v1/asks/" + state.Largest["ask"]

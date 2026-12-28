@@ -34,7 +34,8 @@ const boundEvents = "public.events where created_at <="
 // each path sent. The rows: the store binds nothing itself; no cut; a row, a cursor and a
 // statement, each in a read-only transaction of its own; a cursor's end before its hold mark's,
 // however it ends; an implicit read on a tracked context, which marks what a read with no cut
-// marks; a batch, empty, bound and refused whole; a transaction opened by Begin or BeginTx,
+// marks; a batch, empty, bound and refused whole; a one-trip batch, in a transaction of its own and
+// in one opened at the cut; a transaction opened by Begin or BeginTx,
 // untracked, its savepoints, and one whose BeforeCommit step is given the transaction pgx opened;
 // each connection handed out and each copy refused before anything is dialled; the nested-acquire
 // guard before the decorator, naming its caller; and no prepared statement left by a bound one.
@@ -362,6 +363,87 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			}
 		})
 	})
+	for _, held := range []bool{false, true} {
+		name := "a one-trip batch at the cut in a transaction of its own"
+		if held {
+			name = "a one-trip batch in a transaction opened at the cut"
+		}
+		t.Run(name, func(t *testing.T) {
+			sender := func(t *testing.T) func(*pgx.Batch) pgx.BatchResults {
+				t.Helper()
+				if !held {
+					return func(batch *pgx.Batch) pgx.BatchResults { return traced.SendBatchInOneTrip(atCut, batch) }
+				}
+				tx, err := traced.BeginTx(atCut, pgx.TxOptions{})
+				if err != nil {
+					t.Fatalf("begin at the cut: %v", err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(ctx) })
+				return func(batch *pgx.Batch) pgx.BatchResults { return traced.SendTxBatchInOneTrip(ctx, tx, batch) }
+			}
+			t.Run("binds each statement and sends them together", func(t *testing.T) {
+				send := sender(t)
+				trace.take()
+				batch := &pgx.Batch{}
+				batch.Queue(countEvents)
+				after := -1
+				batch.Queue("select count(*) from events where type = 'asof.after_the_cut'").QueryRow(func(row pgx.Row) error {
+					return row.Scan(&after)
+				})
+				results := send(batch)
+				if n := countOf(t, "the batch's first statement", results.QueryRow()); n != 1 {
+					t.Errorf("the batch's first statement at the cut counts %d events, want 1", n)
+				}
+				for range 2 {
+					if err := results.Close(); err != nil {
+						t.Fatalf("close the batch at the cut: %v", err)
+					}
+				}
+				if after != 0 {
+					t.Errorf("the callback the batch's close ran counts %d events after the cut, want 0", after)
+				}
+				sent := slices.DeleteFunc(trace.take().sent, func(statement string) bool { return statement == "a batch of 0" })
+				if !held {
+					if len(sent) < 2 || sent[0] != "begin read only" || sent[len(sent)-1] != "rollback" {
+						t.Fatalf("the batch at the cut sent %q, want a begin read only first and one rollback last", sent)
+					}
+					sent = sent[1 : len(sent)-1]
+				}
+				if len(sent) != 3 || sent[0] != "a batch of 2" || !strings.Contains(sent[1], boundEvents) || !strings.Contains(sent[2], boundEvents) {
+					t.Errorf("the batch at the cut sent %q, want one batch of both statements bound to the cut (naming %q)", sent, boundEvents)
+				}
+			})
+			t.Run("sends nothing where Bind refuses its third statement", func(t *testing.T) {
+				send := sender(t)
+				refusedBatch := func() *pgx.Batch {
+					batch := &pgx.Batch{}
+					batch.Queue(countEvents)
+					batch.Queue(countEvents)
+					batch.Queue("delete from asof_copied")
+					return batch
+				}
+				want := traced.SendBatch(atCut, refusedBatch()).Close()
+				trace.take()
+				err := send(refusedBatch()).Close()
+				var refused *asof.RefusedError
+				if !errors.As(err, &refused) || want == nil || err.Error() != want.Error() {
+					t.Errorf("the refused one-trip batch: %v, want the refusal of an ordinary batch, %v", err, want)
+				}
+				if sent := trace.take().sent; len(sent) != 0 {
+					t.Errorf("a refused batch at the cut sent %q, want nothing", sent)
+				}
+			})
+			t.Run("runs no statement outside a read-only transaction", func(t *testing.T) {
+				batch := &pgx.Batch{}
+				batch.Queue(countEvents)
+				batch.Queue("select nextval('asof_drawn')")
+				if err := sender(t)(batch).Close(); !refusedAsAWrite(err) {
+					t.Errorf("a batch at the cut that writes: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", err, pgerrcode.ReadOnlySQLTransaction)
+				}
+			})
+			trace.take()
+		})
+	}
 
 	t.Run("a transaction at the cut", func(t *testing.T) {
 		t.Run("untracked: it binds its statements whatever their context, refuses a write, and hands out no connection", func(t *testing.T) {
