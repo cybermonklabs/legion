@@ -1,24 +1,5 @@
-/**
- * Production entry point test for INFRA-9958.
- *
- * The mod runtime inside Claude Code cannot reliably read the JSONL
- * transcript file (restricted imports / filesystem).  Durable-event
- * recovery therefore lives in the channel server, which CAN read the
- * JSONL.  These tests exercise the server-side functions:
- *
- *   findDurableEventInTranscript  — one-shot JSONL scan by rendered
- *                                   event ID (`\n  id: <eventId>\n`)
- *   claudeFindDurableEvent        — factory that caches the transcript
- *                                   path
- *   terminalNotifier (findDurable) — skips show() when a durable row
- *                                   already exists
- *
- * Negative controls: wrong event, same text two IDs, sidechain,
- * agentId, wrong session, held-only, malformed, in_reply_to alone.
- * Mutation: removing findDurable exposes duplicate writes on replay.
- */
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModSession } from "../src/mod-session"
@@ -37,7 +18,6 @@ const EVENT_A = "evt-prod-a"
 const EVENT_B = "evt-prod-b"
 const UUID_DURABLE = "durable-0000-0000-000000000003"
 
-/** Rendered Envoy YAML preamble as renderInbound would produce. */
 function renderedEnvoy(eventId: string, body: string): string {
   return [
     "envoy:",
@@ -52,7 +32,6 @@ function row(fields: Record<string, unknown>): string {
   return JSON.stringify({ sessionId: SESSION, timestamp: new Date().toISOString(), ...fields })
 }
 
-/** Attachment row with rendered Envoy content (what appendRow produces). */
 function attachmentRow(uuid: string, eventId: string, body: string): string {
   const content = renderedEnvoy(eventId, body)
   return row({
@@ -63,7 +42,6 @@ function attachmentRow(uuid: string, eventId: string, body: string): string {
   })
 }
 
-/** User/prompt row with rendered Envoy content (what submitPrompt produces). */
 function userRow(uuid: string, eventId: string, body: string): string {
   const content = renderedEnvoy(eventId, body)
   return row({ type: "user", uuid, message: { content }, pluginPrompt: { text: content } })
@@ -83,9 +61,6 @@ async function withTranscript(
   }
 }
 
-// ---------------------------------------------------------------------------
-// findDurableEventInTranscript via claudeFindDurableEvent
-// ---------------------------------------------------------------------------
 
 test("attachment row with matching event ID — returns row answer", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -143,13 +118,9 @@ test("transcript not yet created — definitive true, no position", async () => 
   })
 })
 
-// ---------------------------------------------------------------------------
-// Negative: same text, different event IDs
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: same text different event IDs — does not match wrong event", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // Transcript has EVENT_B with identical body text, but different event ID
     await writeFile(transcript, attachmentRow(UUID_DURABLE, EVENT_B, "hello") + "\n")
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
@@ -157,9 +128,6 @@ test("NEGATIVE: same text different event IDs — does not match wrong event", a
   })
 })
 
-// ---------------------------------------------------------------------------
-// Negative: identity exclusions
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: sidechain row with matching event ID does not match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -217,9 +185,6 @@ test("NEGATIVE: wrong session ID does not match", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Negative: held-only row (system type, no event ID content)
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: held-only row (system type) does not match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -231,9 +196,6 @@ test("NEGATIVE: held-only row (system type) does not match", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Negative: malformed JSONL line
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: malformed JSONL line is skipped", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -244,9 +206,6 @@ test("NEGATIVE: malformed JSONL line is skipped", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Negative: in_reply_to alone does not match
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: in_reply_to contains the event ID but id field does not — no match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -273,9 +232,6 @@ test("NEGATIVE: in_reply_to contains the event ID but id field does not — no m
   })
 })
 
-// ---------------------------------------------------------------------------
-// Negative: event ID prefix match must not match longer ID
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: id prefix matches but full id differs — no match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -286,9 +242,6 @@ test("NEGATIVE: id prefix matches but full id differs — no match", async () =>
   })
 })
 
-// ---------------------------------------------------------------------------
-// terminalNotifier: findDurable skips show() on hit
-// ---------------------------------------------------------------------------
 
 test("terminalNotifier skips show when findDurable finds existing row", async () => {
   let showCalled = false
@@ -358,9 +311,6 @@ test("terminalNotifier calls show when no eventId", async () => {
 })
 
 
-// ---------------------------------------------------------------------------
-// MUTATION: without findDurable, replay after kill writes a duplicate
-// ---------------------------------------------------------------------------
 
 test("MUTATION: without findDurable, terminalNotifier always calls show (the replay bug)", async () => {
   let showCount = 0
@@ -368,17 +318,12 @@ test("MUTATION: without findDurable, terminalNotifier always calls show (the rep
     show: async () => { showCount++; return { as: "row" as const, uuid: `uuid-${showCount}` } },
     showStatus: async () => {},
   }
-  // No findDurable — the production bug before this fix
   const notifier = terminalNotifier(claude, async () => {})
   await notifier.notification({ content: "text", eventId: EVENT_A })
   await notifier.notification({ content: "text", eventId: EVENT_A })
-  // BUG: show called twice for the same event, creating a duplicate row
   expect(showCount).toBe(2)
 })
 
-// ---------------------------------------------------------------------------
-// writeOnce: serverVerifiedAbsent clears stale store cache
-// ---------------------------------------------------------------------------
 
 test("writeOnce clears stale store entry when serverVerifiedAbsent is true", async () => {
 
@@ -418,10 +363,8 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
     serverVerifiedAbsent: true,
   })
 
-  // Stale store entry must be cleared; a fresh row must be appended
   expect(result.uuid).toBe(FRESH_UUID)
   expect(appendCalls).toHaveLength(1)
-  // Store should now have the fresh entry
   expect(store.get(`message:${SESSION}:${EVENT_ID}`)).toEqual({ as: "row", uuid: FRESH_UUID })
 })
 
@@ -458,17 +401,12 @@ test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight ded
   const result = await writer.writeOnce(engine, EVENT_ID, {
     content: [{ type: "text", text: "hello" }],
     message: { kind: "card", text: "hello" },
-    // No serverVerifiedAbsent — in-flight dedup should trust the store
   })
 
-  // Store entry trusted: no append, cached UUID returned
   expect(result.uuid).toBe(CACHED_UUID)
   expect(appendCalls).toHaveLength(0)
 })
 
-// ---------------------------------------------------------------------------
-// Same-ID coalescing: second serverVerifiedAbsent does not clear first's entry
-// ---------------------------------------------------------------------------
 
 test("writeOnce with serverVerifiedAbsent does not clear entry written by prior in-flight call", async () => {
   const SES = "ses-coalesce"
@@ -497,7 +435,6 @@ test("writeOnce with serverVerifiedAbsent does not clear entry written by prior 
   })
 
   writer.turnStarted("turn-1")
-  // First call: serverVerifiedAbsent, no prior in-flight → clears store (empty) and writes
   const r1 = await writer.writeOnce(engine, EVT, {
     content: [{ type: "text", text: "msg" }],
     message: { kind: "card", text: "msg" },
@@ -506,21 +443,15 @@ test("writeOnce with serverVerifiedAbsent does not clear entry written by prior 
   expect(r1.uuid).toBe(FIRST_UUID)
   expect(appendCount).toBe(1)
 
-  // Second call: also serverVerifiedAbsent, but the writing map had a prior call
-  // for this event → behind !== undefined → does NOT clear the store
   const r2 = await writer.writeOnce(engine, EVT, {
     content: [{ type: "text", text: "msg" }],
     message: { kind: "card", text: "msg" },
     serverVerifiedAbsent: true,
   })
-  // Returns the first call's cached entry — no duplicate write
   expect(r2.uuid).toBe(FIRST_UUID)
   expect(appendCount).toBe(1)
 })
 
-// ---------------------------------------------------------------------------
-// NEGATIVE: compact summary with matching event ID is excluded
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: compact summary row with matching event ID does not match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -541,14 +472,9 @@ test("NEGATIVE: compact summary row with matching event ID does not match", asyn
   })
 })
 
-// ---------------------------------------------------------------------------
-// NEGATIVE: user-typed text containing the id line does not match
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: user message.content containing id line does not match", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // A user row where message.content contains the id line but
-    // pluginPrompt and attachment do NOT — user typed the id line
     const userTyped = JSON.stringify({
       sessionId: SESSION,
       type: "user",
@@ -563,9 +489,6 @@ test("NEGATIVE: user message.content containing id line does not match", async (
   })
 })
 
-// ---------------------------------------------------------------------------
-// NEGATIVE: assistant row with matching event ID does not match
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: assistant row with matching event ID does not match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -584,9 +507,6 @@ test("NEGATIVE: assistant row with matching event ID does not match", async () =
   })
 })
 
-// ---------------------------------------------------------------------------
-// Hole 2: non-definitive scan does not grant serverVerifiedAbsent
-// ---------------------------------------------------------------------------
 
 test("terminalNotifier throws when findDurable is non-definitive (prevents unverified append)", async () => {
   let showCalled = false
@@ -594,20 +514,15 @@ test("terminalNotifier throws when findDurable is non-definitive (prevents unver
     show: async () => { showCalled = true; return { as: "row" as const, uuid: "new" } },
     showStatus: async () => {},
   }
-  // Simulate EACCES: definitive is false (cannot confirm absence)
   const findDurable: FindDurableEvent = async () => ({ definitive: false })
   const receipt = async () => {}
   const notifier = terminalNotifier(claude, receipt, findDurable)
   await expect(
     notifier.notification({ content: "text", eventId: EVENT_A })
   ).rejects.toThrow("durable scan inconclusive")
-  // show() must NOT be called — no unverified append
   expect(showCalled).toBe(false)
 })
 
-// ---------------------------------------------------------------------------
-// NEGATIVE: isMeta row with matching event ID does not match
-// ---------------------------------------------------------------------------
 
 test("NEGATIVE: isMeta row with matching event ID does not match", async () => {
   await withTranscript(async (configDir, transcript) => {
@@ -628,9 +543,6 @@ test("NEGATIVE: isMeta row with matching event ID does not match", async () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Same-ID coalescing: sequential calls after writing map cleanup
-// ---------------------------------------------------------------------------
 
 test("writeOnce sequential: second serverVerifiedAbsent after first completes trusts writtenEvents", async () => {
   const SES = "ses-sequential"
@@ -660,7 +572,6 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
 
   writer.turnStarted("turn-1")
 
-  // First call writes
   const r1 = await writer.writeOnce(engine, EVT, {
     content: [{ type: "text", text: "msg" }],
     message: { kind: "card", text: "msg" },
@@ -669,35 +580,24 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
   expect(r1.uuid).toBe(FIRST_UUID)
   expect(appendCount).toBe(1)
 
-  // Flush microtasks so the writing map's finally callback runs and
-  // deletes the entry, leaving behind === undefined for the next call.
   await Promise.resolve()
   await Promise.resolve()
 
-  // Second call: writing map is now empty (behind === undefined)
-  // but writtenEvents has the event → store is NOT cleared
   const r2 = await writer.writeOnce(engine, EVT, {
     content: [{ type: "text", text: "msg" }],
     message: { kind: "card", text: "msg" },
     serverVerifiedAbsent: true,
   })
   expect(r2.uuid).toBe(FIRST_UUID)
-  expect(appendCount).toBe(1) // No duplicate append
+  expect(appendCount).toBe(1)
 })
 
-// ---------------------------------------------------------------------------
-// CONTROL: stuck transcript causes receipt to reject (no silent done)
-// ---------------------------------------------------------------------------
 
 test("CONTROL: receipt rejects with ReceiptTimeoutError on stuck transcript (no done)", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // Write a transcript that does NOT contain the target event.
-    // The receipt will poll forever looking for it.
     await writeFile(transcript, attachmentRow(UUID_DURABLE, EVENT_B, "wrong event") + "\n")
     const ctrl = new AbortController()
     const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
-    // Abort after a short time to prove the receipt rejects
-    // rather than resolving silently.
     const timer = setTimeout(() => ctrl.abort(), 200)
     try {
       await expect(
@@ -711,12 +611,9 @@ test("CONTROL: receipt rejects with ReceiptTimeoutError on stuck transcript (no 
 
 test("CONTROL: receipt rejects with ReceiptTimeoutError, not silent return", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // Empty transcript — row will never appear.
     await writeFile(transcript, "")
     const ctrl = new AbortController()
     const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
-    // The receipt must reject (causing NAK in production) — never
-    // resolve silently (which would cause done without a row).
     const timer = setTimeout(() => ctrl.abort(), 200)
     let resolved = false
     let rejected = false
@@ -733,57 +630,41 @@ test("CONTROL: receipt rejects with ReceiptTimeoutError, not silent return", asy
   })
 })
 
-// ---------------------------------------------------------------------------
-// Replacement: file rotated between durable scan and receipt —
-// ID appears before the skip offset in the new file
-// ---------------------------------------------------------------------------
 
-test("receipt finds row in rotated file when ID is before the durable scan's skip offset", async () => {
+test("receipt finds row in rotated LONGER file when ID is before the skip offset", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // Write an initial file long enough that the durable scan produces
-    // a large scannedBytes value.
     const filler = attachmentRow("filler-uuid", EVENT_B, "filler") + "\n"
     const target = attachmentRow(UUID_DURABLE, EVENT_A, "hello") + "\n"
-    await writeFile(transcript, filler.repeat(10) + target)
+    const originalContent = filler.repeat(5)
+    await writeFile(transcript, originalContent)
     const fileStat = await stat(transcript)
-    // Build a skip position pointing past the target row
-    // as if the durable scan had read the entire original file.
+    const originalSize = Buffer.byteLength(originalContent)
     const skipPosition = {
       dev: fileStat.dev,
       ino: fileStat.ino,
-      scannedBytes: Buffer.byteLength(filler.repeat(10) + target),
+      scannedBytes: originalSize,
     }
-
-    // Now "rotate" the file: replace it with a shorter file that has
-    // the target row at the BEGINNING (before the old skip offset).
-    await writeFile(transcript, target)
-
+    const replacement = target + filler.repeat(10)
+    expect(Buffer.byteLength(replacement)).toBeGreaterThan(originalSize)
+    await rename(transcript, transcript + ".old")
+    await writeFile(transcript, replacement)
+    const newStat = await stat(transcript)
+    expect(newStat.ino).not.toBe(fileStat.ino)
     const ctrl = new AbortController()
     const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
-    // The receipt should find the row even though the skip offset
-    // pointed past it — because the inode changed or the file is
-    // smaller, the offset is ignored and scanning restarts from zero.
     await receipt(
       { as: "row", uuid: UUID_DURABLE },
       "hello",
       skipPosition,
     )
-    // If we reach here without timeout, the receipt found the row.
     ctrl.abort()
   })
 })
 
-// ---------------------------------------------------------------------------
-// Timer-only rejection: receipt's own timer fires ReceiptTimeoutError
-// without any external abort
-// ---------------------------------------------------------------------------
 
 test("CONTROL: receipt's own timer rejects with ReceiptTimeoutError (no external abort)", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // Empty transcript — row will never appear.
     await writeFile(transcript, "")
-    // Use a signal that is NEVER aborted — the receipt's internal
-    // timer (200ms) must be the one that fires.
     const neverAbort = new AbortController()
     const receipt = claudeDeliveryReceipt(configDir, SESSION, neverAbort.signal, 200)
     let caughtError: unknown
@@ -792,32 +673,67 @@ test("CONTROL: receipt's own timer rejects with ReceiptTimeoutError (no external
     } catch (err) {
       caughtError = err
     } finally {
-      neverAbort.abort() // cleanup
+      neverAbort.abort()
     }
-    // The receipt must have rejected — not resolved silently.
     expect(caughtError).toBeDefined()
     expect(caughtError).toBeInstanceOf(ReceiptTimeoutError)
   })
 })
 
-// ---------------------------------------------------------------------------
-// Multi-byte UTF-8 continuation: a character spanning a chunk boundary
-// does not corrupt line parsing
-// ---------------------------------------------------------------------------
-
-test("multi-byte UTF-8 character in content does not break line parsing", async () => {
+test("CONTROL: receipt timeout triggers NAK/release in delivery loop simulation", async () => {
   await withTranscript(async (configDir, transcript) => {
-    // Create a row with a multi-byte character (2-byte UTF-8: \u00e9 = é)
-    const bodyWithMultibyte = "caf\u00e9 delivery"
-    const content = attachmentRow(UUID_DURABLE, EVENT_A, bodyWithMultibyte) + "\n"
-    await writeFile(transcript, content)
+    await writeFile(transcript, "")
+    const neverAbort = new AbortController()
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, neverAbort.signal, 200)
+    const receiptPromise = receipt({ as: "row", uuid: "missing" }, "content")
+    let nakCalled = false
+    let releaseCalled = false
+    let doneCalled = false
+    const claim = { release() { releaseCalled = true }, settle() { doneCalled = true } }
+    const frame = { nak(_reason: string) { nakCalled = true }, done() { doneCalled = true } }
+    try {
+      await receiptPromise
+      claim.settle()
+      frame.done()
+    } catch {
+      claim.release()
+      frame.nak("other")
+    } finally {
+      neverAbort.abort()
+    }
+    expect(releaseCalled).toBe(true)
+    expect(nakCalled).toBe(true)
+    expect(doneCalled).toBe(false)
+  })
+})
+
+
+test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const CHUNK = 256 * 1024
+    const row = attachmentRow(UUID_DURABLE, EVENT_A, "caf\u00e9 delivery") + "\n"
+    const rowBytes = Buffer.from(row, "utf8")
+    let eBytePos = -1
+    for (let i = 0; i < rowBytes.length; i++) {
+      if (rowBytes[i] === 0xc3 && i + 1 < rowBytes.length && rowBytes[i + 1] === 0xa9) {
+        eBytePos = i
+        break
+      }
+    }
+    expect(eBytePos).toBeGreaterThan(0)
+    const padSize = CHUNK - eBytePos
+    expect(padSize).toBeGreaterThan(0)
+    const pad = Buffer.alloc(padSize, 0x20)
+    pad[pad.length - 1] = 0x0a
+    const full = Buffer.concat([pad, rowBytes])
+    expect(full[CHUNK]).toBe(0xc3)
+    expect(full[CHUNK + 1]).toBe(0xa9)
+    await writeFile(transcript, full)
     const find = claudeFindDurableEvent(configDir, SESSION)
     const result = await find(EVENT_A)
     expect(result.answer).toEqual({ as: "row", uuid: UUID_DURABLE })
     expect(result.definitive).toBe(true)
     expect(result.position).toBeDefined()
-    expect(result.position!.scannedBytes).toBeGreaterThan(0)
-    // Verify the scannedBytes matches actual file size
-    expect(result.position!.scannedBytes).toBe(Buffer.byteLength(content))
+    expect(result.position!.scannedBytes).toBe(full.length)
   })
 })

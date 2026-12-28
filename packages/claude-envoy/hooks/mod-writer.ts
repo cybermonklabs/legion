@@ -306,12 +306,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           let recorded = recordedWrite(
             await engine.storeGet(recordKey(eventId)).catch(() => undefined),
           )
-          // When the server has checked the JSONL and confirmed this event is
-          // absent, any store entry is stale (kill between in-memory accept
-          // and JSONL flush).  Clear it so writeMessage actually appends.
-          // But only when this session has never written this event — once
-          // written, the store entry is from this session and is valid even
-          // though the writing map may have already cleaned up.
           if (
             recorded !== undefined &&
             args.serverVerifiedAbsent === true &&

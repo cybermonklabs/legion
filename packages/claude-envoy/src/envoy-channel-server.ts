@@ -307,7 +307,6 @@ export type DeliveryReceipt = (
   skipHint?: DurableScanPosition,
 ) => Promise<void>
 
-/** Position within a specific inode for skip-ahead receipt scanning. */
 export interface DurableScanPosition {
   readonly dev: number
   readonly ino: number
@@ -316,7 +315,6 @@ export interface DurableScanPosition {
 
 export interface DurableScanResult {
   readonly answer?: DeliveryReceiptAnswer
-  /** True when the scan completed without I/O errors (ENOENT counts as a clean absent). */
   readonly definitive: boolean
   readonly position?: DurableScanPosition
 }
@@ -342,9 +340,6 @@ export function terminalNotifier(
         const scan = await findDurable(eventId)
         if (scan.answer !== undefined) return "taken"
         if (!scan.definitive) {
-          // Cannot confirm whether the event is already in the JSONL.
-          // Proceeding would risk appending an unverified duplicate.
-          // Throw to NAK the delivery for retry.
           throw new Error("durable scan inconclusive (I/O error); retry later")
         }
         verified = true
@@ -364,7 +359,6 @@ export function terminalNotifier(
 }
 
 const RECEIPT_POLL_MS = 50
-/** Maximum time a receipt may poll before giving up (5 minutes). */
 const RECEIPT_TIMEOUT_MS = 5 * 60 * 1000
 
 function fieldContainsText(field: unknown, text: string): boolean {
@@ -378,13 +372,6 @@ function fieldContainsText(field: unknown, text: string): boolean {
   return false
 }
 
-/**
- * Checks whether a JSONL row matches a receipt answer.
- * Only attachment (card) and user (prompt) rows with the content in
- * plugin-delivery fields qualify.  message.content is NOT checked
- * (user-typed text could contain the same string by coincidence).
- * Rows with isMeta, isCompactSummary, or compaction are excluded.
- */
 function receiptEntryMatch(
   data: Record<string, unknown>,
   sessionId: string,
@@ -404,11 +391,6 @@ function receiptEntryMatch(
   return timeline.type === "user" && pluginDeliveryContainsText(data, content)
 }
 
-/**
- * Checks whether the content text appears in plugin-delivery fields
- * only: attachment.content, pluginPrompt.text, or rendered[].content.
- * Does NOT check message.content (user-typed text).
- */
 function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
   const attachment = data["attachment"]
   if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
@@ -465,9 +447,6 @@ async function scanTranscript(
   const handle = await open(path, "r")
   try {
     const baseline = await handle.stat()
-    // Verify inode identity on the already-opened handle.
-    // If the file changed between the durable scan and this open,
-    // the skip offset belongs to a different file — start from zero.
     let offset = 0
     if (
       skipPosition !== undefined &&
@@ -566,7 +545,6 @@ export function claudeDeliveryReceipt(
     const receiptSignal = timeoutCtrl.signal
 
     try {
-      // Pass the position only on the first attempt.
       let firstPosition = skipHint
       for (;;) {
         signal.throwIfAborted()
@@ -578,7 +556,6 @@ export function claudeDeliveryReceipt(
           const result = await scanTranscript(
             path, sessionId, answer, content, receiptSignal, firstPosition,
           )
-          // Clear position after first use — only valid for the first attempt.
           firstPosition = undefined
           if (result === "found") return
         }
@@ -586,9 +563,6 @@ export function claudeDeliveryReceipt(
         await delay(RECEIPT_POLL_MS, undefined, { signal: receiptSignal })
       }
     } catch (err) {
-      // Convert abort errors from the internal timeout controller into
-      // ReceiptTimeoutError.  Node's timers/promises throws its own
-      // AbortError class (not DOMException), so check by name.
       if (
         !signal.aborted &&
         receiptSignal.aborted &&
@@ -605,19 +579,6 @@ export function claudeDeliveryReceipt(
   }
 }
 
-/**
- * One-shot scan: does the transcript already hold a main-timeline row whose
- * plugin-delivery content carries the given Envoy event ID in its `id:`
- * YAML field?
- *
- * Returns the answer type so the caller can skip a duplicate write, or
- * undefined when no match exists.  Unlike scanTranscript this never polls;
- * it reads only the bytes already on disk and returns.
- *
- * Excludes assistant rows, system rows, compact summaries, held rows and
- * metadata rows.  Only attachment (card) and user (prompt) rows with the
- * id line in plugin-delivery fields qualify.
- */
 
 async function findDurableEventInTranscript(
   path: string,
@@ -633,8 +594,6 @@ async function findDurableEventInTranscript(
       typeof err === "object" && err !== null && "code" in err
         ? (err as NodeJS.ErrnoException).code
         : undefined
-    // ENOENT/ENOTDIR: file genuinely absent → definitive negative.
-    // EACCES/EIO/other: cannot read → not definitive (unknown state).
     return { definitive: code === "ENOENT" || code === "ENOTDIR" }
   }
   try {
@@ -650,9 +609,6 @@ async function findDurableEventInTranscript(
     while (offset < size) {
       const chunk = await readChunk(handle, offset, Math.min(256 * 1024, size - offset))
       if (chunk.length === 0) break
-      // Track the byte offset of the last complete line in this chunk.
-      // \n is 0x0A in UTF-8 — a single byte never part of a multi-byte
-      // sequence — so lastIndexOf on the raw buffer is correct.
       const lastNl = chunk.lastIndexOf(0x0a)
       if (lastNl !== -1) lastLineEnd = offset + lastNl + 1
       const decoded = decoder.decode(chunk, { stream: offset + chunk.length < size })
@@ -715,11 +671,6 @@ async function findDurableEventInTranscript(
   }
 }
 
-/**
- * Server-side durable-event finder.  On replay after a kill the mod's store
- * is empty and the mod runtime cannot reliably read the JSONL file.  The
- * channel server can, so it checks before asking the mod to write.
- */
 export function claudeFindDurableEvent(
   configDir: string,
   sessionId: string,
@@ -731,9 +682,7 @@ export function claudeFindDurableEvent(
     cachedPath = path
     const result = await findDurableEventInTranscript(path, sessionId, eventId)
     if (result.answer !== undefined) return result
-    // Non-definitive (EACCES/EIO) → propagate without retry
     if (!result.definitive) return result
-    // Transcript may have moved; retry with a fresh lookup.
     cachedPath = undefined
     const fresh = await findClaudeTranscript(configDir, sessionId)
     if (fresh === undefined || fresh === path) return result
