@@ -562,9 +562,10 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
-// The script walks each name of a view, and a hosted runner holds its toolchains in these, so a view
-// here has them empty. git and python3 start in a view; a program that reads /usr/share or another
-// directory of /usr/lib does not find it there, and a test that runs one keeps that directory here.
+// The script walks each name of a view, and a hosted runner holds its toolchains below /usr. So a
+// view here has most directories of /usr and /usr/lib empty: /usr/share, /usr/local and /usr/libexec
+// too. git and python3 start in a view. A test that runs a program which needs an empty directory
+// binds that directory in its own view.
 // The rig's own views have them all, so no view here says that a name in them gives no false hit.
 const emptied = ["/usr", "/usr/lib"].flatMap((dir) =>
   readdirSync(dir, { withFileTypes: true })
