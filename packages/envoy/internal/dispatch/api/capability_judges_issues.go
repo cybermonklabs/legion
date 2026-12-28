@@ -135,7 +135,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
 		}
-		if closeChecksRights(s.deps.ParentStatusRule, call) {
+		if !personOrStatusRepair(call.writer) {
 			if err := s.unauthorizedCloseRefusal(ctx, q, call, read); err != nil {
 				return nil, err
 			}
@@ -241,7 +241,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
+	provenSessions, err := readProvenSessions(ctx, q, before.Project)
+	if err != nil {
+		return nil, err
+	}
+	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, provenSessions, labels, labelsAfter, reopen)
 	if err != nil {
 		return nil, err
 	}

@@ -397,7 +397,7 @@ func (s *server) planStatusChangeOn(
 		}
 	}
 	for _, write := range writes.steps {
-		if _, err := s.authorizeChildStatus(ctx, q, writer, write, nil, false); err != nil {
+		if _, err := s.authorizeManagementWrite(ctx, q, writer, write, rows[write.key].provenSessions, nil, false); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}

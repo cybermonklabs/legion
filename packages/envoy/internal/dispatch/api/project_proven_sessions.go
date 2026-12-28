@@ -2,12 +2,42 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
+	}
+	return nil
+}
+
+func lockProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+		return fmt.Errorf("lock the proven-sessions setting of %s for share: %w", project, err)
+	}
+	return nil
+}
+
+func readProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
+	if err := lockProvenSessionsShared(ctx, tx, project); err != nil {
+		return false, err
+	}
+	return readProvenSessions(ctx, tx, project)
+}
+
+func readProvenSessions(ctx context.Context, q queryer, project string) (bool, error) {
+	var on bool
+	if err := q.QueryRow(ctx, `select proven_sessions from projects where key = $1`, project).Scan(&on); err != nil {
+		return false, fmt.Errorf("read the proven-sessions setting of %s: %w", project, err)
+	}
+	return on, nil
+}
 
 func (s *server) putProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
@@ -49,6 +79,9 @@ func (s *server) storeProjectProvenSessions(ctx context.Context, key string, act
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockProvenSessions(ctx, tx, key); err != nil {
+		return err
+	}
 	project := model.Project{Key: key}
 	event, err := s.writeProjectProvenSessions(ctx, tx, actor, &project, on)
 	if err != nil || event == nil {
