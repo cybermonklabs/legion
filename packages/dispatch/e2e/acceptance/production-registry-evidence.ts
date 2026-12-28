@@ -105,7 +105,13 @@ export function verifyServedRelease(
   );
 }
 
-export type RegistryPhase = `${"page" | "cli"}-step-${"1" | "1-second" | "3"}`;
+export type RegistryBeforePhase = `${"page" | "cli"}-step-${"1" | "1-second" | "3"}`;
+type RegistryAfterPhase = `${RegistryBeforePhase}-after-auth`;
+export type RegistryPhase = RegistryBeforePhase | RegistryAfterPhase;
+
+export function registryAfterPhase(phase: RegistryBeforePhase): RegistryAfterPhase {
+  return `${phase}-after-auth`;
+}
 
 export interface RegistryRead {
   phase: RegistryPhase;
@@ -118,7 +124,7 @@ export interface RegistryRead {
   }[];
 }
 
-export interface RegistryEvidence {
+export interface RegistrySample {
   snapshot: RegistryRead;
   receipt: Receipt;
   stdoutBase64: string;
@@ -126,6 +132,10 @@ export interface RegistryEvidence {
   artifactBase64: string | null;
   requestedAt: number;
   capturedAt: number;
+}
+
+export interface RegistryEvidence extends RegistrySample {
+  after?: RegistrySample;
   socket?: {
     artifactId: string;
     version: number;
@@ -137,9 +147,10 @@ export interface RegistryEvidence {
 }
 
 const registryLiveSeconds = 15;
+export const deploymentRegistryReadMs = 2 * 60_000;
 
-export function registryEvidenceFresh(
-  { requestedAt, capturedAt }: Pick<RegistryEvidence, "requestedAt" | "capturedAt">,
+export function registryEvidenceOrdered(
+  { requestedAt, capturedAt }: Pick<RegistrySample, "requestedAt" | "capturedAt">,
   observedAt = capturedAt
 ): boolean {
   return (
@@ -148,30 +159,65 @@ export function registryEvidenceFresh(
     Number.isSafeInteger(observedAt) &&
     requestedAt > 0 &&
     requestedAt <= capturedAt &&
-    capturedAt <= observedAt &&
-    observedAt - requestedAt < registryLiveSeconds * 1_000
+    capturedAt <= observedAt
   );
+}
+
+export function registryEvidenceFresh(
+  sample: Pick<RegistrySample, "requestedAt" | "capturedAt">,
+  observedAt = sample.capturedAt
+): boolean {
+  return (
+    registryEvidenceOrdered(sample, observedAt) &&
+    observedAt - sample.requestedAt < registryLiveSeconds * 1_000
+  );
+}
+
+export function registryAfterProblem(
+  before: RegistrySample,
+  observedAt: number,
+  after: RegistrySample
+): string | undefined {
+  if (
+    !registryEvidenceOrdered(before, observedAt) ||
+    !registryEvidenceOrdered(after) ||
+    observedAt > after.requestedAt
+  ) {
+    return "the registry reads do not bracket socket authentication";
+  }
+  const { version, creatable } = before.snapshot.served;
+  if (
+    after.snapshot.served.version !== version ||
+    after.snapshot.served.creatable !== creatable ||
+    after.snapshot.live.length === 0 ||
+    after.snapshot.live.some(
+      (row) => row.schema_version !== version || row.schema_creatable !== creatable
+    )
+  ) {
+    return "the registry pair changed after authentication";
+  }
 }
 
 export const registrySql =
   "SELECT instance, heartbeat_at, schema_version, schema_creatable FROM public.server_processes " +
   `WHERE heartbeat_at > now() - interval '${registryLiveSeconds} seconds';\n`;
 
-export interface RegistryRequest extends Omit<Request, "scenarioSha256"> {
-  phase: RegistryPhase;
+export interface RegistryRequest<Phase extends RegistryPhase = RegistryPhase>
+  extends Omit<Request, "scenarioSha256"> {
+  phase: Phase;
 }
 
-export function registryRequest(
+export function registryRequest<Phase extends RegistryPhase>(
   runId: string,
   readOrigin: string,
   issue: string | null,
-  phase: RegistryPhase
-): RegistryRequest {
+  phase: Phase
+): RegistryRequest<Phase> {
   return { schema, runId, readOrigin, issue, phase, sqlSha256: digest(registrySql) };
 }
 
 export function registryPhase(value: unknown): value is RegistryPhase {
-  return matches(value, /^(page|cli)-step-(1|1-second|3)$/u);
+  return matches(value, /^(page|cli)-step-(1|1-second|3)(-after-auth)?$/u);
 }
 
 export function registryRead(
@@ -224,11 +270,7 @@ export function registryRead(
   return { phase, served, live };
 }
 
-export function checkedRegistryEvidence(
-  value: unknown,
-  request: RegistryRequest,
-  artifactId: string
-): RegistryEvidence {
+function checkedRegistrySample(value: unknown, request: RegistryRequest): RegistrySample {
   requireEvidence(
     record(value) &&
       record(value.snapshot) &&
@@ -303,36 +345,12 @@ export function checkedRegistryEvidence(
       }),
     `the ${request.phase} registry rows do not match the receipt`
   );
-  const socket = value.socket;
-  let observed: RegistryEvidence["socket"];
+  const timing = request.issue === null ? registryEvidenceFresh : registryEvidenceOrdered;
   const { requestedAt, capturedAt } = value;
   requireEvidence(
-    registryEvidenceFresh({ requestedAt, capturedAt }),
+    timing({ requestedAt, capturedAt }),
     `the ${request.phase} registry evidence is too old or has invalid timing`
   );
-  if (request.issue !== null || socket !== undefined) {
-    requireEvidence(
-      record(socket) &&
-        socket.artifactId === artifactId &&
-        socket.documentSince === 1 &&
-        socket.version === snapshot.served.version &&
-        socket.creatable === snapshot.served.creatable &&
-        socket.scope === "read-write" &&
-        typeof socket.observedAt === "number",
-      `the ${request.phase} registry evidence is missing its verified browser socket`
-    );
-    requireEvidence(
-      registryEvidenceFresh({ requestedAt, capturedAt }, socket.observedAt),
-      `the ${request.phase} registry evidence is too old or has invalid timing`
-    );
-    observed = {
-      artifactId,
-      ...snapshot.served,
-      documentSince: 1,
-      scope: socket.scope,
-      observedAt: socket.observedAt,
-    };
-  }
   return {
     snapshot,
     receipt,
@@ -341,6 +359,45 @@ export function checkedRegistryEvidence(
     artifactBase64: value.artifactBase64 as string | null,
     requestedAt,
     capturedAt,
-    ...(observed === undefined ? {} : { socket: observed }),
+  };
+}
+
+export function checkedRegistryEvidence(
+  value: unknown,
+  request: RegistryRequest<RegistryBeforePhase>,
+  artifactId: string
+): RegistryEvidence {
+  requireEvidence(record(value), `the ${request.phase} registry receipt is missing or invalid`);
+  const sample = checkedRegistrySample(value, request);
+  const { socket } = value;
+  if (request.issue === null && socket === undefined) return sample;
+  const { served } = sample.snapshot;
+  requireEvidence(
+    record(socket) &&
+      socket.artifactId === artifactId &&
+      socket.documentSince === 1 &&
+      socket.version === served.version &&
+      socket.creatable === served.creatable &&
+      socket.scope === "read-write" &&
+      typeof socket.observedAt === "number",
+    `the ${request.phase} registry evidence is missing its verified browser socket`
+  );
+  const { observedAt } = socket;
+  const timing = request.issue === null ? registryEvidenceFresh : registryEvidenceOrdered;
+  requireEvidence(
+    timing(sample, observedAt),
+    `the ${request.phase} registry evidence is too old or has invalid timing`
+  );
+  let after: RegistrySample | undefined;
+  if (request.issue !== null) {
+    const phase = registryAfterPhase(request.phase);
+    after = checkedRegistrySample(value.after, { ...request, phase });
+    const problem = registryAfterProblem(sample, observedAt, after);
+    requireEvidence(problem === undefined, `${phase}: ${problem}`);
+  }
+  return {
+    ...sample,
+    socket: { artifactId, ...served, documentSince: 1, scope: socket.scope, observedAt },
+    ...(after === undefined ? {} : { after }),
   };
 }

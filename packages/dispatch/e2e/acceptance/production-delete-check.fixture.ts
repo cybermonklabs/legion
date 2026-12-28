@@ -18,7 +18,7 @@ import {
 import * as wire from "../tools/raw-document-socket";
 import { UnknownEvidence } from "./production-read-evidence";
 import { productionReadIssue } from "./production-read-issue";
-import { fixtureRegistryEvidence } from "./production-registry.fixture";
+import { fixtureRegistrySample } from "./production-registry.fixture";
 import type { RegistryPhase, RegistryRead } from "./production-registry-evidence";
 import { fixtureRoute, fixtureRouteSha256 } from "./production-route.fixture";
 
@@ -351,8 +351,21 @@ mock.module("./production-read", () => ({
     events.push({ action: phase });
     if (fault === "denied-registry")
       throw new UnknownEvidence("registry fixture denied the SELECT");
-    const evidence = fixtureRegistryEvidence(runId, origin, productionReadIssue, phase, served);
-    if (fault === "late-registry") evidence.requestedAt = evidence.capturedAt - 60_000;
+    if (phase === "page-step-1-after-auth") {
+      if (fault === "missing-registry-sample") {
+        throw new UnknownEvidence("the second registry read returned no receipt");
+      }
+      if (fault === "changed-registry-pair") {
+        return fixtureRegistrySample(runId, origin, productionReadIssue, phase, {
+          version: 25,
+          creatable: 25,
+        });
+      }
+    }
+    const evidence = fixtureRegistrySample(runId, origin, productionReadIssue, phase, served);
+    if (fault === "late-registry" && !phase.endsWith("-after-auth")) {
+      evidence.requestedAt = evidence.capturedAt - 60_000;
+    }
     return evidence;
   },
 }));

@@ -50,20 +50,29 @@ if (process.env.COMMAND_ONE_FIXTURE) {
     expect(
       unchanged.events
         .map(({ action }) => action)
-        .filter((action) => action === "authenticate" || /-step-(1|1-second|3)$/u.test(action))
+        .filter(
+          (action) =>
+            action === "authenticate" || /-step-(1|1-second|3)(-after-auth)?$/u.test(action)
+        )
     ).toEqual([
       "page-step-1",
       "authenticate",
+      "page-step-1-after-auth",
       "page-step-1-second",
       "authenticate",
+      "page-step-1-second-after-auth",
       "page-step-3",
       "authenticate",
+      "page-step-3-after-auth",
       "cli-step-1",
       "authenticate",
+      "cli-step-1-after-auth",
       "cli-step-1-second",
       "authenticate",
+      "cli-step-1-second-after-auth",
       "cli-step-3",
       "authenticate",
+      "cli-step-3-after-auth",
     ]);
     expect(
       readScenario(unchanged.scenario).documents.every(({ checks }) =>
@@ -126,13 +135,30 @@ if (process.env.COMMAND_ONE_FIXTURE) {
     expect(denied.scenario).toBeUndefined();
   });
 
-  test("production gives UNKNOWN before navigation when a registry receipt arrives too late", () => {
+  test("production accepts a delayed registry receipt when both samples agree", () => {
     const delayed = runCommand("late-registry");
-    expect(delayed.status, delayed.output).toBe(2);
-    expect(delayed.stderr).toContain("UNKNOWN: page-step-1: registry evidence is too old");
-    expect(delayed.events.some(({ action }) => action === "authenticate")).toBe(false);
-    expect(delayed.scenario).toBeUndefined();
-  });
+    expect(delayed.status, delayed.output).toBe(4);
+    expect(readScenario(delayed.scenario).documents[0].registry?.[0].after).toBeDefined();
+  }, 20_000);
+
+  test.each([
+    ["changed-registry-pair", "the registry pair changed after authentication"],
+    ["missing-registry-sample", "the second registry read returned no receipt"],
+  ] as const)(
+    "production gives UNKNOWN after authentication with %s",
+    (fault, reason) => {
+      const refused = runCommand(fault);
+      expect(refused.status, refused.output).toBe(2);
+      expect(refused.stderr).toContain(`UNKNOWN: page-step-1-after-auth: ${reason}`);
+      expect(refused.events.map(({ action }) => action).slice(-3)).toEqual([
+        "page-step-1",
+        "authenticate",
+        "page-step-1-after-auth",
+      ]);
+      expect(refused.scenario).toBeUndefined();
+    },
+    20_000
+  );
 
   test.each([
     ["alternate", /does not match the approved profile/u],
