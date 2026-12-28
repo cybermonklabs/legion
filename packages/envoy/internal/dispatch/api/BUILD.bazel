@@ -324,7 +324,7 @@ go_test(
     ],
     env = _API_ENV,  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 47,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -343,6 +343,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -387,6 +388,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -499,7 +502,6 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
@@ -620,7 +622,6 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
-    services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
 )
@@ -638,7 +639,6 @@ go_test_part(
         ],
         check = "//packages/envoy/scripts:database_skips_check",  # keep
         deadline = 60,
-        services = ["postgres"],
         shared = True,
         tags = _API_PART_TAGS,
     )
@@ -679,19 +679,17 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = [
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
+    data = ["//packages/envoy-client:dispatch_cli_bundle"],
     deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+    ),
     shared = True,
     tags = _API_PART_TAGS,
     tools = [
         "bun",
-        "bun_checkout",
         "git",
-        "source_tree",
     ],
 )
 
@@ -745,7 +743,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
     shared = True,
     tags = [
@@ -824,7 +822,7 @@ go_test_part(
         ),
         (
             "api_bm25_ranker_test",
-            "postgres",
+            "postgres_dispatch",
             _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"] + _TEST_MEMBERSHIP["bm25_move"],
         ),
         (
@@ -834,7 +832,7 @@ go_test_part(
         ),
         (
             "api_bm25_snapshot_grants_test",
-            "postgres",
+            "postgres_dispatch",
             _TEST_MEMBERSHIP["snapshot_grants"],
         ),
     ]

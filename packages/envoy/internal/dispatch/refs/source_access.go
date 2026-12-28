@@ -149,11 +149,13 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 }
 
 func itemAccess(kind ItemKind, alias string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
 	if kind == ItemMessage {
 		return ` and ` + access.MessageClause(alias, viewer())
 	}
-	return ` and (case when ` + alias + `.issue_key is not null then ` + access.ProjectClause(access.KeyProjectSQL(alias+`.issue_key`), viewer()) + `
-			else exists (select 1 from artifacts owner_document where owner_document.id = ` + alias + `.artifact_id` + documentAccess("owner_document", viewer) + ` offset 0) end)`
+	return ` and ` + access.ItemClause(alias, viewer())
 }
 
 func documentAccess(alias string, viewer func() string) string {
