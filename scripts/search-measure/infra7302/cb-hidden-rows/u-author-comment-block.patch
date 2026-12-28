@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -140,7 +140,7 @@
+ 	deriveRegistryLists()
+ 	// The store takes a node reserved for its author of the kinds flagged here and of no other,
+ 	// so this is the one place that decides which kinds those are (graphstore.AdmitAuthorOnly).
+-	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
++	graphstore.AdmitAuthorOnly(append(authorOnlyKinds(), "comment_block")...)
+ }
+ 
+ func registeredKind(kind string) string {

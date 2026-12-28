@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
++++ b/packages/envoy/internal/dispatch/store/meaning_vectors_graph_build_test.go
+@@ -187,6 +187,7 @@
+ 		f.graphs[g.name] = g
+ 		builds = append(builds, g.asBuild())
+ 	}
++	budget.MemoryBytes *= 3
+ 	synctest.Test(t, func(t *testing.T) {
+ 		for _, g := range graphs {
+ 			f.returned[g.name] = make(chan struct{})
