@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
+	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -95,7 +96,8 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
-// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
+// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's, and
+// DISPATCH_API_TEST_TEMPLATES the templates made before them (listedTemplates).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -111,7 +113,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	makeTemplates, err := listedTemplates()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.RunEagerFrom(func() int {
+		makeTemplates()
+		return mergewindowtest.Run(func() int { return testnats.Main(m) })
+	}, from, filled...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -147,6 +157,35 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+const templatesVariable = "DISPATCH_API_TEST_TEMPLATES"
+
+// listedTemplates answers what makes, before the tests, each template templatesVariable lists,
+// comma-separated, so that a part whose tests share a template pays for its build in TestMain and
+// none of its cases does: broker is the broker store's (brokerstoretest.MakeTemplate). TestMain
+// calls what it answers inside storetest.RunEagerFrom's run, after the binary takes its slots on
+// the server, where a test that built the template would have. A name it does not know is an
+// error.
+func listedTemplates() (func(), error) {
+	listed := os.Getenv(templatesVariable)
+	if listed == "" {
+		return func() {}, nil
+	}
+	var makers []func()
+	for _, name := range strings.Split(listed, ",") {
+		switch name {
+		case "broker":
+			makers = append(makers, brokerstoretest.MakeTemplate)
+		default:
+			return nil, fmt.Errorf("%s=%q lists %q, which names no template: want broker", templatesVariable, listed, name)
+		}
+	}
+	return func() {
+		for _, maker := range makers {
+			maker()
+		}
+	}, nil
 }
 
 func sendDefaultLoggerToFile() error {

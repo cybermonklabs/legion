@@ -117,6 +117,9 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 			return verifier
 		},
 	})
+	if err := served.openAPI.load(); err != nil {
+		t.Fatalf("render the /api/v2 OpenAPI document before any client asks for it: %v", err)
+	}
 	dispatchServer.Config.Handler = handler
 	dispatchServer.Start()
 	rig := &privateProjectRig{brokerTokenRig: &brokerTokenRig{handler: handler, database: database, deps: deps, served: served}}
@@ -137,7 +140,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &http.Client{Transport: cipherclient.NewTokenTransport(trade, nil), Timeout: 10 * time.Second}
+		return &http.Client{Transport: cipherclient.NewTokenTransport(trade, nil)}
 	}
 	judgeHTTP := client(judgeFixtureAccount)
 	return judgeDispatchFixture{rig: rig, judge: judgeHTTP, other: client(readerFixtureAccount), issuer: issuer,
@@ -170,24 +173,25 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 	for _, path := range judgeFixturePaths(private, privateAsk) {
 		requireTaken(t, "owner reads "+path, f.rig.asPerson(t, http.MethodGet, path, nil), http.StatusOK)
 	}
-	issue, err := f.dispatch.Issue(t.Context(), public)
+	ctx := testwait.Context(t)
+	issue, err := f.dispatch.Issue(ctx, public)
 	if err != nil || issue.Key != public || issue.Title != publicTitle || !issue.HasSpec || strings.TrimSpace(issue.Spec) != publicSpec {
 		t.Fatalf("public issue = %+v, %v; want its key, title and spec", issue, err)
 	}
-	ask, err := f.dispatch.Ask(t.Context(), publicAsk)
+	ask, err := f.dispatch.Ask(ctx, publicAsk)
 	if err != nil || ask.ID != publicAsk || ask.IssueKey != public || ask.State != "answered" || ask.Question != "Public question?" {
 		t.Fatalf("public ask = %+v, %v; want the issue's answered question", ask, err)
 	}
-	if assignee, err := f.dispatch.Assignee(t.Context(), public); assignee != brokerTestPerson || err != nil {
+	if assignee, err := f.dispatch.Assignee(ctx, public); assignee != brokerTestPerson || err != nil {
 		t.Fatalf("public assignee = %q, %v; want %q", assignee, err, brokerTestPerson)
 	}
 	for _, path := range judgeFixturePaths(private, privateAsk) {
 		f.expectStatus(t, f.judge, http.MethodGet, path, http.StatusNotFound)
 	}
-	if assignee, err := f.dispatch.Assignee(t.Context(), private); assignee != "" || !errors.Is(err, judge.ErrNoIssue) {
+	if assignee, err := f.dispatch.Assignee(ctx, private); assignee != "" || !errors.Is(err, judge.ErrNoIssue) {
 		t.Fatalf("private assignee = %q, %v; want no issue", assignee, err)
 	}
-	if ask, err := f.dispatch.Ask(t.Context(), privateAsk); ask.ID != "" || !errors.Is(err, judge.ErrNoAsk) {
+	if ask, err := f.dispatch.Ask(ctx, privateAsk); ask.ID != "" || !errors.Is(err, judge.ErrNoAsk) {
 		t.Fatalf("private ask = %+v, %v; want no ask", ask, err)
 	}
 	broker := newContractRig(t)
@@ -396,7 +400,7 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 
 func (f judgeDispatchFixture) expectStatus(t *testing.T, client *http.Client, method, path string, want int) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, f.dispatch.BaseURL+path, nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, f.dispatch.BaseURL+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

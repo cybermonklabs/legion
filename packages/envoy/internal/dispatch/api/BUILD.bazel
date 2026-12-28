@@ -175,6 +175,7 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "broker_store",
         "cut_bounds",
         "dispatch_cli",
         "either_ranker",
@@ -219,6 +220,7 @@ go_test(
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["broker_store"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
@@ -585,6 +587,26 @@ go_test_part(
         "unreadable_rows",
     ]
 ]
+
+# keep
+go_test_part(
+    name = "api_broker_store_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["broker_store"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_TEST_TEMPLATES = "broker",
+    ),
+    shared = True,
+    tags = _API_PART_TAGS,
+)
 
 # keep
 go_test_part(

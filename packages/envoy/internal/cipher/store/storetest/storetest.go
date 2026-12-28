@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"net/url"
 	"os"
@@ -66,19 +67,65 @@ const lockDatabase = "postgres"
 
 func template(t testing.TB, raw string) string {
 	t.Helper()
-	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValues(func() (string, error) {
-		began := time.Now()
-		name, err := makeTemplate(raw)
-		if err != nil {
-			return "", err
-		}
-		return name, testservicetiming.Template(time.Since(began), testdb.Endpoint(raw))
-	}))
-	name, err := entry.(func() (string, error))()
-	if err != nil {
-		t.Fatalf("broker test template database: %v", err)
+	resolved := resolveTemplate(raw)
+	if resolved.err != nil {
+		t.Fatalf("broker test template database: %v", resolved.err)
 	}
-	return name
+	return resolved.name
+}
+
+type resolvedTemplate struct {
+	name string
+	made bool
+	err  error
+}
+
+// resolveTemplate answers the template on raw's server that URL clones, through the one entry
+// per server and binary (templates) that template and MakeTemplate both read: the first call
+// makes or finds the template, and every later call answers what that call did.
+func resolveTemplate(raw string) resolvedTemplate {
+	entry, _ := templates.LoadOrStore(testdb.ServerKey(raw), sync.OnceValue(func() resolvedTemplate {
+		began := time.Now()
+		name, made, err := makeTemplate(raw)
+		if err != nil {
+			return resolvedTemplate{err: err}
+		}
+		return resolvedTemplate{name: name, made: made, err: testservicetiming.Template(time.Since(began), testdb.Endpoint(raw))}
+	}))
+	return entry.(func() resolvedTemplate)()
+}
+
+// MakeTemplate resolves, before a binary's tests, the template that Open and URL clone, through
+// the entry they read (resolveTemplate), so that the first test that opens a broker store finds
+// it ready and does not pay for its build: a TestMain calls it before m.Run. It writes one line
+// to stderr: `broker storetest: template <name> made in <d>`, `... found in <d>` where the server
+// already held it, or `broker storetest: template could not be made after <d>: <error>`. A
+// template that could not be made does not stop the run: its entry keeps the error, and each test
+// that opens a broker store fails with it. It makes nothing where DatabaseURLEnv is unset, for
+// which Open skips or fails each test, or where the command line names -test.list, under which
+// m.Run lists the tests and runs none.
+func MakeTemplate() {
+	raw := os.Getenv(DatabaseURLEnv)
+	if raw == "" {
+		return
+	}
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	if list := flag.Lookup("test.list"); list != nil && list.Value.String() != "" {
+		return
+	}
+	began := time.Now()
+	resolved := resolveTemplate(raw)
+	took := time.Since(began).Round(time.Millisecond)
+	switch {
+	case resolved.err != nil:
+		fmt.Fprintf(os.Stderr, "broker storetest: template could not be made after %s: %v\n", took, resolved.err)
+	case resolved.made:
+		fmt.Fprintf(os.Stderr, "broker storetest: template %s made in %s\n", resolved.name, took)
+	default:
+		fmt.Fprintf(os.Stderr, "broker storetest: template %s found in %s\n", resolved.name, took)
+	}
 }
 
 func loginKey(login string) string {
@@ -86,14 +133,14 @@ func loginKey(login string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-func makeTemplate(raw string) (string, error) {
+func makeTemplate(raw string) (string, bool, error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	server, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
+		return "", false, fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	ctx := context.Background()
 	if end, bounded := testwait.MainGiveUpAt(); bounded {
@@ -103,12 +150,12 @@ func makeTemplate(raw string) (string, error) {
 	}
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
 	if err != nil {
-		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
+		return "", false, fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
 	}
 	defer conn.Close(ctx)
 	var login string
 	if err := conn.QueryRow(ctx, "select current_user").Scan(&login); err != nil {
-		return "", fmt.Errorf("read the login of the template's server: %w", err)
+		return "", false, fmt.Errorf("read the login of the template's server: %w", err)
 	}
 	key := loginKey(login)
 	name := "broker_template_" + digest[:16] + "_" + key
@@ -124,47 +171,47 @@ func makeTemplate(raw string) (string, error) {
 		return name, nil
 	}
 	if found, err := find(); err != nil || found != "" {
-		return found, err
+		return found, false, err
 	}
 	if err := takeTemplateLock(conn); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if found, err := find(); err != nil || found != "" {
-		return found, err
+		return found, false, err
 	}
 	drop := func(database string) error {
 		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
 		return err
 	}
 	if err := drop(name); err != nil {
-		return "", fmt.Errorf("drop the invalid template %s: %w", name, err)
+		return "", false, fmt.Errorf("drop the invalid template %s: %w", name, err)
 	}
 	rows, err := conn.Query(ctx, `select datname from pg_database
 		where datdba = (select oid from pg_roles where rolname = current_user) and starts_with(datname, $1)`, builds+"_")
 	if err != nil {
-		return "", fmt.Errorf("list unfinished template builds: %w", err)
+		return "", false, fmt.Errorf("list unfinished template builds: %w", err)
 	}
 	leftovers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return "", fmt.Errorf("list unfinished template builds: %w", err)
+		return "", false, fmt.Errorf("list unfinished template builds: %w", err)
 	}
 	for _, leftover := range leftovers {
 		if err := testdb.Drop(ctx, conn, leftover); err != nil {
-			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
+			return "", false, fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
 	build, err := testdb.NewDatabaseName(builds)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
-		return "", fmt.Errorf("create the template build: %w", err)
+		return "", false, fmt.Errorf("create the template build: %w", err)
 	}
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
-		return "", fmt.Errorf("turn JIT off in the template build: %w", err)
+		return "", false, fmt.Errorf("turn JIT off in the template build: %w", err)
 	}
 	if err := migrateTemplate(ctx, server, build); err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, statement := range []string{
 		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
@@ -172,10 +219,10 @@ func makeTemplate(raw string) (string, error) {
 		"alter database " + build + " rename to " + name,
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
-			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
+			return "", false, fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
 		}
 	}
-	return name, nil
+	return name, true, nil
 }
 
 func finishFailure(ctx context.Context, conn *pgx.Conn, build string, failure error) string {
