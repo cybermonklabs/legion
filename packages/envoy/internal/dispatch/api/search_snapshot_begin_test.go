@@ -41,8 +41,8 @@ func TestAKeywordSearchOpensItsSnapshotWithBeginKeywordRead(t *testing.T) {
 // statement's transaction with the same BEGIN SQL beginMeaningRead sends, so the repeatable read,
 // read only snapshot TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is the
 // route's. A search that answers degraded or with an error after it sent that statement is put to the
-// test as well. The result is unknown only when the route never sent the meaning statement, or when
-// no send of it completed or was ended by Postgres with SQLSTATE 57014.
+// test as well. When the route never sent the meaning statement, or no send of it completed or was
+// ended by Postgres with SQLSTATE 57014, the test fails and says the result is unknown.
 func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -66,8 +66,8 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 // with the same BEGIN SQL beginMeaningScan sends, so the repeatable read, read only snapshot
 // TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is each read's. The read of
 // other projects runs in a worker that logs its failure and leaves the answer's search as it is, so
-// each read is put to the test only when the trace holds its statement, sent on the check's own
-// context and answered by Postgres.
+// a read whose statement the trace does not hold, sent on the check's own context and answered by
+// Postgres, fails the test and says the result is unknown.
 func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -202,7 +202,7 @@ func (s *searchBeginTrace) routeBegins(t *testing.T, name, unknown string, sqls 
 		begins = append(begins, openerOf(t, seen, at, name).sql)
 	}
 	if len(begins) == 0 {
-		t.Fatalf("UNKNOWN: the route sent no %s on its own context (%s), so its transaction was not put to the test", name, unknown)
+		t.Fatalf("UNKNOWN: the route did not send %s on its own context (%s), so its transaction was not put to the test", name, unknown)
 	}
 	if !reached {
 		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres with SQLSTATE 57014 (%s; the last one answered %v)",
