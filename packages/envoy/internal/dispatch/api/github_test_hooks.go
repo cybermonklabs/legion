@@ -98,7 +98,7 @@ func (s *server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.deps.System.Pool.Begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
