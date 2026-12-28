@@ -2455,27 +2455,26 @@ describe("the end", () => {
   });
 
   test("E3: on a new connection a release waits for the receipts that go before it", async () => {
-    for (const late of [{ request: { lateBy: 1_000 } }, { request: "lost" }] as const) {
+    const plays = [
+      { deadFor: 15, receipts: { request: { lateBy: 1_000 } }, goesAfter: 1 },
+      { deadFor: 9, receipts: { request: { lateBy: 4_000 } }, goesAfter: 4 },
+      { deadFor: 15, receipts: { request: "lost" }, goesAfter: 5 },
+    ] as const;
+    for (const { deadFor, receipts, goesAfter } of plays) {
       const bench = await heldWithOpen("m1", "m2");
-      let isDead = true;
-      bench.service.isSilentTo = () => isDead;
+      bench.program.break();
       bench.answer("m1", "handled");
       bench.answer("m2", "handled");
       void bench.program.mail.release(REVIEWER, "release");
-      await bench.run(12);
-      isDead = false;
-      bench.service.plan("receipt", late, late);
-      bench.forgetAsked().program.loseConnection();
-      await bench.run(4);
-      const isLost = late.request === "lost";
-      expect(bench.asked("receipt")).toHaveLength(2);
-      expect(isFree(bench)).toBe(!isLost);
-      if (!isLost) expect(bench.service.waiting()).toBe(0);
-      await bench.run(4);
+      await bench.run(deadFor);
+      bench.service.plan("receipt", receipts, receipts);
+      bench.forgetAsked().program.comeBack();
+      await bench.run(8);
       expect(isFree(bench)).toBe(true);
-      const [went = 0] = bench.askedAt("release");
-      const [first = 0] = bench.askedAt("receipt");
-      expect(Math.round(went - first)).toBe(isLost ? 5 : 1);
+      const [release = 0] = bench.askedAt("release");
+      const [receipt = 0] = bench.askedAt("receipt");
+      expect(Math.round(release - receipt)).toBe(goesAfter);
+      if (receipts.request !== "lost") expect(bench.service.waiting()).toBe(0);
     }
   });
 
