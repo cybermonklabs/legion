@@ -334,6 +334,7 @@ func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	} {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
+			defer mpTestPhase(t, "page-group")()
 			s := newCheckedPageStack(t)
 			if group.ownApply {
 				t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t, s) })
@@ -348,6 +349,7 @@ func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 
 func checkOwnApplies(t *testing.T, s *checkedPageStack) {
 	t.Helper()
+	defer mpTestPhase(t, "page-own-apply")()
 	project := s.project(t)
 	for _, row := range checkedPageRefusalRows() {
 		t.Run(row.name, func(t *testing.T) {
@@ -451,6 +453,7 @@ func (m checkedPageParkMode) restartsBeforeP() bool {
 
 func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode) {
 	t.Helper()
+	defer mpTestPhase(t, string(mode))()
 	id, _ := s.document(t, checkedPageSeed)
 	sender := openStatusPeer(t, s.pair.a, dispatchTestLogin, id)
 	onA := openStatusPeer(t, s.pair.a, "bob", id)

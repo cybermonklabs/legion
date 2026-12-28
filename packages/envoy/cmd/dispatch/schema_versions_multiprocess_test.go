@@ -460,6 +460,7 @@ func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable in
 
 func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Parallel()
+	defer mpTestPhase(t, "stale-schema-write")()
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	pair := newPairWithGitHubRateReader(t)
@@ -554,6 +555,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	}
 	stages := 0
 	refused := func(stage string, uninstalled bool) {
+		defer mpTestPhase(t, stage)()
 		stages++
 		if uninstalled {
 			for _, page := range []schemaNumbers{older, current} {

@@ -1499,6 +1499,7 @@ type dispatchProcess struct {
 	database    string
 	databaseURL string
 	budget      int
+	phaseSpawn  time.Time
 }
 
 type outputs []labelledProcess
@@ -1553,7 +1554,9 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	began := time.Now()
 	releaseSlot := dispatchSlots.take(t)
+	tookSlot := time.Now()
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -1635,10 +1638,24 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	spawn := time.Now()
+	p := &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget, phaseSpawn: spawn}
+	t.Logf("mp_phase kind=spawn case=%q pid=%d database=%s start_ns=%d end_ns=%d slot_wait_ns=%d setup_ns=%d",
+		t.Name(), cmd.Process.Pid, config.Database, spawn.UnixNano(), time.Now().UnixNano(),
+		tookSlot.Sub(began).Nanoseconds(), spawn.Sub(tookSlot).Nanoseconds())
+	return p
+}
+
+func mpTestPhase(t testing.TB, phase string) func() {
+	t.Helper()
+	began := time.Now()
+	return func() {
+		t.Helper()
+		t.Logf("mp_phase kind=body case=%q phase=%q start_ns=%d end_ns=%d", t.Name(), phase, began.UnixNano(), time.Now().UnixNano())
+	}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -1732,6 +1749,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		output, changed := p.Output.Snapshot()
 		return p.Output, exited() || strings.Contains(output, listening), changed
 	})
+	sawListening := time.Now()
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
 			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
@@ -1750,6 +1768,10 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		_ = response.Body.Close()
 		return readWith("/healthz answered "+response.Status, p.Output), response.StatusCode == http.StatusOK && !exited()
 	})
+	if failed == nil && !p.phaseSpawn.IsZero() {
+		t.Logf("mp_phase kind=ready case=%q pid=%d database=%s start_ns=%d listening_seen_ns=%d end_ns=%d",
+			t.Name(), p.Cmd.Process.Pid, p.database, p.phaseSpawn.UnixNano(), sawListening.UnixNano(), time.Now().UnixNano())
+	}
 	return failed
 }
 

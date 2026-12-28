@@ -100,6 +100,7 @@ func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
 
 func (p *dispatchProcess) kill(t *testing.T) {
 	t.Helper()
+	t.Logf("mp_phase kind=signal case=%q pid=%d signal=kill at_ns=%d", t.Name(), p.Cmd.Process.Pid, time.Now().UnixNano())
 	if err := p.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the process: %v", err)
 	}
@@ -3653,6 +3654,7 @@ func TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey(t *
 
 func TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart(t *testing.T) {
 	t.Parallel()
+	defer mpTestPhase(t, "key-set-refusal")()
 	dispatchSlots.reserve(t, 3)
 	pair := newPairWithGitHubRateReader(t)
 	pair.start(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": stagedPastTheRun.String()})
@@ -3663,7 +3665,9 @@ func TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart(t *testing.T) {
 	} {
 		process := startDispatchProcessWith(t, pair.databaseURL(t),
 			dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: refused.key})
+		bodyDone := mpTestPhase(t, "wait-for-refusal-and-exit")
 		requireRefusedToStart(t, process, refused.name)
+		bodyDone()
 	}
 
 	rotating := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -3802,6 +3806,7 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	if probe != nil && testwait.Receive(t, name+"'s last health probe to end", probe) {
 		answered++
 	}
+	t.Logf("mp_phase kind=signal case=%q pid=%d signal=refused-boot-term at_ns=%d", t.Name(), p.Cmd.Process.Pid, time.Now().UnixNano())
 	stopped := p.Cmd.Process.Signal(syscall.SIGTERM)
 	if stopped != nil && !errors.Is(stopped, os.ErrProcessDone) {
 		t.Fatalf("SIGTERM %s: %v", name, stopped)
@@ -3936,6 +3941,7 @@ const (
 
 func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	t.Parallel()
+	defer mpTestPhase(t, "staged-key-rotation")()
 	dispatchSlots.reserve(t, 2)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
@@ -3949,6 +3955,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	}
 	apply := func(setting string) {
 		t.Helper()
+		defer mpTestPhase(t, "rolling-apply")()
 		pair.a.Terminate(t)
 		pair.a.WaitExit(t, "SIGTERM to A")
 		pair.a = start(setting)
@@ -3960,6 +3967,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	}
 	readOnBoth := func(session *http.Cookie, what string) {
 		t.Helper()
+		defer mpTestPhase(t, "read-on-both")()
 		requireWhoami(t, pair, pair.a, session, what)
 		requireWhoami(t, pair, pair.b, session, what)
 	}
@@ -4022,6 +4030,7 @@ const (
 
 func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
+	defer mpTestPhase(t, "fleet-announcement")()
 	dispatchSlots.reserve(t, 2)
 	pair := newPairWithGitHubRateReader(t)
 	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
