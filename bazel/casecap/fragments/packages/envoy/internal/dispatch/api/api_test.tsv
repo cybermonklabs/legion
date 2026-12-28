@@ -272,7 +272,6 @@
 ["TestADeleteNamingBothABlockAndAFindIsRefused"]	300
 ["TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime"]	300
 ["TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime"]	300
-["TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished"]	300
 ["TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands"]	300
 ["TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended"]	300
 ["TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead"]	300
@@ -3701,8 +3700,6 @@
 ["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300
 ["TestServiceTokenWhoamiNamesTheSubject"]	300
 ["TestSessionAndGateIdentifierWritesWarnOfALoneCR"]	300
-["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300
-["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300
 ["TestSessionAnswersCarriesAMessagesEditTimeAndItsDeletedMark"]	300
 ["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300
 ["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300

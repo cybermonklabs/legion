@@ -235,16 +235,20 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 		t.Fatalf("report count after first PUT = %d, want 1", n)
 	}
 
+	var reportID int64
 	var rawPayload []byte
 	var publishedAt *time.Time
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select payload, published_at from events
+		select id, payload, published_at from events
 		where issue_key = $1
 		  and type = 'subscription.removed'
 		  and payload -> 'reported' = 'true'::jsonb
 		  and (payload ->> 'request_event_id')::bigint = $2
-	`, fixture.issue, req.ID).Scan(&rawPayload, &publishedAt); err != nil {
+	`, fixture.issue, req.ID).Scan(&reportID, &rawPayload, &publishedAt); err != nil {
 		t.Fatalf("read stored report: %v", err)
+	}
+	if rows := storetest.ReadRecipientRows(t, rig.database, []int64{reportID})[reportID]; len(rows) != 0 {
+		t.Errorf("the report records the recipients %+v, want none", rows)
 	}
 	var stored struct {
 		SessionID      string      `json:"session_id"`

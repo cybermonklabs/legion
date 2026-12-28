@@ -381,9 +381,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
-  mention. The session that holds the issue's claim still gets every reply until it releases the
-  claim, and a session the issue is routed to gets them while the route names it. A later comment
-  of the session in the thread rejoins it,
+  mention. The session that holds the issue's claim when a reply is written still gets the reply,
+  and so does the session the issue is routed to then: the write records both at its commit. A
+  later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -392,9 +392,10 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads
-  the claim when it publishes the event, so a retry after the claim changed hands reaches the new
-  holder.
+  that issue. A message a person sends to one session reaches only that session. The write records
+  the claim's holder at the event's commit, as it records the route, so a copy sent after the claim
+  or the route changed hands still reaches the session the write recorded; a role route's copy
+  reaches whoever holds the role when the copy is delivered.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
@@ -406,20 +407,16 @@ Dispatch skips an invalid stored direct destination without dropping the event f
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
 arrives there once, as the mention, when the mention reached it; when the mention's send fails,
 the session still gets the comment on its own inbox topic, as the route, a follower, an author or
-the claimant. While the mention is still being sent, for up to a minute, Dispatch holds that copy
-back and checks again a few seconds later. One copy is not guaranteed: when the mention's receipt
-times out, or its send is stranded for over a minute, Dispatch records it as failed though it may
-have landed, and when a process stops between a mention's claim and its send, Dispatch sends the
-comment on the session's inbox topic once that claim lapses and sends the mention again, so the
-session can get the comment twice, once as the mention and once on its inbox topic. A session
-treats the second copy as the same comment. A comment's edit reaches every one
+the claimant. While the mention is still being sent, Dispatch holds that copy back until the mention
+has arrived or failed. One copy is not guaranteed: when the mention's receipt times out, Dispatch
+records it as failed though it may have landed, so the session can get the comment twice, once as
+the mention and once on its inbox topic. A session treats the second copy as the same comment. A
+comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
-not. Neither is held back with the new
-comment: while the new comment waits on its mention, an edit to it can arrive first. A session that
-gets an edit, resolution or reopening of a comment it has not seen yet should expect the comment
-to follow. Anything else on an issue, including every event an agent makes outside an ask the
-session follows, reaches an agent only if the agent subscribes to it.
+not. Each waits behind the new comment while that comment waits on its mention. Anything else on an
+issue, including every event an agent makes outside an ask the session follows, reaches an agent
+only if the agent subscribes to it.
 [Dispatch for agents](/legion/dispatch/for-agents/#what-reaches-you) covers this from the agent's
 side. Because the stream keeps them, an agent whose connection was down when one of these was
 published still gets it when it reconnects
@@ -622,6 +619,7 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error, since the rows a notice writes cannot hold a longer name: Dispatch writes no comment about it, and a mention or a message to that role stays `queued`.
 The one failed keep that is not a `404` is a
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
 as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
@@ -772,13 +770,14 @@ daemon's answering record says it does not answer, so no lookup carries either f
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
 for the role again, up to three times in all; a session that holds the role by then is sent it
-instead. If the third keep also ends with no session taking it, Dispatch stops and appends a
-`role.undelivered` event to the event's own issue, document or project. That event names the
-event, the role and how many times it was kept, and it shows in that issue's history. It
-notifies no route, so it is never itself sent to the role. Dispatch also posts a message on the
-issue, or on the issue of the document the event is about: one message for each role in each
-hour, posted when that hour ends, naming every event the role did not take on that issue in the
-hour. Dispatch writes the message itself, so it is not sent to the role either.
+instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
+comment that says so, at once. The comment names the event and the role, says when Dispatch first
+kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
+last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+It is on the event's issue, or on the issue of the document the event is about, or on the project
+document. An event whose project document is deleted gets no comment, only a line in the server's
+log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
+role either.
 
 ### What a restored session gets
 
@@ -1423,6 +1422,13 @@ has not created its generation's retention durable, so it leaves the stream as i
 subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
+
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. Dispatch sends fast batches only
+where the setting is on. A start, a keeper pass and the switch to interest retention set no value of
+their own, and a listener of a lower stream generation, whose writes would drop it, leaves the
+stream as it is. A server that knows no fast batch reports no such setting, and the listener's
+writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

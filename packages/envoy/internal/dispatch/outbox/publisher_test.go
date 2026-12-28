@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -39,7 +41,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{}
+type publishOnly struct{ bustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
@@ -58,6 +60,15 @@ func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 type deadlineWindow struct {
 	bus.Sender
 	deadline func() time.Time
+}
+
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+	if w.passed() {
+		answer := make(chan bus.BatchOutcome, 1)
+		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", bus.ErrWindowDeadline)}
+		return bustest.FanOutBatch(len(items), answer)
+	}
+	return w.Sender.PublishBatchAsync(ctx, items)
 }
 
 func (w deadlineWindow) passed() bool {
@@ -87,6 +98,16 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
+func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
+	outcome := make(chan bus.BatchOutcome, 1)
+	go func() {
+		answered := <-sends.Outcome
+		act(answered)
+		outcome <- answered
+	}()
+	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
+}
+
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 var (
@@ -98,8 +119,17 @@ type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
 
+func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
+
+type resumedPastTheDeadline struct{ unfenced }
+
+func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
+
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
+// publish sends one event's copies as a batch of it alone would, deciding each copy of a comment
+// with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own sends, the
+// relay's to make, out.
 func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
@@ -114,28 +144,36 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		delivered:    delivered,
 	}
 	want := newWanted()
-	_, _ = eventDestinations(ctx, deps, single, want)
+	_, _ = eventDestinations(single, want)
 	found, err := loadLookups(ctx, deps.Store.Pool, want)
 	if err != nil {
 		return err
 	}
-	resolvedRoles := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
-	to, resolveErr := eventDestinations(ctx, deps, single, found)
-	single.destinationsOf, single.mentionPending = to.list, to.mentionPending
-	resolveRoleHolders(ctx, deps, []*batchEvent{single}, resolvedRoles)
+	to, resolveErr := eventDestinations(single, found)
+	single.destinationsOf = to.list
+	resolveRoleHolders(ctx, deps, []*batchEvent{single})
 	sender := deps.Publisher.WindowUntil(nil)
 	var failures []error
+	waits := false
 	for _, dest := range single.destinationsOf {
-		if delivered.has(dest.subject) {
+		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		if dest.waiting {
-			continue
+		send := &chainSend{dest: dest}
+		if dest.postIntentComment != "" {
+			decided, err := decideIntentCopy(ctx, deps, send)
+			if err != nil {
+				return err
+			}
+			waits = waits || decided == waiting
+			if decided != unsent {
+				continue
+			}
 		}
 		routed := item
 		routed.Topic = dest.subject
-		if dest.dedupeKey != "" {
-			routed.DedupeKey = dest.dedupeKey
+		if send.intentKey != "" {
+			routed.DedupeKey = send.intentKey
 		}
 		var answer <-chan error
 		switch {
@@ -159,7 +197,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if err := errors.Join(append(failures, resolveErr)...); err != nil {
 		return err
 	}
-	if single.mentionPending {
+	if waits {
 		return errMentionPending
 	}
 	return nil
@@ -223,7 +261,9 @@ func (p *recordingPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 }
 
 func (p *recordingPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	if subject != contracts.LegacyAgentSubject(roleHolder) || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+	keyed := strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) ||
+		strings.HasPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(roleHolder, ""))
+	if subject != contracts.LegacyAgentSubject(roleHolder) || !keyed {
 		return answered(fmt.Errorf("a Request to %q with dedupe key %q is no role forward to %s", subject, item.DedupeKey, roleHolder))
 	}
 	return answered(p.Publish(item))
@@ -1989,6 +2029,28 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, outboxOn(database, publisher, broker))
+}
+
+func scanOn(t *testing.T, database *store.Store, outbox *Outbox) func() {
+	t.Helper()
+	holdRow(t, database, outbox.instance)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { outbox.scan(ctx, unfenced{}); close(done) }()
+	return func() {
+		cancel()
+		testwait.Receive(t, "the outbox's scan to return once its context ended", done)
+	}
+}
+
+type takenOverPublisher struct {
+	Publisher
+	takeOver func()
+}
+
+func (p takenOverPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	p.takeOver()
+	return p.Publisher.WindowUntil(deadline)
 }
 
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {

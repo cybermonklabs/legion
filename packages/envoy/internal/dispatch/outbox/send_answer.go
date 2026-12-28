@@ -25,6 +25,21 @@ func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	}
 }
 
+// refusedAtOnce answers the refusal that answer already holds, or else the answer to await. The bus
+// client refuses a message over the size limit before it sends anything, so its caller can still
+// send something smaller in the message's place.
+func refusedAtOnce(answer <-chan error) (refusal error, await <-chan error) {
+	select {
+	case err := <-answer:
+		if errors.Is(err, bus.ErrRefused) {
+			return err, nil
+		}
+		return nil, failedAnswer(err)
+	default:
+		return nil, answer
+	}
+}
+
 type sendOutcome int
 
 const (
@@ -39,7 +54,7 @@ type sendVerdict struct {
 	delay   time.Duration
 }
 
-func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, what string, attrs ...any) sendVerdict {
+func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...any) sendVerdict {
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
@@ -51,9 +66,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 		deps.countPublishFailure("refused")
 		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
-	case forward != nil && forward.err != nil:
-		deps.countPublishFailure("holder")
-	case forwardUnanswered(forward != nil, err):
+	case forwardUnanswered(true, err):
 		deps.countPublishFailure("unanswered")
 	case !lostToContextEnd(ctx, err):
 		deps.countPublishFailure("failed")

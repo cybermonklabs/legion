@@ -20,11 +20,11 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 	subject := contracts.LegacyAgentSubject(session)
 	for _, row := range []struct {
 		name string
-		held func(t *testing.T) string
+		sent func(t *testing.T) string
 	}{
-		{"a row on S's own subject", func(*testing.T) string { return subject }},
-		{"a row on Dispatch's form with no project", func(t *testing.T) string { return dispatchForm(t, contracts.NoProject, session) }},
-		{"a row on Dispatch's form under a project", func(t *testing.T) string { return dispatchForm(t, "TT", session) }},
+		{"a copy on S's own subject", func(*testing.T) string { return subject }},
+		{"a copy on Dispatch's form with no project", func(t *testing.T) string { return dispatchForm(t, contracts.NoProject, session) }},
+		{"a copy on Dispatch's form under a project", func(t *testing.T) string { return dispatchForm(t, "TT", session) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,6 +47,8 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 					Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 				}},
 			})
+			unmark(t, database, earlier.ID)
+			unmark(t, database, comment.ID)
 			if _, err := database.Pool.Exec(ctx, `
 				update events set published_destinations = $2, owed_keys = array[$3],
 				       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1
@@ -55,7 +57,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 				t.Fatalf("record the earlier event owing the role's topic: %v", err)
 			}
 			holds := func(_ context.Context, role string) bool { return role == "reviewer" }
-			key := fallbackCopyKey(row.held(t), nil)
+			key := destination{subject: row.sent(t)}.key()
 
 			before, err := copyrule.Holder(ctx, database.Pool, comment.ID, key, holds)
 			if err != nil || before == nil || before.EventID != earlier.ID {
