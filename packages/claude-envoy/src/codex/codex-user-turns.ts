@@ -1,9 +1,9 @@
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { shellCommandFrom } from "@legion/contracts/agent-stream"
-import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
+import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
 import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
@@ -113,7 +113,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           acceptedKind: "command",
           handoff: () => {
             void (async () => {
-              const outcome = await options.shellCommand!(shellCmd, turn.body, delivery.id)
+              const outcome = await options.shellCommand?.(shellCmd, turn.body, delivery.id)
               const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
               await postThenRecordTake(
                 () =>

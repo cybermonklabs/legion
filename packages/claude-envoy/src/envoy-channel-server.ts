@@ -70,14 +70,13 @@ import {
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
-import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   executeShellCommand,
-  stopAllCommands as stopAllShellCommands,
   type ShellHostAdapter,
   type ShellSessionState,
+  stopAllCommands as stopAllShellCommands,
 } from "@legion/envoy-client/shell-host"
-import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
+import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   namedShortRegistryRemovals,
   registrationTopics,
@@ -116,6 +115,7 @@ import {
   type SubscribeResult,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
+import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
@@ -4103,10 +4103,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         shell: process.env.SHELL ?? "/bin/bash",
         env: { ...process.env } as Record<string, string | undefined>,
       }),
-      // showStatus() sends kind "status": the mod appends a row without
-      // starting a turn, so the model sees the shell output on its next
-      // natural turn without an extra turn being triggered.  The person
-      // sees the result immediately through the Dispatch reply.
       async onContextInject(_sessionId, report, _messageId) {
         const text = shellCommandMessage(report)
         await claude.showStatus(text)

@@ -30,19 +30,7 @@ export interface ShellHostAdapter {
   readonly shellConfig: () => ShellConfig;
   onCommandStarted?(sessionId: string, command: RunningShellCommand): void;
   onCommandFinished?(sessionId: string, command: string): void;
-  /**
-   * Called after the command finishes when the session is still open (the
-   * result was not withheld).  Hosts use this to inject the report into the
-   * model's context for the next turn without triggering a new model turn.
-   * Pi calls `pi.sendMessage` with `deliverAs: "nextTurn", triggerTurn: false`.
-   * Claude Code's mechanism is host-determined and must not trigger a turn.
-   */
   onContextInject?(sessionId: string, report: string, messageId: string): Promise<void>;
-  /**
-   * Called after the command finishes regardless of whether the session is
-   * still open.  Hosts use this for agent-stream recording so the result
-   * appears in the live view and conversation replay.
-   */
   onReport?(sessionId: string, report: string, messageId: string): void;
 }
 
@@ -50,7 +38,6 @@ export interface ShellCommandOutcome {
   readonly report: string;
   readonly refusal?: ShellRefusalReason;
   readonly result?: ShellCommandResult;
-  /** True when the report was delivered into the model's next-turn context. */
   readonly injected?: boolean;
 }
 
@@ -63,7 +50,7 @@ export function getRunningCommand(sessionId: string): RunningShellCommand | unde
 export function checkShellRefusal(
   adapter: ShellHostAdapter,
   sessionId: string,
-  line: string,
+  line: string
 ): { readonly refusal: string; readonly reason: ShellRefusalReason } | undefined {
   if (adapter.session.isShuttingDown()) {
     return { refusal: shellCommandShutdownReport(line), reason: "shutdown" };
@@ -91,7 +78,7 @@ export async function executeShellCommand(
   options?: {
     readonly limitMs?: number;
     readonly messageId?: string;
-  },
+  }
 ): Promise<ShellCommandOutcome> {
   const refusal = checkShellRefusal(adapter, sessionId, line);
   if (refusal !== undefined) {
@@ -123,20 +110,14 @@ export async function executeShellCommand(
     const handed = adapter.session.isSessionOpen(sessionId);
     const printed = shellCommandReport(line, result);
     report = handed ? printed : shellCommandWithheldReport(printed);
-    // Record to agent stream regardless of whether session is still open.
     if (options?.messageId !== undefined) {
       adapter.onReport?.(sessionId, report, options.messageId);
     }
-    // Inject into model's next-turn context only when the session is open
-    // and the result was not withheld.
     if (handed && options?.messageId !== undefined && adapter.onContextInject !== undefined) {
       try {
         await adapter.onContextInject(sessionId, report, options.messageId);
         injected = true;
-      } catch {
-        // The host's context injection failed — the Dispatch reply still
-        // carries the report, so the viewer sees it.
-      }
+      } catch {}
     }
     adapter.onCommandFinished?.(sessionId, command);
   } finally {
@@ -146,7 +127,6 @@ export async function executeShellCommand(
 
   return { report, result, injected };
 }
-
 
 export function stopSessionCommands(sessionId: string): void {
   const running = runningCommands.get(sessionId);

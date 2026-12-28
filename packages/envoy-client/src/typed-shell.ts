@@ -43,7 +43,7 @@ const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL
 
 function shellInvocation(
   command: string,
-  config: ShellConfig,
+  config: ShellConfig
 ): {
   readonly argv: string[];
   readonly env: Record<string, string>;
@@ -56,11 +56,7 @@ function shellInvocation(
   delete childEnv.ENV;
   const args = basename(config.shell).includes("zsh") ? ["-f", "-c"] : ["-c"];
   return {
-    argv: [
-      config.shell,
-      ...args,
-      config.prefix ? `${config.prefix} ${command}` : command,
-    ],
+    argv: [config.shell, ...args, config.prefix ? `${config.prefix} ${command}` : command],
     env: childEnv,
   };
 }
@@ -132,7 +128,7 @@ export async function runShellCommand(
     readonly limitMs: number;
     readonly shellConfig: ShellConfig;
     readonly started?: (stop: () => void) => void;
-  },
+  }
 ): Promise<ShellCommandResult> {
   let child: ShellSubprocess;
   let endGroup: () => void;
@@ -187,14 +183,14 @@ export async function runShellCommand(
 
 function printable(output: string): string {
   return output.replace(/\p{Cc}/gu, (control) =>
-    control === "\n" || control === "\t" ? control : "",
+    control === "\n" || control === "\t" ? control : ""
   );
 }
 
 function statusOf(
   child: ShellSubprocess,
   ended: "limit" | "stop" | undefined,
-  limitMs: number,
+  limitMs: number
 ): string | undefined {
   if (ended === "limit") return SHELL_COMMAND_REPORT_TEXT.timeout(limitMs);
   if (ended === "stop") return SHELL_COMMAND_REPORT_TEXT.stopped;

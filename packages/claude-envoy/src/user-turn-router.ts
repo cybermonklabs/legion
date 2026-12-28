@@ -1,6 +1,5 @@
 import { comparableLines } from "@legion/contracts"
 import { shellCommandFrom } from "@legion/contracts/agent-stream"
-import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -16,6 +15,7 @@ import {
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
+import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -665,11 +665,10 @@ export function createModUserTurnRouter<Effort>(
     command: string,
     acceptingSessionId: string,
   ): Promise<void> => {
-    const outcome = await options.shellCommand!(command, body, delivery.id)
+    const outcome = await options.shellCommand?.(command, body, delivery.id)
     const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
     await answer(delivery, outcome.report, { acceptingSessionId, outcome: commandOutcome })
   }
-
 
   return {
     withdrawalCandidate(rendered) {

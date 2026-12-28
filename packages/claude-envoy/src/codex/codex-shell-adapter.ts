@@ -1,20 +1,20 @@
 import { shellCommandFrom } from "@legion/contracts/agent-stream"
 import {
-  type ShellCommandOutcome,
-  type ShellHostAdapter,
-  type ShellSessionState,
   checkShellRefusal,
   executeShellCommand,
   getRunningCommand,
+  SHELL_COMMAND_LIMIT_MS,
+  type ShellCommandOutcome,
+  type ShellHostAdapter,
+  type ShellSessionState,
   stopAllCommands,
   stopSessionCommands,
-  SHELL_COMMAND_LIMIT_MS,
 } from "@legion/envoy-client/shell-host"
 import type { ShellConfig } from "@legion/envoy-client/typed-shell"
 import {
   shellCommandMessage,
-  shellCommandShutdownReport,
   shellCommandMovedReport,
+  shellCommandShutdownReport,
 } from "@legion/envoy-client/typed-shell"
 
 export interface CodexShellState {
@@ -26,15 +26,7 @@ export interface CodexShellState {
 }
 
 export interface CodexShellCallbacks {
-  /**
-   * Inject the report into the model's next-turn context without triggering
-   * a new model turn.  Called when the command finishes and the session is
-   * still open.
-   */
   onContextInject?(threadId: string, report: string, messageId: string): Promise<void>
-  /**
-   * Record the report to the agent stream so it appears in the live view.
-   */
   onReport?(threadId: string, report: string, messageId: string): void
   onCommandStarted?(threadId: string, command: string): void
   onCommandFinished?(threadId: string, command: string): void
@@ -92,23 +84,18 @@ export async function runCodexShellCommand(
   })
 }
 
-export function refuseCodexShellOnClose(
-  shuttingDown: boolean,
-  body: string,
-): string {
-  return shuttingDown
-    ? shellCommandShutdownReport(body)
-    : shellCommandMovedReport(body)
+export function refuseCodexShellOnClose(shuttingDown: boolean, body: string): string {
+  return shuttingDown ? shellCommandShutdownReport(body) : shellCommandMovedReport(body)
 }
 
 export {
   checkShellRefusal,
   getRunningCommand,
-  stopAllCommands,
-  stopSessionCommands,
-  shellCommandMessage,
-  shellCommandFrom,
   SHELL_COMMAND_LIMIT_MS,
   type ShellCommandOutcome,
   type ShellHostAdapter,
+  shellCommandFrom,
+  shellCommandMessage,
+  stopAllCommands,
+  stopSessionCommands,
 }
