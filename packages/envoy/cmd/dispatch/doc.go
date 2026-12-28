@@ -262,14 +262,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
-// fallback copies behind an earlier event. These
-// gauges omit owner labels because owner keys are private and unbounded.
-//
-// A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
-// its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
-// event logs dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until
+// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
+// dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
@@ -636,8 +631,10 @@
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
-//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     moves (lockSessionMoves), a project's proven-sessions setting, exclusive for its writers and
+//     shared for status and parent writes (lockProvenSessions, lockProvenSessionsShared), and the
+//     row of the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx)
+//     or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
 //     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
 //     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
@@ -699,9 +696,10 @@
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
-// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
-// waits.
+// its kind hold a lock wait past a role default of 200 ms. The tests of the room's append and of the
+// decision step's boot read inside the wait's transaction that it runs under no statement_timeout.
+// TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// transaction's own bound still ends its lock waits.
 //
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that

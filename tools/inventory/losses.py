@@ -16,6 +16,7 @@ one module of all of them took its whole 60 s on a slow machine. `losses_test.py
 """
 
 import collections
+import concurrent.futures
 import copy
 import re
 import unittest
@@ -427,8 +428,17 @@ class Scenes(unittest.TestCase):
 
     def hold(self, run):
         """Make every single loss of this run: each is named, and none passes."""
-        made, scenes = collections.Counter(), self.scenes()
-        missed = [wrong for scene in scenes for wrong in scene.missed(made, damaged=(run,))]
+        def judged(scene):
+            counted = collections.Counter()
+            return list(scene.missed(counted, damaged=(run,))), counted
+
+        # A loss is a second of nothing but waiting for files where the disk is slow, and each
+        # scene has files of its own.
+        made, missed, scenes = collections.Counter(), [], self.scenes()
+        with concurrent.futures.ThreadPoolExecutor(len(scenes)) as pool:
+            for wrong, counted in pool.map(judged, scenes):
+                missed += wrong
+                made += counted
         kinds = collections.Counter({kind: count for (_, kind), count in made.items()})
         print(f"losses of the run {run} made: {made.total()}, by kind {dict(sorted(kinds.items()))}")
         self.assertEqual(missed, [])

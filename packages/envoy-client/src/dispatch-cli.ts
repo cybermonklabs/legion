@@ -54,6 +54,7 @@ import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
 import {
+  registeredCodexSession,
   SESSION_VARIABLES,
   sessionDirectory,
   sessionStateRoot,
@@ -304,7 +305,9 @@ async function runProxyCommand(
  */
 function answeredStatus(error: unknown): number | undefined {
   const held = (value: unknown): unknown =>
-    typeof value === "object" && value !== null ? (value as { status?: unknown }).status : undefined;
+    typeof value === "object" && value !== null
+      ? (value as { status?: unknown }).status
+      : undefined;
   const nested =
     typeof error === "object" && error !== null
       ? (error as { details?: unknown }).details
@@ -354,7 +357,7 @@ export async function runDispatchCli(
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
-        ? env.CODEX_THREAD_ID
+        ? (registeredCodexSession(env) ?? env.CODEX_THREAD_ID)
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
     if (sessionId === undefined) return;
     try {
@@ -368,6 +371,11 @@ export async function runDispatchCli(
     print(text);
     ledgerRefusal(text, tool);
     return code;
+  };
+  const refuseUnset = (text: string, tool?: string): number => {
+    io.stderr(text.endsWith("\n") ? text : `${text}\n`);
+    ledgerRefusal(text, tool);
+    return USAGE;
   };
 
   if (argv[0] === PROXY_COMMAND) {
@@ -445,7 +453,7 @@ export async function runDispatchCli(
     if (read.kind === "passed") pathBytes = read.bytes;
   }
 
-  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse, refuseUnset);
 
   /** State on standard error the status of an answer `dispatch api` could not use.
    *
@@ -482,7 +490,7 @@ export async function runDispatchCli(
       return OK;
     }
     const resolved = await unhostedDispatch(env, commandName(parsed.tool));
-    if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+    if ("problem" in resolved) return refuseUnset(resolved.problem, parsed.tool);
     const { url, credential } = resolved.config;
     try {
       const client = new DispatchClient(url, credential, dispatchFetch(credential), {
@@ -503,16 +511,15 @@ export async function runDispatchCli(
   }
 
   const session = callSession(hostless, ledgerHost(), env);
-  if ("problem" in session) return refuse(session.problem, USAGE, parsed.tool);
+  if ("problem" in session) return refuseUnset(session.problem, parsed.tool);
   const { host, sessionId, dir } = session;
   if (
     hostless &&
     command?.hostless === "named session" &&
     (sessionId === undefined || goTrimSpace(sessionId) === "")
   ) {
-    return refuse(
+    return refuseUnset(
       `dispatch ${commandName(parsed.tool)} was not called: DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names.`,
-      USAGE,
       parsed.tool
     );
   }
@@ -583,8 +590,11 @@ export async function runDispatchCli(
     if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
     else print(line);
   };
+  if ("problem" in resolved) {
+    for (const line of resolved.warnings) io.stderr(`${line}\n`);
+    return refuseUnset(resolved.problem, parsed.tool);
+  }
   for (const line of resolved.warnings) note(line);
-  if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
@@ -655,7 +665,7 @@ export async function runDispatchCli(
       pruneSessions(sessionStateRoot(env), Date.now());
       follows = loadSessionMemory(session.dir, session.sessionId);
     } catch (error) {
-      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+      return refuseUnset(`dispatch: ${messageFor(error)}`, parsed.tool);
     }
   }
   const { tool, args } = parsed;
