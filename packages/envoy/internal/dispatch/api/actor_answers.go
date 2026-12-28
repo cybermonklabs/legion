@@ -144,8 +144,9 @@ func (w *actorAnswer) finish() {
 	}
 	if err == nil {
 		var blanked bool
-		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
-		changed = changed || blanked
+		texts := [][]byte{redacted}
+		blanked, err = hideNamedPosts(ctx, w.server.deps.Store.Pool, texts)
+		redacted, changed = texts[0], changed || blanked
 	}
 	header := w.Header()
 	switch {
