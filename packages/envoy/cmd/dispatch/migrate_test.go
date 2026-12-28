@@ -171,24 +171,65 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	releaseWaitSnapshot(t, env, 0, "")
 }
 
+// TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing runs `migrate` with the witness on
+// server_processes in place before it starts, over a migrated database and over one that holds
+// server_processes with every later migration still pending. A row that a pending migration inserts
+// and deletes leaves the table empty after the exit, so only the second row's witness sees it.
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
-	var calls atomic.Int64
-	peer := releaseNetworkRecorder(t, &calls, false)
-	env := migrateEnv(t, db.Pool.Config().ConnString())
-	env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
-	inserted := witnessServerProcessInserts(t, db)
-	releaseResult(t, env, 0, "", "migrate")
-	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
-		t.Errorf("server_processes holds %d rows, want zero", n)
+	for _, row := range []struct {
+		name string
+		open func(t *testing.T) *store.Store
+	}{
+		{"a migrated database", func(t *testing.T) *store.Store { return storetest.Open(t) }},
+		{"server_processes with later migrations pending", openThroughServerProcesses},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := row.open(t)
+			var calls atomic.Int64
+			peer := releaseNetworkRecorder(t, &calls, false)
+			env := migrateEnv(t, db.Pool.Config().ConnString())
+			env["ENVOY_URL"], env["NATS_URLS"] = peer.URL, "ws://"+strings.TrimPrefix(peer.URL, "http://")
+			inserted := witnessServerProcessInserts(t, db)
+			releaseResult(t, env, 0, "", "migrate")
+			migrateEmbeddedVersions(t, db)
+			if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+				t.Errorf("server_processes holds %d rows, want zero", n)
+			}
+			if n := inserted(); n != 0 {
+				t.Errorf("migrate inserted %d server_processes rows, want zero", n)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("migrate connected to the NATS or Envoy recorder %d times, want zero", n)
+			}
+		})
 	}
-	if n := inserted(); n != 0 {
-		t.Errorf("migrate inserted %d server_processes rows, want zero", n)
+}
+
+const serverProcessesBaseline = 20261222175100
+
+func openThroughServerProcesses(t *testing.T) *store.Store {
+	t.Helper()
+	db := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughServerProcesses)", serverProcessesBaseline), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		storetest.WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, serverProcessesBaseline)
+	})
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("migrate connected to the NATS or Envoy recorder %d times, want zero", n)
+	last := versions[len(versions)-1].Version
+	if !migrateRead[bool](t, db, `select to_regclass('public.server_processes') is not null and max(version) < $1 from schema_migrations`, last) {
+		t.Fatalf("the schema through %d holds no server_processes or leaves no migration before %d pending", serverProcessesBaseline, last)
 	}
+	return db
 }
 
 func witnessServerProcessInserts(t *testing.T, db *store.Store) func() int {
@@ -494,10 +535,10 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select exists(select 1 from release_pass_receipts where pass = 'issue-last-event-fill')`:            true,
-				`select exists(select 1 from release_pass_receipts where pass = 'version-counts-fill')`:              true,
-				`select exists(select 1 from release_pass_receipts where pass = 'decisions-phase-1')`:                true,
-				`select exists(select 1 from release_pass_receipts where pass = 'parent-status-repair')`:             seeded,
+				`select count(*) = 1 from release_pass_receipts where pass = 'issue-last-event-fill'`:                true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,
 				`select count(*) = 2 and count(*) filter (where version_count = 1) = 2 from artifact_version_counts`: seeded,
 				`select not exists(select 1 from projects where owner is null)`:                                      true,
 			} {

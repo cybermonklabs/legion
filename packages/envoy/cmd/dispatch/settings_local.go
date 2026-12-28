@@ -11,7 +11,6 @@ import (
 const (
 	blockIndexWakeSetting         = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
 	migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
-	cursorFillBatchSetting        = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
 )
 
 var _ = declareSettingGroup(settingGroup{

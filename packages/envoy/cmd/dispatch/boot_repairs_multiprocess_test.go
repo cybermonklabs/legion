@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -104,7 +105,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			holderNow := func() string {
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50)
-				owner := migrateRead[int32](t, db, `
+				owner := holderRead[int32](t, ctx, db, `
 					select coalesce((select l.pid
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
@@ -113,7 +114,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 					leaseNamespace, job.name)
 				for name, relay := range relays {
 					backends := relay.backends()
-					if slices.Contains(backends, owner) && migrateRead[bool](t, db, `
+					if slices.Contains(backends, owner) && holderRead[bool](t, ctx, db, `
 						select exists (select from pg_stat_activity writer
 							where writer.datname = current_database() and writer.pid = any($1)
 							  and writer.application_name = $2
@@ -185,6 +186,19 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	}
 }
 
+const holderReadBound = 5 * time.Second
+
+func holderRead[T any](t *testing.T, ctx context.Context, db *store.Store, sql string, args ...any) T {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, holderReadBound)
+	defer cancel()
+	var value T
+	if err := db.Pool.QueryRow(ctx, sql, args...).Scan(&value); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return value
+}
+
 type backendRelay struct {
 	url  string
 	mu   sync.Mutex
@@ -204,16 +218,20 @@ func startBackendRelay(t *testing.T, databaseURL string) *backendRelay {
 	relay := &backendRelay{pids: make(map[int32]struct{})}
 	through.Host = listenPostgresProxy(t, func(client net.Conn) { relay.serve(client, database) })
 	query := through.Query()
+	dropDestinationOptions(query)
+	query.Set("sslmode", "disable")
+	through.RawQuery = query.Encode()
+	relay.url = through.String()
+	return relay
+}
+
+func dropDestinationOptions(query url.Values) {
 	for key := range query {
 		if key == "host" || key == "port" || key == "service" || key == "servicefile" ||
 			key == "channel_binding" || strings.HasPrefix(key, "ssl") {
 			query.Del(key)
 		}
 	}
-	query.Set("sslmode", "disable")
-	through.RawQuery = query.Encode()
-	relay.url = through.String()
-	return relay
 }
 
 func (r *backendRelay) serve(client net.Conn, database *pgconn.Config) {
@@ -358,7 +376,6 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 				}
 				forwardToDatabase(client, database, startup)
 			})
-			query.Del("sslmode")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -368,6 +385,7 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 				t.Fatal("the database URL does not parse")
 			}
 			query := target.Query()
+			dropDestinationOptions(query)
 			row.shape(t, target, query)
 			target.RawQuery = query.Encode()
 			relay := startBackendRelay(t, target.String())

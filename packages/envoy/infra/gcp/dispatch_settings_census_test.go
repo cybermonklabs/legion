@@ -200,7 +200,8 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 		}},
 		{"merge bot broker", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
-		}), []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}},
+			a.BrokerServiceAccount = pulumi.StringRef(dispatchBrokerAccount)
+		}), []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE", "DISPATCH_BROKER_SERVICE_ACCOUNT"}},
 		{"session-move consumers", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:agent-session-watch=other"}

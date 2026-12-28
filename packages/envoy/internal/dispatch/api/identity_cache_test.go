@@ -668,7 +668,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     after the retirement reads through, finds the refresh token gone, and is refused, rather
 //     than joining the held refresh and taking the answer from before the retirement
 //     (Membership.Confirm). The row lets the refresh return once that request is answered or
-//     waits on it (waitsOnARefresh).
+//     waits on it.
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
 //     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
@@ -712,7 +712,14 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			testcleanup.Add(t, release)
 			confirmed := make(chan *httptest.ResponseRecorder, 1)
 			go func() { confirmed <- p.serve(request(cookie)) }()
-			testwait.Receive(t, "the cookie's request to write its refresh's confirmation", held.wrote)
+			testwait.UntilBeforeAnswer(t, "the cookie's request to write its refresh's confirmation", "the cookie's request", confirmed, func() (struct{}, bool) {
+				select {
+				case <-held.wrote:
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
 			p.retireAnEarlierReleasesToken(t)
 			ids, answered := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
 			go func() {
@@ -721,7 +728,8 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			}()
 			after := testwait.Receive(t, "the request after the retirement to start", ids)
 			testwait.Eventually(t, "the request after the retirement to be answered or to wait on the held refresh", func() bool {
-				return len(answered) > 0 || waitsOnARefresh(after)
+				return len(answered) > 0 || api.GoroutinesParkedIn("sync.WaitGroup.Wait",
+					"singleflight.(*Group).Do(", "identity.(*Membership).confirm(", fmt.Sprintf(" in goroutine %d\n", after)) > 0
 			})
 			release()
 			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
@@ -851,27 +859,4 @@ func (r *heldConfirmation) WriteConfirm(ctx context.Context, people auth.PeopleS
 		<-r.letGo
 	})
 	return err
-}
-
-var refreshWait = []string{
-	"sync.(*WaitGroup).Wait",
-	"golang.org/x/sync/singleflight.(*Group).Do",
-	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm",
-}
-
-func waitsOnARefresh(parent uint64) bool {
-	for _, trace := range api.GoroutinesStartedBy(parent) {
-		var functions []string
-		for line := range strings.Lines(trace) {
-			if open := strings.LastIndex(line, "("); open > 0 && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "created by ") {
-				functions = append(functions, line[:open])
-			}
-		}
-		for i := 0; i+len(refreshWait) <= len(functions); i++ {
-			if slices.Equal(functions[i:i+len(refreshWait)], refreshWait) {
-				return true
-			}
-		}
-	}
-	return false
 }

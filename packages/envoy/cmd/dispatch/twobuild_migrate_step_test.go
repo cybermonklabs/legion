@@ -147,6 +147,9 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	waitTwoBuildReady(t, b.b)
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
+	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's first finished decisions tick", func() bool {
+		return len(completeLines(b.b.Output.String(), finishedDecisionTickLine)) > 0
+	})
 	ask, answered := openEarlierAsk(t, old, issue)
 	stated := requireAskTick(t, b, ask, answered)
 	requireStatedByTheNextTick(t, b.b.Output.String(), ask, stated, answered)

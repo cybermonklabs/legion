@@ -47,15 +47,8 @@ func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) err
 }
 
 func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool) (time.Duration, error) {
-	membership, found, err := m.People.Membership(ctx, email)
-	if err != nil {
-		return 0, err
-	}
-	if !found || membership.RefreshToken == "" {
-		return 0, ErrNoIdentity
-	}
-	if m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	if _, stands, err := m.standing(ctx, email); err != nil || stands > 0 {
+		return stands, err
 	}
 	refresh := func() (any, error) {
 		c := m.Clock
@@ -66,7 +59,10 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 		defer cancel()
 		return m.refresh(refreshCtx, email)
 	}
-	var stands any
+	var (
+		stands any
+		err    error
+	)
 	if cancelWait {
 		select {
 		case result := <-m.refreshes.DoChan(email, refresh):
@@ -99,15 +95,9 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 }
 
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
-	membership, found, err := m.People.Membership(ctx, email)
-	if err != nil {
-		return 0, err
-	}
-	if !found || membership.RefreshToken == "" {
-		return 0, ErrNoIdentity
-	}
-	if m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	membership, stands, err := m.standing(ctx, email)
+	if err != nil || stands > 0 {
+		return stands, err
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
 		return 0, m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
@@ -135,6 +125,20 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return 0, err
 	}
 	return MembershipMaxAge, nil
+}
+
+func (m *Membership) standing(ctx context.Context, email string) (auth.PersonMembership, time.Duration, error) {
+	membership, found, err := m.People.Membership(ctx, email)
+	if err != nil {
+		return membership, 0, err
+	}
+	if !found || membership.RefreshToken == "" {
+		return membership, 0, ErrNoIdentity
+	}
+	if !m.fresh(membership) {
+		return membership, 0, nil
+	}
+	return membership, MembershipMaxAge - membership.ConfirmedAge, nil
 }
 
 func (m *Membership) end(ctx context.Context, email, subject, reason string) error {
