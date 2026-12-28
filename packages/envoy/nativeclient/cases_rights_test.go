@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -886,7 +885,11 @@ func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
 	for _, whileCallsGo := range []bool{false, true} {
 		t.Run(fmt.Sprintf("they are replaced while calls go out %t", whileCallsGo), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t, reviewer, tester, planner)
+				var roles []nativeclient.Role
+				if whileCallsGo {
+					roles = []nativeclient.Role{reviewer, tester, planner}
+				}
+				r := newRig(t, roles...)
 				var session atomic.Pointer[nativeclient.Session]
 				var replaced atomic.Bool
 				var sent, late, made atomic.Int64
@@ -897,13 +900,11 @@ func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
 				r.config.Dial = func(ctx context.Context, under nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 					time.Sleep(time.Second)
 					c, err := r.svc.dial(ctx, under, events)
-					return statusConnection{c, func(subject string) {
+					return statusConnection{c, func() {
 						switch {
 						case under.Authority != "full":
 						case replaced.Load():
-							if whileCallsGo || strings.HasPrefix(subject, native.CatchupPrefix) {
-								late.Add(1)
-							}
+							late.Add(1)
 						case whileCallsGo && sent.Add(1) == 2:
 							replace()
 						}
@@ -920,9 +921,9 @@ func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
 				session.Store(r.Session)
 				after(3 * time.Minute)
 				if !replaced.Load() || late.Load() != 0 {
-					t.Errorf("%d requests started under the old rights after they were replaced (%t), want none", late.Load(), replaced.Load())
+					t.Errorf("%d requests went out over the connection under the old rights after they were replaced (%t), want none", late.Load(), replaced.Load())
 				}
-				for _, role := range []nativeclient.Role{reviewer, tester, planner} {
+				for _, role := range roles {
 					if l := r.svc.leaseOf(role); !tenureMine(l) || l.authority != "other" {
 						t.Errorf("the lease of %s is %+v, want it under the new rights", role, l)
 					}

@@ -43,6 +43,8 @@ type call struct {
 
 type pause struct{ since, until time.Time }
 
+type silence struct{ since, went time.Time }
+
 func (c *call) stop() {
 	if c.cancel != nil {
 		c.cancel()
@@ -69,6 +71,9 @@ func (h *holder) due(c *call) time.Time {
 }
 
 func (h *holder) begin(c *call, now time.Time) *call {
+	if h.stillSilent(c.key, now) {
+		c.since = h.silent[c.key].since
+	}
 	if p := h.pauses[c.key]; p.until.After(now) {
 		c.since, c.paused = p.since, true
 	}
@@ -78,6 +83,11 @@ func (h *holder) begin(c *call, now time.Time) *call {
 func (h *holder) pause(c *call, until, now time.Time) {
 	maps.DeleteFunc(h.pauses, func(_ string, p pause) bool { return !p.until.After(now) })
 	h.pauses[c.key] = pause{since: c.since, until: until}
+}
+
+func (h *holder) stillSilent(key string, now time.Time) bool {
+	s, silent := h.silent[key]
+	return silent && (key != native.RoleCallVerbRead || now.Sub(s.went) <= h.s.times.RepeatMost*5/4)
 }
 
 func (h *holder) send(c *call, now time.Time) {
@@ -102,8 +112,11 @@ func (h *holder) send(c *call, now time.Time) {
 		c.since = now
 	}
 	c.went = now
+	if c.key == c.verb {
+		h.silent[c.key] = silence{since: c.since, went: now}
+	}
 	if c == h.reading {
-		h.pushedNow, h.mailSince = false, c.since
+		h.pushedNow = false
 	}
 	c.tries++
 	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost))
@@ -148,18 +161,34 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbClaim:
 		return !h.wanted || h.forbidden || h.ending || c.wish != h.wish
 	case native.RoleCallVerbRead:
-		return h.releasing != 0 || (c.why == beforeForce) != h.force || c.why == afterLoss && h.lossBy.IsZero()
+		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
 	case native.RoleCallVerbRelease:
-		return h.releasing == 0
+		return h.releasing == 0 || h.wanted && !h.forbidden && !h.ending
 	}
 	return false
 }
 
+func (h *holder) claimIsDue() bool {
+	return h.wanted && h.claimDue && !h.now().Before(h.claimAt)
+}
+
+func (h *holder) outlived(c *call) bool {
+	return c.verb == native.RoleCallVerbRead && (c.why == afterLoss && h.lossBy.IsZero() || c.why == beforeForce && !h.force)
+}
+
 func (h *holder) forget(c *call) {
-	if c == h.reading {
+	switch c {
+	case h.reading:
 		h.reading = nil
-	} else {
+	case h.losing:
+		h.losing = nil
+	case h.asking:
 		h.asking = nil
+		if c.verb == native.RoleCallVerbRelease && h.releasing != 0 {
+			h.releasing = 0
+			delete(h.silent, c.key)
+			h.suspend()
+		}
 	}
 	h.wake()
 }
@@ -205,14 +234,17 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	}
 	c.stop()
 	delete(h.pauses, c.key)
+	delete(h.silent, c.key)
 	h.movedAt = now
 	switch c.verb {
 	case native.RoleCallVerbRead:
 		h.looked = c.went
 	case native.RoleCallVerbClaim:
 		h.renewed = c.went
-	case native.RoleCallVerbCatchup:
-		h.mailSince = time.Time{}
+	}
+	if h.outlived(c) {
+		h.forget(c)
+		return
 	}
 	c.react(v)
 }
@@ -225,12 +257,13 @@ func resultOf(raw []byte) string {
 	return answer.Result
 }
 
-func (h *holder) said() {
-	h.asking, h.saidAt, h.checkNow = nil, h.now(), false
+func (h *holder) said(c *call) {
+	h.forget(c)
+	h.saidAt, h.checkNow = h.now(), false
 }
 
 func (h *holder) decided(c *call, v verdict) {
-	h.said()
+	h.said(c)
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
 	}
@@ -240,7 +273,7 @@ func (h *holder) decided(c *call, v verdict) {
 	case older:
 		return
 	case v.do == claimSoftly && v.epoch != 0 && v.epoch <= h.dead && !h.lossBy.IsZero():
-		h.askLoss = c.why != afterLoss
+		h.askLoss = c.why != afterLoss && h.losing == nil
 		return
 	case v.do == lose && c.verb == native.RoleCallVerbClaim:
 		h.asked = false
@@ -296,7 +329,7 @@ func (h *holder) newAsk(why purpose) *call {
 			return v, err
 		}
 		c.react = func(v verdict) {
-			h.said()
+			h.said(c)
 			if v.do == nothing {
 				switch {
 				case !h.held:
@@ -316,13 +349,13 @@ func (h *holder) newAsk(why purpose) *call {
 }
 
 func (h *holder) newRelease() *call {
-	epoch, mode := h.releasing, h.releaseMode
+	epoch := h.releasing
 	return &call{
 		verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease,
 		body: func() ([]byte, error) {
 			held := h.named()
 			held.HolderEpoch = epoch
-			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: held, Mode: mode})
+			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: held, Mode: h.releaseMode})
 		},
 		read: afterRelease,
 		react: func(verdict) {
@@ -345,7 +378,7 @@ func (h *holder) newRead(now time.Time) *call {
 	clear(h.doneSince)
 	var page native.RoleCatchupAnswer
 	c := &call{
-		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup, since: h.mailSince,
+		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.named(), After: after})
 		},

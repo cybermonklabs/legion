@@ -53,6 +53,7 @@ type RoleStatus struct {
 
 type stillness struct {
 	service bool
+	key     string
 	at      time.Time
 	host    bool
 	next    time.Time
@@ -94,8 +95,9 @@ func (h *holder) watch(now time.Time) {
 	}
 
 	var since time.Time
+	var key string
 	waitsFor := "a connection"
-	noRights := !h.online && h.offline.IsZero()
+	noRights := h.link == nil && h.offline.IsZero()
 	c := h.unanswered(now)
 	if noRights {
 		c = nil
@@ -103,25 +105,25 @@ func (h *holder) watch(now time.Time) {
 	paused := c != nil && c.paused
 	switch {
 	case c != nil:
-		since, waitsFor = c.since, "an answer to "+c.verb
+		since, key, waitsFor = c.since, c.key, "an answer to "+c.verb
 		if waits := h.waitsForAConnection(); !waits.IsZero() && waits.Before(since) && !h.movedAt.After(waits) {
 			since = waits
 		}
 		if paused {
 			waitsFor = "a pause that the service named for " + c.verb
 		}
-	case !h.online && h.wanted && !h.forbidden:
+	case h.link == nil && h.wanted && !h.forbidden:
 		since = h.waitsForAConnection()
 	}
-	if mail := h.mailSince; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
-		since, waitsFor = mail, "an answer to "+native.RoleCallVerbCatchup
+	if mail := h.silent[native.RoleCallVerbCatchup].since; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
+		since, key, waitsFor = mail, native.RoleCallVerbCatchup, "an answer to "+native.RoleCallVerbCatchup
 	}
 	still := over(since)
-	if h.still.service && !h.movedAt.After(h.still.at) {
+	if h.still.service && (!h.movedAt.After(h.still.at) || h.stillSilent(h.still.key, now)) {
 		still = true
 	}
 	if still != h.still.service && !noRights {
-		h.still.service, h.still.at = still, now
+		h.still.service, h.still.key, h.still.at = still, key, now
 		switch {
 		case !still:
 			h.log().Info("the role is answered again")
@@ -156,7 +158,7 @@ func (h *holder) waitsForAConnection() time.Time {
 
 func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 	s := RoleStatus{
-		Role: h.role, Held: h.held, Epoch: h.epoch, HeldSince: h.heldSince, Reason: ReasonNothing, Since: now,
+		Role: h.role, Held: h.held, Epoch: h.epoch, HeldSince: h.heldSince, Reason: ReasonNothing,
 		LastCall: h.lastCall.verb, LastAnswer: h.lastCall.answer, LastAt: h.lastCall.at,
 		WithHost: h.row.opened(), Unconfirmed: len(h.ends), NewerFormat: len(h.newer),
 	}
@@ -164,7 +166,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Epoch, s.HeldSince = 0, time.Time{}
 	}
 	switch {
-	case !h.online && h.offline.IsZero() && h.wanted:
+	case h.link == nil && h.offline.IsZero() && h.wanted:
 		s.Reason = ReasonNoRights
 	case h.forbidden && !h.held:
 		s.Reason = ReasonNotAllowed
@@ -172,9 +174,9 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Reason = ReasonPending
 	case paused:
 		s.Reason, s.Since = ReasonPause, c.since
-	case c != nil && (c.tries > 1 || !h.online):
+	case c != nil && (c.tries > 1 || h.link == nil):
 		s.Reason, s.Since = ReasonNoAnswer, c.since
-	case !h.online && h.wanted && !h.forbidden:
+	case h.link == nil && h.wanted && !h.forbidden:
 		s.Reason, s.Since = ReasonNoAnswer, h.waitsForAConnection()
 	case !h.held && c == nil:
 		s.Reason = ReasonNotHeld
@@ -189,7 +191,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Reason = ReasonNewerFormat
 	}
 	switch {
-	case !h.online:
+	case h.link == nil:
 	case c != nil:
 		s.NextTry = h.due(c)
 	case h.claimDue && h.wanted:
@@ -197,8 +199,11 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if s.Reason == h.status.Reason && s.Since.Equal(now) {
-		s.Since = h.status.Since
+	if s.Since.IsZero() {
+		s.Since = now
+		if s.Reason == h.status.Reason {
+			s.Since = h.status.Since
+		}
 	}
 	h.status = s
 }

@@ -661,11 +661,11 @@ func (h statusAsker) WithAttrs(all []slog.Attr) slog.Handler {
 
 type statusConnection struct {
 	nativeclient.Connection
-	ask func(subject string)
+	ask func()
 }
 
 func (c statusConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
-	c.ask(subject)
+	c.ask()
 	return c.Connection.Send(subject, header, body, id)
 }
 
@@ -681,7 +681,7 @@ func TestTheLogAndTheConnectionMayAskForTheStatus(t *testing.T) {
 	r.config.Log = slog.New(statusAsker{slog.NewJSONHandler(r.logs, nil), ask})
 	r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 		c, err := r.svc.dial(ctx, rights, events)
-		return statusConnection{c, func(string) { ask() }}, err
+		return statusConnection{c, ask}, err
 	}
 	presence := r.config.Presence
 	r.config.Presence = func() native.Presence {
@@ -700,4 +700,35 @@ func TestTheLogAndTheConnectionMayAskForTheStatus(t *testing.T) {
 		t.Errorf("the warnings are %q, want one for the title", lines)
 	}
 	s.Close()
+}
+
+func TestStatusSinceIsTheTimeOfTheCallThatWaits(t *testing.T) {
+	t.Parallel()
+	for _, pages := range []int{1, 2, 30} {
+		t.Run(fmt.Sprintf("read %d has no answer", pages), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.pageLooksAt = 1
+				r.host.answers = nil
+				for n := range pages {
+					r.svc.storeCopy(reviewer, body(fmt.Sprint(n)), "envoy.roles.v1.send.session."+otherSession+".c1", false)
+					r.svc.mail[reviewer][n].hidden = true
+				}
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == native.RoleCallVerbCatchup && n >= pages {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+				r.config.Rights = rights("narrow")
+				r.start(t)
+				after(4 * time.Second)
+				read := r.svc.nth(native.RoleCallVerbCatchup, reviewer, pages)
+				s := statusOf(t, r, reviewer)
+				if s.Reason != nativeclient.ReasonNoAnswer || !s.Since.Equal(read.At) {
+					t.Errorf("read %d went out at %s and has no answer, and the status says %s since %s", pages, read.At.Format("05.000"), s.Reason, s.Since.Format("05.000"))
+				}
+			})
+		})
+	}
 }

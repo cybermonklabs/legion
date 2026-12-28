@@ -330,11 +330,15 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 			return
 		}
 		try, stop := s.clock.WithTimeout(bound, min(time.Second, d/2))
-		heard := l != nil && l.farewell(try)
+		var heard, refused bool
+		if l != nil {
+			heard, refused = l.farewell(try)
+		}
 		s.mu.Lock()
 		open := s.openAtEnd
 		s.mu.Unlock()
 		switch {
+		case refused:
 		case !heard:
 			<-try.Done()
 		case open != nil:
@@ -344,24 +348,27 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 			}
 		}
 		stop()
-		if heard && open == nil || bound.Err() != nil {
+		if refused || heard && open == nil || bound.Err() != nil {
 			return
 		}
 	}
 }
 
-func (l *link) farewell(ctx context.Context) (heard bool) {
+func (l *link) farewell(ctx context.Context) (heard, refused bool) {
 	id, body, err := l.s.heartbeat(true)
 	if err != nil {
-		return false
+		return false, false
 	}
 	pending, err := l.heartbeat(id, body, true)
 	if err != nil {
-		return false
+		return false, false
 	}
 	answer, again := beaten(ctx, pending, id)
-	if r := answer.Refusal; r != nil && !again {
+	if again {
+		return false, false
+	}
+	if r := answer.Refusal; r != nil {
 		l.s.log.Warn("the read service refuses the session's goodbye, so the session can look alive for 300 seconds", "reason", r.Code)
 	}
-	return !again && (answer.Refusal != nil || answer.Presence == native.HeartbeatPresenceEnded)
+	return answer.Presence == native.HeartbeatPresenceEnded, answer.Refusal != nil
 }

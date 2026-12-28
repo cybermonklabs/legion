@@ -813,8 +813,8 @@ func TestNATSASilentServerIsGivenUpWithinAMinute(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, "")
 	_, conn := liveDialled(t, r.config(t))
-	if o := conn.Opts; o.PingInterval != 20*time.Second || o.MaxPingsOut != 2 {
-		t.Errorf("a ping goes every %s and %d may be open, want one every 20s and 2", o.PingInterval, o.MaxPingsOut)
+	if o := conn.Opts; o.PingInterval*time.Duration(o.MaxPingsOut+1) > time.Minute {
+		t.Errorf("a ping goes every %s and %d may be open, so a silent server is given up after more than a minute", o.PingInterval, o.MaxPingsOut)
 	}
 }
 

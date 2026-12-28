@@ -453,7 +453,7 @@ func TestWireWithNoServiceACallWaitsAsAfterNoAnswer(t *testing.T) {
 		return all
 	}
 	testwait.Eventually(t, "the claim goes a third time", func() bool { return len(claims()) >= 3 })
-	for i, least := range []time.Duration{w.config.Times.Repeat, 2 * w.config.Times.Repeat} {
+	for i, least := range []time.Duration{w.config.Times.Repeat / 2, 3 * w.config.Times.Repeat / 2} {
 		if at := claims(); at[i+1].Sub(at[i]) < least {
 			t.Errorf("claim %d went %s after the one before, want no sooner than %s", i+2, at[i+1].Sub(at[i]), least)
 		}

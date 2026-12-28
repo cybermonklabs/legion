@@ -36,7 +36,6 @@ type holder struct {
 	seenRead bool
 	askBlind bool
 
-	online   bool
 	link     *link
 	rightsAt time.Time
 
@@ -72,9 +71,11 @@ type holder struct {
 
 	tries   uint64
 	asking  *call
+	losing  *call
 	reading *call
 	ends    map[string]*call
 	pauses  map[string]pause
+	silent  map[string]silence
 
 	readWanted bool
 	fromStart  bool
@@ -83,7 +84,6 @@ type holder struct {
 	pushedNow  bool
 	anewAsked  bool
 	next       uint64
-	mailSince  time.Time
 	startedAt  time.Time
 	doneSince  map[string]bool
 	newer      map[string]bool
@@ -103,7 +103,7 @@ type lastCall struct {
 
 func newHolder(s *Session, role Role) *holder {
 	h := &holder{
-		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{},
+		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{}, silent: map[string]silence{},
 		releaseMode: native.RoleReleaseModeRelease,
 		doneSince:   map[string]bool{}, newer: map[string]bool{}, previous: s.cfg.PreviousSession,
 	}
@@ -182,8 +182,11 @@ func (h *holder) step() (next time.Time) {
 	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
 		h.lost(nil)
 	}
-	if h.online {
-		if h.asking == nil {
+	if h.link != nil {
+		if h.askLoss && !h.force && h.losing == nil && !now.Before(h.freeAt()) {
+			h.askLoss, h.losing = false, h.begin(h.newAsk(afterLoss), now)
+		}
+		if h.mayAsk() {
 			if c := h.nextAsk(now); c != nil {
 				h.asking = h.begin(c, now)
 			}
@@ -191,7 +194,7 @@ func (h *holder) step() (next time.Time) {
 		if h.reading == nil && h.mayRead() {
 			h.reading = h.begin(h.newRead(now), now)
 		}
-		for _, c := range h.calls() {
+		for _, c := range h.sendable() {
 			h.send(c, now)
 		}
 	}
@@ -207,14 +210,17 @@ func (h *holder) step() (next time.Time) {
 	}
 	sooner(h.lossBy)
 	sooner(h.still.next)
-	if h.online {
-		for _, c := range h.calls() {
+	if h.link != nil {
+		for _, c := range h.sendable() {
 			sooner(h.due(c))
 		}
-		if h.asking == nil && h.claimDue && h.wanted && !h.ending {
+		if h.askLoss && !h.force && h.losing == nil {
+			sooner(h.freeAt())
+		}
+		if h.mayAsk() && h.claimDue && h.wanted && !h.ending {
 			sooner(h.claimAt)
 		}
-		if h.asking == nil && h.releasing != 0 {
+		if h.mayAsk() && h.releasing != 0 {
 			sooner(h.releaseBy)
 		}
 	}
@@ -225,10 +231,13 @@ func (h *holder) calls() (all []*call) {
 	if h.asking != nil {
 		all = append(all, h.asking)
 	}
+	if h.losing != nil {
+		all = append(all, h.losing)
+	}
 	if h.reading != nil {
 		all = append(all, h.reading)
 	}
-	if h.held && !h.leaseless {
+	if h.hasLease() {
 		for _, id := range slices.Sorted(maps.Keys(h.ends)) {
 			all = append(all, h.ends[id])
 		}
@@ -236,11 +245,21 @@ func (h *holder) calls() (all []*call) {
 	return all
 }
 
+func (h *holder) mayAsk() bool { return h.asking == nil && h.losing == nil }
+
+func (h *holder) freeAt() time.Time {
+	if h.asking == nil || h.asking.open == 0 {
+		return time.Time{}
+	}
+	return h.asking.went.Add(h.s.times.Repeat)
+}
+
+func (h *holder) sendable() []*call {
+	return slices.DeleteFunc(h.calls(), func(c *call) bool { return c == h.asking && h.losing != nil })
+}
+
 func (h *holder) nextAsk(now time.Time) *call {
 	switch {
-	case h.askLoss && !h.force:
-		h.askLoss = false
-		return h.newAsk(afterLoss)
 	case h.releasing != 0 && h.leaseless:
 		h.letGo()
 		return h.nextAsk(now)
@@ -263,7 +282,7 @@ func (h *holder) nextAsk(now time.Time) *call {
 			return h.newAsk(beforeForce)
 		}
 		return h.newClaim(beforeForce)
-	case h.wanted && h.claimDue && !now.Before(h.claimAt):
+	case h.claimIsDue():
 		h.claimDue = false
 		return h.newClaim(h.claimWhy)
 	case h.checkNow:
@@ -272,8 +291,10 @@ func (h *holder) nextAsk(now time.Time) *call {
 	return nil
 }
 
+func (h *holder) hasLease() bool { return h.held && !h.leaseless }
+
 func (h *holder) mayRead() bool {
-	return h.held && !h.leaseless && !h.ending && h.releasing == 0 && h.readWanted && !h.row.holds()
+	return h.hasLease() && !h.ending && h.releasing == 0 && h.readWanted && !h.row.holds()
 }
 
 func (h *holder) standing() standing {
@@ -338,6 +359,7 @@ func (h *holder) knowsHolder() {
 	h.askLoss, h.lossBy = false, time.Time{}
 	h.asked, h.forced, h.force, h.seen, h.seenRead, h.askBlind = false, false, false, nil, false, false
 	h.pending = false
+	delete(h.silent, native.RoleCallVerbClaim)
 }
 
 func (h *holder) hold(epoch uint64, now time.Time) {
@@ -412,14 +434,16 @@ func (h *holder) stopReading() {
 
 func (h *holder) drop() {
 	h.suspend()
-	h.held, h.leaseless, h.mailSince = false, false, time.Time{}
+	h.held, h.leaseless = false, false
+	delete(h.silent, native.RoleCallVerbCatchup)
 	h.dropEnds()
 	clear(h.newer)
 }
 
 func (h *holder) letGo() {
 	h.suspend()
-	h.held, h.leaseless, h.releasing, h.mailSince = false, false, 0, time.Time{}
+	h.held, h.leaseless, h.releasing = false, false, 0
+	delete(h.silent, native.RoleCallVerbCatchup)
 }
 
 func (h *holder) dropEnds() {
@@ -431,7 +455,8 @@ func (h *holder) dropEnds() {
 
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
 	h.drop()
-	if !h.asked || !h.claimDue {
+	h.releasing = 0
+	if !h.asked || !h.claimDue && !h.claims() {
 		h.knowsHolder()
 	}
 	h.lost(holder)
@@ -439,7 +464,10 @@ func (h *holder) lose(holder *native.RoleLeaseHolder) {
 
 func (h *holder) lost(holder *native.RoleLeaseHolder) {
 	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
-	h.wanted = h.wanted && h.asked
+	if !h.wanted {
+		return
+	}
+	h.wanted = h.asked
 	h.claimDue = h.claimDue && h.wanted
 	h.tell(Word{Kind: WordLost, Holder: holder})
 }
@@ -470,8 +498,17 @@ func (h *holder) superseded(now time.Time) {
 	if !h.wanted {
 		return
 	}
-	h.askLoss = h.asking == nil || h.asking.verb == native.RoleCallVerbRelease
-	h.lossBy = now.Add(h.s.times.LossWithin)
+	h.stopLosing()
+	h.askLoss, h.lossBy = true, now.Add(h.s.times.LossWithin)
+}
+
+func (h *holder) stopLosing() (stopped bool) {
+	if h.losing == nil {
+		return false
+	}
+	h.losing.stop()
+	h.losing = nil
+	return true
 }
 
 func (h *holder) claimAgain(now time.Time) {
@@ -483,7 +520,7 @@ func (h *holder) claimAgain(now time.Time) {
 		return
 	}
 	h.suspend()
-	if h.claimDue || h.asking != nil && h.asking.verb == native.RoleCallVerbClaim {
+	if h.claimDue || h.claims() {
 		return
 	}
 	h.claimInTurn(now)
@@ -519,7 +556,7 @@ func (h *holder) takeAnswers(now time.Time) {
 			h.end(a.entry.id, a.entry.order/2, &native.DeadLetterReason{Kind: a.answer.reason}, now)
 		}
 	}
-	if anew && !h.anewAsked && h.held && !h.leaseless {
+	if anew && !h.anewAsked && h.hasLease() {
 		h.anewAsked, h.readWanted, h.fromStart = true, true, true
 		h.ignorePage()
 	}
@@ -605,7 +642,7 @@ func (h *holder) claimed(byForce bool) {
 	}
 	if h.releasing != 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
 		h.releasing = 0
-		if h.held && !h.leaseless {
+		if h.hasLease() {
 			h.flow()
 		}
 	}
@@ -614,8 +651,8 @@ func (h *holder) claimed(byForce bool) {
 		h.wish++
 		h.forced, h.force, h.seen, h.seenRead, h.askBlind = byForce, byForce, nil, false, false
 	}
-	if !byForce && h.held && !h.leaseless && h.releasing == 0 {
-		h.asked = !h.online || h.claims()
+	if !byForce && h.hasLease() && h.releasing == 0 {
+		h.asked = h.link == nil || h.claims()
 		h.tell(Word{Kind: WordHeld})
 		return
 	}
@@ -661,10 +698,11 @@ func (h *holder) readOn(now time.Time, isNew bool) {
 func (h *holder) beat() {
 	now := h.now()
 	switch {
-	case !h.online:
-	case h.asking != nil && h.asking.verb != native.RoleCallVerbRelease:
+	case h.link == nil:
+	case h.losing != nil:
+	case h.asking != nil && h.asking.verb != native.RoleCallVerbRelease && !h.needless(h.asking):
 	case !h.saidAt.IsZero() && now.Sub(h.saidAt) < h.s.times.Repeat:
-	case h.held && !h.leaseless && h.wanted && !h.rightsAt.IsZero() && h.renewed.Before(h.rightsAt.Add(h.s.times.ClaimLate)):
+	case h.hasLease() && h.wanted && !h.rightsAt.IsZero() && h.renewed.Before(h.rightsAt.Add(h.s.times.ClaimLate)):
 		h.claimSoon(now, atHeartbeat)
 	case h.held || h.mayArrive():
 		h.checkNow = true
@@ -684,7 +722,7 @@ func (h *holder) given(rights bool) {
 }
 
 func (h *holder) disconnected(lasted bool) {
-	h.online, h.link = false, nil
+	h.link = nil
 	if lasted || h.movedAt.After(h.offline) {
 		h.offline = h.now()
 	}
@@ -700,7 +738,7 @@ func (h *holder) disconnected(lasted bool) {
 
 func (h *holder) connected(l *link, changed bool) {
 	now := h.now()
-	h.online, h.link = true, l
+	h.link = l
 	if changed {
 		h.rightsAt, h.forbidden = now, false
 	}
@@ -711,11 +749,12 @@ func (h *holder) connected(l *link, changed bool) {
 			h.askBlindly()
 		case changed:
 			h.asking = nil
-			h.askLoss, h.askBlind = c.why == afterLoss, c.why == afterBlind
+			h.askBlind = c.why == afterBlind
 		default:
 			c.again(now)
 		}
 	}
+	h.askLoss = h.stopLosing() || h.askLoss
 	for _, c := range h.ends {
 		c.again(now)
 	}
@@ -727,7 +766,7 @@ func (h *holder) connected(l *link, changed bool) {
 	case !h.claimDue || h.claimWhy != afterNoLease:
 		h.claimSoon(now, routine)
 	}
-	if h.held && !h.leaseless && h.releasing == 0 && !h.ending {
+	if h.hasLease() && h.releasing == 0 && !h.ending {
 		h.flow()
 	}
 }
@@ -738,6 +777,8 @@ func (h *holder) finish() {
 		c.stop()
 		h.asking = nil
 	}
+	h.stopLosing()
+	h.askLoss = false
 	h.row.stop()
 	h.stopReading()
 }

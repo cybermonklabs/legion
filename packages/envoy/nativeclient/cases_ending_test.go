@@ -905,3 +905,117 @@ func TestCase_E1_TheEndWaitsForARelease(t *testing.T) {
 		}
 	})
 }
+
+func TestTheHostHearsNothingOfARoleThatItGaveUp(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name     string
+		asks     func(t *testing.T, r *rig)
+		releases int
+	}{
+		{"the read before its claim by force shows its own lease", func(t *testing.T, r *rig) {
+			tenureClaim(t, r, reviewer, true)
+		}, 1},
+		{"the look of a heartbeat shows another holder", func(_ *testing.T, r *rig) {
+			after(80 * time.Second)
+			r.svc.with(func() { r.svc.grant(reviewer, otherSession, "other") })
+			r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+		}, 0},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbRead {
+						return &treatment{delay: 2 * time.Second}
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Second)
+				run.asks(t, r)
+				after(time.Second)
+				heard := len(r.host.heard(reviewer))
+				r.Release(reviewer)
+				after(time.Minute)
+				if words := r.host.heard(reviewer)[heard:]; len(words) != 0 {
+					t.Errorf("after it gave the role up the host heard %q", words)
+				}
+				if n := len(r.svc.sent(native.RoleCallVerbRelease, reviewer)); n != run.releases {
+					t.Errorf("%d releases went out, want %d", n, run.releases)
+				}
+			})
+		})
+	}
+}
+
+func TestTheLastWordNamesTheReleaseThatGoesAgain(t *testing.T) {
+	t.Parallel()
+	for _, handsBack := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the host hands the role back at last %t", handsBack), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == native.RoleCallVerbRelease && n == 1 {
+						return &treatment{answer: unavailable(q.Verb, time.Minute)}
+					}
+					return nil
+				}
+				r.start(t)
+				after(5 * time.Second)
+				first, last, want := r.HandBack, r.Release, native.RoleReleaseModeRelease
+				if handsBack {
+					first, last, want = r.Release, r.HandBack, native.RoleReleaseModeHandBack
+				}
+				first(reviewer)
+				after(time.Second)
+				last(reviewer)
+				after(2 * time.Minute)
+				sent := r.svc.sent(native.RoleCallVerbRelease, reviewer)
+				if len(sent) != 2 || sent[1].release.Mode != want {
+					t.Fatalf("the releases are %+v, want two, and the second to %q", sent, want)
+				}
+				if l := r.svc.leaseOf(reviewer); l.handedBack != handsBack || l.free == handsBack {
+					t.Errorf("the lease is %+v", l)
+				}
+			})
+		})
+	}
+}
+
+func TestARefusedGoodbyeGoesOnceBesideAnOpenHeartbeat(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		beats := 0
+		r.svc.treat = func(q request, _ int) *treatment {
+			switch {
+			case q.Verb != native.HeartbeatVerb:
+				return nil
+			case q.beat.End != "":
+				return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+					RequestID: q.beat.RequestID, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest},
+				}))}
+			}
+			if beats++; beats == 2 {
+				return &treatment{delay: 2 * time.Second}
+			}
+			return nil
+		}
+		r.start(t)
+		after(80 * time.Second)
+		r.svc.await(native.HeartbeatVerb, nativeclient.Role{}, 2, 10*time.Millisecond)
+		r.End(context.Background())
+		ends := 0
+		for _, q := range r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}) {
+			if q.beat.End != "" {
+				ends++
+			}
+		}
+		if ends != 1 {
+			t.Errorf("the refused end went out %d times, want once", ends)
+		}
+	})
+}

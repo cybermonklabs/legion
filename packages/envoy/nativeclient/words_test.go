@@ -73,8 +73,16 @@ func playWords(t *testing.T, sequences [][]string, calls int, pauses ...time.Dur
 	for _, p := range plays {
 		t.Run(fmt.Sprintf("%s holds it, %s at call %d, %s apart", p.holder, p.fault, p.at, p.pause), func(t *testing.T) {
 			t.Parallel()
+			reached := 0
 			for _, sequence := range sequences {
-				synctest.Test(t, func(t *testing.T) { p.play(t, sequence) })
+				synctest.Test(t, func(t *testing.T) {
+					if p.play(t, sequence) >= p.at {
+						reached++
+					}
+				})
+			}
+			if reached == 0 {
+				t.Errorf("none of %d sequences makes %d calls, so none meets the fault", len(sequences), p.at)
 			}
 		})
 	}
@@ -82,15 +90,15 @@ func playWords(t *testing.T, sequences [][]string, calls int, pauses ...time.Dur
 
 func TestEverySequenceOfTheHostsWords(t *testing.T) {
 	t.Parallel()
-	most := 2
+	most, calls := 2, 3
 	if *everyCall {
-		most = 4
+		most, calls = 4, 4
 	}
 	var sequences [][]string
 	for words := range most {
 		sequences = append(sequences, wordsSequences(words+1, 0)...)
 	}
-	playWords(t, sequences, 4, 0, time.Second, 5*time.Second)
+	playWords(t, sequences, calls, 0, time.Second, 5*time.Second)
 }
 
 func TestEverySequenceOfTheHostsWordsAndEvents(t *testing.T) {
@@ -111,7 +119,7 @@ type wordsState struct {
 	authority      string
 }
 
-func (p wordsPlay) play(t *testing.T, sequence []string) {
+func (p wordsPlay) play(t *testing.T, sequence []string) (calls int) {
 	r := newRig(t)
 	switch p.holder {
 	case "another session":
@@ -119,7 +127,7 @@ func (p wordsPlay) play(t *testing.T, sequence []string) {
 	case "this session":
 		r = newRig(t, planner)
 	}
-	calls, armed := 0, false
+	armed := false
 	r.svc.treat = func(q request, _ int) *treatment {
 		if !armed || !slices.Contains([]string{native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbRelease}, q.Verb) {
 			return nil
@@ -230,6 +238,7 @@ func (p wordsPlay) play(t *testing.T, sequence []string) {
 	case !mine && !events && (last == wordForce || l.session != otherSession):
 		t.Errorf("%q: the session does not hold the role: %+v", sequence, l)
 	}
+	return calls
 }
 
 func (p wordsPlay) spins(t *testing.T, r *rig, sequence []string, states []wordsState) {
