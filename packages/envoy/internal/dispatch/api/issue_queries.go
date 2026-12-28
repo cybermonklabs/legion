@@ -1799,19 +1799,14 @@ func issueRowSelectForViewer(subjects, links, where, advances, components, progr
 	if progress != "" {
 		progressColumns = issueProgressColumns
 	}
-	columns := issueRowLiveColumns
-	switch {
-	case viewerParam != "":
-		columns = issueRowColumnsBeforeParent + visibleIssueKeyColumn("i.parent_key", viewerParam) +
-			issueRowColumnsAfterParent + refs.IssuePriorityResolved + ", " +
-			visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam) + issueRowColumnsAfterPriority +
-			refs.DecisionsDocumentOf("i.key", atCut) + issueRowColumnsAfterDecisions
-	case atCut:
-		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
+	parent, priority := "i.parent_key", refs.IssuePriorityColumns
+	if viewerParam != "" {
+		parent = visibleIssueKeyColumn(parent, viewerParam)
+		priority = refs.IssuePriorityResolved + ", " + visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam)
 	}
 	return issueRowCTEsStart + subjects + `),
 		` + advances + `,
-		` + components + issueRowCTEsEnd + columns + progressColumns +
+		` + components + issueRowCTEsEnd + issueRowColumns(parent, priority, atCut) + progressColumns +
 		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
 }
 
@@ -1830,21 +1825,31 @@ var issueRowColumnsAfterParent = `,
 		       ` + issueAdvancesColumns + `,
 		       `
 
-var issueRowColumnsAfterPriority = `,
+const issueRowColumnsAfterPriority = `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text `
-
-var issueRowColumnsBeforeDecisions = issueRowColumnsBeforeParent + "i.parent_key" +
-	issueRowColumnsAfterParent + refs.IssuePriorityColumns + issueRowColumnsAfterPriority
+		       `
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       `
 
-var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", false) + issueRowColumnsAfterDecisions
+func issueRowColumns(parent, priority string, atCut bool) string {
+	return issueRowColumnsBeforeParent + parent + issueRowColumnsAfterParent + priority + issueRowColumnsAfterPriority +
+		issueRowRoleDocument(model.ArtifactRoleVerification, atCut) + `,
+		       ` + issueRowRoleDocument(model.ArtifactRolePlan, atCut) + `,
+		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + issueRowColumnsAfterDecisions
+}
+
+func issueRowRoleDocument(role string, atCut bool) string {
+	document := roleDocumentFrom("a", "", "i.key", role) + roleHolderFirst
+	if atCut {
+		document = ` from artifacts a where a.issue_key = i.key and ` + inboxsql.DocumentRolePredicate("a", role)
+	}
+	return `coalesce((select a.id::text` + document + `), '')`
+}
+
+var issueRowLiveColumns = issueRowColumns("i.parent_key", refs.IssuePriorityColumns, false)
 
 var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,

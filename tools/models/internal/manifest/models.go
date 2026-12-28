@@ -378,9 +378,17 @@ func (m Manifest) Models() []Model {
 				shards, _ := strconv.Atoi(number(t, "shards").String())
 				in := Input{Path: t.text("path"), Depth: t.text("depth"), Use: t.text("use"), Family: t.text("family"),
 					Timeout: t.text("timeout"), Generate: texts(t, "generate"), Shards: shards}
+				tool := len(in.Generate) != 0 && GeneratorIsTool(m.root, in.Generate[0])
 				for i, arg := range in.Generate {
-					if RelativePath(arg) && (i != 0 || !GeneratorIsTool(m.root, arg)) && RegularFile(filepath.Join(m.root, arg)) {
+					if RelativePath(arg) && (i != 0 || !tool) && RegularFile(filepath.Join(m.root, arg)) {
 						in.GeneratorFiles = append(in.GeneratorFiles, filepath.Clean(arg))
+					}
+				}
+				if tool {
+					for _, file := range GoRunFiles(in.Generate, 0, shards) {
+						if file != "" && !slices.Contains(in.GeneratorFiles, file) && RegularFile(filepath.Join(m.root, file)) {
+							in.GeneratorFiles = append(in.GeneratorFiles, file)
+						}
 					}
 				}
 				return in

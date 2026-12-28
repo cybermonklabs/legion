@@ -279,11 +279,11 @@ func (r *StoreReport) Refused() bool {
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
-// transaction is read only, and every statement it runs is a select, but for the savepoint the
-// growth pass reads the store's type nodes in (installStoreBlockSchema). It runs with no
-// statement_timeout and no JIT: each kind is one statement of a few dozen subplans that runs once,
-// and a Postgres built with JIT spends seconds compiling it as soon as a table's statistics count
-// its rows.
+// transaction is read only, and every statement it runs is a select, but for the settings it opens
+// with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle)
+// and the savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
+// Each kind is one statement of a few dozen subplans that runs once, and a Postgres built with JIT
+// spends seconds compiling it as soon as a table's statistics count its rows.
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds

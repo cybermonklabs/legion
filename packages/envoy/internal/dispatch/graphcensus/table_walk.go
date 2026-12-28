@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -151,6 +152,10 @@ func beginCensus(ctx context.Context, database Snapshots, table string) (pgx.Tx,
 	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true), set_config('jit', 'off', true)`); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("turn statement_timeout and JIT off for the %s census: %w", table, err)
+	}
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
 	}
 	return tx, nil
 }
