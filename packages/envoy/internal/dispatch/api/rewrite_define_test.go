@@ -1745,6 +1745,12 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	anchorGone := fmt.Errorf("edit the block: %w", docs.ErrAnchorMissing)
 	unrepresentable := fmt.Errorf("edit the block: %w", &docs.ErrAskBlockUnrepresentable{Field: "question", Reason: "it drops the picture"})
 	invalid := fmt.Errorf("edit the block: %w", &docs.ErrInvalidAskBlock{Reason: errors.New("the block holds no question")})
+	hidden := "VAULT"
+	deleted := &artifactDeletedRefusal{artifact: model.Artifact{
+		Slug: "design-md", Name: "design.md", DeletedAt: &time.Time{},
+		DeletedBy: &model.Actor{Kind: "session", ID: "hidden-deleter", Project: &hidden},
+	}}
+	asker := withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN"}})
 	s := &server{}
 	for name, test := range map[string]struct {
 		err    error
@@ -1762,13 +1768,15 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
 		"the handler's own 500":        {errorf(apicode.InternalError, "internal server error"), "", ""},
 		"a server fault":               {errors.New("connection reset by peer"), "", ""},
+		"a document a hidden agent deleted": {deleted, "", "artifact design-md (design.md) was deleted by system " + contracts.DispatchHiddenWorkflowActorID +
+			" at 0001-01-01T00:00:00Z; this Dispatch does not restore documents yet"},
 	} {
 		if test.code != "" {
 			if refusal := s.handlerRefusalOf(test.err); refusal.code != test.code {
 				t.Errorf("%s: the edit route answers %s, want %s", name, refusal.code, test.code)
 			}
 		}
-		if got := s.askRewriteRefusal(test.err); got != test.reason {
+		if got := s.askRewriteRefusal(asker, test.err); got != test.reason {
 			t.Errorf("%s: the failed rewrite's reason is %q, want %q", name, got, test.reason)
 		}
 	}

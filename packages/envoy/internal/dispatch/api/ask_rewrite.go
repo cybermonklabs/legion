@@ -596,6 +596,10 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
+	asker := s.requestContext(withRequestViewer(ctx, run.person))
+	if _, err := s.requestViewer(asker); err != nil {
+		return askRewriteWrite{}, "", err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteWrite{}, "", err
@@ -608,7 +612,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 		return askRewriteWrite{}, "", err
 	}
 	refused := func(err error) (askRewriteWrite, string, error) {
-		if reason := s.askRewriteRefusal(err); reason != "" {
+		if reason := s.askRewriteRefusal(asker, err); reason != "" {
 			return askRewriteWrite{}, reason, nil
 		}
 		return askRewriteWrite{}, "", err
@@ -644,7 +648,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record, nil)
 	}
-	if reason := s.askRewriteRefusal(err); reason != "" {
+	if reason := s.askRewriteRefusal(asker, err); reason != "" {
 		return askRewriteWrite{}, reason, nil
 	}
 	if err != nil {
@@ -729,15 +733,18 @@ func (s *server) handlerRefusalOf(err error) handlerRefusal {
 	return handlerRefusal{status: answer.status, code: body.Code, message: body.Error}
 }
 
-func (s *server) askRewriteRefusal(err error) string {
+func (s *server) askRewriteRefusal(asker context.Context, err error) string {
 	if err == nil {
 		return ""
 	}
 	var (
 		unrepresentable *docs.ErrAskBlockUnrepresentable
 		invalid         *docs.ErrInvalidAskBlock
+		deleted         *artifactDeletedRefusal
 	)
 	switch {
+	case errors.As(err, &deleted):
+		return deleted.body(asker, "").Error
 	case errors.As(err, &unrepresentable):
 		return "the decision block cannot hold the rewrite: " + unrepresentable.Reason
 	case errors.As(err, &invalid):
