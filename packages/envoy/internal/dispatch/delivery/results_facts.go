@@ -206,8 +206,9 @@ const (
 	OnBranchYes
 	// OnBranchNo is a stored no compared at the branch's stored tip.
 	OnBranchNo
-	// OnBranchStale is a stored no, or a stored refusal (ReadRefused), compared at a tip that is not
-	// the branch's stored tip, or while the branch has no stored tip.
+	// OnBranchStale is a stored no compared at a tip that is not the branch's stored tip, or while
+	// the branch has no stored tip, or a stored refusal (ReadRefused) where the branch has a stored
+	// tip other than the one compared.
 	OnBranchStale
 	// OnBranchUnread is a read a writer could not make (StoreUnread).
 	OnBranchUnread
@@ -256,8 +257,7 @@ func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha stri
 		return OnBranchYes, EarlierRead{}, nil
 	case !read:
 		return OnBranchNone, EarlierRead{}, nil
-	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && (tip == nil || comparedTip == nil || *tip != *comparedTip):
-		// A refusal holds only at the tip it was compared at: a moved branch is read again.
+	case onBranch == nil && reason != nil && *reason == string(ReadRefused) && tip != nil && (comparedTip == nil || *tip != *comparedTip):
 		return OnBranchStale, unreadOf(reason, refusal, failedBy, failure, readAt), nil
 	case onBranch == nil:
 		return OnBranchUnread, unreadOf(reason, refusal, failedBy, failure, readAt), nil
@@ -582,7 +582,7 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 	default:
 		return fmt.Errorf("resolve %s: no read answers a fact of this kind", fact)
 	}
-	if !PullRequestRefused(err) && !errors.Is(err, githubapp.ErrNoBranch) {
+	if !PullRequestRefused(err) && !errors.Is(err, githubapp.ErrNoBranch) && !pairFailure(err) {
 		return fmt.Errorf("read %s: %w", fact, err)
 	}
 	if fact.Kind != FactDefaultBranch {
