@@ -31,7 +31,10 @@ const (
 
 // TestTheRefusalRuleReadsEachAnswer holds the rule every classifier of GitHub's answers keeps
 // (ReadAnswer): whether an answer is a refusal, of which kind, and whether the body the rule needed
-// was read whole (gap), for each branch of the rule, and that the body passes on unchanged.
+// was anything but GitHub's envelope decoded whole (gap): a REST error's object with its message, a
+// query's object with data or errors. A body that is empty, cut off, past the inspection limit or
+// stops short of its JSON is a gap. The body passes on unchanged. A row with no body is sent as
+// http.NoBody, as net/http hands on an answer of Content-Length 0.
 func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	t.Parallel()
 	var zipped bytes.Buffer
@@ -54,8 +57,8 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		gap     bool
 	}{
 		{"a 429 with no header and no documented message", http.StatusTooManyRequests, http.Header{}, `{"message":"slow down"}`, false, false, "unclassified", false},
-		{"a 429 with no body", http.StatusTooManyRequests, http.Header{}, "", false, false, "unclassified", false},
-		{"a 429 with Retry-After", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}, "", false, false, "secondary", false},
+		{"a 429 with no body", http.StatusTooManyRequests, http.Header{}, "", false, false, "unclassified", true},
+		{"a 429 with Retry-After and no body", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}, "", false, false, "secondary", true},
 		{"a 429 with no request remaining whose body names the secondary limit", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"30"}}, ruleSecondary, false, false, "primary", false},
 		{"a 403 with no request remaining", http.StatusForbidden, spent, rulePrimary, false, false, "primary", false},
 		{"a headerless 403 naming the installation's limit", http.StatusForbidden, http.Header{}, rulePrimary, false, false, "primary", false},
@@ -75,7 +78,9 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a 403 that quotes a non-rate text after its own words", http.StatusForbidden, left, `{"message":"Repository access blocked: This installation has been suspended"}`, false, false, "unclassified", false},
 		{"a 403 of an undocumented message with requests remaining", http.StatusForbidden, left, `{"message":"Repository access blocked"}`, false, false, "unclassified", false},
 		{"a 403 of an undocumented message with no request remaining", http.StatusForbidden, spent, `{"message":"Repository access blocked"}`, false, false, "primary", false},
-		{"a 403 whose body is no JSON", http.StatusForbidden, http.Header{}, "<html>busy</html>", false, false, "unclassified", false},
+		{"a 403 whose body is no JSON", http.StatusForbidden, http.Header{}, "<html>busy</html>", false, false, "unclassified", true},
+		{"a primary 403 whose JSON stops short, read to its end", http.StatusForbidden, spent, rulePrimary[:60], false, false, "primary", true},
+		{"a 403 whose JSON names no message", http.StatusForbidden, left, `{"documentation_url":"https://docs.github.com/rest"}`, false, false, "unclassified", true},
 		{"a 403 whose body was cut off", http.StatusForbidden, http.Header{}, ruleSecondary[:30], true, false, "unclassified", true},
 		{"a permission's 403 whose body was cut off, with no request remaining", http.StatusForbidden, spent, rulePermission[:20], true, false, "primary", true},
 		{"a 403 whose secondary message is past the inspection limit", http.StatusForbidden, http.Header{}, padded, false, false, "unclassified", true},
@@ -90,13 +95,20 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a query's 200 typed RATE_LIMITED cut off", http.StatusOK, http.Header{}, ruleTyped[:40], true, true, "", true},
 		{"a query's 200 that spends the last point", http.StatusOK, spent, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, false, true, "", false},
 		{"a query's 200 with another error", http.StatusOK, spent, `{"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a Repository"}]}`, false, true, "", false},
+		{"a query's 200 with no body", http.StatusOK, http.Header{}, "", false, true, "", true},
+		{"a query's 200 of an empty object", http.StatusOK, http.Header{}, `{}`, false, true, "", true},
+		{"a query's 200 with neither data nor errors", http.StatusOK, http.Header{}, `{"extensions":{"cost":1}}`, false, true, "", true},
+		{"a query's 200 of null data and no error", http.StatusOK, http.Header{}, `{"data":null,"errors":[]}`, false, true, "", true},
 		{"a REST 200 holding the words", http.StatusOK, spent, ruleTyped, false, false, "", false},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var body io.ReadCloser = io.NopCloser(strings.NewReader(row.body))
-			if row.cut {
+			switch {
+			case row.cut:
 				body = &cutBody{strings.NewReader(row.body)}
+			case row.body == "":
+				body = http.NoBody
 			}
 			passed, reading := ReadAnswer(row.status, row.header, body, row.graphQL)
 			got, err := io.ReadAll(passed)

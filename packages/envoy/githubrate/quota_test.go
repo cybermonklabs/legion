@@ -218,7 +218,8 @@ func TestAnAppJWTRefusalIsObservedUnderTheApp(t *testing.T) {
 // A process that keeps no observer, such as the secrets broker, writes for each answer GitHub
 // answered 403 or 429 (LogRefusal) the lines the observer writes for it by the refusal rule, with
 // the App where it names one, and nothing for any other answer; an answer whose body it did not
-// read whole is classed by its headers alone and named a gap.
+// read whole, or read and could not decode as GitHub's error, is classed by its headers alone and
+// named a gap.
 func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_900_000_000, 0)
@@ -252,7 +253,7 @@ func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 		{"a headerless primary 403 of a credential the process cannot name", "", http.StatusForbidden, http.Header{}, primary, false, "primary", []string{QuotaRefusalMsg}},
 		{"a primary 403 whose body was cut off", AppKey("7"), http.StatusForbidden, spent, primary, true, "primary", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
 		{"a primary 429 whose body is no JSON", AppKey("7"), http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, "not json", false,
-			"primary", []string{QuotaRefusalMsg}},
+			"primary", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
 		{"a permission's 403 with no request remaining", AppKey("7"), http.StatusForbidden, spent, `{"message":"Resource not accessible by integration"}`, false, "", nil},
 		{"a 200", AppKey("7"), http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `[]`, false, "", nil},
 	} {

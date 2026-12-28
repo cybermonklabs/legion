@@ -345,8 +345,9 @@ func TestABoundAppCallLineNamesItsAccountInstallationAndGraphQLRoute(t *testing.
 // request remaining, else secondary for Retry-After, else the limit the body's documented message
 // names, else unclassified, for a 403, a 429 and a query's 200 whose errors name a limit alike. A
 // permission's 403 is no refusal whatever its headers say. Where the rule needed the body and could
-// not read it whole, here past its 64 KiB inspection limit, the line says inspection_gap and names
-// the class the headers give. Every other answer names neither, and the command reads every
+// not decode GitHub's envelope whole from it, here past its 64 KiB inspection limit or a query's
+// 200 holding neither data nor errors, the line says inspection_gap and names the class the headers
+// give. Every other answer names neither, and the command reads every
 // answer's body as GitHub sent it. The named reverts: proxy-call-line-names-no-refusal-class,
 // proxy-call-line-names-no-inspection-gap.
 func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
@@ -388,6 +389,7 @@ func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
 			`{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`, "secondary", false},
 		{"a query's gzipped 200 RATE_LIMITED", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), "primary", false},
 		{"a query's 200 RATE_LIMITED after a long data part", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, longRefused, "primary", false},
+		{"a query's 200 of an empty object", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, `{}`, "", true},
 		{"a query GitHub answers", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, "", false},
 		{"a query's long answer", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, long, "", false},
 		{"a REST read's 200 holding the word", http.MethodGet, "/repos/acme/a", "", http.StatusOK, http.Header{}, rateLimited, "", false},
