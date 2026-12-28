@@ -174,6 +174,44 @@ var callerValueChecks = []callerValueCheck{
 			defer v.exec(t, bind, run, bound)
 			return v.send(t, built.send, built.target)
 		}},
+	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (getTaskLaunch)",
+		value:   "the stored launch's worker session",
+		why:     "a proved session can receive work for a launch bound to that session",
+		mounts:  []string{taskLaunchReadRow},
+		witness: callerMounted{mount: taskLaunchReadRow},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			session := v.credentialActor(t, built).ID
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			run := v.mount.pathValue(built.send.target, "{run}")
+			number := v.mount.pathValue(built.send.target, "{number}")
+			const boundTo = `select session from workflow_run_launches where issue_key = $1 and run_id = $2::uuid and launch = $3::text::bigint`
+			var bound string
+			if err := v.w.database.Pool.QueryRow(t.Context(), boundTo, issue, run, number).Scan(&bound); err != nil {
+				t.Fatalf("read the bound worker of %s/%s/%s: %v", issue, run, number, err)
+			}
+			const bind = `update workflow_run_launches set session = $4 where issue_key = $1 and run_id = $2::uuid and launch = $3::text::bigint`
+			v.exec(t, bind, issue, run, number, session)
+			defer v.exec(t, bind, issue, run, number, bound)
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
+		value:   "the attempt's stored team project",
+		why:     "the daemon's proven project must match the launch's executing team",
+		mounts:  []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			actor := v.credentialActor(t, built)
+			if actor.Project == nil {
+				t.Fatal("execution reached its team check with no proven project")
+			}
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			run := v.mount.pathValue(built.send.target, "{run}")
+			const reassign = `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2::uuid`
+			v.exec(t, reassign, issue, run, *actor.Project)
+			return v.send(t, built.send, built.target)
+		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {
 			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("include") }), v.built.target)

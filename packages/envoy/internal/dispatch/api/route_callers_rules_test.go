@@ -279,6 +279,14 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus) &&
 			call.proves() == legionDaemonSessionPrefix+project && call.project() == project, true)
 	},
+	callerIssuePlan: callerDaemonRule,
+	callerTaskExecutionDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.provesProjectDaemon(call.project()), true)
+	},
+	callerTaskRelease: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		project, _, _ := strings.Cut(call.path["key"], "-")
+		return callerExpect(call.human && call.actor.Kind == "user" || call.provesProjectDaemon(project), true)
+	},
 	callerAdmin:        callerAdminRule,
 	callerAdminApprove: callerAdminRule,
 	callerSettings:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
@@ -290,6 +298,11 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 func (call callerCall) provesReportSession() bool {
 	credential := call.credential()
 	return call.proves() != "" && call.actor.Proven && !credential.Delegated && credential.Session == call.actor.ID
+}
+
+func (call callerCall) provesProjectDaemon(project string) bool {
+	return project != "" && call.proves() == legionDaemonSessionPrefix+project && call.project() == project &&
+		call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus)
 }
 
 func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
