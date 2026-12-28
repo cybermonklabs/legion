@@ -229,6 +229,10 @@ class JsonArrayBudget {
     return this.#bytes;
   }
 
+  get remaining(): number {
+    return this.#limit - this.#bytes - this.#separator;
+  }
+
   charge(bytes: number): void {
     this.#bytes += bytes + this.#separator;
     this.#separator = 1;
@@ -253,6 +257,10 @@ export class HistoryFrames {
     if (tail !== undefined) {
       for (const frame of tail) this.#budget.charge(jsonBytes(frame));
     }
+  }
+
+  get remainingFrameBytes(): number | undefined {
+    return this.#frames.length === 0 ? undefined : this.#budget.remaining;
   }
 
   tryAdd(entry: OrderedHistoryEntry, frame: AgentStreamFrame, bytes = jsonBytes(frame)): boolean {
@@ -387,13 +395,20 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
   sessionID: string,
   secret: Uint8Array,
   selection: HistorySelection<T>,
-  project: (entry: T) => AgentStreamFrame | Promise<AgentStreamFrame | undefined>
+  project: (
+    entry: T,
+    remainingFrameBytes: number | undefined
+  ) => AgentStreamFrame | null | undefined | Promise<AgentStreamFrame | null | undefined>
 ): Promise<AgentStreamHistoryPage | undefined> {
   const kept = new HistoryFrames();
   for (const entry of selection.candidates) {
-    const projected = project(entry);
+    const projected = project(entry, kept.remainingFrameBytes);
     const body = projected instanceof Promise ? await projected : projected;
     if (body === undefined) return undefined;
+    if (body === null) {
+      kept.cut = true;
+      break;
+    }
     const { frame, bytes } = fitHistoryFrame(body);
     if (bytes > MAX_HISTORY_FRAME_BYTES) {
       kept.first = entry;
