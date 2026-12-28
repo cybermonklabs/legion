@@ -75,6 +75,7 @@ type leftDispatch struct {
 	unread       map[string]bool
 	gone         map[string]bool
 	statuses     map[string]string
+	labelled     map[string]bool
 	refusedReads map[string]error
 	answers      []error
 	forbidden    bool
@@ -85,7 +86,7 @@ type leftDispatch struct {
 
 func newLeftDispatch(t *testing.T) *leftDispatch {
 	return &leftDispatch{outboxDispatch: &outboxDispatch{}, t: t, holders: map[string]dispatch.Claim{}, unread: map[string]bool{},
-		gone: map[string]bool{}, statuses: map[string]string{}, refusedReads: map[string]error{}}
+		gone: map[string]bool{}, statuses: map[string]string{}, labelled: map[string]bool{}, refusedReads: map[string]error{}}
 }
 
 func (d *leftDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -94,7 +95,10 @@ func (d *leftDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	if err := d.refusedReads[key]; err != nil {
 		return dispatch.Issue{}, err
 	}
-	issue := dispatch.Issue{Key: key, Status: d.statuses[key], ClaimUnread: d.unread[key]}
+	issue := dispatch.Issue{Key: key, Status: d.statuses[key], ClaimUnread: d.unread[key], Eligible: new(true)}
+	if d.labelled[key] {
+		issue.HandedOver, issue.Labels = true, []string{dispatch.LegionLabel}
+	}
 	if holder, held := d.holders[key]; held {
 		issue.Claim = &holder
 	}
@@ -144,6 +148,13 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 
 func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
+}
+
+func (d *leftDispatch) handedOver(issue, status string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.statuses[issue] = status
+	d.labelled[issue] = true
 }
 
 func (d *leftDispatch) takes(issue, session string) {
@@ -547,6 +558,7 @@ func (r *leftRig) runLifecycle(row record.OutboxRow) bool {
 func (r *leftRig) runStarts(issue string, role claim.Role) {
 	r.t.Helper()
 	key := issue + "/" + string(role)
+	landAdmissionWrites(r.t, r.pool, r.records, r.runner, r.issue(issue).Tree)
 	queued := r.outboxRows(`select id, kind, issue, payload from outbox
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $2 and id > $3 order by id`,
 		issue, string(role), r.ran[key])
@@ -767,6 +779,7 @@ func (r *leftRig) admitRoot(session string) claim.Token {
 	r.t.Helper()
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Title: "root", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 5})
+	r.dispatch.handedOver(leftRoot, "todo")
 	token := r.token(leftRoot, claim.RoleArchitect)
 	r.admitPass()
 	if got := r.issue(leftRoot); got.Status != "in_progress" || got.Generation != 1 {
@@ -1153,6 +1166,7 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r := newLeftRig(t)
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Title: "root", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 5})
+	r.dispatch.handedOver(leftRoot, "todo")
 	architect := r.token(leftRoot, claim.RoleArchitect)
 	r.admitPass()
 	r.runStarts(leftRoot, claim.RoleArchitect)
