@@ -158,7 +158,7 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 		select e.issue_key, e.artifact_id::text, e.project_key, e.type, coalesce(e.payload ->> 'id', ''),
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
 		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false),
-		       case when `+store.MayHideSQL+` then array(
+		       case when coalesce(public.dispatch_privacy_active(), true) then array(
 		         select distinct coalesce(nullif(named, '`+store.EveryProjectTarget+`'), '') as project
 		         from unnest(array_prepend(e.subject_project, coalesce(e.target_project_keys, array[null::text]))
 		           || case when e.target_owner_required then array[null::text] end) named

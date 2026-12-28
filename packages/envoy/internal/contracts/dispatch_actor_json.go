@@ -302,10 +302,7 @@ func rawTexts(values []json.RawMessage) [][]byte {
 }
 
 func actWithoutAgent(act []byte) json.RawMessage {
-	return changedObject(act, func(members map[string]json.RawMessage) {
-		delete(members, "session_proven")
-		members["session"] = json.RawMessage(dispatchHiddenSessionJSON)
-	})
+	return act
 }
 
 func changedObject(text []byte, change func(map[string]json.RawMessage)) json.RawMessage {

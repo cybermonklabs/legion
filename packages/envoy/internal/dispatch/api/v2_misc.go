@@ -43,7 +43,11 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	answer := pageOf(rows, v2Query[agentsV2Query](r).pageQuery)
+	if listed, ok := s.rosterSessions(w, r); ok {
+		answer.Total = len(listed)
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 type sessionAnswersV2Query struct {

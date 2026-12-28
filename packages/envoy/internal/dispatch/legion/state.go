@@ -95,7 +95,8 @@ type Admission struct {
 	Rank *AdmissionRank `json:"rank,omitempty"`
 	// Held is each issue the daemon keeps out of its waiting line, with its reason. The admission
 	// observation records it, and the public block leaves it out.
-	Held []HeldIssue `json:"-"`
+	Held    []HeldIssue     `json:"-"`
+	P0Bound json.RawMessage `json:"p0Bound,omitempty"`
 }
 
 // AdmissionRank records the daemon's delivery rank for the waiting line.

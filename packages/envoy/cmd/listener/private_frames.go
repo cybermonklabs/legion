@@ -86,7 +86,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	// own project or of one that its token names. The marker decides only for an event that does not say it: Dispatch writes the
 	// marker after a person is limited, and an event that says it is itself the proof.
 	names := func(project string) bool {
-		if project != "" && (project == issue.owner || slices.Contains(scope.projects, project)) {
+		if m.private.hidesNothing() || project != "" && (project == issue.owner || slices.Contains(scope.projects, project)) {
 			return true
 		}
 		if !scope.known || project == "" && !readable {
