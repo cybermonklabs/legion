@@ -196,8 +196,8 @@ case "$3" in
   inspect)
     if [ "$4" = --format ]; then printf '%s\\n' "$DIGEST"; exit; fi
     case "$HELD" in
-      missing) echo "ERROR: $IMAGE:latest: not found" >&2; exit 1 ;;
-      offline) echo 'registry read failed' >&2; exit 1 ;;
+      missing) printf 'ERROR: %s: not found' "$IMAGE:latest" >&2; exit 1 ;;
+      offline) printf '%s' "$DIAGNOSTIC" >&2; exit 9 ;;
       *) printf '%s\\n' "$HELD" ;;
     esac ;;
   create) printf '%s\\n' "$*" >> "$TAG_WRITES" ;;
@@ -206,18 +206,29 @@ esac
 ''')
         docker.chmod(0o755)
         writes = self.work / "tag-writes"
-        def latest(candidate, held):
+        def latest(candidate, held, diagnostic=""):
             writes.write_text("")
             env = os.environ | {"PATH": f"{docker.parent}:{os.environ['PATH']}", "IMAGE": LISTENER_IMAGE, "DIGEST": IMAGE_DIGEST,
-                                "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes)}
+                                "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes),
+                                "DIAGNOSTIC": diagnostic}
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
         manifest = lambda sha: json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
         for candidate, held in ((world.source_sha, manifest(newer)), (newer, manifest(newer))):
             self.assertEqual(latest(candidate, held).returncode, 0)
             self.assertEqual(writes.read_text(), "")
-        for held in ("offline", manifest("0" * 40)):
-            self.assertNotEqual(latest(newer, held).returncode, 0)
-            self.assertEqual(writes.read_text(), "")
+        self.assertNotEqual(latest(newer, manifest("0" * 40)).returncode, 0)
+        self.assertEqual(writes.read_text(), "")
+        message = "  ::notice::registry response\nregistry read failed ##[notice]fixture"
+        tokens = set()
+        for ending in ("", "\n"):
+            result = latest(newer, "offline", message + ending)
+            self.assertEqual((result.returncode, result.stdout, writes.read_text()), (1, "", ""))
+            pause = result.stderr.split("\n", 1)[0]
+            self.assertRegex(pause, r"^::stop-commands::[0-9a-f-]{16,}$")
+            token = pause.removeprefix("::stop-commands::")
+            self.assertNotIn(token, tokens)
+            self.assertEqual(result.stderr, f"{pause}\n{message}{ending}\n::{token}::\n")
+            tokens.add(token)
         for held in ("missing", manifest(world.source_sha)):
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)

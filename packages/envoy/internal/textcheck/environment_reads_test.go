@@ -20,19 +20,23 @@ import (
 )
 
 const (
-	benchtimeImport     = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	processestestImport = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
-	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	benchtimeImport       = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	genbytealgImport      = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
+	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	processestestImport   = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
+	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	telemetrytestImport   = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	xidwindowtestImport   = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 var testSupport = map[string]string{
-	benchtimeImport:     "dispatch/benchtime/",
-	processestestImport: "dispatch/processes/processestest/",
-	storetestImport:     "store/storetest/",
-	telemetrytestImport: "telemetry/telemetrytest/",
-	xidwindowtestImport: "dispatch/xidwindowtest/",
+	benchtimeImport:       "dispatch/benchtime/",
+	genbytealgImport:      "dispatch/pmdoc/genbytealg/",
+	mergewindowtestImport: "dispatch/mergewindow/mergewindowtest/",
+	processestestImport:   "dispatch/processes/processestest/",
+	storetestImport:       "store/storetest/",
+	telemetrytestImport:   "telemetry/telemetrytest/",
+	xidwindowtestImport:   "dispatch/xidwindowtest/",
 }
 
 var environmentReaders = map[string][]string{
