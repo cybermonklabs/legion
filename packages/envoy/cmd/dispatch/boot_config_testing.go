@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -117,9 +118,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
 	}
-	if boot.HTTPWholeAnswerBound > 25*time.Second {
-		problems.invalid("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND", fmt.Errorf("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND=%q (expected at most 25s)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND"))))
+	if boot.HTTPWholeAnswerBound > httpanswer.WholeBound {
+		problems.invalid("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND", fmt.Errorf("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND=%q (expected at most %s)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND")), httpanswer.WholeBound))
 	}
 	if boot.DefineBound > api.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
