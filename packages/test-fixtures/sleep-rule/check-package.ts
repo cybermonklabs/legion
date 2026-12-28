@@ -168,15 +168,12 @@ function reportOf(done: Run, what: string): unknown[] {
 
 type Sleep = { readonly line: number; readonly text: string };
 
-function lint(files: readonly string[], first: string): Map<string, Sleep[]> {
-  const canary = posix.join(
-    posix.dirname(first),
-    `check-biome-sleeps-canary-${randomUUID()}.test.ts`
-  );
+function lint(files: readonly string[], canaryDir: string): Map<string, Sleep[]> {
+  const canary = posix.join(canaryDir, `check-biome-sleeps-canary-${randomUUID()}.test.ts`);
   const sleeps = new Map<string, Sleep[]>();
   writeFileSync(join(ROOT, canary), CANARY, { flag: "wx" });
   try {
-    for (const batch of batches(files)) {
+    for (const batch of files.length === 0 ? [[]] : batches(files)) {
       const what = "Biome's run of the plugin";
       const done = run([
         BIOME,
@@ -297,7 +294,7 @@ function main(ts: typeof TypeScript): number {
   checkDiscovery(files);
   const sleeps = lint(
     files.filter((file) => REPORTED_WORDS.test(readFileSync(join(ROOT, file), "utf8"))),
-    first
+    posix.dirname(first)
   );
   let unlisted = 0;
   let listed = 0;
