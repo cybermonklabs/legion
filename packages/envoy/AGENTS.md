@@ -71,41 +71,39 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise an older read can replace a newer row, or that write waits for the worker.
     Database triggers already queue the item for the worker, so such a write does nothing more.
 
-  - A move of a document to another project: does it queue the search rows of the document's comments and asks, and does a test make the move and then search as a reader of each project?
+  - A move of a document or an issue to another project: does a test make the move, and then search as a reader of each project for its comments, asks and messages?
     Otherwise search can miss them or show them in the wrong project.
-    The document's own row queues itself.
 
-  - A statement that runs as the server itself or as the tables' owner, and whose answer reaches a reader: what does it let that reader learn?
-    The database refuses that role no row, so a read of the graph takes the reader, as `Node` does (`internal/dispatch/refs/graph.go`).
-    Otherwise a person sees what they may not.
+  - A statement whose answer reaches a reader: can that reader learn something that they may not see?
+    No rule of the database checks this.
+    Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
-  - Code behind the caller gate that needs the request's caller: does it take the caller that the gate admitted, from `admittedCallerOf` (`internal/dispatch/api/route_callers.go`)?
-    Otherwise it can act for a caller that the gate did not check.
+  - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
+    Compare `admittedCallerOf` (`internal/dispatch/api/route_callers.go`).
 
-  - A route that stores the text of a comment or a message: does it refuse an ask block in the text, as a new comment does with `blockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/comment_create.go`)?
-    Otherwise it shows a question that nobody can answer.
+  - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
+    Compare `blockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/comment_create.go`).
 
-  - A read of the newest review of one document: does it order by `docs.ReviewOrder` (`internal/dispatch/docs/approval_review.go`)?
-    Otherwise an older review can count as the newest.
+  - A read that takes one review for the newest: can an older one come out?
+    Compare `docs.ReviewOrder` (`internal/dispatch/docs/approval_review.go`).
 
-  - A message address built from a session's id: is the id checked first, as `addDirectSession` does (`internal/dispatch/outbox/publisher.go`)?
-    Otherwise the message can go to an address that is not that session's.
+  - An address that Dispatch sends a message to, built from a session's id: can the id make it another address, for example with a dot in it, so that the message does not reach that session?
+    Compare `addDirectSession` (`internal/dispatch/outbox/publisher.go`), which checks the id.
 
   - A message that Dispatch sends and that wants no reply: does it leave `expects_reply` out, as `envelope` does (`internal/dispatch/outbox/publisher.go`), and not set it to false?
     Otherwise an old listener drops the message.
 
-  - An edit or a deletion of a comment, a message or an ask: does it take the lock of the item's owner first and read what it changes after that, as `lockedComment` does (`internal/dispatch/api/comment_actions.go`)?
-    Otherwise one of two edits made at once is lost.
-    A direct message has no owner and needs no lock.
+  - A change or a deletion of a comment, a message or an ask: can one of two changes made at once be lost?
+    Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
-  - A write of a `POST` or a `PATCH`: does it commit in a transaction of the shared pool, as `begin` opens (`internal/dispatch/api/server.go`), and not as a statement on the pool itself?
-    Otherwise a repeat of the request can make it twice.
-    A write that comes after the request's own and does no harm twice needs none, such as `persistSuggestions` (`internal/dispatch/api/suggestions.go`).
+  - A write that a route makes: can a repeat of the request make it twice and do harm?
+    For a route that `keyedMethod` keys (`internal/dispatch/api/request_keys.go`), a repeat with the same `Idempotency-Key` gets the stored answer.
+    If no answer was stored, only what committed in a transaction of the shared pool is safe from the repeat, and a statement on the pool itself is not.
 
   - Text that is cut and that Dispatch draws with its links: does each reference in it stay whole, as in `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`)?
     Otherwise a part of an issue key can link to another issue.
 
-  - A link of the graph that ends: does the change add a tuple with `Asserted` false, as the removal of a document does (`internal/dispatch/api/artifact_removal.go`), and delete no row of `graph_nodes` or `graph_tuples`?
-    Otherwise the history is lost.
+  - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
+    Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
