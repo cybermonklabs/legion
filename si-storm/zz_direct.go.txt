@@ -1,0 +1,7 @@
+//go:build unix
+
+package testnats
+
+// DirectAddress is the server's own address, past the relay in front of it: the relay dials from one
+// address and runs out of free ports.
+func (s *Server) DirectAddress() (string, error) { return s.address() }
