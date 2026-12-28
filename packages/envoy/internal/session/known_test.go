@@ -558,7 +558,6 @@ func knownOverGrant(t *testing.T, first, longest, refused time.Duration, clientN
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	// A bus client reports a refusal immediately and selects the no-grant backoff.
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
 		bus.WithCopiedBucketNoGrantBackoff(refused),
