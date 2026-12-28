@@ -1407,14 +1407,20 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		captures = append(captures, flushCapture(flush))
 	}
 	ledger.flushes = nil
+	settled := ended
+	ended = func(err error) {
+		if errors.As(err, new(*store.BeforeCommitError)) {
+			advanced = false
+		}
+		if settled != nil {
+			settled(err)
+		}
+	}
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx, captures, ended); err != nil {
-		if errors.As(err, new(*store.BeforeCommitError)) {
-			return false, err
-		}
 		if advanced {
 			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
 		}

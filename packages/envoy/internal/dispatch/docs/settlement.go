@@ -94,6 +94,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
 		}
+		if len(settle.slots) > 0 {
+			return settle.abandon(err)
+		}
 		next := settleRetry
 		switch {
 		case parent.Err() != nil:
@@ -305,15 +308,13 @@ func (st *settlement) storeStampAlone(refusal error) settleOutcome {
 	case st.owner.Removed:
 		return st.abandon(refusal)
 	}
-	if err := st.service.lockSettlementCursor(ctx, st.tx, st.room); err != nil {
-		return st.abandon(err)
-	}
-	if step, outcome := st.catchUpToHead(ctx, ctx); step != settleOn {
+	if step, outcome := st.readLocked(ctx, ctx); step != settleOn {
 		return outcome
 	}
 	if stored, outcome := st.commitStamp(ctx); !stored {
 		return outcome
 	}
+	st.slots, st.updates = nil, nil
 	return st.stoppedShort(refusal)
 }
 
