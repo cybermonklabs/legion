@@ -30,7 +30,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		mounted.rows = servedAt(apiV2, server.routes())
 	}
 	hooked := mounts[1].mux
-	second, firsts, renders := firstServedOpenAPIReads(t, mounts[0].mux, hooked, mounts[0].rows, mounts[1].rows)
+	firsts, renders := firstServedOpenAPIReads(t, mounts[0].mux, hooked, mounts[0].rows, mounts[1].rows)
 
 	t.Run("bytes", func(t *testing.T) {
 		for i, mounted := range mounts {
@@ -114,14 +114,11 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	})
 
 	t.Run("two-servers", func(t *testing.T) {
+		second := http.NewServeMux()
+		Register(second, t.Context(), Deps{TestHooksEnabled: true})
 		for _, encoding := range []string{"", "gzip"} {
 			first := readServedOpenAPI(t, hooked, "", encoding)
-			other := firsts[2]
-			if encoding == "" {
-				requireServedOpenAPIOK(t, other, "", encoding)
-			} else {
-				other = readServedOpenAPI(t, second, "", encoding)
-			}
+			other := readServedOpenAPI(t, second, "", encoding)
 			if !bytes.Equal(first.Body.Bytes(), other.Body.Bytes()) || first.Header().Get("ETag") != other.Header().Get("ETag") {
 				t.Errorf("servers with equal mounts served different bytes or tags for Accept-Encoding %q", encoding)
 			}
@@ -220,33 +217,25 @@ type directOpenAPIRender struct {
 	err  error
 }
 
-// firstServedOpenAPIReads makes the reads that render: each server's first GET of the document,
-// which the server answers with its own render (servedOpenAPI.load), and one direct render of each
-// route set. They run in the order the subtests made them one by one: the server without hooks,
-// then the server with hooks, then a second server with hooks, registered after both have
-// rendered. Only a server's first read and the direct render of its own route set run at once. So
-// each read and registration still comes after every render of another server or route set that
-// came before it, and a server that took up such a render answers what it answered then.
-func firstServedOpenAPIReads(t *testing.T, without, with http.Handler, routeSets ...[]apiRoute) (http.Handler, [3]*httptest.ResponseRecorder, [2]directOpenAPIRender) {
+// firstServedOpenAPIReads makes the reads of the bytes subtests: each server's first GET of the
+// document, which the server answers with its own render (servedOpenAPI.load), and the direct
+// render of its route set. The server without hooks goes first and the server with hooks after
+// it, as the subtests read them one by one; only a server's first read and the direct render of
+// its own route set run at once. So the second server still reads after every render of the first
+// server's route set, and a server that took up such a render answers what it answered then.
+func firstServedOpenAPIReads(t *testing.T, without, with http.Handler, routeSets ...[]apiRoute) ([2]*httptest.ResponseRecorder, [2]directOpenAPIRender) {
 	t.Helper()
-	var firsts [3]*httptest.ResponseRecorder
+	var firsts [2]*httptest.ResponseRecorder
 	var renders [2]directOpenAPIRender
-	step := func(i int, handler http.Handler) {
+	for i, handler := range []http.Handler{without, with} {
 		request := newDispatchRequest(t, http.MethodGet, OpenAPIV2Path, nil, "")
 		firsts[i] = httptest.NewRecorder()
 		var both sync.WaitGroup
 		both.Go(func() { handler.ServeHTTP(firsts[i], request) })
-		if i < len(routeSets) {
-			both.Go(func() { renders[i].body, renders[i].err = renderV2OpenAPIDocument(routeSets[i]) })
-		}
+		both.Go(func() { renders[i].body, renders[i].err = renderV2OpenAPIDocument(routeSets[i]) })
 		both.Wait()
 	}
-	step(0, without)
-	step(1, with)
-	second := http.NewServeMux()
-	Register(second, t.Context(), Deps{TestHooksEnabled: true})
-	step(2, second)
-	return second, firsts, renders
+	return firsts, renders
 }
 
 func requireServedOpenAPIHeaders(t *testing.T, response *httptest.ResponseRecorder, coding string) {
