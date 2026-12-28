@@ -105,7 +105,7 @@ func (w *Writer) report(logger *slog.Logger, err error) {
 	state := outcomeOf(err)
 	repeat := false
 	if state == missing {
-		repeat = w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
+		_ = w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
 	} else {
 		w.missingLine.End()
 	}
