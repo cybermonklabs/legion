@@ -1,0 +1,87 @@
+name: INFRA-9239 count of ci's selection at the merge a4b15fb1
+permissions:
+  contents: read
+jobs:
+  select:
+    name: select
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 60
+    steps:
+    - name: Free disk space
+      run: "df -h /\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup \\\n  /opt/hostedtoolcache/CodeQL\nif ! fallocate -l 256M -- \"$RUNNER_TEMP/ci-report-disk-reserve\"; then\n  rm -f -- \"$RUNNER_TEMP/ci-report-disk-reserve\"\n  echo '::warning::Could not reserve disk space for CI reports.'\nfi\ndf -h /\n"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: a4b15fb1fd1bbbd8f43435bc0d616c17f9c4c929
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Name the two commits
+      run: 'set -euo pipefail
+
+        [[ $(git rev-parse HEAD) == a4b15fb1fd1bbbd8f43435bc0d616c17f9c4c929 ]]
+
+        git cat-file -e 8f014255650276ff9d538c863ed1cf0de6bbb213^{commit}
+
+        mkdir -p "$RUNNER_TEMP/selection"
+
+        git diff --name-only 8f014255650276ff9d538c863ed1cf0de6bbb213 a4b15fb1fd1bbbd8f43435bc0d616c17f9c4c929 | tee "$RUNNER_TEMP/selection/files.txt"
+
+        printf "LEGION_BASE_SHA=%s\nTESTED_SHA=%s\nLEGION_BASE_KIND=pull-request\n" 8f014255650276ff9d538c863ed1cf0de6bbb213 a4b15fb1fd1bbbd8f43435bc0d616c17f9c4c929 >> "$GITHUB_ENV"
+
+        git update-ref refs/remotes/origin/main 8f014255650276ff9d538c863ed1cf0de6bbb213
+
+        '
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+        restore-repository-cache: 'false'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Select affected targets with bazel-diff
+      run: "set -euo pipefail\nscratch=$(mktemp -d \"$RUNNER_TEMP/bazel-diff.XXXXXXXX\")\nbase_tree=$scratch/base\n# The runner discards this worktree and its output base after the job.\n# A batch query needs no server cleanup before the head build can start.\nselected=\"$RUNNER_TEMP/affected-targets.txt\"\n# Bazel's graph does not see these, and a change to one changes how every target builds or\n# every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails\n# the step rather than selecting less.\nshared=$(python3 \"$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py\" shared \"$LEGION_BASE_SHA\" \"$TESTED_SHA\")\nif [[ -n \"${LEGION_SELECT_ALL:-}\" ]]; then\n  printf 'No comparison base whose run passed (%s); select all targets.\\n' \"$LEGION_SELECT_ALL\"\n  printf '//...\\n' > \"$selected\"\nelif ! git cat-file -e \"$LEGION_BASE_SHA:MODULE.bazel\" ||\n   [[ $(git show \"$LEGION_BASE_SHA:.bazelversion\") != \"$(<.bazelversion)\" ]]; then\n  echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'\n  printf '//...\\n' > \"$selected\"\nelif [[ \"$shared\" == '//...' ]]; then\n  echo 'Cannot follow the shared Bazel configuration; select all targets.'\n  printf '//...\\n' > \"$selected\"\nelif [[ -n \"$shared\" ]]; then\n  printf 'A shared input of every target changed (%s); select all targets.\\n' \"$(paste -sd ' ' <<< \"$shared\")\"\n  printf '//...\\n' > \"$selected\"\nelse\n  git worktree add --quiet --detach \"$base_tree\" \"$LEGION_BASE_SHA\"\n  bazel_bin=${BAZEL:-$(command -v bazel)}\n  bazel-diff generate-hashes --workspacePath \"$base_tree\" --bazelPath \"$bazel_bin\" \\\n    --bazelStartupOptions=--batch --bazelStartupOptions=\"--output_base=$scratch/base-output\" \\\n    --bazelCommandOptions=--config=ci --partialGraph \"$scratch/base.json\"\n  bazel-diff generate-hashes --workspacePath \"$PWD\" --bazelPath \"$bazel_bin\" \\\n    --bazelCommandOptions=--config=ci --partialGraph --baseHashes \"$scratch/base.json\" \\\n    --partialGraphRebuildPattern go.mod,go.sum,go.work.sum \"$scratch/head.json\"\n  bazel-diff get-impacted-targets --startingHashes \"$scratch/base.json\" \\\n    --finalHashes \"$scratch/head.json\" --targetType Rule --output \"$selected\"\n  # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches\n  # it: when the selection holds that program's rule, every test is affected.\n  run_under=$(python3 \"$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py\" run-under \"$TESTED_SHA\")\n  runner_match=1\n  if [[ -n \"$run_under\" && \"$run_under\" != '//...' ]]; then\n    sed -E 's/^@@?//' \"$selected\" > \"$scratch/normalized-targets.txt\"\n    runner_match=0\n    grep -qxF -f /dev/stdin \"$scratch/normalized-targets.txt\" <<< \"$run_under\" || runner_match=$?\n    if (( runner_match > 1 )); then exit \"$runner_match\"; fi\n  fi\n  if [[ \"$run_under\" == '//...' ]]; then\n    echo 'Cannot resolve the --run_under program; select all targets.'\n    printf '//...\\n' > \"$selected\"\n  elif (( runner_match == 0 )); then\n    printf 'The --run_under program changed (%s); select all targets.\\n' \"$(paste -sd ' ' <<< \"$run_under\")\"\n    printf '//...\\n' > \"$selected\"\n  fi\nfi\nselected_count=$(wc -l < \"$selected\")\nprintf 'Selected %s affected target patterns.\\n' \"$selected_count\"\n# The build step accepts \"no eligible tests\" only for a selection this step completed.\nprintf 'LEGION_SELECTION_COMPLETE=%s\\n' \"$TESTED_SHA\" >> \"$GITHUB_ENV\"\n"
+    - name: Keep the selection
+      if: always()
+      run: cp "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/"; wc -l "$RUNNER_TEMP/selection/"*
+    - name: Count the selection
+      shell: bash
+      run: 'set -uo pipefail
+
+        cd "$GITHUB_WORKSPACE"; o="$RUNNER_TEMP/selection"; s="$RUNNER_TEMP/affected-targets.txt"
+
+        { printf ''set(''; sed -E ''s/.*/"&"/'' "$s"; printf '')''; } > "$RUNNER_TEMP/set.txt"
+
+        ask() { { printf ''let s = ''; cat "$RUNNER_TEMP/set.txt"; printf '' in %s\n'' "$2"; } > "$RUNNER_TEMP/q.txt"; "${BAZEL:-bazel}" query --config=ci --keep_going --query_file="$RUNNER_TEMP/q.txt" --output="${3:-label}" > "$o/$1.txt" 2> "$o/$1.err"; echo "$1: exit $? | $(wc -l < "$o/$1.txt") lines | $(grep -c ERROR "$o/$1.err") errors"; }
+
+        ask rules ''kind(rule, $s)'' label_kind
+
+        ask manual ''attr(tags, "[\[ ]manual[,\]]", $s)''
+
+        ask tests ''tests($s)'' label_kind
+
+        for z in small medium large enormous; do ask "size-$z" "attr(size, \"^$z\$\", tests(\$s))"; done
+
+        ask tests-manual ''attr(tags, "[\[ ]manual[,\]]", tests($s))''
+
+        for z in small medium large enormous; do echo "$z, not manual: $(comm -23 <(sort -u "$o/size-$z.txt") <(sort -u "$o/tests-manual.txt") | wc -l)"; done
+
+        echo "targets, not manual: $(comm -23 <(sort -u "$s") <(sort -u "$o/manual.txt") | wc -l) of $(sort -u "$s" | wc -l)"
+
+        exit 0
+
+        '
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: selection
+        path: ${{ runner.temp }}/selection/
+        retention-days: 14
+'on':
+  push:
+    branches:
+    - legion/INFRA-9239-merger-count-a4b15fb1
