@@ -309,7 +309,7 @@ func MergingTask(task, issue string, comment bool) string {
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
 		"Declare a wait on that entry. If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
 		"Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
-		"A head that left the queue goes in again only in the cases below, whatever the enqueue steps later in this task say. " +
+		"A head that left the queue goes in again only in the cases below, whatever the enqueue steps later in this task or in a repository role file say. " +
 		"Before you enter it again, read its removals on GitHub and your own `dispatch comment`s on the issue. " +
 		"A clean entry that GitHub held `UNMERGEABLE` with no merge group goes in again once for each head, as above. " +
 		"After a removal for a merge conflict, merge the base forward where `git merge-tree` shows a conflict with its tip. Otherwise make the one further enqueue of that head. " +
