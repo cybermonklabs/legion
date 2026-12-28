@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Input holds the person's words and, when admitted, the current issue key. The
@@ -497,15 +499,12 @@ func (p planningRun) planCommunication(input Input, state planningState, documen
 	args := map[string]any{"issue": key, "artifact": doc.ID}
 	if answers.yes("operation:dispatch_doc_edit") {
 		tool = "dispatch_doc_edit"
-		from, to := strings.Split(before, "\n\n"), strings.Split(after, "\n\n")
-		if doc.Token == "" || len(from) != len(to) {
-			return nil, askAbout("The rewrite changes the document structure. Should I propose it as a suggestion?")
+		if doc.Token == "" {
+			return nil, askAbout("Dispatch did not return a document token for the spec. Can you retry the direct edit?")
 		}
-		var ops []map[string]string
-		for i, original := range from {
-			if original != to[i] {
-				ops = append(ops, map[string]string{"op": "replace", "find": original, "with": to[i]})
-			}
+		ops, err := directSpecOps(doc.Markdown, after)
+		if err != nil {
+			return nil, err
 		}
 		args["ops"], args["summary"] = ops, summary
 		args["precondition"] = map[string]string{"document": doc.Token}
@@ -525,6 +524,169 @@ func (p planningRun) planCommunication(input Input, state planningState, documen
 		return p.addMessage(input, key, answers.choice("delivery"), proposal)
 	}
 	return proposal, nil
+}
+
+type specBlock struct {
+	id, kind, markdown string
+}
+
+func directSpecOps(before, after string) ([]model.EditOp, error) {
+	live, err := pmdoc.ParseRendering(before)
+	if err != nil {
+		return nil, err
+	}
+	revision, err := pmdoc.ParseForWrite(after, live)
+	if err != nil {
+		return nil, askAbout("Dispatch could not read the revised spec. " + err.Error())
+	}
+	from, err := specBlocks(live)
+	if err != nil {
+		return nil, err
+	}
+	to, err := specBlocks(revision)
+	if err != nil {
+		return nil, err
+	}
+
+	type blockText struct{ kind, markdown string }
+	positions := make(map[blockText][]int, len(from))
+	for i, block := range from {
+		key := blockText{block.kind, block.markdown}
+		positions[key] = append(positions[key], i)
+	}
+	type match struct{ from, to int }
+	var matches []match
+	for i, block := range to {
+		key := blockText{block.kind, block.markdown}
+		found := positions[key]
+		if len(found) == 0 {
+			continue
+		}
+		if len(matches) != 0 && found[0] <= matches[len(matches)-1].from {
+			return nil, askAbout("Dispatch needs the live block IDs to move retained blocks. The signed-in planner cannot read those IDs for this revision.")
+		}
+		matches = append(matches, match{found[0], i})
+		positions[key] = found[1:]
+	}
+
+	validLive, err := pmdoc.ValidateDocument(live, "FindQuote")
+	if err != nil {
+		return nil, err
+	}
+	finder := validLive.EditQuoteFinder()
+	var edits, inserts []model.EditOp
+	left, right := 0, 0
+	for _, next := range append(matches, match{len(from), len(to)}) {
+		old, revised := from[left:next.from], to[right:next.to]
+		paired := min(len(old), len(revised))
+		for i, block := range old {
+			operation := model.EditOp{Op: "delete"}
+			if i >= paired && block.addressedByID(before) {
+				operation.Block = block.id
+			} else {
+				if err := wholeSpecEditQuote(live, finder, block); err != nil {
+					return nil, err
+				}
+				operation.Find = block.markdown
+				if i < paired {
+					if revised[i].kind != block.kind && block.kind != "paragraph" {
+						return nil, askAbout("Dispatch cannot change the kind of this block with a text replacement.")
+					}
+					operation.Op, operation.With = "replace", revised[i].markdown
+				}
+			}
+			edits = append(edits, operation)
+		}
+		if len(revised) > paired {
+			added := make([]string, 0, len(revised)-paired)
+			for _, block := range revised[paired:] {
+				added = append(added, block.markdown)
+			}
+			operation := model.EditOp{Op: "insert", Markdown: strings.Join(added, "\n\n")}
+			switch {
+			case next.from == len(from):
+				operation.After = "end"
+			case left == 0 && paired == 0:
+				operation.Before = "start"
+			default:
+				anchor := from[next.from]
+				if anchor.addressedByID(before) {
+					operation.Before = "block:" + anchor.id
+					break
+				}
+				if err := wholeSpecQuote(live, finder, anchor); err != nil {
+					return nil, err
+				}
+				if anchor.markdown == "start" || anchor.markdown == "end" ||
+					strings.HasPrefix(anchor.markdown, "block:") || strings.HasPrefix(anchor.markdown, "heading:") {
+					return nil, askAbout("The text of the insertion anchor is a reserved document address. Dispatch needs its live block ID.")
+				}
+				operation.Before = anchor.markdown
+			}
+			inserts = append(inserts, operation)
+		}
+		left, right = next.from+1, next.to+1
+	}
+	if len(edits) == 0 && len(inserts) == 0 {
+		return nil, askAbout("What should be different in the revised spec?")
+	}
+	return append(edits, inserts...), nil
+}
+
+func specBlocks(tree *pmdoc.Node) ([]specBlock, error) {
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return nil, err
+	}
+	rangeByID := make(map[string]pmdoc.BlockOffset, len(offsets))
+	for _, block := range offsets {
+		rangeByID[block.ID] = block
+	}
+	blocks := make([]specBlock, 0, len(tree.Children))
+	for _, child := range tree.Children {
+		if block, ok := rangeByID[child.ID()]; ok && block.From < block.To {
+			blocks = append(blocks, specBlock{block.ID, child.Type, markdown[block.From:block.To]})
+		}
+	}
+	return blocks, nil
+}
+
+func (b specBlock) addressedByID(before string) bool {
+	return pmdoc.IsTypedBlock(b.kind) && strings.Contains(before, b.markdown)
+}
+
+func wholeSpecEditQuote(tree *pmdoc.Node, finder *pmdoc.QuoteFinder, block specBlock) error {
+	if block.kind != "bullet_list" && block.kind != "ordered_list" {
+		return wholeSpecQuote(tree, finder, block)
+	}
+	found, err := finder.FindWritten(block.markdown, nil)
+	if errors.Is(err, pmdoc.ErrTargetNotFound) {
+		found, _, err = finder.FindListItem(block.markdown, nil)
+	}
+	if err != nil {
+		return askAbout("Dispatch could not locate one whole list item for the direct edit. " + err.Error())
+	}
+	at, ok := pmdoc.ContainingTextblock(tree, found.From)
+	if !ok || at.Content != found || len(at.Ancestors) != 3 ||
+		at.Ancestors[1].ID() != block.id || len(at.Ancestors[1].Children) != 1 || len(at.Ancestors[0].Children) != 1 {
+		return askAbout("The list edit does not select a whole single-item list. Dispatch needs a separate operation for each affected list item.")
+	}
+	return nil
+}
+
+func wholeSpecQuote(tree *pmdoc.Node, finder *pmdoc.QuoteFinder, block specBlock) error {
+	if block.kind != "paragraph" && block.kind != "heading" {
+		return askAbout("The text does not name a single paragraph or heading for this direct edit. Dispatch needs a more specific block operation.")
+	}
+	found, err := finder.Find(block.markdown, nil, nil)
+	if err != nil {
+		return askAbout("Dispatch could not uniquely locate the block for the direct edit. " + err.Error())
+	}
+	at, ok := pmdoc.ContainingTextblock(tree, found.From)
+	if !ok || at.Node.ID() != block.id || at.Content != found {
+		return askAbout("The quote does not select the whole block for this direct edit.")
+	}
+	return nil
 }
 
 func (p planningRun) addMessage(input Input, key, delivery string, plan *agentwire.PlanProposal) (*agentwire.PlanProposal, error) {
