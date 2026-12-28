@@ -21,7 +21,7 @@ func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer, which mints the controller grant (required)", stdout, stderr)
 	sequence := cmd.Flags().Int64("sequence", 0,
-		"last_seq of your newest reading of the issue (dispatch api --path /api/v1/issues/<issue>), the sequence the status was decided on (required, at least 1)")
+		"last_seq of your newest reading of the issue (dispatch api --path '/api/v1/issues/<issue>?referenced_by_count=none'), the sequence the status was decided on (required, at least 1)")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runIssueStatus(ctx, c, args[0], args[1], *sequence)
 	})
@@ -36,7 +36,7 @@ func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string, 
 		return clicmd.Refuse(c.cmd, "the status is todo, backlog or icebox, not %q", status)
 	}
 	if sequence < 1 {
-		return clicmd.Refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path /api/v1/issues/%s)", issue, issue)
+		return clicmd.Refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path '/api/v1/issues/%s?referenced_by_count=none')", issue, issue)
 	}
 	op, ok := c.connect()
 	if !ok {
