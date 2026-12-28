@@ -99,6 +99,16 @@ The three share one module, which pins their dependency versions, and one image;
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
 
+- A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes, in the statement that announces the change: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
+  A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
+  A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
+  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
+
+- No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take `pg_advisory_xact_lock` in their own transaction, and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
+  The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
+  A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
+  A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
@@ -206,7 +216,7 @@ The three share one module, which pins their dependency versions, and one image;
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
-  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
@@ -236,6 +246,13 @@ The three share one module, which pins their dependency versions, and one image;
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
+
+- Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.
+  Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
+  Generated source uses the ordinary comment transaction and is checked for delivering parties and decision blocks before any write.
+  The escapes and the refusal sentence come after the raw text is checked, so a stored notice can exceed the ordinary block count and block size, and no reader of a stored comment may rest on either.
+  An edit of a stored notice keeps the ordinary limits of every comment, so its author can shorten or delete one that exceeds them.
+  The route's caller rule and the project check admit only the daemon of the issue's project, before the request key is claimed: keys belong to a person, and the daemon's token names one, so a check in the handler would answer that person's other sessions from the kept answer.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
@@ -335,6 +352,11 @@ The three share one module, which pins their dependency versions, and one image;
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
+- A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
+  A store that a later release adds to such a process holds up no start, though the process may try to open it before it is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
+  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`pace.Repeat`), so the output of a waiting process keeps showing which store it waits for.
+  The listener's wait for the merge state has such a longer period: its pause reaches one minute, and each try to open the bucket takes time of its own.
+
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
@@ -382,7 +404,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
-  Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
+  Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
 - A session's state comes from its last registration alone.
@@ -406,6 +428,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
+  With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
@@ -455,7 +478,8 @@ The three share one module, which pins their dependency versions, and one image;
   A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
-- A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+- A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
+  Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
@@ -498,6 +522,18 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+
+- A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
+  A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
+  Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
+  The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
+  The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline but no request values, and its renewal and release stay independent of a refused daemon write.
+  The records that a card's own run writes (its request, frame, sources and end) keep their request-derived Legion fence context.
+  A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
+  The options of the store package that add or remove another commit step leave the check on a daemon write's transaction.
+  The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
+  No raise to a higher epoch passes while any registry row of a build without the fence stands, live or not yet pruned, and a trigger of the database refuses such a build's registration while a fence is above 0.
+  A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.
 
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.

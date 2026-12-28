@@ -1067,8 +1067,10 @@ type server struct {
 	serverLiveState
 	serverWriteState
 	serverPrioritiesState
+	serverNoticeState
 	serverResultsState
 	serverQuestionsState
+	serverFenceState
 	serverAuthState
 	serverIssueMapsState
 	serverIssueListState
@@ -1502,6 +1504,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
+	s.escapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
@@ -1519,6 +1522,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
 	// the post alone, and the seam's other callers are this package's tests, which read the
@@ -1752,6 +1756,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 	}
+	if route.Caller.raisesFence() {
+		handler = s.refuseFenceInput(handler)
+	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
@@ -1790,6 +1797,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// a credential that lacks the row's scopes before it claims an idempotency key
 		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
+		handler = s.fenceDaemonWrites(route, handler)
 		handler = s.withinProjectScope(route, handler)
 		handler = s.holdToSight(route, handler)
 	} else {
