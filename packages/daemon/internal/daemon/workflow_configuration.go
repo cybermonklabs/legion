@@ -21,6 +21,9 @@ import (
 )
 
 func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
+	// The task workflow owns the daemon's engine from its build, not from the NATS connect: a fact
+	// applied before connect must not take an old-flow branch (task_synchronize_boot_test.go).
+	w.engine.UseTaskSynchronize()
 	deployment := cfg.Deployment()
 	project := cfg.Projects[cfg.Project]
 	var defaults []taskgraph.Role
