@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -122,7 +124,9 @@ func newRolloutBuilds(t *testing.T, older previousBuild, step rolloutStep) *twoB
 	return builds
 }
 
-var sqlState = regexp.MustCompile(`SQLSTATE ([0-9A-Z]{5})`)
+// sqlState finds the state in the text of an error, SQLSTATE 42501, and in the attribute that a failed request is logged
+// with, error.sqlstate=42501.
+var sqlState = regexp.MustCompile(`(?:SQLSTATE |sqlstate=)([0-9A-Z]{5})`)
 
 // refusedStatements are the lines of log that name a statement which the database refused. Not among them is a lost race,
 // a lock that did not come in time or a statement that was cancelled: the server tries those again. For a missing right the
@@ -263,7 +267,31 @@ func (s *rolloutSide) send(t *testing.T, r rolloutRequest) string {
 			t.Fatalf("the answer of %s names no %s: %s", r.route(), r.keep[name], answer)
 		}
 	}
+	answer.body = relatedByOwner(answer.body)
 	return s.placeholders(answer.text())
+}
+
+// relatedByOwner leaves of each related item in an answer the issue or document that holds it. The answer shows one item
+// of each owner, and where several rank alike it takes the one with the lowest id, which each database draws for itself.
+func relatedByOwner(body []byte) []byte {
+	var answer struct {
+		Advice struct {
+			Suggestions struct {
+				Related json.RawMessage `json:"related"`
+			} `json:"suggestions"`
+		} `json:"advice"`
+	}
+	var items []struct {
+		Owner json.RawMessage `json:"owner"`
+	}
+	if json.Unmarshal(body, &answer) != nil || json.Unmarshal(answer.Advice.Suggestions.Related, &items) != nil || len(items) == 0 {
+		return body
+	}
+	owners := make([][]byte, len(items))
+	for at, item := range items {
+		owners[at] = item.Owner
+	}
+	return bytes.Replace(body, answer.Advice.Suggestions.Related, bytes.Join(owners, []byte("\n")), 1)
 }
 
 var rolloutMovingHeaders = []string{"Date", "Etag", "Content-Length", "Last-Modified", "X-Request-Id"}
@@ -353,9 +381,25 @@ func changesOfEachKind(name string) []rolloutRequest {
 
 type rolloutPair struct{ own, rolled *rolloutSide }
 
+// awaitSearchable brings the search up to date with the writes before: the answer to a new issue or question names what a
+// search finds, in an order that depends on how many items hold each word. One worker enters the writes and another counts
+// the words, each at a time of its own.
+func (s *rolloutSide) awaitSearchable(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the search to hold the writes before and to count their words (the rows still queued for each)", func() (string, bool) {
+		api.RefreshEverySearchTermStats(testwait.Context(t), s.builds.database.Pool)
+		queued := queryRows(t, s.builds, "count the queued search rows",
+			`select (select count(*) from search_items_queue) || ' and ' || (select count(*) from search_term_queue)`)[0]
+		return queued, queued == "0 and 0"
+	})
+}
+
 func (p rolloutPair) compare(t *testing.T, what string, requests []rolloutRequest) {
 	t.Helper()
 	for at, request := range requests {
+		if request.method != http.MethodGet {
+			p.each(func(side *rolloutSide) { side.awaitSearchable(t) })
+		}
 		own, rolled := p.own.send(t, request), p.rolled.send(t, request)
 		if own != rolled {
 			t.Errorf("%s, request %d, %s: the answer on this release's schema is\n%s\n\nwhere on its own schema the build answers\n%s", what, at+1, request.route(), rolled, own)
