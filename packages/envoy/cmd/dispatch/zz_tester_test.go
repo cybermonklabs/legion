@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -459,9 +460,20 @@ func TestZZTesterAsOf(t *testing.T) {
 	}
 }
 
+func zzCensus(t *testing.T, database *store.Store, when string) int64 {
+	t.Helper()
+	report, err := graphcensus.CensusIssueResolved(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("ZZ census of issue_resolved %s: %d stored, %d walked, %d only stored, %d only walked %.300v\n", when, report.TableCount, report.WalkCount, report.OnlyInTable, report.OnlyInWalk, report.ReportedOnlyInWalk)
+	return max(report.OnlyInTable, report.OnlyInWalk)
+}
+
 func TestZZTesterConcurrentWrites(t *testing.T) {
 	rig := zzStart(t, issuelistseed.Production)
 	ctx := context.Background()
+	zzCensus(t, rig.database, "before the writes")
 	var mu sync.Mutex
 	writes := map[string]int{}
 	stop := time.Now().Add(time.Duration(envInt("ZZ_SECONDS", 60)) * time.Second)
@@ -526,20 +538,18 @@ func TestZZTesterConcurrentWrites(t *testing.T) {
 	if failed > 0 {
 		t.Errorf("%d lists failed", failed)
 	}
-	var wrong int
-	if err := rig.database.Pool.QueryRow(ctx, `with recursive up as (
-			select i.key as start, i.key as at, i.parent_key, i.priority, i.repo, 0 as depth, i.priority as p, case when i.priority is not null then i.key end as src from issues i
-			union all
-			select u.start, a.key, a.parent_key, a.priority, a.repo, u.depth + 1, coalesce(u.p, a.priority), coalesce(u.src, case when a.priority is not null then a.key end)
-			from up u join issues a on a.key = u.parent_key where u.depth < 64
-		), walked as (select distinct on (start) start, p, src from up order by start, depth desc)
-		select count(*) from walked w left join issue_resolved r on r.issue_key = w.start
-		where r.issue_key is null or r.priority is distinct from w.p or r.priority_source is distinct from w.src`).Scan(&wrong); err != nil {
+	if after := zzCensus(t, rig.database, "after the concurrent writes"); after != 0 {
+		t.Errorf("%d stored rows are stale", after)
+	}
+	var stale string
+	if err := rig.database.Pool.QueryRow(ctx, `update issue_resolved set priority = 2 where issue_key = (select min(issue_key) from issue_resolved where priority = 1) returning issue_key`).Scan(&stale); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Printf("ZZ stored priorities that differ from the walk after the concurrent writes: %d\n", wrong)
-	if wrong > 0 {
-		t.Errorf("%d stored priorities are stale", wrong)
+	if planted := zzCensus(t, rig.database, "with the stored priority of "+stale+" made wrong"); planted != 1 {
+		t.Errorf("the census names %d rows for one planted, want 1", planted)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update issue_resolved set priority = 1 where issue_key = $1`, stale); err != nil {
+		t.Fatal(err)
 	}
 	tally, bad := map[string]int{}, []string{}
 	for _, q := range []string{"", "order=rank", "priority=0", "priority=1", "priority=2", "priority=3", "priority=none", "advances=any", "advances=none", "project=" + rig.corpus.LargestProject + "&priority=2", "priority=1&limit=250&offset=250"} {
