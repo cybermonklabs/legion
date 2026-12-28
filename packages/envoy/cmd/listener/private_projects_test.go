@@ -475,7 +475,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the list of interests":                rig.call(t, http.MethodGet, token, "/v1/interests/", ""),
 				"a send to PRIV's session":             rig.sendTo(t, token, privOwner),
 			} {
-				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
+				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, wantUnknownReason, name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
@@ -761,6 +761,11 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
+// wantUnknownReason is the wire reason of the 503 a listener answers while it holds no list of
+// private projects it may act on, as clients and the docs read it. The tests spell it here rather
+// than read privateProjectsUnknown, so a change of the production constant fails them.
+const wantUnknownReason = "private_projects_unknown"
+
 func TestAColdListenerHoldsUnnamedProjectsUnknownUntilASyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
@@ -770,7 +775,7 @@ func TestAColdListenerHoldsUnnamedProjectsUnknownUntilASyncedListing(t *testing.
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
 	requireUnknown := func(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 		t.Helper()
-		requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, what)
+		requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, wantUnknownReason, what)
 		if retry := answer.Header().Get("Retry-After"); retry != "1" {
 			t.Errorf("%s: Retry-After = %q, want 1", what, retry)
 		}
@@ -850,7 +855,7 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	}
 	answer := rig.claimAs(t, intruder, privIntruder, privRole)
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a claim after the marker is purged")
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) {
+	if !strings.Contains(answer.Body.String(), wantUnknownReason) {
 		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
 	}
 }
