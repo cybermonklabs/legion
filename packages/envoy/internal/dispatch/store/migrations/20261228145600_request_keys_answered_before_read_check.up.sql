@@ -10,3 +10,12 @@
 -- table and reads none by position, so it rolls beside this one (internal/dispatch/store/README.md,
 -- "Rolling releases").
 alter table request_keys add column answered_before_read_check boolean not null default false;
+-- dispatch_reader may read the column: it says how an answer was made, and holds no credential.
+-- A server that has not run 20261224052013, which makes the role, may have no such role.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (answered_before_read_check) on public.request_keys to dispatch_reader;
+  end if;
+end
+$$;
