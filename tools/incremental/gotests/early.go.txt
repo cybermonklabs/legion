@@ -4,10 +4,8 @@ package early
 
 import (
 	"internal/testlog"
-	"runtime"
 	"sync"
 	"syscall"
-	"unsafe"
 )
 
 // Early is the logger from the start of the process until the hook takes over, and keeps what it is told.
@@ -16,7 +14,7 @@ var Early = &early{}
 func init() {
 	// The paths that stand for this moment, one on each line. Nothing is there: the look is what counts.
 	places, _ := syscall.Getenv("LEGION_RECORD_READY")
-	if places != "" && releaseLimits() {
+	if places != "" && holdLimits() {
 		from := 0
 		for at := 0; at <= len(places); at++ {
 			if at == len(places) || places[at] == '\n' {
@@ -27,40 +25,6 @@ func init() {
 		}
 	}
 	testlog.SetLogger(Early)
-}
-
-// releaseLimits puts a copy in the place of each file that the Go runtime keeps open. It reads the container's limit of
-// processors there again each second. The recorder sees no single read, so to it an open file is one that a test may use. With
-// the copy the limit stays as it was at the start, which is what the plug-in's question about processors says.
-//
-// The runtime opened a file here if the file has the flag that closes it when a program starts: one that an earlier program
-// left open does not have it, and no other code has run yet. It says false where such a file is still open.
-func releaseLimits() bool {
-	memfd := map[string]uintptr{"amd64": 319, "arm64": 279}[runtime.GOARCH]
-	for fd := 3; fd < 64; fd++ {
-		flags, _, gone := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
-		var file syscall.Stat_t
-		if gone != 0 || flags&syscall.FD_CLOEXEC == 0 || syscall.Fstat(fd, &file) != nil || file.Mode&syscall.S_IFMT != syscall.S_IFREG {
-			continue
-		}
-		var text [256]byte
-		size, err := syscall.Pread(fd, text[:], 0)
-		if err != nil || size == len(text) || memfd == 0 {
-			return false
-		}
-		name := [...]byte{'l', 'i', 'm', 'i', 't', 0}
-		copied, _, failed := syscall.RawSyscall(memfd, uintptr(unsafe.Pointer(&name[0])), 0, 0)
-		if failed != 0 {
-			return false
-		}
-		if n, err := syscall.Pwrite(int(copied), text[:size], 0); err != nil || n != size {
-			return false
-		}
-		if syscall.Dup3(int(copied), fd, syscall.O_CLOEXEC) != nil || syscall.Close(int(copied)) != nil {
-			return false
-		}
-	}
-	return true
 }
 
 type early struct {

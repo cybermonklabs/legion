@@ -275,8 +275,8 @@ func TestSpace(t *testing.T) {
 }
 
 // The Go runtime counts the processors of its container from files that are other ones in each container. The count is
-// what matters to a test, and with the files in it no record would hold on another machine. A test that can have read
-// one of them itself has them in its record.
+// what matters to a test, and with the files in it no record would hold on another machine. A test that read one of them
+// itself has that one in its record.
 func TestARecordNamesTheCountOfProcessorsAndNotTheContainer(t *testing.T) {
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
@@ -323,12 +323,13 @@ func TestCalls(t *testing.T) {
 `,
 	})
 	w.settled()
-	for test, want := range map[string]bool{"TestCount": false, "TestReads": true, "TestStarts": true, "TestCalls": true} {
+	for test, reads := range map[string]bool{"TestCount": false, "TestReads": true, "TestStarts": true, "TestCalls": true} {
 		out, err := exec.Command(w.program, "show", "--store", w.store, root+test).Output()
 		if err != nil || !strings.Contains(string(out), `"processors"`) {
 			t.Fatalf("the record of %s does not name the processors: %v\n%s", test, err, out)
 		}
 		for _, name := range []string{"/proc/self/cgroup", "/proc/self/mountinfo", "/sys/fs/cgroup/"} {
+			want := reads && name == "/proc/self/mountinfo"
 			if got := strings.Contains(string(out), `{"file":"`+name); got != want {
 				t.Errorf("the record of %s names %s: %t, want %t", test, name, got, want)
 			}

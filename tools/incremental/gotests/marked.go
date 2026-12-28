@@ -55,6 +55,8 @@ func marked(args []string) (int, error) {
 		return 2, errors.New("usage: gotests marked <home> <unit>... -- <program> [<argument>...]")
 	}
 	h, units, command := home(args[0]), args[1:at], args[at+1:]
+	// What this program itself reads while the test runs would count as the test's. Where a file stays open, the record names it.
+	holdLimits()
 	mark(units, "begin")
 	if err := h.make(); err != nil {
 		return 2, err

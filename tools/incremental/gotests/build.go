@@ -32,6 +32,9 @@ var testlog string
 //go:embed early.go.txt
 var early string
 
+//go:embed limits.go
+var limitsFile string
+
 // flags are how the test binary is built.
 type flags struct {
 	tags string
@@ -130,10 +133,12 @@ func installHook(ctx context.Context, root, work string, replace map[string]stri
 	// Go starts the packages of a binary by their names where no import decides, so a module can read a file or
 	// a variable before the hook, which imports much, is there to be told. A package that needs next to nothing
 	// and whose name comes first starts before all that import the os package.
-	first := filepath.Join(goroot, "src", "0legionearly", "early.go")
-	replace[first] = filepath.Join(work, "early.go")
-	if err := os.WriteFile(replace[first], []byte(early), 0o644); err != nil {
-		return err
+	for name, text := range map[string]string{"early.go": early, "limits.go": strings.Replace(limitsFile, "package main", "package early", 1)} {
+		first := filepath.Join(goroot, "src", "0legionearly", name)
+		replace[first] = filepath.Join(work, name)
+		if err := os.WriteFile(replace[first], []byte(text), 0o644); err != nil {
+			return err
+		}
 	}
 	err = fs.WalkDir(reusego.Hook, "rechook", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
