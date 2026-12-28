@@ -40,7 +40,7 @@
 // does not make the server unready.
 //
 // signin and service_tokens report discovery of their respective issuers. Each is false before
-// discovery and null if its issuer is not configured.
+// discovery, and null if its issuer is not configured or the process does not run `api`.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
 // store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
@@ -58,7 +58,8 @@
 // reads it. It is null when db is false.
 //
 // outbox_publisher is true while this process holds the publisher lease and its deadline has not
-// passed. It is false while on standby, after lease loss or when NATS is disabled.
+// passed. It is false while on standby, after lease loss, when NATS is disabled, or where the
+// process does not run `worker`.
 //
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
@@ -79,9 +80,9 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, or where the process does not run `worker`, github is null.
+// Otherwise it lists webhook_redelivery, architecture_import, delivery_reconcile and ci_reconcile
+// in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
@@ -413,25 +414,27 @@
 //
 // # Connection budget
 //
-// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check the
-// deployment's connection ceiling before the process opens any connection. The budget is the most
-// connections that all server processes of the deployment may hold together. The processes value
-// is the most of those processes that hold connections at one time: while a release rolls, the new
-// replicas, the surge pods and the old pods still in their grace period, and with the migrate step
-// the migrate processes beside them.
+// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check a role
+// entry's connection ceiling before the process opens any connection. The budget is the most
+// connections that the processes of one role entry may hold together. The processes value is the
+// most of those processes that hold connections at one time: while a release rolls, the new
+// replicas, the surge pods and the old pods still in their grace period, and with the migrate step,
+// in the entry that runs `api` or the single app, the migrate processes beside them.
 //
-// The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
-// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
-// It refuses to start when the product is above the budget, and names the budget, the processes,
-// the connections of one process, the product and how to fix it. It checks the configured worst
-// case of the pools, not the connections open now, because the worst case is what reaches the
-// database's max_connections while a release rolls. One connection is not in it: while a process
-// applies a migration, other than a deferred index build, the migration's lock watch dials a
-// connection of its own outside every pool (store.ConnectionsPerProcess, pgmigrate's
-// Locking.watchExec), so a budget set by hand leaves one more connection for each process that
-// migrates at a time; under gcp:Dispatch the operator declares it in
-// connectionBudget.otherProcesses (kind migration-lock-watch).
+// The server multiplies the processes by store.ConnectionsFor, the connection demand of this
+// process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
+// their listener and fixed connections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections (healthRetirementAllowance) among them (see the
+// [Operating limits] reference for their values). store.ConnectionsPerProcess is that demand
+// for `all` at the default sizes. It refuses to
+// start when the product is above the budget, and names the budget, the processes, the connections
+// of one process, the product and how to fix it. It checks the configured worst case, not the
+// connections open now, because the worst case is what reaches the database's max_connections
+// while a release rolls. One connection is not in it: while a process applies a migration, other
+// than a deferred index build, the migration's lock watch dials a connection of its own outside
+// every pool (store.ConnectionsPerProcess, pgmigrate's Locking.watchExec), so a budget set by hand
+// leaves one more connection for each process that migrates at a time; under gcp:Dispatch the
+// operator declares it in connectionBudget.otherProcesses (kind migration-lock-watch).
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -439,9 +442,12 @@
 // names the setting. With neither set, nothing is checked and the server logs
 // msg="dispatch: no connection budget is set" once.
 //
-// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
-// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
+// each Deployment, counting the processes from that Deployment's replica count, or its
+// previousReplicas where more, its update rule and, in the entry that runs `api` or the single app
+// with the migrate step, the two migrate Jobs (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
+// "Connection budget"). The dispatch_db_pool_*
+// series (Prometheus metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //
@@ -501,8 +507,9 @@
 // refuse a build migration that declares a bound, naming it, before anything of it runs.
 // pgmigrate.IndexBuildLockTimeout bounds each of a build's lock waits, except in the deferred index
 // builds (deferredIndexVersion in internal/dispatch/store/store.go), which a migrate run, or a
-// step-off server once it serves, applies: they wait for their locks with no lock_timeout
-// (pgmigrate.Locking.ExecNonTransactionalWaiting) while the lock watch reports the holders.
+// step-off server once it serves, applies: they wait for the build's own locks with no
+// lock_timeout (pgmigrate.Locking.ExecNonTransactionalWaiting), while the drop of a leftover before
+// it keeps pgmigrate.IndexBuildLockTimeout, and the lock watch reports the holders.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
 // apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
@@ -620,9 +627,10 @@
 // its owner's lock for tens of seconds.
 //
 // On the cached batch path, pgx prepares every new statement before running the part that holds it. Parse
-// analysis can wait for a table lock through either a relation reference or a composite type's
-// descriptor. store.SendBatch and store.WriteBatch.Send therefore end a part after a lift when
-// the part began without a lift and the following lock's SQL is not known to be relation-free.
+// analysis can wait for a table lock through a relation reference, a composite type's descriptor
+// or function resolution. store.SendBatch and store.WriteBatch.Send therefore end a part after a
+// lift when the part began without a lift and the following lock's SQL is not known to be
+// relation-free.
 // A part that begins lifted needs no further lift end, even if a restore runs inside it: all its
 // prepares already ran under the initial lift. Argument-size ends still apply and preserve the
 // lift for the next part. Recognized advisory-only waits need no extra part. A statement after
@@ -715,9 +723,10 @@
 //     people row, which a sign-in, a confirmation, an end of a sign-in and a boot's retirement of
 //     a refresh token stored in plain text take (lockPersonRow), and which a request's record of
 //     its person takes where its last request is an hour old or more (lockStaleRequestRow).
-//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
-//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); a
+//   - In store: the search items lock, which the worker, the BM25 counts fill, the search word
+//     counts fill and its recount take (lockSearchItems); the share lock that the BM25 counts
+//     fill's batch takes on the rows it writes (lockBM25CountsFillRows); the snippet cache's
+//     publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
@@ -753,9 +762,10 @@
 // (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). A transactional migration's lock waits
 // run under pgmigrate.LockTimeout, its first locks under pgmigrate.FirstLockTimeout; a concurrent
-// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and the deferred index builds,
-// whoever applies them, with none. The write phase's owner lock (store.QueueLockOwner) waits past the
-// default like every lock-only statement, and returns at once where the read phase holds it.
+// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own
+// statements, whoever applies them, with none. The write phase's owner lock (store.QueueLockOwner)
+// waits past the default like every lock-only statement, and returns at once where the read phase
+// holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
