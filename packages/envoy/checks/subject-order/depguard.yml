@@ -36,6 +36,10 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubreads/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "access stands below search"}
@@ -90,16 +94,23 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "access stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "access stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "access stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "access stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "access stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "access stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "access stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "access stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "access may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "access may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "access may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "access may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "access may not reach a subject through benchtime"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "access may not reach a subject through brokertokens"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "access may not reach a subject through cichecks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "access may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "access may not reach a subject through decisionread"}
@@ -114,7 +125,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "access may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "access may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "access may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "access may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "access may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "access may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "access may not reach a subject through specgraph"}
@@ -167,16 +177,23 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "issues stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "issues stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "issues stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "issues stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "issues stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "issues stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "issues stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "issues stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "issues may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "issues may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "issues may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "issues may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "issues may not reach a subject through benchtime"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "issues may not reach a subject through brokertokens"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "issues may not reach a subject through cichecks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "issues may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "issues may not reach a subject through decisionread"}
@@ -191,7 +208,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "issues may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "issues may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "issues may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "issues may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "issues may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "issues may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "issues may not reach a subject through specgraph"}
@@ -240,16 +256,23 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "asks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "asks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "asks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "asks stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "asks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "asks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "asks stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "asks stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "asks may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "asks may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "asks may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "asks may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "asks may not reach a subject through benchtime"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "asks may not reach a subject through brokertokens"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "asks may not reach a subject through cichecks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "asks may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "asks may not reach a subject through decisionread"}
@@ -263,7 +286,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "asks may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "asks may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "asks may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "asks may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "asks may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "asks may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "asks may not reach a subject through specgraph"}
@@ -309,16 +331,23 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "conversations stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "conversations stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "conversations stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "conversations stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "conversations stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "conversations stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "conversations stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "conversations stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "conversations may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "conversations may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "conversations may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "conversations may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "conversations may not reach a subject through benchtime"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "conversations may not reach a subject through brokertokens"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "conversations may not reach a subject through cichecks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "conversations may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "conversations may not reach a subject through decisionread"}
@@ -333,7 +362,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "conversations may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "conversations may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "conversations may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "conversations may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "conversations may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "conversations may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "conversations may not reach a subject through specgraph"}
@@ -375,15 +403,22 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "documents stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "documents stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "documents stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "documents stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "documents stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "documents stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "documents stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "documents stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "documents may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "documents may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "documents may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "documents may not reach a subject through benchtime"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "documents may not reach a subject through brokertokens"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "documents may not reach a subject through cichecks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "documents may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "documents may not reach a subject through deliveryaudit"}
@@ -396,7 +431,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "documents may not reach a subject through lanerepair"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "documents may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "documents may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "documents may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "documents may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "documents may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "documents may not reach a subject through specgraph"}
@@ -425,15 +459,22 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "checks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "checks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "checks stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "checks stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "checks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "checks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "checks stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "checks stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "checks may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "checks may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "checks may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "checks may not reach a subject through benchtime"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "checks may not reach a subject through brokertokens"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "checks may not reach a subject through dashboard"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "checks may not reach a subject through decisionread"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "checks may not reach a subject through deliveryaudit"}
@@ -447,7 +488,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "checks may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "checks may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "checks may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "checks may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "checks may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "checks may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "checks may not reach a subject through startup"}
@@ -464,13 +504,18 @@ linters:
             - "**/internal/dispatch/mergewindow/**"
             - "**/internal/dispatch/mergebot/**"
             - "**/internal/dispatch/prclose/**"
+            - "**/internal/dispatch/redeliver/**"
+            - "**/internal/dispatch/brokertokens/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "delivery stands below going"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "delivery may not reach a subject through accesslog"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "delivery stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "delivery stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "delivery stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "delivery stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "delivery may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "delivery may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "delivery may not reach a subject through api/apitest"}
@@ -487,7 +532,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "delivery may not reach a subject through pmdoc/schemanodes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "delivery may not reach a subject through privateprojects"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "delivery may not reach a subject through readiness"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "delivery may not reach a subject through redeliver"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "delivery may not reach a subject through reviewer"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "delivery may not reach a subject through routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "delivery may not reach a subject through startup"}
@@ -517,8 +561,6 @@ linters:
             - "**/internal/dispatch/evals/independent/cmd/*.go"
             - "**/internal/dispatch/eventidtest/*.go"
             - "**/internal/dispatch/filetext/*.go"
-            - "**/internal/dispatch/githubauthority/*.go"
-            - "**/internal/dispatch/githuboauth/*.go"
             - "**/internal/dispatch/goingtools/*.go"
             - "**/internal/dispatch/issuelist/*.go"
             - "**/internal/dispatch/itemblocks/*.go"
@@ -587,6 +629,10 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubreads/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "a package of no subject stands below search"}
@@ -641,10 +687,18 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "a package of no subject stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "a package of no subject stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "a package of no subject stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "a package of no subject stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "a package of no subject stands below app"}
         wire:
           list-mode: strict
           files:
