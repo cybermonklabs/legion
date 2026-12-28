@@ -1,0 +1,15 @@
+# nats-session-list-client-stops-dialling: a program that is told of another list signs in no more, so it stays out once the first list is free.
+# package: ./cmd/cipherd/
+# must fail: TestAProgramWithAnotherListComesInByItselfOnceTheFirstOneIsFree
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -178,6 +178,9 @@
+ 
+ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
+ 	token, err := c.ask()
++	if err == nil && token.PathProblem == cipherclient.PathAnotherList {
++		err = errors.New("another list")
++	}
+ 	if err != nil {
+ 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
+ 	}
