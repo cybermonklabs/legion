@@ -73,6 +73,7 @@ import { withIssuePage } from "./issue-page-option";
 import {
   admissionMeets,
   admissionMeetsRemoval,
+  deleteRows,
   answerOf,
   keptEditEntry,
   keptEditsPanel,
@@ -2381,6 +2382,7 @@ async function residualPass(
         .poll(() => missingRows(older, document.id, copies), "R-1 prunes only stored duplicates")
         .toHaveLength(copies.length);
       counted = copies.length;
+      await deleteRows(older, separateRows.slice(0, 1));
       await expectSavedBytes(older, document.id, novel.rows, "R-1 preserves B's novel bytes");
       await expectSavedBytes(older, document.id, separateRows, "R-1 preserves A's separate key");
       expect(await storedText(document.id), "R-1 leaves the document as A stored it").toBe(before);
