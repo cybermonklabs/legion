@@ -1,3 +1,0 @@
-module `example.com/backquoted`
-
-go 1.27

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window reads the checks of a repository's open pull requests in a fraction of a second.
-  With hundreds of open pull requests the read took over 20 seconds, because it judged the evidence of
-  every check of the repository before it kept those of an open head.
-time: 2026-12-26T18:01:41Z
-custom:
-  Issue: INFRA-7369

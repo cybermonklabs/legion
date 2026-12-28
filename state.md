@@ -1,0 +1,250 @@
+- 2026-12-28T09:22:13Z new pod. B=/legion/scratch/tmp/infra9372-trial. Trial merge #11323 behind #12926 (550e12db) then #14291 (38935b47). small's 2 local commits lost: recreate later on f1dde667 (jsonObjects reader; test step kept-for-new-holder).
+- M1 0fdd7f5b5f50dca12c19924d5fdafd57ddddae9b
+- M1 0fdd7f5b5f50dca12c19924d5fdafd57ddddae9b; merge of a08f6d92 in progress, 3 conflicts
+- STEP1 commit f5770e2a1c21a39c47e2995efa370833e5f559de
+- step1 pushed f5770e2a; next: test sendMade across second try (relay_intent_test.go), then runs gm/a.sh + bazel
+- 09:27:13 step1 sent to architect, 9586 impl+rev, our rev+tester. bg: a-bz (outbox bazel), a (gm/a.sh), local relay test. STEP2 in /legion/scratch/tmp/infra9372-trial/two
+- 14291 listener: privateRecordVerdict runs BEFORE our direct rule, refuses Delivery!=nil on private subject: OK
+- 14291 adds nothing in outbox over 12926
+- 09:28:26 9586 reviewer dc456424: f5770e2a right, no change; hear only if fail or real merge differs. 14291 telemetry BUILD = union (5 new private_record parts + main's split; project_deploys small).
+- STEP2 commit 139570488b6ac2583777eec74c682ee9706fa088 (not pushed)
+- 09:29:16 9586 impl 15a3f009: reads right; WANTS at final commit: 5 outbox targets, relay api tests, 2 controls. ci guard run 52255788319 job 161597757949 RED - reading
+- step2 139570488b6ac2583777eec74c682ee9706fa088 pushed
+- ARCHITECT d631823a (09:31Z): 1) step1 results + 3 breaks + sendMade test case on BOTH scratch branches (test-only commit). 2) send step2 commit to INFRA-7332 architect 01a2af93-1160-70b9-9d7f-76759536a675; its next head d1457a6b34739b54f14b23de104750bad21ce3ac (telemetry BUILD resolved; compare with mine, THEIRS counts). 3) fit small f1dde667 to step2 on scratch branch (conflicts relay_intent.go, delivery_intent_test.go; read plan_chains.go, publisher.go). Tell tester which targets run at 13957048.
+- telemetry blob == 7332's a828f774. SMALL fit: B/r3, on step2; suppressed rule leaves plan_chains.go; then recreate 2 lost commits (jsonObjects reader; test step kept for new holder)
+- SMALL merge commit 1e31ac1610c0d0e8fc519a28cf5cc24dbbc21574 (local)
+- answered tester d96fbc03 (6 labels at 13957048; owes it run ids + results)
+- SMALL on step2 = 820ff5a69cee96c9f2d6746dd9e854e96dd0a292 (2 lost commits recreated)
+- gm/c.sh = small's check at s3 (run after b)
+- small-body.md LOST with old pod; rewrite as B/small-body.md
+- small-body.md rewritten in B (open: @@C5@@ @@RUNS@@ @@HEAD@@)
+- ARCHITECT cf7f31a8 (09:36Z): THIRD trial after step1 results, before small: step2 13957048 + f76c3f004fceae5294c0a3454737119bea1f30fe (7344's join of main cd3280df,#12926,#11527) -> legion/INFRA-9372-scratch-guard-11527. 1 conflict publisher.go ~1647: keep our laterReleaseError block where no copy added yet. ANSWER 3 questions from source: (1) can a stored recipient row make a send/copy our rule leaves to later release? (2) do LaterReleaseIntent/CommentAttempt/MessageAttempt SQL still hold for new rows? (3) do new reads (answers view, lookups.go) give text of ownerless comment? Then outbox targets + named api tests there. Tell tester+reviewer the commit (they start only when 11527 on main).
+- Q1 FOUND: write-side arms (events.StaticRecipientsRules.MentionAbandoned) counts later-release attempt as abandoned on comment.edited for a session that LEFT the thread -> copy our rule withholds. Fix: MentionAbandoned and not LaterReleaseSendsAloneSQL in static_recipients.go + red test. Also: our laterReleaseError block adds current route even for marked event -> use rows.
+- ARCHITECT 5211c14f (09:39Z) for 3rd trial: laterReleaseError block goes BEFORE `if item.marked {...return}`; marked: role route from item.recipients (reason route, kind role), not routing.route; addRole 4th arg reason. Q3 answers list: ConversationFilePostClause false when no project+no session -> never shown. ASKS: longest time guard can leave such an event unpublished (holds positionQuery cursor for all sessions), ends by itself? TWO TESTS w/ controls: (1) marked event of ownerless comment w/ rows + later-release-only attempt -> no copy to that session; fails with our block behind the branch. (2) same w/ role route + unreadable role holder: owner topic + route still go out as at a08f6d92.
+- 3RD merge commit ef7bc7d813654634b3ac2e3701503195f2467fe2 (local; publisher addRoleRoutes + static_recipients abandonedByEveryBuild). NEXT its 3 tests
+- 3RD tests commit 2dc7e7dcf5fbf6e777bebc39719898f4ccb3e418
+- 09:44:39 answered architect on 3rd trial (all 3 Qs). runs: a, a-bz (step1), b, b-bz (step2), d, d-bz (3rd). owes: tester+reviewer the 3rd commit; test-only sendMade commit on both scratch branches; then small check gm/c.sh
+- small check c started at 820ff5a69cee96c9f2d6746dd9e854e96dd0a292
+- ARCHITECT 39d0065c (09:46Z): train order #12926,#14291,#6816,#6965, then #11323 ~15:00Z, then #11527; window ends 16:00Z. BUILD NEXT (before small): step2 13957048 + #6816 (ae3a5d97) + #6965 (0f5b6227) -> legion/INFRA-9372-scratch-guard-6965. Asked 7301+7445 architects for exact window heads. THEN tell tester, reviewer, architect: (1) commit+each resolved place (2) files under outbox,api,model,refs,cmd/listener differing from 13957048 (3) does 6816/6965 move/change a place where our rule acts. Sent 2dc7e7dc to 7344 impl 01a2aeeb-388d-719d-9b87-c7efbc8af521 (owes results; its join ~10:45Z).
+- 7301: ae3a5d97 IS window head. 7445: build on fa40607ec377493343ef978d898721ed6ab698c0 (main 043e193e+12926+14291+6816+0f5b6227+1 test commit), real head ~14:40-15:00Z, same tree but main's changes. DON'T put fa40607e in guard history. 4TH trial = 13957048 + fa40607e -> scratch-guard-6965
+- step1 a-bz: ALL 8 PASSED (5 outbox, model, gazelle, guides)
+- sendMade case: step1+test 80d6c9856684dbb6bbc378c8a42d794c7c247f66, step2+test 93f39c1a0524c8daf162ebb85e32bfedd49f3bec (pushed to the two scratch branches); run e
+- MERGER 3257801d (01a2ba12-59cb-7264-8841-eb518b938582): 4TH trial's LAST commit must be ONE merge, parents (1) main-with-12926+14291+6816+6965 [fa40607e] (2) a08f6d92; ALL hand edits in it (plan_chains.go, gazelle BUILD). 14291's head WILL change (conflicts with main, no approval) -> take its new head later.
+- ARCHITECT 9746d6f2: REAL head = script merge(main-with-6965, a08f6d92) -> scratch branch; send SHA to merger, reviewer, architect; merger compares w/ rehearsed + pushes to legion/INFRA-9372 (I DON'T push there). I run vet x4 on touched packages (tests incl). Full tests run on REHEARSED commit by 14:00Z. Script prints per-file differences (resolved + our 110 files) with the main commit each comes from (after 043e193e); if main touches our packages: name tests + tell architect. TRY SCRIPT TODAY against newer main.
+- land.sh written: land.sh <main> <rehearsed> <base main 043e193e> [branch]
+- t5.tree f212c83bd98250fb93c56756cccbc1b1b8cb20ba
+- step1: vet [] RC=0, api 115 pass, model 27. 6965: only probe/natsLost order in outbox, no rule of ours. 6816: checking comment reads
+- 7445 52fa04a9: fa40607e gets successor (1 line: cmd/dispatch/twobuild_upkeep_test.go:1435 process.exitCause(testwait.ReadingContext(t))); 6965 changes 33 cmd/dispatch test helper signatures -> vet -tags twobuild shows. Will send new commit.
+- 6816: no rule of ours moved; upkeep/slots.go ItemOwners leaves ownerless comments out, no text read. 6965: ditto.
+- ARCHITECT 0d54ac3d (09:51Z): base stays fa40607e. AFTER 4th merge is with tester, check by trial merge + reading: (1) #13336 bbb6e56f398699aad4f603ff8d4433b96cd652ef: read role reads only granted columns -> list each column our new reads name (comment guard, reference reads, LaterRelease conds, catalog look for comments.broadcast_id) with the role that runs it vs the grants; does a test run our reads under that role? (2) #7002 06bb7efbd3c780f58630d40a6feda41922910208 (shares api/sight.go, server_test.go, 2 docs). Report even if nothing. #7155 leave out.
+- 4TH (REHEARSAL) daffda335125cc05a8eee619f415667af2a94a2b parents fa40607e a08f6d92 -> scratch-guard-6965
+- 7445 impl 1b33b8f0: ae0f6598a63276832e5402f488748a5148f58c43 REPLACES fa40607e (1 line twobuild). land.sh on it -> new rehearsal
+- REHEARSAL = dafd56fe60fa4178fa6e408c19d9f6168b8e9fa4 parents ae0f6598 + a08f6d92, branch legion/INFRA-9372-scratch-guard-6965b (land.sh tried OK, 14s). runs f (gm/f.sh) + f-bz started. 
+- ARCHITECT 2fdfc20f: #7155 behind us, leave out for good. Send 7297 architect 01a23ec7-4962-7361-944a-d374395ac041: full commit id + new one if it moves; test names that fail for (suppressed block out), (second send back), (old send flag back).
+- rehearsal dafd56fe sent to architect, tester, merger, reviewer. NEXT: fix 3rd trial test compile (role_expiry_bounds_test.go keepDelivery), then #13336 + #7002
+- 3RD now b5bc460eadb4efbb6ff8bdc57bba7a2862b2994b (keepDelivery fix). rerun d + d-bz as g
+- told 7344 impl b5bc460e. now #13336 bbb6e56f + #7002 06bb7efb
+- MERGER b58e62c9: no finding on dafd56fe. REAL merge: parents a08f6d92 FIRST, main second (land.sh: FIRST=guard). On repeat rehearsal send SHA; name+explain any resolved file differing from dafd56fe. Names the relay_intent_test row in commit text (correct).
+- TESTER c5be279f: dafd56fe agreed; repeats outbox_test + shard_2 itself; reds compared with ae0f6598.
+- 7301 architect 32a5108d: #6816 gets NEW head (merge of ae3a5d97 with main since #14962 ba49c623); by hand only loadtest/README.md, scripts/search-measure/copy_run_job.py; no server file. SHA to come.
+- step2 ALL CLEAN (b, b-bz). small on step2: outbox 442, graphstore 48, routes 149 pass so far (c)
+- ARCHITECT a382ac7b: agrees w/ dafd56fe. 7297 impl 01a28a07-f8b5-7776-bd3e-3aa43e67521e needs: tests failing for second send, old send flag; tell if dafd56fe moves. #13336+#7002 likely land before us: CHECK FIRST. (3rd: api 199 pass at 2dc7e7dc)
+- 7002: conflicts w/ rehearsal only in docs/BUILD.bazel + docs/room_catch_up_test.go (6965 vs 7002, not our files); sight.go only artifact 404 wording; no rule of ours
+- 7301: NEW #6816 head 295d20d6fb0d387614301cb4c56741d82b7b3db5 (ae3a5d97 + main 321df1ae; no server file changed)
+- 10:0xZ reported 13336+7002 to architect (nothing for us; comments.broadcast_id grant is INFRA-9373's). Step1: twice -> 30 api tests fail; takenback without new case fails NONE; e (new case) relay passes at 93f39c1a, its breaks running. Owe 7297 impl 01a28a07: tests failing for second send (30 api, list in gm/a.log) + old flag (new case row).
+- small on step2: api 117, listener 37, refs 307, outbox 442 pass.
+- TESTER c8ef92c2 (10:04Z): dafd56fe outbox tests DON'T COMPILE: statementTracer -> storetest.StatementArgsRecorder in scan_nats_lost_record_error_test.go + silent_probe_test.go (from 6965). FIX NOW as new single merge, reply id
+- ARCHITECT a30149d6 (10:04Z) FIRST: fix INTO the one merge (same parents); send tester, reviewer, merger, architect, 7297 impl 01a28a07-f8b5-7776-bd3e-3aa43e67521e, 7344 impl 01a2aeeb-388d-719d-9b87-c7efbc8af521 (id + cause); land.sh must work without 6965; vet 4 modes ALL packages at new commit, + with 13336+7002, + third trial w/ 11527; send list of what doesn't compile (vs ae0f6598) before 14:00Z.
+- NEW REHEARSAL a6694e20fd5bde32aaafeba925fc874fe312d46a (dafd56fe + 2 test files), branch scratch-guard-6965c
+- compile checks: V=a6694e20fd5bde32aaafeba925fc874fe312d46a, W=e294aa5e2b53a87558d60705a09029590b00e54b (13336+7002), X=8e8964292ff5acbe20e5e6d706a4ac4197d91c3c (11527), scripts gm/v[VWX].sh; outbox at new = gm/h.sh
+- sent a6694e20 to tester, architect, merger, reviewer. STILL: 7297 impl, 7344 impl (cause + helper list); land.sh w/o 6965
+- 3RD b5bc460e: outbox 452 pass, 3 breaks fail right. 7297 impl resolution f4881bc5 on dafd56fe (branch measurement/infra-7297-train-j3), wants word if it moves
+- sent 7297 + 7344 the new id + helper list. OPEN: notrecorded break passes (relay_intent.go:145) -> retry path untested? ; land.sh w/o 6965
+- TODO small: row in relay_intent_test.go 'listener fails the send, retry recorded' (sendMade true) + break notrecorded
+- 3RD trial b5bc460e COMPLETE clean (452 outbox, vet x4, rules, 3 breaks). land.sh: works w/o 6965 (bd3622a6 on ba1a2c6f28, 0 to read, 24s). land.sh stored on branch legion/INFRA-9372-scratch-land.
+- ARCHITECT d30af1fb: on each NEW id send in one go w/ the difference: 7385 arch 01a2351e-dc93-70a3-8474-5e7e95feb7ea + impl 01a235bf-6c8c-7187-9b0a-a36fa4811d2d (#10343), 7297 impl, 7344 impl, 9373 arch 01a294c5-f99c-73cb-95e4-549c64ac0065, 7332 arch 01a2af93-1160-70b9-9d7f-76759536a675, + tester, reviewer, merger, architect. New id ONLY for new content of a PR before us or a fault. a6694e20 sent to all.
+- SMALL now 3384783cf6d12c31f61374ee532ddaa1c8d4357c on a6694e20 (merge clean + outage row); branch scratch-small-6965
+- ARCHITECT 707e8be2 (10:14Z) NOW: re-rehearse on INFRA-7423's c32d5359c45553347aa3b220855f6cc89151190f (branch scratch/infra-7423-train-c32d5359; main 35bfd610 + 12926,14291,6816,6965,7002) + #13336 bbb6e56f if clean. Send id to WHOLE list w/ diff from a6694e20 (#10343 waits!). Move whole-module compile there; let vV end, stop vW. Send tester file list ae0f6598..c32d5359. After: new id only if 14291 leaves or fault. SMALL also: reviewer's point: release 1 takes an attempt between batch read and relay's lock -> event counted as failed publish.
+- ARCHITECT e7af1354: LEAVE 13336 OUT; rehearsal on c32d5359 alone
+- NEW REHEARSAL e9bb2ad27c8a75ca91e4844d11ee6aa7ad5185a0 = c32d5359 + a08f6d92, branch scratch-guard-7002. compile run vY (base c32d5359). SEND TO WHOLE LIST
+- e9bb2ad2 SENT to all 10 (10:2xZ). NEXT small: reviewer's point (release 1 takes attempt between batch read and relay lock -> counted failed publish)
+- OWE compile result of e9bb2ad2 (vY) to 7385 impl 01a235bf + arch 01a2351e, architect, tester, 7297, 7344
+- X was built from 2dc7e7dc by mistake; redo vZ at 700b0319eb78818dd41233cf2bcdabef094f53b4 (e9bb2ad2 + b5bc460e). tester told: I run no bazel at e9bb2ad2
+- ARCHITECT 882de453: e9bb2ad2 stays (reviewer approves). SMALL gets: 1) race -> state waiting, no failure counted (asked reviewer A/B; building A) 2) relay_intent.go:145 back to `*sendMade = outcome.sendMade`; outage row is the failing row 3) relay_intent_test spoilsOnceAnswered must chain OnAnswered 4) comments at skipped, planChains, destination.suppressed name copy left to later release (only what code can't show)
+- a6694e20: vet x4 CLEAN (list empty), outbox 440 pass, breaks fail. told architect. small c on step2 ALL CLEAN.
+- REVIEWER e3cc053a: A. own answer from relay for 'attempt is release 1's now' (held by other keeps backoff+count); event blocked like waiting; sends behind wait; pass unchanged. ONE test: batch, retry takes attempt after read, later event same owner+session: 1st batch nothing sent, attempt_count 0, no failure counted; 2nd: both published once in order, first records nothing for that session
+- ARCHITECT 7ff7977a: ~14:15Z ONE MORE TRIAL MERGE (timer job set 14:12Z): main of that minute + those of 12926,14291,6816,6965,7002,13336 not on it yet, then #11323 (land.sh, rehearsed=e9bb2ad2). Id to TESTER + MERGER only, with files of our 112 that differ from e9bb2ad2 + commit behind each. Not a new rehearsed commit; list of ten doesn't get it. No word on e9bb2ad2 compile to 7385 before architect has it (I owe it to architect first).
+- small c (820ff5a6 on step2) COMPLETE clean: run 20261228T094623Z-820ff5a69cee-484a
+- h COMPLETE clean at a6694e20 (rules RC=0). writing SMALL points in /legion/scratch/tmp/infra9372-trial/r10 on tree t10
+- SMALL now ea24f3bf02ac20b5e9202fb832255d0dee21511a (branch scratch-small-7002), check gm/k.sh as run k; point 4 moot in small
+- WORD SENT to architect: e9bb2ad2 vet x4 CLEAN (run 20261228T101628Z-e9bb2ad27c8a-169e). odatrace not ours. rest tags at e9bb2ad2 + vZ (11527) + k (small ea24f3bf) running
+- standin.sh + land.sh ready for 14:15Z: standin.sh <newest 7002 head> [13336 head] -> base; land.sh base e9bb2ad2 c32d5359
+- dry run 10:25Z on main 15f332bf + 13336: only storetest/BUILD.bazel differs from e9bb2ad2, 0 to read
+- small-body.md updated for the race + outage row; open: @@C5@@ (ea24f3bf) @@RUNS@@ @@HEAD@@
+- 10:26Z wake notice = the 09:17Z pod swap, delivered late; same pod, files + jobs intact
+- scripts + small-body.md stored on branch scratch-land (cf3c9dfc7d006ce8ca72cd0cad5357c7ae62f79b)
+- vY COMPLETE at e9bb2ad2: all tags clean but odatrace (not ours); told tester. architect gets it with vZ
+- vZ: only loadtest fails (connectHarness: 11527's own, in replay_check.go where I took main's side); not ours, no real fault. 11527 now also conflicts with main in loadtest/replay_check.go + run-step.sh -> tell 7344 impl
+- MERGER b499f120 (low): #11323 body says no live release-1 process ran beside this build; now false: dispatch://INFRA-9373/comment/4de74187-ffd1-4621-94c0-7bd8ba1a9045 (limits: only release 1's listener ran; a08f6d92 alone, w/o 12926)
+- #11323 body: live two-build bullet corrected
+- vZ complete, architect + 7344 told. k: new race test FAILS (0.58s), find why (artifacts /work/evidence/outbox.log)
+- race test: wrong assertion (published_destinations holds intent:<id>); fixed -> SMALL 34dcb56f32bd4f05cc57a2b28377df53f79f291c; rerun as k2
+- #11323 body: red runs with main's plugins added (reviewer e7f84013). ci run 52275492876 going on a08f6d92
+- SMALL 34dcb56f CLEAN (run 20261228T103305Z-34dcb56f32bd-1dc5): outbox 449, api 117, race 10/10, 3 breaks fail right, vet x4, rules. body filled; open only @@HEAD@@
+- 10:46Z small sent to reviewer + architect. WAIT: timer 14:12Z -> last trial merge (tester + merger only). IF #11323 merges earlier (ci run 52275492876 green): skip it; merge main into small 34dcb56f, rerun gm/kb.sh, open PR with small-body.md (fill @@HEAD@@), link on issue, tell reviewer/tester/architect.
+- REVIEWER deacfd90: small 34dcb56f read, no finding; wants PR text to say what a reader loses while older + new build run together
+- small-body.md: section on both builds serving together added (reviewer's wish)
+- ARCHITECT b826e753 (10:52Z): PLAN CHANGED: #11323 merges ONLY with green ci at its own head. 14:15Z trial merge DROPPED (timer killed). Cases: 1) run 52275492876 green -> lands; then small: main in, open PR. 2) #12926 (or another) merges first -> a08f6d92 conflicts: AT ONCE real merge w/ script on main of that minute (FIRST=guard), vet x4, id to MERGER (it compares + pushes). SPEED. 3) no verdict/fail -> architect says. Keep script ready for each PR that can land before us, alone or with others.
+- subscribed to pr.<n> topics of 11323,12926,14291,6816,6965,7002,13336,11527
+- rehearsals as single merges: A 5853317ac98a6f98b6a4cc000d8e559cfa6483c7 (behind 12926), B 4b4cca77468e577232da546e6cfb7927233c1053 (12926+14291), C e9bb2ad27c8a75ca91e4844d11ee6aa7ad5185a0 (5 PRs)
+- real.sh <main> [branch] tries rehearsals.txt (C,B,A), REPAIRS=repairs.txt, FIRST=guard
+- sim main 15f332bf+12926 -> d03e44f8 (rehearsal A, 7 s), branch scratch-real-12926; run gm/real.sh as ra
+- ARCHITECT ecb6d58f (10:56Z) HIGH: 3 rehearsals NOW on main of this minute: 1) 12926 alone (d03e44f8 = done, run ra) 2) 6965 alone (0f5b6227; repair 2 tests, silent_probe has one more use l.55) 3) BOTH (they conflict in lease.go; take 7445's resolution from ae0f6598). last: 14291 alone (README, text.go). 6816/7002 clean? Each on a scratch branch, vet x4 + outbox tests, ids to MERGER w/ per rehearsal which files were resolved by hand. Not the list of ten.
+- rehearsal O 8cc1318b (plain main 15f332bf) added to rehearsals.txt; sims: 7002 fits O, 13336 fits O
+- THREE on main 9e1d9170: 12926 31f1289d, 6965 f22b07cb, both b7363567 (branches scratch-real-<n>); runs rA rB rC (gm/r?.sh) + rA-bz.. (gazelle, guides, code_rules_vet). main now has depguard #14946
+- three ids SENT to merger 11:02Z. trying singles 6816 (head 295d20d6 not here: fetch), 13336 80bbe132, 11527 24fbdfc6, 14291
+- singles: 7002, 13336 fit O. 6816 + 14291 conflict with main itself (need new heads). 11527 alone (24fbdfc6): fits none -> build rehearsal D
+- 7332 (73b8037f): 14291 takes longer, don't wait; case 14291 alone drops out
+- rehearsal D (11527 alone) f4ef343e8be4060d3f6bed2c14ee4f8780cddc04
+- D merge (11527 alone) d93fc53b, branch scratch-real-11527, run rD. 10343 alone: fits O -> a1e4f10c, branch scratch-real-10343, run rE
+- ARCHITECT 85e2e36c: ADD case 10343 (20999cf4) before us: moves routeTour,newRouteTour,tourSteps,requireMounted,madePrivateUntilHeld behind build tag testhooks -> our ownerless_comment_guard_test.go + _walk_test.go don't compile. Smallest edit; every c-guard named test must still run in a target ci selects; split file if it holds tests w/o hook; no long test runs. told 7301 about 6816 conflict.
+- 10343: bazel adds testhooks to gotags of EVERY envoy test (bazel/go/defs.bzl:452-468) -> tagged tests still run in api_test shards
+- ARCHITECT c780718f: 10343 case: add //go:build testhooks to guard + walk tests ONLY when 10343 is on main (script), go test needs -tags testhooks then; check six tests ran by name; replace a1e4f10c. 10343 ci ends ~11:47Z
+- pairs: 12926+7002, 12926+13336 fit A; 11527+10343, 6965+11527 fit D; 12926+11527, 12926+10343, 6965+10343, 6965+7002 conflict among themselves (second needs new head). 7155 alone fits none (agreed to go behind us).
+- 10343 case: body_test + probe_test (untagged) use helpers of guard/walk -> need tag too (or move heldBody helpers)
+- 10343 alone, tagged: 835cb5c10c4b0be8d050d48360fa917915c9679f (branch scratch-real-10343); land.sh adds the tag to 4 files only when newRouteTour is tagged
+- 11:09Z #12926 converted to DRAFT (base edited to legion/INFRA-9586-orbit-module and back): won't land next
+- 10343 case 835cb5c1 sent to architect; runs rE + rE-bz. merger gets 10343/11527 ids with results
+- 11:10Z #12926 base = legion/INFRA-9586-orbit-module (stacked, draft): cannot land before that branch
+- #15190 (below 12926): only deps + bus/fast_batch.go; a08f6d92 merges clean behind it. subscribed 15190 + 10343
+- rA-bz rB-bz rC-bz ALL PASS (gazelle, code_rules_vet, guides): 20261228T105943Z-31f1289d0500-0c16, 20261228T105943Z-f22b07cb5499-35ea, 20261228T105944Z-b7363567a0a8-3ab1
+- rA COMPLETE clean (31f1289d): run 20261228T105933Z-31f1289d0500-0317, outbox 434, api 115, vet x4, rules. OWE merger+architect results of A (with B, C)
+- rB content clean (f22b07cb): outbox 407, api 114, vet x4, rules
+- 11:16Z results of A, B, D + ids of D, E sent to merger + architect. #12926 closed+reopened, still draft. OPEN: rC outbox, rD rules, rE + rE-bz
+- #7002 new head 62061808 (11:15Z)
+- 11:16Z #12926 READY again at 550e12db (new ci run): can land first after all; A ready. 7002 new head still fits O. Next results msg: say 12926 is ready again
+- rD COMPLETE clean (d93fc53b), run 20261228T110509Z-d93fc53b394a-6237; rD-bz started
+- rC COMPLETE clean (b7363567): outbox 440, run 20261228T105938Z-b7363567a0a8-2301. OPEN: rE, rE-bz, rD-bz; then last results msg (merger+architect; say 12926 ready again)
+- 11:2xZ rE COMPLETE clean (835cb5c1; six guard tests PASS by name w/ -tags testhooks), run 20261228T111019Z-835cb5c10c4b-267e. ALL FIVE sent to merger+architect. OPEN: rE-bz, rD-bz (tell only if red)
+- TESTER 55eae216 (11:23Z) HIGH: //scripts/search-measure:unittest_measure_test RED by us: #14370 test demands client knows every 5xx; add "RECOVERY_UNREADABLE": 503, after "RATE_LIMITED": 503, in _CLI_STATUSES of scripts/search-measure/dispatch_read.py. a08f6d92 lacks #14370 -> main merge + fix = NEW HEAD. ci run 52275492876 will be red. architect decides; send tester new id
+- ARCHITECT 03984c10 (11:24Z): NEW HEAD NOW = main of this minute + the line inside the merge commit; look for more of this kind (new tests on main since 7caa57b2 that read/count what we add); run unittest_measure, gazelle, rules, guides, vet x4; id to merger, reviewer, architect (+tester); DON'T push to legion/INFRA-9372 (merger does). BUILT: 8d73119ca64d23fd93ef3a7855d3a63494043c7c (main bc58fd84), branch scratch-real-main. runs rM, rM-bz
+- 8d73119c SENT to merger, reviewer, architect, tester. NOW point 2: search main 7caa57b2..bc58fd84 for readers of what we add
+- REVIEWER 22746826: D (d93fc53b) + third trial b5bc460e: addRoleRoutes in outbox/publisher.go for UNMARKED event must parse route + test role FIRST, then suppressesCurrentRoute (it has side effects via leftTo: mention settle/fallback row/waiting). a08f6d92 publisher.go:1538 has it right. Test: unreadable role mention only release 1 owes + suppressed session route whose own mention is past its lease -> no fallback row for that session. DO AFTER new head; also tell 7344 impl.
+- rD-bz PASS. candidates of same kind (newer than tester's base 35bfd610): internal/dispatch/tables tests, cmd/dispatch-modules tests, e2e/stub recordings-contract + known-misses
+- subject-order (depguard #14946) is ITS OWN target packages/envoy/checks/subject-order, NOT in code_rules_vet: my claim to architect was wrong -> run + correct. stub_recordings_test reads openapi
+- point 2 answered to architect (+ correction import rule). tester runs 625 small at 8d73119c. rM2-bz = subject_order, stub_recordings, stub_known_misses, processes, dashboard. NOW fix addRoleRoutes
+- addRoleRoutes FIXED: D -> c257d4eb7d6335ff92b9ca5e45048acfca18d00b; third trial -> cfd228c85615a7ad6c0e6dd1ec13275b5d86181a (branch scratch-guard-11527). check rF at third. then tell 7344 impl + reviewer
+- 11:29Z ci run 52275492876 job 161662581264 RED at a08f6d92: reading failed targets
+- 11:30Z MERGER PUSHED 8d73119c to #11323: that is the head now. Old ci run (a08f6d92) ended at its hour (94,697/94,723 steps, exit 137), 0 tests judged. New ci run starts at 8d73119c.
+- TODO body #11323: head in Checks: line, new merge + search-measure client in census, results at this head (one edit once rM/rM-bz/rM2-bz are in)
+- remake.sh <main> <guard> rebuilds rehearsals on new head 8d73119c -> new.txt, rehearsals-new.txt (O = head itself, parent order guard first!)
+- #6816 new head 4cb3aff3 (11:33Z): try against G=8d73119c after remake. body edit script: /legion/scratch/tmp/infra9372-trial/body8d.py (needs results)
+- 7301 (2555996b): 6816 head 4cb3aff3 merges as soon as ci green + approved, no window; ci started 11:33Z
+- #13336 new head 00360dcd (11:34Z)
+- rehearsals rebuilt on head 8d73119c, main bc58fd84: 12926 0073a54143e5ec184111e668a976f33c34f5f26f;6965 d0c2f33c224c472bd8cd75ce2f590448905fdb92;12926-6965 c1877e870c66fa308db7d176640d960caca173a8;11527 94ceaf28fb446e63b39238fa2ada4a0a6ef6340e;10343 eb172e17bfc30dc5669d43af323befb2b37216e5; rehearsals.txt = A D O (new)
+- on main bc2d3b8b: 12926 A, 6965 O(2 rep), 11527 D, 6816(4cb3aff3) O clean fit; 10343 conflicts with main itself (bazel/go/go_name_lists.py) -> needs new head
+- 7344 told of cfd228c8. publish.sh -> published.txt (real-shaped, main bc2d3b8b). THEN merger gets new ids; reviewer gets D fix; body8d.py w/ results
+- 8d73119c: rM clean (outbox 401, api 114, refs 307, contracts 161, listener 40, vet x4, rules); rM-bz 4/4 PASS (measure test green). rF: outbox whole RC=0 at cfd228c8. OPEN rM2-bz (subject_order, stub)
+- rM2-bz ALL PASS (subject_order, stub x2, dashboard, processes). 7344 took cfd228c8 (join 5334b35c)
+- body #11323 updated for 8d73119c
+- 11:42Z merger got 7 new ids (published.txt, on 8d73119c + main bc2d3b8b), reviewer got D fix (wrongorder fails only my new case). SMALL change must later be refitted on new head.
+- WAIT: ci 52285891337 at 8d73119c. If another PR lands first: real.sh <main> (GUARD first) -> vet -> merger.
+- SMALL needs a form WITHOUT #12926 (if 11323 lands first): build from f1dde667 on 8d73119c + edge_frames reader + retry test step + race fix (no sendMade/relay_intent_test rows, those are 12926's)
+- SMALL without 12926, on 8d73119c: e6ca8c2f46cf800f58b8693ccb82ac71318ee5f2 (branch scratch-small-main); check run kc
+- SMALL e6ca8c2f COMPLETE clean: runs 20261228T114310Z-e6ca8c2f46cf-1e98, 20261228T114314Z-e6ca8c2f46cf-ec17. small-body.md = version WITHOUT 12926 (other: small-body-with12926.md); open @@HEAD@@
+- small on main 080668ea48: 945a246552a8915e141700fe05af99626beb869b (scratch-small-now), run kn-bz
+- 11:59Z #10343 new head 89d84fbc (conflict w/ main fixed): trying on 8d73119c
+- #10343 merge on 8d73119c + main 080668ea: eb2ee43872bef0bd36602223aff8bc150adeab1e (branch scratch-real-10343); runs rE2, rE2-bz
+- kn-bz restarted with exact labels (small-now 945a2465 = small + main 080668ea)
+- 12:12Z #14291 new head cce838cb
+- #10343 merge eb2ee438 COMPLETE clean (runs 20261228T120030Z-eb2ee43872be-5f6c, 20261228T120032Z-eb2ee43872be-81a1): OWE merger. Building new B (14291 cce838cb holds 12926): 5 files from A real ec537601, README+text.go joined
+- 7332 d1fb3019: 14291 goes behind 12926 (550e12db inside)
+- kn-bz ALL PASS: small on main 080668ea (run 20261228T120106Z-945a246552a8-83df)
+- merge behind 12926+14291: 5dbb937408d9395176eb1aca79ca53d867d92c57 (branch scratch-real-14291, rehearsal B 78b88dd4); runs rG, rG-bz. merger got 10343 id
+- 5dbb9374 (behind 12926+14291) COMPLETE clean, runs 20261228T121457Z-5dbb937408d9-b112 / 20261228T121503Z-5dbb937408d9-e318; sent merger, architect, 7332. WAIT: ci 52285891337
+- 12:35Z ci 52285891337 job 161697163358 RED at 8d73119c: reading
+- ci: exit 124 = time limit again, 94,453/94,649, 0 tests judged; investigating why slow
+- ci attempt 2 started 12:36:11Z same merge commit (cached 5,255 steps); #15240 raises limit to 3h (needs new run to take effect)
+- ARCHITECT 2233c15d (12:36Z): NO PUSH to #11323 while ci attempt 2 runs unless conflict. If attempt 2 times out: he decides (1 got further/tests judged -> 3rd attempt; 2 hardly further -> fresh merge once #15240 on main; 3 test failed -> cause). MY JOB: watch #15240, tell architect when it lands or stops; case 2 head = `bash $B/real.sh $(git rev-parse origin/main) legion/INFRA-9372-scratch-real-main` after fetch; merger pushes, only after architect's word.
+- case 2 dry run on main 2e04e79a + #15240: cefc72f180abaee0f76a9ab9866334ae5ad50989 (branch scratch-case2), runs r2, r2-bz
+- case2 cefc72f1 (main 2e04e79a + 15240) COMPLETE clean: 20261228T123804Z-cefc72f180ab-3e54, 20261228T123808Z-cefc72f180ab-3863 (listener 65, outbox 401)
+- 12:59Z #12926 new head dfae02ac (was 550e12db): checking
+- main e03b6e09d5 has #14688 (outbox sends stored unsubscribe request to session): touches outbox; check vs guard + case 2 + small
+- case2 on main e03b6e09 (no 15240): cf06ec60bd6ec260c0411b481a8463e718d99ca5 runs r3,r3-bz; behind 12926 dfae02ac: 1b802723c05bb944a9657a7d854fb54bd2a73654 (scratch-real-12926) runs r4,r4-bz
+- ARCHITECT e39c3368: prove merge behind 12926 dfae02ac w/ #14688, tell merger id (1b802723)
+- 13:1xZ told architect + merger 1b802723 (tests r4 running, OWE result), case2 now cf06ec60 (r3). 5dbb9374 outdated until 14291 new head
+- 13:15Z #11527 new head 5ba422c4 (was 24fbdfc6): checking vs rehearsal D
+- behind 11527 5ba422c4: 67fa1185706115f407b69e4d56ae54c4c9e5032c (scratch-real-11527), runs r5, r5-bz
+- r4 1b802723 COMPLETE clean (runs 20261228T130110Z-1b802723c05b-cac3, 20261228T130116Z-1b802723c05b-0381). r3 cf06ec60: all pass but refs TestBacklinkCountStatementReadsEveryArmThroughAnIndex FAILED (run 20261228T130110Z-cf06ec60bd6e-b886): diagnosing
+- cf06ec60 refs failure = main flake INFRA-8087 (graph_nodes_supertag plan, refs_test is large -> not in PR ci); told architect; merger has 1b802723 tested. OPEN: r5 (67fa1185 behind 11527), ci attempt 2, #15240, 14291 head
+- REVIEWER de0d2ed2 HIGH: #11323 body census sentence THREAD_FORBIDDEN 'no reader special-cases it' wrong since #14840 (b67efa86): fix body text only, before ~13:41Z
+- body fixed 13:2xZ (replyParent #14840)
+- 13:23Z #14291 new head ccd0deda: rebuilding merge behind 12926+14291 with rehearsal B
+- behind 12926+14291 (ccd0deda) on main 660e5bce: b3209b24ac5420d90d73f4e07bd5357265105324 (scratch-real-14291), runs r6, r6-bz. main 660e5bce changes api/messages.go owner lock order: reading
+- main 660e5bce adds issue_key_census_test.go + testdata/issue_key_census.txt: does our change alter the census? CHECK (else main red after landing)
+- census check: case2 bfdc2fc3db48068a7963b9abf1e8b0aaeac5e2fb, small-now 9957cb2f6279358b14db2b2e0877dddb007fffa5 on main 660e5bce93; runs c2, cs (gm/cen.sh)
+- 13:27Z #15240 ci RED (job 161719890065): reading, tell architect
+- 13:28Z told architect: #15240 red by 2 known e2e_multiprocess_dashboard timeouts (2,13), needs attempt 2 (INFRA-6469's). OPEN runs: r5 (11527), r6 (12926+14291), c2/cs (census)
+- 13:29Z #15240 attempt 2 being started by its team; architect told
+- r5 67fa1185 COMPLETE clean, merger told (runs 20261228T131639Z-67fa11857061-c2c5, 20261228T131645Z-67fa11857061-5f9e)
+- census on main 660e5bce CLEAN: case2 bfdc2fc3 run 20261228T132543Z-bfdc2fc3db48-8bbd, small-now 9957cb2f run 20261228T132543Z-9957cb2f6279-0f88. OWE architect (with r6)
+- 13:32Z MERGER 96451965: #11323 CONFLICTS with main since #15060 (905acc6d, ARCHITECTURE.md). MERGER makes the merge himself (branch scratch-real-main2), I build NONE; I test it at once (gm/rn.sh + bz). Answered: census needs no line. 
+- merger warned: main sentence 'guard no other state' false w/ ours; test script gm/rn.sh ready (census, guard, reference added)
+- merger's merge 9ca2116a? : 9ca2116a374b19ff4ba712edb2a4e9d4ebb16d71 on scratch-real-main2; runs rN, rN-bz
+- 13:35Z testing merger's 9ca2116a (bg_108: rn, rn-bz). r6 (b3209b24) nearly done
+- ARCHITECT fd408f99 HIGH by 13:52Z: 2 heads tested: (1) main of minute = merger's 9ca2116a, (2) + #6965 0f5b6227 w/ repair by my script + ARCHITECTURE passage. MUST: vet plain all, census, measure, subject_order, gazelle, guides, refs whole, api references. After push: rebuild behind 12926,10343,11527. After this push nobody pushes unless conflict
+- head 2: e308f97fef227643a3d7f16405610b3772c7aecb (scratch-real-6965, parents 8d73119c, main 905acc6d+6965); fast runs f1 (9ca2116a), f2 + bazel f2-bz
+- MERGER 4b3a2e56: heads now H1=7976b827 (real-main4, main 8f2e5f68), H2=4a254941 (real-main4-6965). Go code same as 9ca2116a / e308f97f (verified by diff). Push at 13:55Z latest. Runs: f1 (Go H1), f2 (Go H2), b1-bz (H1 bazel), b2-bz (H2 bazel), o2 (H2 outbox/model/docs/vet tags). TELL MERGER when must-list done per head (census, measure, subject_order, gazelle, guides, vet plain, refs, api references)
+- f1/f2 never ran (commit unreachable); replaced by g1 (H1 exact), g2 (H2 exact), fast.sh
+- g1 stopped (duplicate): f1 on 9ca2116a = same Go code as H1 7976b827
+- 13:39Z #12926 new head c53e09a1; r6 b3209b24 done clean (outbox 437). Rebuild behind 12926/14291/10343/11527 AFTER push on new guard head
+- #10343 conflicts w/ main itself now (routes_v2_tour_fixtures_test, retention_builds_test): needs new head. remake2.sh <main> <guard> rebuilds 12926(A) 14291(B) 11527(D) -> new2.txt
+- 13:41Z ci attempt 2 RED at 8d73119c (job 161731791506): reading. r6 b3209b24 COMPLETE clean (20261228T132429Z-b3209b24ac54-c2db, 20261228T132431Z-b3209b24ac54-628a)
+- 13:44Z told architect: attempt 2 = time limit, 368 pass, 4 telemetry_containers timeouts not ours, 265 not run. H1 must-list: vet all, census 14, reference 86, guard 10 PASS; refs + b1-bz open
+- H1 list: only gazelle + subject_order open (told merger). f1 run 20261228T133549Z-9ca2116a374b-f557. H2 open: g2, o2, b2-bz
+- ARCHITECT c63b92dc: push WAITS, main doesn't load in Bazel since 6a76014a (legiond_test tools twice), #15288 repairs; bazel-label runs: put #15288 on top; leave branch real-main2 (BUT it was deleted 13:35!). H2 still wanted 13:52
+- branch real-main2 is back at 9ca2116a. rn-bz loads fine w/o #15288 (6 targets analyzed). #15288 OPEN
+- g2 H2 4a254941 list PASS (run 20261228T133812Z-4a254941101d-201b): vet, census 14, reference 86, guard 10, refs 307
+- 13:52Z both heads reported to architect + merger; OPEN: gazelle, subject_order (rn-bz, b1-bz, b2-bz), measure on H2, docs whole (o2)
+- o2 H2 COMPLETE clean: docs 1655, outbox 409, model 26, vet x3 (run 20261228T133754Z-4a254941101d-22a1). H2 measure by hand OK
+- 13:59Z rn-bz/b1-bz evicted (spot), restarted by themselves. #6965 ci restarted 13:52. #15288 ci red: reading
+- #15288 red only because its ci base = broken main; team knows, sjawhar approved. Push after it lands
+- 14:05Z MERGER 17d7e28c: next head = a823c511940aac2ce0e957d81525f992456f9813 (scratch-real-main5, main dbf57f39; #15117 conflicts in loadCommentNodes). TEST IN ORDER: vet all+modes, refs whole (loader_read_cost_test, loaders_main_c38ec898_test), guard, api references, census, rest. Say if a case nears 60 s (73a061b2). Don't change; tell merger. H2/6965 leave until asked. runs h5 (gm/h5.sh), h5-bz. Old bazel runs stopped.
+- WRONG: gazelle + guides DO load legiond (//:gazelle_sources, //:architecture_tree) -> need #15288 on top where main lacks it; correct to architect
+- bazel checks of a823c511 run on 881f18103e66428aa7ebf6679cb02beccd22a2b2 (= a823 + #15288, branch scratch-main5-loads), run hx-bz
+- 14:07Z #15240 ci GREEN, architect told; not landed. merger told: a823 merge read OK, 15117 seeds have no ownerless comment. OPEN: h5, hx-bz
+- 14:08Z #12926 head b7d50adb, base = scratch/INFRA-9586-main-before-break (ci vs pre-break main) -> may land before us. Prepare merge on a823c511. TELL architect with results
+- merge behind 12926 b7d50adb on guard a823c511: 2f680ea496211fcf4124c4de0711c04ce0af2619 (NOT pushed/tested; test after a823 confirmed). 12926 now holds #15288's deletion itself + #15225 + 88a0d00b (release kept event)
+- h5 on a823c511: MUST list PASS (vet x4, refs 311, guard 10, reference 87, census 21, model 26); outbox.. rest running; 60s question: refs TestEdgesIntoANodesBlocks... 76 s (main's?), ours max 34 s beside vet
+- 14:20Z told merger+architect a823 must-list green. OPEN: h5 rest, hx-bz; then test 2f680ea4
+- 14:21Z hx-bz 5/5 PASS on 881f1810; told both. NEXT: publish+test 2f680ea4 (behind 12926) as run q12
+- 14:22Z runs q12, q12-bz on 2f680ea4 (scratch-real-12926)
+- 14:22Z #11323 converted to DRAFT (not me; merger prepares push?). Preparing body for new head a823c511 -> body-a823.py, apply AFTER push
+- 14:22:44Z PUSHED: #11323 head = 881f18103e66428aa7ebf6679cb02beccd22a2b2 (a823c511 + #15288 deletion), draft, base legion/INFRA-9372-scratch-main-before-break. hx-bz run 20261228T140725Z-881f18103e66-61f7. Updating body
+- 14:23Z #11323 READY at 881f1810, ci starting; body updated (eighth merge + this head). Remaking 14291, 11527 on 881f1810
+- h5 COMPLETE clean (a823c511, run 20261228T140541Z-a823c511940a-5fbf); merger told. remake2 running bg
+- 14:25Z private-names RED at 881f1810: reading
+- private-names red = main's d7dafbc5 commit message inside base..head because base is pre-break; clears when base=main. Merger told. NO body edits until base=main
+- ARCHITECT fa12e33a (14:27Z) HIGH: make head = 881f1810 + 8a6c8d8a212636f12530680f27bde79f1f24b545 (main 78a26e61 + #12926 b7d50adb, branch scratch/INFRA-9586-merge-with-main) on scratch branch; replaces 2f680ea4. Check: suppressed-copy rule in planChains, send once; legiond tools once. When vet x4 OK: full id to INFRA-6469 arch 01a23f8a-62a0-743f-8057-ce1eaf5eee86, merger 01a2ba12, reviewer 01a296f3-a1d0-7750-8cf4-8c62b9f580bd, tester 01a29587-9179-7045-8fe6-4cdee7de6a6b, architect. Then list, outbox first. NOTHING pushed to legion/INFRA-9372 before #12926 on main. #12926 first until 16:15Z.
+- head behind 12926: 73bff7cc318a03191a82242527ee39120c9aea0e (scratch-behind-12926), runs nv (vet x4), nt (outbox first), nt-bz
+- checked 73bff7cc: suppressed in planChains yes, single send yes, tools once. Waiting vet (watcher)
+- ARCHITECT 23c1bb80 (after 12926 head): SMALL gets 2 tests: (1) BlockTexts condition [check: already in small?], (2) ownerless comment hidden in six stored node states (live, proposed, settled, overtaken, gone, live author-only) after #15117; probes from tester runs 20261228T140956Z-a823c511940a-ca18, 20261228T140740Z-a823c511940a-97a0; beside TestTheReferenceReadsSkipAnOwnerlessComment; show each failing w/ condition out
+- 14:39Z 73bff7cc compiles x4, outbox 444; id SENT to 6469 arch, merger, reviewer, tester, architect. NEXT: small tests (r18), rest of nt
+- SMALL on 881f1810 + six-state test: 58d93df4be6ecac2240daf3232a2e168f8faf716 (scratch-small-main); run st with controls k05,k03,texts
+- ARCHITECT df0f7cca (14:40Z): hold for 12926 ENDED. 881f1810 lands as soon as ready. 73bff7cc = reserve only, let tests end, start no more. NOW: SMALL ready on 881f1810 (58d93df4 = with six-state test): full check, PR text, its checks; opens the minute #11323 is on main.
+- MERGER 685f983e: at ~15:10Z run once: 881f1810 + main of the moment: vet all, guard tests, api references, dispatch_read_test, each NEW main test that lists/counts package contents. Tell him main used + red lines at once. Earlier if ci green. ci run 52314416614 ends by 15:28Z. SCRIPT: bash $B/late.sh (merge+push scratch-late), then run gm/lt.sh. Timer job set 15:08Z.
+- SMALL 58d93df4: runs sf (whole), sc (3 checks + 10 controls + race), s-bz (small bazel), st (six states). Then body + small-now on newest main
+- need web/contract tests for SMALL: find labels
+- 14:42Z #15240 CLOSED (owner: no longer limit; runs must become short). 14:43Z #13336 MERGED (338b7dd3, reader grants)
+- 73bff7cc COMPLETE clean (nt 20261228T143002Z-73bff7cc318a-4340, nt-bz 20261228T143013Z-73bff7cc318a-7ed9, nv 20261228T143003Z-73bff7cc318a-9449); tell architect w/ next msg
+- run w-bz: web conversation, typechecks, contracts bun_test, e2e_full_shard for mention-composer on 58d93df4
+- st COMPLETE: six states pass, k05+k03 fail all six, texts fails BlockTexts only (run 20261228T143958Z-58d93df4be6e-d44a)
+- sc: retry-nokey + retry-newnumber did NOT fail: overlay likely misses the child binary; fix via GOFLAGS=-overlay
+- w-bz COMPLETE 6/6 (20261228T144530Z-58d93df4be6e-5e24)
+- sc done: copy-kept (intents_copy.go:294) and copy-fallback (mentions.go:1126) breaks do NOT fail TestALaterReleasesAttemptEndsNoSessionsCopy: investigate coverage (check c-no-lost-copy wants every place)
+- c-no-lost-copy needs TWO tests (EndsNoSessionsCopy + DecidesNoRoleCopy); controls v2 (put skip back) script sd.sh, run against all LaterReleases tests; is settleAbandoned (mentions.go:1126) covered at all?
+- run sd (controls v2) on 58d93df4
+- sf COMPLETE, s-bz 5/5 (20261228T144259Z-58d93df4be6e-15d2), sc (20261228T144252Z-58d93df4be6e-c113)
+- sd COMPLETE: all 6 breaks fail (20261228T145505Z-58d93df4be6e-eca8): c-no-lost-copy proven by 3 tests. sr run 20261228T145128Z-58d93df4be6e-d543 open
+- sr stopped (each break waits 12m); ss = same with 4m limit
+- open-small.sh merge|open ready, small-title.txt; 15:0xZ. OPEN: ss (Retry breaks), then @@RETRY@@ in small-body.md, then tell architect: small ready + c-no-lost-copy rests on 3 tests

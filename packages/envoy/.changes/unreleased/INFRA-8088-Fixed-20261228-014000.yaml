@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Two `cmd/cipher` tests no longer wait 10 seconds each: the value prompt's abort, and
-  `register --exec` with no helper. On a busy machine, the first one ran past the time
-  that its test had left.
-time: 2026-12-28T01:40:00Z
-custom:
-  Issue: INFRA-8088

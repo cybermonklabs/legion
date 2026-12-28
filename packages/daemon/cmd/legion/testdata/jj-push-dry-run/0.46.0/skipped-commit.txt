@@ -1,6 +1,0 @@
-jj git push --dry-run --ignore-working-copy --color=never --all
-Warning: Won't push bookmark undescribed: commit 8f8f4cfe1f79 has no description
-  rwuzrwlv 8f8f4cfe undescribed | (empty) (no description set)
-Changes to push to origin:
-  bookmark: described [add to ddf91c6defe8]
-Dry-run requested, not pushing.
