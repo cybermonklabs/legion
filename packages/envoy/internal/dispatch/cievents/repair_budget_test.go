@@ -2431,8 +2431,10 @@ func TestAMismatchingAnswerKeepsItsLeaseAndTheObjectIsReadAgain(t *testing.T) {
 // object's lock starts its lease when it took the lock. Another transaction holds acme's object's
 // lock while the pass's claim waits on it; the database's clock is read while the claim waits, and
 // the lock is then let go. GitHub cuts off the read's answer, so the claim keeps its time. The
-// claim's time is at or after that reading. The control: a claim that takes its transaction's start
-// time is before it.
+// claim's time is at or after that reading, and its answer_after, the earliest time its read's
+// answer can be stored, is that same time. The controls: a claim that takes its transaction's start
+// time is before it, and one that reads the clock apart for answer_after, or writes none, gives the
+// claim's answer another time.
 func TestAClaimsTimeIsWhenItsWriteRan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2471,21 +2473,28 @@ func TestAClaimsTimeIsWhenItsWriteRan(t *testing.T) {
 	}
 	testwait.Receive(t, "the pass that waited on the object's lock", done)
 	var claimed time.Time
-	if err := rig.pool.QueryRow(ctx, `select claimed_at from ci_receipt_debts where claimed_through > 0`).Scan(&claimed); err != nil {
+	var after *time.Time
+	if err := rig.pool.QueryRow(ctx, `select claimed_at, answer_after from ci_receipt_debts where claimed_through > 0`).
+		Scan(&claimed, &after); err != nil {
 		t.Fatalf("read the claim's time: %v", err)
 	}
 	if claimed.Before(waited) {
 		t.Errorf("the claim's time is %s, before %s, when the claim was still waiting on the object's lock",
 			claimed.Format(time.RFC3339Nano), waited.Format(time.RFC3339Nano))
 	}
+	if after == nil || !after.Equal(claimed) {
+		t.Errorf("the claim's answer_after is %v, want its time %s: one reading of the clock times both",
+			after, claimed.Format(time.RFC3339Nano))
+	}
 }
 
-// ageClaims moves every claim's time back by d, as d passing would.
+// ageClaims moves every claim's time and every answer_after back by d, as d passing would.
 func (rig *budgetRig) ageClaims(d time.Duration) {
 	rig.t.Helper()
 	if _, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_debts
-		set claimed_at = claimed_at - $1::bigint * interval '1 microsecond'
-		where claimed_at is not null and claimed_at < 'infinity'`, d.Microseconds()); err != nil {
+		set claimed_at = case when claimed_at < 'infinity' then claimed_at - $1::bigint * interval '1 microsecond' else claimed_at end,
+			answer_after = answer_after - $1::bigint * interval '1 microsecond'
+		where claimed_at < 'infinity' or answer_after is not null`, d.Microseconds()); err != nil {
 		rig.t.Fatalf("age the claims: %v", err)
 	}
 }
