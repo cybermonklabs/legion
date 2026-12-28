@@ -595,9 +595,11 @@ func TestAFailureReportedInTheWordsOfAReplacedAttemptIsRefused(t *testing.T) {
 		})
 	}
 
-	refused := fail(model.MessageSupersededByModeChange)
-	if code := decodeBody[struct{ Code string }](t, refused).Code; refused.Code != http.StatusBadRequest || code != "INVALID_MESSAGE" {
-		t.Fatalf("a failure in the server's own words: status=%d body=%s, want 400 INVALID_MESSAGE", refused.Code, refused.Body.String())
+	for _, words := range model.MessageReplacedErrors {
+		refused := fail(words)
+		if code := decodeBody[struct{ Code string }](t, refused).Code; refused.Code != http.StatusBadRequest || code != "INVALID_MESSAGE" {
+			t.Fatalf("a failure in the server's own words %q: status=%d body=%s, want 400 INVALID_MESSAGE", words, refused.Code, refused.Body.String())
+		}
 	}
 	if item := f.only(t, answersSession); item.ID != message {
 		t.Fatalf("item = %+v, want the message %s, whose attempt has not failed", item, message)
