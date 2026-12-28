@@ -104,7 +104,7 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 			r.listener.Subscribers = staticSubscribers{}
 			r.put(t, testPR, func(rec *Record) { rec.Merged = true })
 			r.requireLostPass(t, "Delete", purge, r.listener.Scan)
-			r.requirePass(t, "the scan after the lost purge", r.listener.Scan)
+			r.requirePass(t, "the scan after the lost purge", r.listener.Scan, bucketCall{"Scan", AllKeys, nil})
 			if _, _, err := r.bound.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Fatalf("the record's read after the scan that followed the lost purge answered %v, want nats.ErrKeyNotFound", err)
 			}
