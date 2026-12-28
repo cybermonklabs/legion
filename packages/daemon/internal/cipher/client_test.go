@@ -436,7 +436,7 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 		{http.StatusForbidden, `{"code":"ACCOUNT_NOT_LISTED","error":"this ServiceAccount does not log in as this service"}`},
 		{http.StatusUnauthorized, `{"code":"TOKEN_EXPIRED","error":"the ServiceAccount token has expired"}`},
 	}
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token")}
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Service: "example-daemon"}
 	for i, code := range []string{"ACCOUNT_NOT_LISTED", "TOKEN_EXPIRED"} {
 		_, err := c.Login(context.Background())
 		var api *APIError
@@ -458,6 +458,11 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 	}
 	if got := broker.loginCount(); got != 2 {
 		t.Fatalf("the broker saw %d logins, want the two refused ones and none from a missing token", got)
+	}
+	for i := range 2 {
+		if got := broker.login(i); got.service != "example-daemon" || got.identifier != "example-daemon" {
+			t.Fatalf("refused login %d asked for identifier %q and service %q, want example-daemon for both: a refused login asks for no other service", i, got.identifier, got.service)
+		}
 	}
 }
 

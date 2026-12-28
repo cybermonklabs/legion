@@ -609,6 +609,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A daemon whose login account the broker lists under another service, as a staging deployment that keeps its own daemons apart from production's does, sets `launcher_service` to that service; the broker answers any other name with `403 ACCOUNT_NOT_LISTED`.
   The daemon keeps one key for its process's life, in memory only, and proves it again at each renewal, so a renewal changes only the credential's expiry and an enrollment in flight never waits for one;
   a restart brings a new key, which the next login moves the credential to, so the pods the daemon enrolled before the restart stay its own.
+  A change of `launcher_service` that comes with a new pod for the daemon is the exception: the daemon then owns none of the enrollments it made under the old service (below).
   Each login is logged with the `service` it asked for (`agent-secrets: logged in with the daemon's ServiceAccount
   token`, or `agent-secrets: the token login failed; retrying` with the class the failure was sorted into, the schedule that class takes and the cause), and `GET /legion/v1/state`'s `agentSecretsLogin` reads its `state`:
   `none` before the first login finishes, `issued` while a credential that has not expired is held (a renewal that failed beside it included), or `failed` (daemon API contract 22).
@@ -653,6 +654,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The daemon's token login keeps its account's one credential across restarts, so it ends every pod it enrolled;
   an enrollment another credential made (a service login a person approved through a code before token logins) is refused `NOT_ENROLLING_CREDENTIAL`, and the daemon logs `supervise: agent-secrets: enrollment revocation refused; its lease ends it once its pod stops renewing`:
   it ends one lease after its pod's renewer stops, or at once when someone revokes that login on Dispatch's machine-login page by its **Credential** id (the broker's operate page, "The renew token check", gives the query that finds it), never by its machine name.
+  The same refusal meets a daemon whose `launcher_service` changed and whose own pod was replaced after it enrolled the pod: the broker lets another credential end an enrollment only where it logged in as the service that made it, so each such enrollment ends one lease after its pod's renewer stops.
 
 An issue pod's slots share a memory volume limited to 1 MiB times the pod's slot count.
 Each slot sees only its own key directory.

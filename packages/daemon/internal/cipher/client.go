@@ -190,7 +190,7 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 	}
 	now, issued := time.Now(), c.clockOrReal().Now()
 	service := c.loginService()
-	request, err := signRequestObject(key, c.URL, service, service, now)
+	request, err := signRequestObject(key, c.URL, service, now)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets login: sign request object: %w", err)
 	}

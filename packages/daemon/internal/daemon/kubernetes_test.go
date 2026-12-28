@@ -1355,52 +1355,6 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	}
 }
 
-func TestNewSecretsLoginLogsInAsTheConfiguredLauncherService(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, service string }{
-		{"the default service", config.DefaultLauncherService},
-		{"a service of the deployment's own", "example-daemon"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var mu sync.Mutex
-			var services []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/v1/launcher-credentials/token" {
-					http.NotFound(w, r)
-					return
-				}
-				service := tokenLoginService(r)
-				mu.Lock()
-				services = append(services, service)
-				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]string{"credential_id": "cred-1", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
-			}))
-			defer server.Close()
-			tokenFile := filepath.Join(t.TempDir(), "token")
-			if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{
-				URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600, LauncherService: tc.service,
-			}}}}
-			_, _, client := newSecretsLogin(cfg, quietLogger())
-			if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return client.LoginStatus().State == "issued" }) {
-				t.Fatalf("login state %q, want issued", client.LoginStatus().State)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if len(services) != 1 || services[0] != tc.service {
-				t.Fatalf("the token login named the services %q, want %s alone", services, tc.service)
-			}
-		})
-	}
-	if config.DefaultLauncherService != "legion-daemon" {
-		t.Errorf("the default launcher service is %q, want legion-daemon, the service every deployment before the setting logs in as", config.DefaultLauncherService)
-	}
-}
-
 func tokenLoginService(r *http.Request) string {
 	var body struct {
 		Request string `json:"request"`

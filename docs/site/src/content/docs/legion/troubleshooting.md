@@ -3291,14 +3291,16 @@ tells nothing: that completion decides the issue.
   each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
   that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
   cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
-- **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
-  it was sorted into and the retry schedule that class takes).
+- **`agent-secrets: the token login failed; retrying`** (an error line with the `service` the login
+  asked for, the cause, the class it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the
   [Secrets Broker](/legion/broker/) with its own ServiceAccount token, read from `token_file`, at
   every start and again before each credential expires; pods wait to be enrolled until a login
   succeeds. The answer says why: `ACCOUNT_NOT_LISTED` (the broker's `BROKER_SERVICE_LOGINS` does not
-  name the daemon's ServiceAccount for `legion-daemon`, or its entry does not name the issuer of the
-  daemon's own cluster: add it and redeploy the broker), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
+  name the daemon's ServiceAccount for the service the line's `service` names, which is the block's
+  `launcher_service`, `legion-daemon` where it sets none, or its entry does not name the issuer of
+  the daemon's own cluster: list the account for that service and redeploy the broker, or set
+  `launcher_service` to the service the broker lists the account for), `TOKEN_EXPIRED` or `TOKEN_INVALID` (the
   token file is stale, or not a token of an issuer the broker's `BROKER_K8S_OIDC_ISSUER` names for
   its audience: check the daemon's projected-token volume), `ISSUER_UNAVAILABLE` (a `503` with
   `Retry-After`: the broker has not read the issuer of the daemon's cluster yet, which its boot line

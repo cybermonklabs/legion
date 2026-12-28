@@ -248,7 +248,7 @@ const DefaultAgentSecretsAudience = "cipher"
 
 const DefaultLauncherService = "legion-daemon"
 
-var launcherServiceName = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+var launcherServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
 const (
 	agentSecretsKey           = kubernetesKey + ".agent_secrets"
@@ -311,7 +311,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 		return nil, err
 	} else if service != "" {
 		if !launcherServiceName.MatchString(service) {
-			return nil, fmt.Errorf("%s.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens", agentSecretsKey)
+			return nil, fmt.Errorf("%s.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit, since the login also sends it as a host name", agentSecretsKey)
 		}
 		block.LauncherService = service
 	}
