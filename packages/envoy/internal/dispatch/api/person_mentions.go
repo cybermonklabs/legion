@@ -6,9 +6,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -43,7 +42,7 @@ func mentionedPeople(out *[]string) func([]string, *string) error {
 	}
 }
 
-func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {
+func visiblePersonMentions(ctx context.Context, q queryer, write threads.Write, people, explicit []string) ([]string, error) {
 	viewer, restricted := restrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {
 		return people, nil
@@ -69,7 +68,7 @@ func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWr
 	return slices.DeleteFunc(people, func(login string) bool { return !isVisible(login) }), nil
 }
 
-func queuePersonMentions(ctx context.Context, q queryer, ledger *docs.Ledger, write inbox.MentionWrite, people, explicit []string, out *[]string) error {
+func queuePersonMentions(ctx context.Context, q queryer, queue writeQueue, write threads.Write, people, explicit []string, out *[]string) error {
 	people, err := visiblePersonMentions(ctx, q, write, people, explicit)
 	if err != nil {
 		return err
@@ -77,8 +76,8 @@ func queuePersonMentions(ctx context.Context, q queryer, ledger *docs.Ledger, wr
 	if len(people) == 0 {
 		return nil
 	}
-	return ledger.Queue(func(b *store.WriteBatch) error {
-		inbox.RecordMentions(b, write, people, explicit, mentionedPeople(out))
+	return queue.Queue(func(b *store.WriteBatch) error {
+		threads.Record(b, write, people, explicit, mentionedPeople(out))
 		return nil
 	})
 }

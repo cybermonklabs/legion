@@ -676,8 +676,8 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		}
 		removed, err = pinnedItemBlockNode(ctx, q, who, item, node, false, id, ref)
 	}
-	var refusal *apiError
-	if errors.As(err, &refusal) && refusal.code.V1Status() == http.StatusNotFound {
+	var refusal *apicode.Refused
+	if errors.As(err, &refusal) && refusal.Code.V1Status() == http.StatusNotFound {
 		return model.GraphNode{}, false, nil
 	}
 	return removed, err == nil, err

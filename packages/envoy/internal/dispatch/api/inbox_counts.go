@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -81,14 +82,14 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 var inboxCountRowsStatement = `
 		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
-		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until
+		       ` + inboxsql.WaitingOnExpression + `, ` + askrows.AskedOfPersonExpression + `, sn.snoozed_until
 		` + inboxsql.AskReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
 		where ` + inboxsql.InboxListedAsks("$1", inboxViewer)
 
 var (
 	inboxCountRowsOfCaller = inboxCountRowsStatement + `
-		  and ` + inboxsql.AskedOfPersonExpression + ` = $2`
+		  and ` + askrows.AskedOfPersonExpression + ` = $2`
 	inboxCountRowsOfSessions = inboxCountRowsStatement + `
 		  and a.author->>'kind' = 'session'`
 )

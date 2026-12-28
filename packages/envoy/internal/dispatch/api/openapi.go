@@ -828,7 +828,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			codes = append(codes, apicode.ProjectScopeDeployment)
 		}
 		if tooLarge != nil {
-			codes = append(codes, tooLarge.code)
+			codes = append(codes, tooLarge.Code)
 		}
 	}
 	if addressesOneSession(route) || addressesSessions(route.Body) {
@@ -848,7 +848,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.InvalidKind)
 	}
 	if tooLarge != nil && route.Body.Kind != bodyNone {
-		codes = append(codes, tooLarge.code)
+		codes = append(codes, tooLarge.Code)
 	}
 	if route.RefusesClosedOwner {
 		codes = append(codes, apicode.IssueClosed, apicode.IssueNotFound)
