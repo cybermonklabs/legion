@@ -1008,6 +1008,54 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 	}
 }
 
+// The C code of the standard library is compiled with the flags and the environment of the build,
+// as a dependency's is: a header that CPATH puts before the system's joins the key with its bytes.
+// This test sets a variable of the process, so it runs alone.
+func TestAHeaderThatTheStandardLibrarysCCodeReadsJoinsTheKeyWithItsBytes(t *testing.T) {
+	shared := t.TempDir()
+	header := filepath.Join(shared, "pwd.h")
+	define := func(value string) {
+		if err := os.WriteFile(header, []byte("#include_next <pwd.h>\n#define TESTKEYS_VALUE "+value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	define("1")
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\nimport \"os/user\"\n\nfunc N() int {\n\tif _, err := user.Current(); err != nil {\n\t\treturn 0\n\t}\n\treturn 1\n}\n"})
+	c := newUser(t, proxy, nil)
+	c.set("CGO_ENABLED", "1")
+	t.Setenv("CPATH", shared)
+	e := engine()
+	e.NeedGraph = false
+	first := c.run(e)
+	for name, key := range byName(first) {
+		if len(key) != 64 {
+			t.Fatalf("%s has no key: %s", name, key)
+		}
+	}
+	all := []string{"TestN", "TestNone"}
+	define("2")
+	second := c.run(e)
+	if got := changedTests(first, second); !slices.Equal(got, all) {
+		t.Errorf("an edit to the header that os/user reads changed the keys of %v, want %v", got, all)
+	}
+	if err := os.Remove(header); err != nil {
+		t.Fatal(err)
+	}
+	if got := changedTests(second, c.run(e)); !slices.Equal(got, all) {
+		t.Errorf("without the header the keys of %v changed, want %v", got, all)
+	}
+	// A header there is read for the names it links to, as a dependency's is.
+	if err := os.WriteFile(header, []byte("#include_next <pwd.h>\nextern long hidden __asm__(\"example.com/fixture/use.Hidden\");\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range byName(c.run(e)) {
+		if !strings.Contains(key, "os/user links to example.com/fixture/use.Hidden") {
+			t.Errorf("with a header that names our variable %s has %q, want no key", name, key)
+		}
+	}
+}
+
 func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing.T) {
 	t.Parallel()
 	cc := filepath.Join(t.TempDir(), "cc")
@@ -1031,7 +1079,8 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 		}
 	}
 	answer("exit 1")
-	const want = "example.com/third compiles C, and "
+	// runtime/cgo, which the cgo package imports, is the first package the run compiles C of.
+	const want = " compiles C, and "
 	for name, key := range byName(c.run(e)) {
 		if !strings.Contains(key, want) || !strings.Contains(key, "does not list its include directories") {
 			t.Errorf("%s has %q, want no key because the compiler does not answer", name, key)
@@ -1183,8 +1232,10 @@ func TestACgoFileIsParsedOnceAndItsCompilerAskedOnEveryRun(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cc, calls := filepath.Join(dir, "cc"), filepath.Join(dir, "calls")
+	// The calls about the files of the module alone are counted; runtime/cgo, which the cgo package
+	// imports, is compiled too.
 	const script = `#!/bin/sh
-case " $* " in *" -MT "*) echo asked >> %s ;; esac
+case " $* " in *" -MT "*"/example.com/third@"*) echo asked >> %s ;; esac
 exec gcc "$@"
 `
 	if err := os.WriteFile(cc, fmt.Appendf(nil, script, calls), 0o755); err != nil {
@@ -1400,17 +1451,17 @@ func TestTwoListsOfHeadersAreNeverOneName(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if first, other := compiledKey(pkg, "/mod/third.go", c.one), compiledKey(pkg, "/mod/third.go", c.other); first == other {
+			if first, other := compiledKey(pkg, pkg.Root, "/mod/third.go", c.one), compiledKey(pkg, pkg.Root, "/mod/third.go", c.other); first == other {
 				t.Errorf("%v and %v have the one key %s", c.one, c.other, first)
 			}
 		})
 	}
-	if compiledKey(pkg, "/mod/one.c", []string{"/mod/value.h"}) == compiledKey(pkg, "/mod/two.c", []string{"/mod/value.h"}) {
+	if compiledKey(pkg, pkg.Root, "/mod/one.c", []string{"/mod/value.h"}) == compiledKey(pkg, pkg.Root, "/mod/two.c", []string{"/mod/value.h"}) {
 		t.Error("two files that read one header have the same key, so a trade between them would not show")
 	}
 	// The bytes of a header outside the module are in the key already. Which file reads which of
 	// them is not, unless each file names the ones it reads.
-	if compiledKey(pkg, "/mod/one.c", []string{"/outside/a.h"}) == compiledKey(pkg, "/mod/one.c", []string{"/outside/b.h"}) {
+	if compiledKey(pkg, pkg.Root, "/mod/one.c", []string{"/outside/a.h"}) == compiledKey(pkg, pkg.Root, "/mod/one.c", []string{"/outside/b.h"}) {
 		t.Error("a file that reads another header outside the module has the same key")
 	}
 }

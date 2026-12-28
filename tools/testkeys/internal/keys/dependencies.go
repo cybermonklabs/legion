@@ -122,8 +122,17 @@ func isUnread(name string) bool {
 
 func (r *run) links(ctx context.Context) (links, error) {
 	parts := []string{linksFormat, r.e.Analyser}
-	var deps []*pkgState
+	var deps, std []*pkgState
 	for _, st := range r.states {
+		// The files of the standard library are the toolchain's; a header that its C code reads
+		// outside it is read as a dependency's is.
+		if st.pkg.Std && len(st.outside) > 0 {
+			std = append(std, st)
+			parts = append(parts, st.pkg.ID, "std")
+			for _, name := range st.outside {
+				parts = append(parts, "reads", name, r.headers[name])
+			}
+		}
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {
 			deps = append(deps, st)
 			parts = append(parts, st.pkg.ID, st.pkg.Module)
@@ -150,6 +159,11 @@ func (r *run) links(ctx context.Context) (links, error) {
 	l = links{Format: linksFormat}
 	for _, st := range deps {
 		if err := l.read(st.pkg, slices.Concat(st.pkg.GoFiles, st.pkg.Others, st.reads, st.outside)); err != nil {
+			return links{}, err
+		}
+	}
+	for _, st := range std {
+		if err := l.read(st.pkg, st.outside); err != nil {
 			return links{}, err
 		}
 	}

@@ -474,6 +474,17 @@ func isCompiled(file string) bool {
 	return false
 }
 
+// goAssembly says whether the go command gives an assembly file of a cgo package to Go's assembler
+// rather than to gcc: in runtime/cgo, the files whose names do not begin with gcc_, since "gcc only
+// gets the gcc_* files" there (cmd/go/internal/work/exec.go).
+func goAssembly(pkg *golist.Package, file string) bool {
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".s", ".sx":
+		return pkg.Std && pkg.Path == "runtime/cgo" && !strings.HasPrefix(filepath.Base(file), "gcc_")
+	}
+	return false
+}
+
 func within(path, dir string) bool { return strings.HasPrefix(path, dir+string(filepath.Separator)) }
 
 func (r *run) preprocess(ctx context.Context) error {
@@ -487,12 +498,15 @@ func (r *run) preprocess(ctx context.Context) error {
 		}
 	}
 	for _, st := range r.states {
-		if st.pkg.Own || st.pkg.Std {
+		// The C code of the standard library is compiled with the flags and the environment of
+		// the build, as a dependency's is. Its Go assembly is not C, and Bazel builds it with a
+		// toolchain of its own.
+		if st.pkg.Own || st.pkg.Std && (len(st.pkg.CgoFiles) == 0 || r.e.BazelRoot != "") {
 			continue
 		}
 		for _, file := range slices.Concat(st.pkg.CgoFiles, st.pkg.Others) {
 			cgo := slices.Contains(st.pkg.CgoFiles, file)
-			if !cgo && !isCompiled(file) {
+			if !cgo && (!isCompiled(file) || goAssembly(st.pkg, file)) {
 				continue
 			}
 			if r.e.BazelRoot != "" || len(st.pkg.CgoFiles) == 0 && strings.EqualFold(filepath.Ext(file), ".s") {
@@ -572,7 +586,7 @@ func (r *run) preprocess(ctx context.Context) error {
 			read = filepath.Clean(read)
 			switch {
 			case seen[u.st][read]:
-			case within(read, u.st.pkg.Root):
+			case within(read, r.root(u.st.pkg)):
 				u.st.reads = append(u.st.reads, read)
 			case slices.ContainsFunc(c.system, func(dir string) bool { return within(read, dir) }):
 			default:
@@ -602,19 +616,29 @@ func (r *run) preprocess(ctx context.Context) error {
 		if u.err != nil {
 			continue
 		}
-		r.compiled = append(r.compiled, compiledKey(u.st.pkg, u.file, u.reads))
+		r.compiled = append(r.compiled, compiledKey(u.st.pkg, r.root(u.st.pkg), u.file, u.reads))
 	}
 	return nil
 }
 
-// compiledKey names one compiled file of a dependency with the headers it reads: a header of the
-// file's own module by its path inside the module, never by this machine's path, so that two
-// machines make one key, and any other by the path it was read at, whose bytes are in the key
-// beside this. The parts are hashed rather than joined, since a file name may hold any character
-// that a join would use to part them, and two lists that read as one would hide a change.
-func compiledKey(pkg *golist.Package, file string, reads []string) string {
+// root is the directory whose headers a package reads as its own: those of its module, which the
+// module's checksum fixes, or for the standard library those of the toolchain, which its version
+// fixes.
+func (r *run) root(pkg *golist.Package) string {
+	if pkg.Std {
+		return filepath.Join(r.bin.GOROOT, "src")
+	}
+	return pkg.Root
+}
+
+// compiledKey names one compiled file of a dependency with the headers it reads: a header under
+// root, the package's own, by its path there, never by this machine's path, so that two machines
+// make one key, and any other by the path it was read at, whose bytes are in the key beside this.
+// The parts are hashed rather than joined, since a file name may hold any character that a join
+// would use to part them, and two lists that read as one would hide a change.
+func compiledKey(pkg *golist.Package, root, file string, reads []string) string {
 	inModule := func(path string) (string, bool) {
-		rel, ok := strings.CutPrefix(filepath.Clean(path), pkg.Root+string(filepath.Separator))
+		rel, ok := strings.CutPrefix(filepath.Clean(path), root+string(filepath.Separator))
 		return filepath.ToSlash(rel), ok
 	}
 	name, _ := inModule(file)
