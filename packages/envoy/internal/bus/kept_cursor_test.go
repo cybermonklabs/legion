@@ -59,12 +59,12 @@ func TestAKeptRoleCursorsClaimIsOutstandingOnlyWhileItIsYoungerThanTheWindow(t *
 	t.Parallel()
 	stored := time.Now()
 	claimed := bus.KeptRoleCursor{Kept: 4, Claiming: 5}
-	for _, age := range []time.Duration{0, bus.KeptRoleClaimWindow - time.Millisecond} {
+	for _, age := range []time.Duration{0, bus.KeptRoleClaimWindow - time.Millisecond, 60*time.Second - time.Millisecond} {
 		if !claimed.ClaimOutstanding(stored, func() time.Time { return stored.Add(age) }) {
 			t.Fatalf("a claim %s old is not outstanding, want it held: the walk that wrote it may be forwarding that copy now", age)
 		}
 	}
-	for _, age := range []time.Duration{bus.KeptRoleClaimWindow, bus.KeptRoleClaimWindow + time.Minute} {
+	for _, age := range []time.Duration{bus.KeptRoleClaimWindow, bus.KeptRoleClaimWindow + time.Minute, 60 * time.Second} {
 		if claimed.ClaimOutstanding(stored, func() time.Time { return stored.Add(age) }) {
 			t.Fatalf("a claim %s old is outstanding, want it free: a walk cannot outlive %s, so the copy it claimed is the next walk's",
 				age, bus.KeptRoleClaimWindow)
