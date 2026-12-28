@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What the engine asks of a language. [`Program`] asks a program; a test or a tool in Rust can answer by itself.
 pub trait Plugin {
@@ -30,9 +30,10 @@ pub trait Plugin {
     fn places(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
-    /// Since when what it answers may come from what it read: the start of its process where it may answer from what it
-    /// read then, as a program that names a load may. `None` where it reads at each request what an answer rests on.
-    fn reads_from(&self) -> Option<Instant> {
+    /// Since when what it answers may come from what it read, on the steady clock and on the system clock: the start of its
+    /// process where it may answer from what it read then, as a program that names a load may. `None` where it reads at each
+    /// request what an answer rests on.
+    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
         None
     }
     /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
@@ -169,6 +170,8 @@ pub struct Program {
     /// When this process of the program started, and how many processes of it started: its first line has to come within
     /// [`greeting_limit`] of its start.
     launched: Instant,
+    /// When this process started, by the system clock.
+    launched_at: SystemTime,
     starts: u32,
     /// Where the thread that reads its lines takes the times of each `ran` line.
     clock: Arc<Mutex<Option<Clock>>>,
@@ -197,7 +200,7 @@ impl Program {
             return Err(Error::new("its command is empty"));
         }
         let clock = Arc::new(Mutex::new(None));
-        let launched = Instant::now();
+        let (launched, launched_at) = (Instant::now(), SystemTime::now());
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
         Ok(Self {
@@ -219,6 +222,7 @@ impl Program {
             ended: 0,
             load: None,
             launched,
+            launched_at,
             starts: 1,
             clock,
         })
@@ -451,8 +455,8 @@ impl Plugin for Program {
         self.ended
     }
 
-    fn reads_from(&self) -> Option<Instant> {
-        self.load.as_ref().map(|_| self.launched)
+    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
+        self.load.as_ref().map(|_| (self.launched, self.launched_at))
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
@@ -503,10 +507,10 @@ impl Plugin for Program {
 
     fn restart(&mut self) -> Result<()> {
         self.process.kill();
-        let launched = Instant::now();
+        let (launched, launched_at) = (Instant::now(), SystemTime::now());
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
-        (self.launched, self.starts) = (launched, self.starts + 1);
+        (self.launched, self.launched_at, self.starts) = (launched, launched_at, self.starts + 1);
         (self.events, self.open, self.said) = (VecDeque::new(), HashMap::new(), Names::default());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;

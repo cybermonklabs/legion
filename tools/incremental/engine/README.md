@@ -237,6 +237,8 @@ Name a program that loads the project in the same way:
   Where the load program does not start, no unit that rests on the load is kept in that run.
 - Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.
   So the engine keeps an answer that does not rest on the load for the next run only where nothing that it rests on changed since that start.
+  A unit that it runs from what it read at its start gives, in `asked`, the answer that it got for each such question, never the question alone.
+  An asker of such a program may not have a standpoint that the engine answers, such as a file: the engine ends with an error that says that it does not support that pairing yet. A standpoint that is a question of your own, `own`, is fine.
 - With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
 - `status` starts no load program, so it cannot know about a unit whose record rests on the load.
   It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.

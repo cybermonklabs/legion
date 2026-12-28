@@ -747,7 +747,7 @@ impl Today {
         let made = self.made(from);
         let fresh = self.asked_at.get();
         let read_from = from.plugin.as_deref().and_then(Plugin::reads_from);
-        let layers_began = self.began.map(|began| read_from.map_or(began, |then| began.back_to(then)));
+        let layers_began = self.began.map(|began| read_from.map_or(began, |(then, at)| began.back_to(then, at)));
         for (key, found, rests_on, is_layer) in layers {
             let (began, seen) = if is_layer { (layers_began, &mut seen_by_layers) } else { (self.began, &mut seen) };
             let mut steady = found.answer != Answer::Unknown || found.by_asker;

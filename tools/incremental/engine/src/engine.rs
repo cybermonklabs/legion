@@ -861,7 +861,11 @@ impl<'a> Engine<'a> {
         self.find(None, &first)?;
         let mut candidates = Vec::with_capacity(units.len());
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        let names_a_load = self.plugin.as_deref().and_then(Plugin::reads_from).is_some();
         for (unit, first) in units.iter().zip(first.chunks(2)) {
+            if let Some(standpoint) = unit.standpoint.as_ref().filter(|_| names_a_load && unit.asker.is_some()) {
+                refuse_standpoint(&unit.unit, standpoint)?;
+            }
             let asks: Asks = self.read(first[1])?.unwrap_or_default();
             let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
             let known = asks.asks.iter().map(|question| self.number(question.clone()));
@@ -1961,6 +1965,20 @@ fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes) -> Notes {
         facts.notes.number(note)
     };
     list.iter().map(with).collect()
+}
+
+/// Refuses the standpoint of an asker that the engine answers itself, where the plug-in names a load. Such a plug-in may
+/// answer an asker from what it read at its start, and a record stated anew or given its answers for all could pair that
+/// answer with a look at the standpoint after an edit. Nothing in the engine keeps the two apart yet.
+fn refuse_standpoint(unit: &str, standpoint: &Question) -> Result<()> {
+    match standpoint {
+        Question::Own(..) | Question::Units(_) | Question::Asks(_) | Question::MayKeep(_) => Ok(()),
+        _ => Err(Error::new(format!(
+            "{unit}: its asker has the standpoint {}, which the engine answers, and the plug-in names a load: the engine \
+             does not support that pairing yet",
+            text(standpoint)
+        ))),
+    }
 }
 
 fn text(question: &Question) -> String {

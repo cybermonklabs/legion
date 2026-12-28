@@ -128,12 +128,15 @@ impl Moment {
         if self.clock <= other.clock { self } else { other }
     }
 
-    /// The moment at `then`, where that is earlier: what changed at or after `then` is a change since it. A file time can
-    /// be up to a tick behind the clock, so it goes back one tick more for those.
-    pub fn back_to(self, then: Instant) -> Self {
+    /// The moment at `then`, which the system clock gave as `system_then`, where that is earlier: what changed at or after
+    /// `then` is a change since it. The steady clock does not count a time in which the machine slept, and the system clock
+    /// can be put forward, so the time for the files is the earlier of the two ways back. A file time can be up to a tick
+    /// behind the clock, so it goes back one tick more.
+    pub fn back_to(self, then: Instant, system_then: SystemTime) -> Self {
         match self.clock.checked_duration_since(then) {
             Some(back) if !back.is_zero() => {
-                Self { time: self.time - back - TICK, system: self.system - back, clock: then }
+                let time = (self.time - back).min(system_then) - TICK;
+                Self { time, system: self.system - back, clock: then }
             }
             _ => self,
         }
@@ -847,6 +850,36 @@ mod tests {
         let steady = since(Moment::now(SystemTime::now()));
         fs::remove_dir_all(&root).unwrap();
         assert_eq!((lost, steady), (Since::CannotTell, Since::Same));
+    }
+
+    #[test]
+    fn a_moment_taken_back_sees_an_edit_since_then_and_not_one_before() {
+        let root = std::env::temp_dir().join(format!("incremental-back-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("old"), "1").unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        let (then, system_then) = (Instant::now(), SystemTime::now());
+        std::thread::sleep(2 * TICK);
+        fs::write(root.join("in"), "2").unwrap();
+        std::thread::sleep(2 * TICK);
+        let world = World::new(&root);
+        let since = |path: &str, moment| world.since(&Question::File(path.to_owned()), moment, false);
+        let (now, back) = (Moment::now(SystemTime::now()), Moment::now(SystemTime::now()).back_to(then, system_then));
+        let seen = [since("in", now), since("in", back), since("old", back)];
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen, [Since::Same, Since::Changed, Since::Same]);
+    }
+
+    #[test]
+    fn a_moment_taken_back_keeps_an_edit_since_then_where_the_system_clock_went_forward() {
+        let (then, system_then) = (Instant::now(), SystemTime::now());
+        std::thread::sleep(TICK);
+        // The system clock was put forward by an hour since then, or the machine slept for an hour, which the steady clock
+        // does not count.
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        let back = Moment { time: ahead, system: ahead, clock: Instant::now() }.back_to(then, system_then);
+        assert!(back.time < system_then, "an edit after then has an earlier time than the moment taken back");
     }
 
     #[test]

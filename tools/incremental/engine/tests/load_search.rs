@@ -12,7 +12,8 @@
 //!   one, which the build from nothing makes anew: there the unit has to have what running it now gives instead.
 //! - A unit that the run kept without the plug-in being asked its param in that run was kept on a layer. Where its param
 //!   rests on the load, that is a wrong keep: no layer that rests on the load is kept for another run. A unit that another
-//!   makes is left to the comparison: its param is its line of `map.txt` whether its maker is free or not.
+//!   makes, whose maker was free in an earlier state, is left to the comparison: its param is its line of `map.txt` whether
+//!   its maker is free or not.
 //! - Where the load did not hold (`load: nothing that rests on it is kept`), each unit whose param rests on the load ran.
 //! - A unit that ran has to have what running it now gives (`loadgen-plugin expect`), where what it read cannot have
 //!   changed after it read it: the output of a unit that it needs, read when it ran, or an output that is the same since
@@ -800,8 +801,11 @@ impl Search {
                 ("ran", ..) => self.counts.ran += 1,
                 // A unit that another makes has its line of `map.txt` as its param, whether its maker says `free` or not,
                 // and its free answer rests on `map.txt` alone: a layer of it from a time when its maker was free holds while
-                // `map.txt` is the same, also after its maker lost `free`. The comparison judges it, as any keep on a layer.
-                (_, false, false) if unit.contains('.') => self.counts.kept_on_a_layer += 1,
+                // `map.txt` is the same, also after its maker lost `free`. Where its maker was free in an earlier state, the
+                // comparison judges it, as any keep on a layer.
+                (_, false, false) if unit.contains('.') && self.before.iter().any(|(_, state)| state.is_free(unit)) => {
+                    self.counts.kept_on_a_layer += 1;
+                }
                 (_, false, false) => {
                     return fault(format!(
                         "{unit}: A WRONG KEEP: \"{word}\" on a layer that rests on the load: the plug-in was not asked its \
@@ -1636,6 +1640,22 @@ impl Case {
         text(&self.root().join(format!("out/u{unit}.txt")))
     }
 
+    /// How many times the plug-in itself answered the param of a unit (`state/asked.log`).
+    fn asked(&self, unit: usize) -> usize {
+        let log = fs::read_to_string(self.root().join("state/asked.log")).unwrap_or_default();
+        log.lines().filter(|line| *line == format!("u{unit}")).count()
+    }
+
+    /// Two runs, and then one where nothing changed, in which u1 is kept on its layer: the plug-in is not asked its param. A
+    /// repair that kept no layer would pass the rest of a test.
+    fn kept_on_its_layer(&self) {
+        self.run();
+        self.run();
+        let asked = self.asked(1);
+        let (said, errors) = self.run();
+        assert_eq!((said["u1"].as_str(), self.asked(1)), ("kept", asked), "nothing changed: {errors}");
+    }
+
     /// What `out/<unit>.txt` has to hold, where the only source of its param is the output of the unit `of` as it is now.
     fn made_from(&self, unit: usize, of: usize) -> String {
         let spec = &self.state.units[unit];
@@ -1771,9 +1791,12 @@ fn a_load_that_never_holds_costs_one_pass_more_and_no_more() {
 #[test]
 fn a_layer_does_not_pair_what_the_plugin_read_at_its_start_with_a_look_after_an_edit() {
     let mut case = Case::new("start", &[("p1", &["q:lazy"]), ("p0", &["q:lazy", "needs:u0", "free"])]);
-    case.run();
-    assert_eq!(case.run().0["u1"], "kept", "nothing changed");
-    case.run_at(&["after-load", "load-program"], |case| case.words(1, "p0", &["q:hid", "needs:u0"]));
+    case.kept_on_its_layer();
+    let (said, errors) =
+        case.run_at(&["after-load", "load-program"], |case| case.words(1, "p0", &["q:hid", "needs:u0"]));
+    assert!(!errors.contains("load: nothing that rests on it is kept"), "the load did not hold: {errors}");
+    // The edit came while the run went on, after the plug-in read the words: it counts in the next run.
+    assert_eq!(said["u1"], "kept", "{errors}");
     let (said, errors) = case.run();
     assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
     assert_eq!(said["u1"], "ran", "{errors}");
@@ -1784,11 +1807,11 @@ fn a_layer_does_not_pair_what_the_plugin_read_at_its_start_with_a_look_after_an_
 #[test]
 fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
     let mut case = Case::new("anew", &[("p1", &["q:lazy"]), ("p0", &["q:lazy", "needs:u0", "free"])]);
-    case.run();
-    assert_eq!(case.run().0["u1"], "kept", "nothing changed");
-    let (_, errors) =
+    case.kept_on_its_layer();
+    let (said, errors) =
         case.run_at(&["after-load", "load-program-read"], |case| case.words(1, "p0", &["q:hid", "needs:u0"]));
     assert!(errors.contains("load: nothing that rests on it is kept"), "the load held: {errors}");
+    assert_eq!(said["u1"], "ran", "u1 rests on the load now, and runs in the second pass: {errors}");
     let (said, errors) = case.run();
     assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
 }

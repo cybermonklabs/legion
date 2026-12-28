@@ -1231,6 +1231,40 @@ fn each_asker_gets_its_own_answers_from_one_request() {
     }
 }
 
+/// A plug-in that names a load may answer an asker from what it read at its start. The engine does not yet keep that apart
+/// from its own look at a standpoint that it answers itself, so it refuses that pairing, and only that one.
+#[test]
+fn a_plugin_that_names_a_load_may_not_give_an_asker_a_standpoint_that_the_engine_answers() {
+    let load = json!({"command": ["true"]});
+    let cases = [
+        (Some(load.clone()), json!({"file": "view.txt"}), false),
+        (Some(load), json!({"own": ["view", "A"]}), true),
+        (None, json!({"file": "view.txt"}), true),
+    ];
+    for (load, standpoint, is_allowed) in cases {
+        let scratch = Scratch::new();
+        scratch.write("view.txt", "A sees x");
+        let mut greeting = json!({"speaks": 3, "name": "program", "version": "1"});
+        if let Some(load) = &load {
+            greeting["load"] = load.clone();
+        }
+        let command = vec![
+            env!("CARGO_BIN_EXE_test-plugin").into(),
+            "standpoint".into(),
+            greeting.to_string().into(),
+            standpoint.to_string().into(),
+        ];
+        let case = format!("load {load:?}, standpoint {standpoint}");
+        match run(&scratch, command, 1) {
+            Ok(ends) => assert!(is_allowed && ends.iter().any(|(unit, _)| unit == "u"), "{case}: {ends:?}"),
+            Err(error) => assert!(
+                !is_allowed && error.to_string().contains("does not support that pairing yet"),
+                "{case}: {error}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_changes_it() {
     let scratch = Scratch::new();

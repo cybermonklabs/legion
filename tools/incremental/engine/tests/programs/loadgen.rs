@@ -73,14 +73,16 @@ fn log(name: &str, line: &str) {
 }
 
 /// Where `state/hook-<name>` is there: removes it, writes `state/at-<name>`, and waits until `state/go-<name>` is there,
-/// which it removes, for a minute at most. So a test can edit at that moment. The load leaves `state` out.
+/// which it removes. So a test can edit at that moment. Where that does not come within a minute, it fails, so that no test
+/// goes on beside its moment. The load leaves `state` out.
 fn wait_at(name: &str) {
     if fs::remove_file(format!("state/hook-{name}")).is_err() {
         return;
     }
     fs::write(format!("state/at-{name}"), "").expect("its state");
     let began = Instant::now();
-    while fs::remove_file(format!("state/go-{name}")).is_err() && began.elapsed() < Duration::from_secs(60) {
+    while fs::remove_file(format!("state/go-{name}")).is_err() {
+        assert!(began.elapsed() < Duration::from_secs(60), "state/go-{name} did not come within a minute");
         std::thread::sleep(Duration::from_millis(2));
     }
 }
