@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -139,20 +141,47 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newRenewalRig(t, renewalLease)
+			var polls testwait.Stream[string]
+			rig := newRenewalRig(t, renewalLease, ciphertest.WithObserver(func(call *http.Request) {
+				if call.Method == http.MethodGet && call.URL.Query().Has("wait") {
+					if id, ok := strings.CutPrefix(call.URL.Path, "/v1/requests/"); ok {
+						polls.Add(id)
+					}
+				}
+			}))
 			setup := rig.leaseExpiry()
+			initialRenewer := 0
+			if row.killed {
+				if code, stdout, stderr := rig.runReaped("self"); code != 0 {
+					t.Fatalf("self before the waiting use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+				}
+				initialRenewer = rig.renewerAfter(setup)
+				rig.holdReaped(initialRenewer)
+				unlock, held, err := tryRenewerLock(filepath.Join(rig.renewalDir(), renewalLockFile), false)
+				if unlock != nil {
+					unlock()
+				}
+				if err != nil || !held {
+					t.Fatalf("the stopped renewer %d holds its lock: %v (%v); want the lock held before the use command starts", initialRenewer, held, err)
+				}
+				rig.setEnrollmentLease(rig.enrollmentID, setupLease)
+			}
 			var cmd *exec.Cmd
 			var stdout, stderr bytes.Buffer
-			var waited sync.WaitGroup
+			waited := make(chan struct{})
 			if row.waits {
 				cmd = rig.machine.command(rig.useSecret(heldGrant)...)
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				if err := cmd.Start(); err != nil {
 					t.Fatal(err)
 				}
-				waited.Add(1)
-				go func() { defer waited.Done(); _ = cmd.Wait() }()
-				defer func() { _ = cmd.Process.Kill(); waited.Wait() }()
+				go func() { defer close(waited); _ = cmd.Wait() }()
+				defer func() {
+					_ = cmd.Process.Kill()
+					if _, ended := testwait.Within(waited, testwait.CleanupShare()); !ended {
+						t.Errorf("the waiting use command did not exit within %s after it was killed", testwait.CleanupShare())
+					}
+				}()
 			} else if code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m"); code != exitPending {
 				t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
 			}
@@ -160,10 +189,12 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 				requests := rig.requests()
 				return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
 			})
-			rig.waitRenewed(setup)
+			if !row.killed {
+				rig.waitRenewed(setup)
+			}
 			killed := 0
 			if row.killed {
-				killed = rig.killRenewerOncePending(pending.ID, cmd.Process.Pid)
+				killed = rig.killRenewerOncePending(pending.ID, cmd.Process, initialRenewer, &polls)
 			}
 
 			rig.waitLeases(4)
@@ -181,7 +212,7 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 				}
 				return
 			}
-			waited.Wait()
+			testwait.Receive(t, "the use command to exit after its person approved", waited)
 			if code := cmd.ProcessState.ExitCode(); code != 0 || strings.TrimSpace(stdout.String()) != strconv.Itoa(len(renewalSecretValue)) {
 				t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want the value once its person approved", code, stdout.String(), stderr.String())
 			}
@@ -189,7 +220,6 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
@@ -197,7 +227,7 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		rig.grantNow()
 		renewer := rig.useAutoSecret()
 		rig.waitRenewed(rig.leaseExpiry())
-		release := rig.holdProcess(renewer)
+		release := rig.holdReaped(renewer)
 		rig.endGrants()
 		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
 		if code, stdout, stderr := rig.machine.run("self"); code != 0 {
@@ -270,7 +300,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
 		rig.useAutoSecret()
-		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
+		if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
 			t.Fatal(err)
 		}
 		rig.requireRenewalEnds("permanently refused by the broker AGENT_SECRETS_URL names: HTTP 401 ENROLLMENT_NOT_LIVE")
@@ -285,12 +315,12 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	rig.holdGrant()
 	renewer := rig.renewerAfter(setup)
 	ended, next := rig.enrollmentID, uuid.NewString()
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+	if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
 		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from enrollments where id = $1`,
 		ended, next, setupLease.Seconds()); err != nil {
 		t.Fatal(err)
 	}
-	release := rig.holdProcess(renewer)
+	release := rig.holdReaped(renewer)
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
 	rig.holdGrant()
@@ -304,7 +334,7 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 		}
 		return rig.leaseExpiry().After(made)
 	})
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
+	if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
 		t.Fatal(err)
 	}
 
@@ -381,4 +411,114 @@ func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 				pids, rig.enrollmentLive(), renewer, rig.renewerLog())
 		}
 	}
+}
+
+func TestAStoppedProcessIsReleasedByItsHandle(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"continued", "reaped before release", "reaped before cleanup"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			rig := &renewalRig{t: t}
+			start := func() *exec.Cmd {
+				t.Helper()
+				cmd := exec.Command("sleep", "30")
+				cmd.Env = []string{"PATH=/usr/bin:/bin"}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				})
+				return cmd
+			}
+			held, named := start(), start()
+			report := func(cmd *exec.Cmd, events int) unix.Siginfo {
+				t.Helper()
+				var info unix.Siginfo
+				var waitErr error
+				err := cmd.Process.WithHandle(func(handle uintptr) {
+					waitErr = unix.Waitid(unix.P_PIDFD, int(handle), &info, events|unix.WNOWAIT|unix.WNOHANG, nil)
+				})
+				if err := errors.Join(err, waitErr); err != nil {
+					t.Fatalf("read child process %d's state: %v", cmd.Process.Pid, err)
+				}
+				return info
+			}
+			if err := named.Process.Signal(unix.SIGSTOP); err != nil {
+				t.Fatal(err)
+			}
+			rig.waitFor("the process named by the numeric pid to stop", func() bool {
+				return report(named, unix.WSTOPPED).Code == cldStopped
+			})
+			assertNamedStopped := func() {
+				t.Helper()
+				if info := report(named, unix.WCONTINUED); info.Signo != 0 {
+					t.Fatalf("process %d, which only the numeric pid names, reported si_code %d after the rig signalled the process its handle holds; want it still stopped and never continued", named.Process.Pid, info.Code)
+				}
+				if info := report(named, unix.WSTOPPED); info.Code != cldStopped {
+					t.Fatalf("process %d, which only the numeric pid names, reports si_signo %d si_code %d; want it still stopped (si_code %d)", named.Process.Pid, info.Signo, info.Code, cldStopped)
+				}
+			}
+			t.Cleanup(assertNamedStopped)
+			release := rig.stopProcess(named.Process.Pid, rig.childPIDFD(held.Process))
+			rig.waitFor("the process held by its handle to stop", func() bool {
+				assertNamedStopped()
+				return report(held, unix.WSTOPPED).Code == cldStopped
+			})
+			if when == "continued" {
+				release()
+				rig.waitFor("the process held by its handle to continue", func() bool {
+					assertNamedStopped()
+					return report(held, unix.WCONTINUED).Code == cldContinued
+				})
+				release()
+				return
+			}
+			if err := held.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			var exited *exec.ExitError
+			if err := held.Wait(); !errors.As(err, &exited) || exited.ExitCode() != -1 {
+				t.Fatalf("the held process after SIGKILL: %v; want a signal exit", err)
+			}
+			if when == "reaped before release" {
+				release()
+				release()
+			}
+		})
+	}
+}
+
+func TestARenewerHandleRefusesAProcessItsIdentityCheckRefuses(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "30")
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	pid := cmd.Process.Pid
+	var asked []int
+	fd, err := renewalPIDFD(pid, func(checked int) bool {
+		asked = append(asked, checked)
+		return false
+	})
+	if err == nil {
+		_ = unix.Close(fd)
+	}
+	if !errors.Is(err, unix.ESRCH) || fd != -1 {
+		t.Fatalf("renewalPIDFD(%d) when the identity check refuses the process = fd %d, %v; want -1 and ESRCH", pid, fd, err)
+	}
+	if len(asked) != 1 || asked[0] != pid {
+		t.Fatalf("renewalPIDFD(%d) asked the identity check about %v; want only %d", pid, asked, pid)
+	}
+	fd, err = renewalPIDFD(pid, func(int) bool { return true })
+	if err != nil {
+		t.Fatalf("renewalPIDFD(%d) when the identity check accepts the process: %v", pid, err)
+	}
+	_ = unix.Close(fd)
 }
