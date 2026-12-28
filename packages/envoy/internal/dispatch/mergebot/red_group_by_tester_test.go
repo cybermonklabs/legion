@@ -462,6 +462,44 @@ func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *t
 	}
 }
 
+func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	var landed string
+	records.beforeConfirm = func(layers []mergebot.MergeLayer) error {
+		for _, layer := range layers {
+			if layer.Number == 4 {
+				landed = layer.Commit
+				records.beforeConfirm = nil
+				g.pushMain()
+				return fmt.Errorf("the process stopped before recording the last merge")
+			}
+		}
+		return nil
+	}
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	if len(g.merges()) != len(started.Members) || landed == "" || g.main == landed {
+		t.Fatalf("control did not interrupt confirmation after the last merge: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
+	}
+	posts, merges := g.posts(), g.merges()
+	r.b.Modes[stagingRepo] = mergebot.ModeStage
+	r.step(t)
+	if !slices.Equal(g.posts(), posts) || !slices.Equal(g.merges(), merges) {
+		t.Fatalf("recovering the last squash in stage mode sent new GitHub writes: %v", g.calls)
+	}
+	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
+	calls := slices.Clone(g.calls)
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 1 || records.writes[0].commit != landed || !slices.Equal(g.calls, calls) {
+		t.Fatalf("stage-mode recovery wrote %+v and called GitHub writes %v, want a record at %s and no additional GitHub writes", records.writes, g.calls, landed)
+	}
+}
+
 func TestMergeBotRedGroupKeepsTheAcceptedEvidenceLocation(t *testing.T) {
 	requireDatabaseInCI(t)
 	r, g, records, finish := testerBuildStaging(t)

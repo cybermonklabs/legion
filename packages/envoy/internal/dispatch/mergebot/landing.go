@@ -56,6 +56,12 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 func (l *landing) step(ctx context.Context) error {
 	mode := l.b.Modes.Of(l.s.Repo)
 	if mode == ModeStage {
+		if l.s.Tester == TesterBuild && l.s.StartedMode == ModeLand && l.s.EndedMode == ModeLand {
+			recovered, err := l.recoverFinishedLanding(ctx)
+			if err != nil || recovered {
+				return err
+			}
+		}
 		return l.stop(ctx, "land mode changed to stage")
 	}
 	if !finishesLanding(mode) {
@@ -786,6 +792,44 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 	}
 	_, err = l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
 	return err
+}
+
+func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return false, err
+	}
+	units := StagingUnits(l.s.Members)
+	mainAt := l.s.BaseSHA
+	for i, unit := range units {
+		if action, confirmed := confirmedIn(merges, unit); confirmed {
+			mainAt = action.top().Commit
+			continue
+		}
+		if i != len(units)-1 {
+			return false, nil
+		}
+		at := slices.IndexFunc(merges, func(a MergeAction) bool {
+			return a.of(unit) && a.Action == MergeSuccessPosted && a.Refused == "" && a.Main == mainAt
+		})
+		if at < 0 {
+			return false, nil
+		}
+		action := merges[at]
+		layers, unmerged, err := layerMerges(ctx, l.reads, l.s.Repo, action)
+		if err != nil || len(unmerged) != 0 {
+			return false, err
+		}
+		commits, reason, err := readChain(ctx, l.reads, l.s.Repo, mainAt, layers)
+		if err != nil || reason != "" || commits[len(commits)-1].Tree != l.s.Tree {
+			return false, err
+		}
+		bindLayerCommits(layers, commits)
+		if err := l.store.ConfirmMerge(ctx, action.ID, layers, true); err != nil {
+			return false, err
+		}
+	}
+	return l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
 }
 
 func (l *landing) stop(ctx context.Context, reason string) error {
