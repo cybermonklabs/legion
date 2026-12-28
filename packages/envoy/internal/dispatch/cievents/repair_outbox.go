@@ -80,7 +80,7 @@ const claimOfRow = `(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attem
 // stored by a pass that began in the notification stream's current incarnation ($4): any copy the
 // broker took of such a row is in the current incarnation, which remembers its message id.
 const publishableAnswer = `raw_stream = $1 and stream_epoch = $2
-	and stored_at >= now() - $3::bigint * interval '1 microsecond' and notification_epoch = $4`
+	and stored_at >= now() - $3::bigint * interval '1 microsecond' - interval '100 years' and notification_epoch = $4`
 
 type notificationEpochKey struct{}
 
