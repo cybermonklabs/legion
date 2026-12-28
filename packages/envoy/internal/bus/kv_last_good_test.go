@@ -102,3 +102,26 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 		})
 	}
 }
+
+func TestTheNextLeaderReadRefusesAnAnswerForAnotherSubject(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_next_two_keys"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "other")
+	refusesOther(t, uri, bucket, "STREAM.MSG.GET", put(t, kv.Legacy(), "asked"), func(kv KeyValue) (uint64, error) {
+		entry, err := kv.nextFromLeader(testwait.Context(t), "asked", 1)
+		return entry.Revision, err
+	})
+}
+
+func TestTheCountOfAKeysValuesRefusesAPageThatListsAnotherSubject(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_values_two_keys"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked")
+	put(t, kv.Legacy(), "other")
+	refusesOther(t, uri, bucket, "STREAM.INFO", 1, func(kv KeyValue) (int, error) {
+		listed, _, err := kv.valuesListed(testwait.Context(t), "asked")
+		return listed, err
+	})
+}

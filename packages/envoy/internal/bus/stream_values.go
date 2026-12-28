@@ -58,11 +58,16 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 }
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
-	if err != nil {
-		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
+	for range 2 {
+		stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
+		if err != nil {
+			return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
+		}
+		if stored.Subject == subject {
+			return stored, nil
+		}
 	}
-	return stored, nil
+	return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, ErrOtherSubject)
 }
 
 // NextValue reads the first message at or after seq whose subject filter matches, from the leader of

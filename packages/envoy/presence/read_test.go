@@ -3,6 +3,7 @@
 package presence_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -69,6 +70,37 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 			entry.StoredAt = time.Time{}
 			require.Equal(t, w.entry, entry, "the entries in the order the bucket stored them")
 		}
+	})
+
+	t.Run("an answer for another session's key is refused", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		record := first.record(t)
+		var asked uint64
+		for _, record.SessionID = range []string{"ses_other", "ses_asked"} {
+			var err error
+			asked, err = presence.Write(ctx, r.conn, record.SessionID, record)
+			require.NoError(t, err)
+		}
+		readAfter := func(others int) (presence.SessionPresence, error) {
+			relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+presenceStream, func(request []byte) ([]byte, error) {
+				if others == 0 {
+					return request, nil
+				}
+				others--
+				return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
+			})
+			conn, _ := connectSeed(t, relay.URL(), readerSeed)
+			js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+			require.NoError(t, err)
+			return presence.ReadSession(ctx, js, "ses_asked")
+		}
+		session, err := readAfter(1)
+		require.NoError(t, err)
+		require.Len(t, session.Entries, 1)
+		require.Equal(t, asked, session.Entries[0].Revision)
+		_, err = readAfter(2)
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage)
 	})
 
 	t.Run("a session id at the native session-id bound reads its entry, and one a byte past it is refused", func(t *testing.T) {

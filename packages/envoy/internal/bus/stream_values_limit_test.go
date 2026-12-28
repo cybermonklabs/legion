@@ -83,3 +83,25 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestTheLastValueReadRefusesAnAnswerForAnotherSubject(t *testing.T) {
+	const (
+		other = `{"message":{"subject":"s.b","seq":8,"data":"eQ=="}}`
+		value = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+	)
+	for name, row := range map[string]struct {
+		answers answers
+		want    bus.StreamValue
+		err     error
+	}{
+		"one such answer":  {answers{other, value}, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, nil},
+		"two such answers": {answers{other, other}, bus.StreamValue{}, bus.ErrOtherSubject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", "s.a", "test")
+			require.ErrorIs(t, err, row.err)
+			require.Equal(t, row.want, got)
+			require.Empty(t, row.answers)
+		})
+	}
+}

@@ -81,6 +81,18 @@ func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context
 
 const leaderGetsInFlight = 32
 
+var errOtherSubject = errors.New("the stream's leader answered for another subject")
+
+func lastOn(ctx context.Context, legacy nats.JetStreamContext, subject string) (*nats.RawStreamMsg, error) {
+	for range 2 {
+		message, err := legacy.GetLastMsg(presenceStream, subject, nats.Context(ctx))
+		if err != nil || message.Subject == subject {
+			return message, err
+		}
+	}
+	return nil, errOtherSubject
+}
+
 func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects []string) ([]*nats.RawStreamMsg, error) {
 	messages := make([]*nats.RawStreamMsg, len(subjects))
 	ctx, cancel := context.WithCancel(ctx)
@@ -102,7 +114,7 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 		go func() {
 			defer gets.Done()
 			for i := range next {
-				message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
+				message, err := lastOn(ctx, legacy, subjects[i])
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
 				case err != nil:

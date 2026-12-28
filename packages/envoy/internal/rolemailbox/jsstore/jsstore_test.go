@@ -258,6 +258,39 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	}
 }
 
+func TestAnAnswerForAnotherSubjectIsRefused(t *testing.T) {
+	t.Parallel()
+	const subject = mailboxAB + ".1"
+	other := native.RoleMailboxPrefix + roleIn(ofAB)
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	for _, stored := range []string{subject, other + ".1"} {
+		if err := jsstore.New(direct).Put(t.Context(), stored, nil, []byte(stored)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for others, fails := range map[int]error{1: nil, 2: rolemailbox.ErrTryAgain} {
+		through := func(api string) *jsstore.Store {
+			left := others
+			relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API."+api+"."+ofAB.Name(), func(request []byte) ([]byte, error) {
+				if left == 0 {
+					return request, nil
+				}
+				left--
+				return bytes.Replace(request, []byte(placed(mailboxAB)), []byte(placed(other)), 1), nil
+			})
+			return jsstore.New(connect(t, relay.URL()))
+		}
+		if got, err := through("STREAM.MSG.GET").Read(t.Context(), subject); !errors.Is(err, fails) || err == nil && string(got.Body) != subject {
+			t.Errorf("a read after %d answers for another copy: %+v, %v", others, got, err)
+		}
+		if got, err := through("STREAM.INFO").Subjects(t.Context(), mailboxAB); !errors.Is(err, fails) || err == nil && !slices.Equal(got, []string{subject}) {
+			t.Errorf("a list after %d pages of another mailbox: %q, %v", others, got, err)
+		}
+	}
+}
+
 func TestWhatTheServerRefuses(t *testing.T) {
 	t.Parallel()
 	const subject = mailboxAB + ".1"
