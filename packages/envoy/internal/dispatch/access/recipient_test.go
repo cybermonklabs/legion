@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestRecipientMayReadUsesTheReceivingCredentialAndEveryProject(t *testing.T) {
@@ -34,6 +35,8 @@ func TestRecipientMayReadUsesTheReceivingCredentialAndEveryProject(t *testing.T)
 		{"personless broker credential withheld on unlisted private", RecipientActor("s1", "", []string{"PUB"}, true, ""), []string{"PRIV"}, nil, false},
 		{"broker unknown person defaults full on public", RecipientActor("s1", newbie, nil, true, ""), []string{"PUB"}, nil, true},
 		{"empty project strings ignored when project present", RecipientActor("s1", carol, []string{"PRIV"}, true, ""), []string{"", "PRIV", ""}, nil, true},
+		{"an item for a reader of every project", RecipientActor("s1", olga, []string{"PRIV", "OTHER"}, true, ""), []string{store.EveryProjectTarget}, nil, true},
+		{"an item for a reader of every project withheld from one who misses a project", RecipientActor("s1", carol, []string{"PRIV"}, true, ""), []string{store.EveryProjectTarget}, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got, err := RecipientMayRead(ctx, database.Pool, row.actor, row.projects, row.parties)
@@ -45,6 +48,54 @@ func TestRecipientMayReadUsesTheReceivingCredentialAndEveryProject(t *testing.T)
 	if allowed, err := RecipientMayRead(ctx, database.Pool, model.Actor{Kind: "session", ID: "recorded"}, []string{"PUB"}, nil); allowed || !errors.Is(err, ErrUnresolvedActor) {
 		t.Errorf("recorded actor authorized=%t err=%v; want ErrUnresolvedActor", allowed, err)
 	}
+}
+
+func TestAStoredEventThatCopiesARepositorysRowIsReadByThatRepositorysRule(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		update projects set default_repo = 'acme/closed' where key = 'PRIV';
+		insert into issues (key, project_key, number, title, rank, created_by) values ('PUB-1', 'PUB', 1, 'Public', 'U', '{"kind":"user","id":"olga@example.com"}');
+		insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+			select repo, 'web', repeat('a', 40), now(), 'route', '{}' from unnest(array['acme/closed', 'acme/free']) named(repo)`); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(insert string) (id string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, insert+` returning id::text`).Scan(&id); err != nil {
+			t.Fatalf("%s: %v", insert, err)
+		}
+		return id
+	}
+	deployed := func(seq, repo string) string {
+		return stored(`insert into events (issue_key, seq, type, actor, payload, notify) values ('PUB-1', ` + seq + `, 'deploy.recorded', '{"kind":"user","id":"olga@example.com"}',
+			jsonb_build_object('repo', '` + repo + `', 'program', 'web', 'commit', repeat('a', 40)), true)`)
+	}
+	closed, free := deployed("1", "acme/closed"), deployed("2", "acme/free")
+	batch := stored(`insert into events (project_key, seq, type, actor, payload, notify) values ('PUB', 1, 'merge_bot.group_recorded', '{"kind":"system","id":"test"}',
+		'{"repo":"acme/free","group":"00000000-0000-4000-8000-000000000001","members":[{"number":7}]}', false)`)
+
+	outsider := RecipientActor("s1", alice, nil, true, "")
+	member, unlisted := RecipientActor("s1", carol, []string{"PRIV"}, true, ""), RecipientActor("s1", carol, nil, true, "")
+	everyProject := RecipientActor("s1", olga, []string{"PRIV", "OTHER"}, true, "")
+	reads := func(name string, actor model.Actor, event string, want bool) {
+		t.Helper()
+		if got, err := RecipientMayReadStored(ctx, database.Pool, actor, "events", event); err != nil || got != want {
+			t.Errorf("%s: read = %t, %v; want %t", name, got, err, want)
+		}
+	}
+	reads("a full member outside PRIV, of the repository that only PRIV names", outsider, closed, false)
+	reads("a member of PRIV whose credential does not list it, of that repository", unlisted, closed, false)
+	reads("a member of PRIV, of that repository", member, closed, true)
+	reads("a full member outside PRIV, of a repository that no project names", outsider, free, true)
+	reads("a member of one hidden project, of a merge batch", member, batch, false)
+	reads("a reader of every project, of a merge batch", everyProject, batch, true)
+
+	if _, err := database.Pool.Exec(ctx, `update projects set default_repo = null where key = 'PRIV'`); err != nil {
+		t.Fatal(err)
+	}
+	reads("a full member outside PRIV, once PRIV names the repository no more", outsider, closed, true)
 }
 
 func TestRecipientAccessRequiredTracksCurrentDeployment(t *testing.T) {

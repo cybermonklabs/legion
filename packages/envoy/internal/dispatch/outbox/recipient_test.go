@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -419,6 +422,105 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		box.scan(t.Context(), unfenced{})
 		copies := durable.take(t, 1)
 		requireFeedFrame(t, copies[0], event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
+	})
+
+	for _, deployed := range []struct {
+		name, repo string
+		projects   []string
+		copies     int
+	}{
+		{"deploy_of_a_repository_that_only_a_hidden_project_names", "acme/hush", nil, 0},
+		{"deploy_of_a_repository_of_a_visible_private_project", "acme/hush", []string{"HUSH"}, 1},
+		{"deploy_of_a_repository_that_no_project_names", "acme/free", nil, 1},
+	} {
+		t.Run(deployed.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			const recipient, commit = "recipient-of-deploys", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			durable := newRecipientConsumer(t, rig, recipient)
+			seedIssue(t, rig.database, "T-1", new("session:"+recipient))
+			for _, statement := range []string{
+				`insert into projects(key, name, default_assignee, visibility, default_repo) values ('HUSH', 'Hidden', 'alice', 'private', 'acme/hush')`,
+				`insert into people(email, member_kind) values ('recipient@example.com', 'full')`,
+				`insert into project_access(project_key, principal_kind, principal, added_by) values ('HUSH','person','recipient@example.com','{"kind":"user","id":"alice"}')`,
+				`insert into deploys(repo, program, commit_sha, deployed_at, source, recorded_by)
+					values ('` + deployed.repo + `', 'web', '` + commit + `', now(), 'route', '{"kind":"user","id":"alice"}')`,
+			} {
+				if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := rig.sessions.Put(recipient, recipientRegistration("recipient@example.com", "registration", deployed.projects...)); err != nil {
+				t.Fatal(err)
+			}
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new("T-1"), Type: "deploy.recorded", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: map[string]any{"repo": deployed.repo, "program": "web", "commit": commit, "deployed_at": time.Now(), "source": "route"},
+			})
+			deps := rig.deps()
+			deps.RecipientCredential = rigRecipientCredential(rig)
+			holding(t, deps).scan(t.Context(), unfenced{})
+			for _, item := range durable.take(t, deployed.copies) {
+				requireRecipientEvent(t, item, event, "repo", deployed.repo)
+			}
+			if publishedAt(t, rig.database, event.ID) == nil {
+				t.Fatalf("the outbox is not done with the deploy's event %d", event.ID)
+			}
+		})
+	}
+
+	t.Run("failed_check_of_an_expired_role_copy_is_logged_and_tried_again", func(t *testing.T) {
+		rig := newRoleRig(t)
+		const role, recipient = "expired-private-reviewer", "recipient-after-a-failed-check"
+		durable := newRecipientConsumer(t, rig, recipient)
+		seedIssue(t, rig.database, "T-1", new("role:"+role))
+		for _, statement := range []string{
+			`update projects set visibility = 'private' where key = 'TT'`,
+			`insert into people(email, member_kind) values ('recipient@example.com', 'full')`,
+			`insert into project_access(project_key, principal_kind, principal, added_by) values ('TT','person','recipient@example.com','{"kind":"user","id":"alice"}')`,
+		} {
+			if _, err := rig.database.Pool.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		author := model.Actor{Kind: "user", ID: "alice"}
+		comment := seedComment(t, rig.database, "T-1", author, "Expired delivery", nil)
+		event := appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.created", Actor: author,
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Body: "Expired delivery"}},
+		})
+		const failure = "the check cannot be made"
+		fails := true
+		deps := rig.deps()
+		deps.RecipientCredential = func(ctx context.Context, sessionID string) (model.Actor, error) {
+			if fails {
+				return model.Actor{Kind: "session", ID: sessionID}, errors.New(failure)
+			}
+			return rigRecipientCredential(rig)(ctx, sessionID)
+		}
+		box := holding(t, deps)
+		box.scan(t.Context(), unfenced{})
+		lane := keptLane(t, rig.client, role)
+		if len(lane) != 1 {
+			t.Fatalf("the role without a holder kept %+v, want one copy of event %d", lane, event.ID)
+		}
+		rig.claim(t, role, recipient, recipientRegistration("recipient@example.com", "registration", "TT"))
+		expire(t, rig.client, role, lane[0])
+		logged := &logtest.Buffer{}
+		logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+		box.passKeptExpiries(t.Context(), unfenced{})
+		durable.take(t, 0)
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled || rows[0].failures != 1 {
+			t.Fatalf("after the failed check the expiries are %+v, want one, unsettled, with one failed try", rows)
+		}
+		if lines := logged.String(); !strings.Contains(lines, "level=ERROR") || !strings.Contains(lines, failure) {
+			t.Errorf("the log says nothing of the failed check:\n%s", lines)
+		}
+		fails = false
+		if _, err := rig.database.Pool.Exec(t.Context(), `update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
+			t.Fatal(err)
+		}
+		box.passKeptExpiries(t.Context(), unfenced{})
+		requireRecipientEvent(t, durable.take(t, 1)[0], event, "body", "Expired delivery")
 	})
 
 	t.Run("all_public_baseline_delivers_without_credential_lookup", func(t *testing.T) {

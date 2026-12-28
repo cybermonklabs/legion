@@ -38,7 +38,11 @@ func ViewerMayRead(viewer model.Viewer, projects, parties []string) bool {
 			continue
 		}
 		hasProject = true
-		if !viewer.All && !slices.Contains(viewer.Sees, project) {
+		sees := slices.Contains(viewer.Sees, project)
+		if project == store.EveryProjectTarget {
+			sees = viewer.EveryProject
+		}
+		if !viewer.All && !sees {
 			return false
 		}
 	}
@@ -103,14 +107,7 @@ func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential mod
 	if err != nil {
 		return false, err
 	}
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, "item", store.RowSecurityViewer{
-		Projects: `array(select jsonb_array_elements_text(recipient.viewer->'sees'))`,
-		Open:     `(recipient.viewer->>'open')::boolean`,
-		Parties:  `array_remove(array['person:' || (recipient.viewer->>'person')], null)`,
-	})
-	if err != nil {
-		return false, err
-	}
+	predicate := StoredRowReadable(table, "item", "recipient.viewer")
 	var allowed bool
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `with recipient as (select `+ResolveArgumentSQL("$2")+` as viewer)

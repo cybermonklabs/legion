@@ -71,16 +71,6 @@ func notMigration(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// migrationText is the text of a function that a migration installs.
-func migrationText() string {
-	return `create function public.settle() returns void language plpgsql as $$ begin perform pg_advisory_xact_lock(1); end $$` // allowed: no statement that the server sends
-}
-
-func sentStatement(ctx context.Context, tx pgx.Tx, key string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, key) // want `^lockwaits: internal/dispatch/api/exempt\.go sentStatement is in lockwaits\.Exemptions as the text of functions that a migration installs, which the server never sends, but it does not start with a create: `
-	return err
-}
-
 func staleEntry(ctx context.Context, tx pgx.Tx, id string) error { // want `^lockwaits: internal/dispatch/api/exempt\.go staleEntry is in lockwaits\.Exemptions, but the rule finds no lock that waits there that its entry "for update" names`
 	_, err := tx.Exec(ctx, `delete from messages where id = $1`, id) // allowed: no lock, so the entry above is stale
 	return err

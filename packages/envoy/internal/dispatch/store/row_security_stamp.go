@@ -83,7 +83,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, recipient)
 	}
 	body.WriteString("t := new;\n")
-	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
 	body.WriteString(liveRowSecuritySourceGuard(name, table))

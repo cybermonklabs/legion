@@ -101,9 +101,9 @@ func TestOwnerWithdrawalRecordsHiddenMessagesWithoutAnsweringThem(t *testing.T) 
 			hideOwnerDeliveryProject(t, database, deps, hidden)
 			holdToProjects(t, database, map[string]string{
 				"issues":             "project_key",
-				"messages":           projectOfKey("issue_key"),
-				"message_deliveries": `(select ` + projectOfKey("m.issue_key") + ` from messages m where m.id = message_deliveries.message_id)`,
-				"events":             `coalesce(project_key, ` + projectOfKey("issue_key") + `)`,
+				"messages":           projectOfKeySQL("issue_key"),
+				"message_deliveries": `(select ` + projectOfKeySQL("m.issue_key") + ` from messages m where m.id = message_deliveries.message_id)`,
+				"events":             `coalesce(project_key, ` + projectOfKeySQL("issue_key") + `)`,
 			})
 			setStopped(t, stream, interruptTestSession, visible, private, unrelated, "not-a-message-id")
 			for range 2 {
@@ -191,13 +191,13 @@ func TestOwnerHeadPersistenceDoesNotUseItsReadersAttribution(t *testing.T) {
 						repo, strings.Repeat("7", 40))
 				}
 				hideOwnerDeliveryProject(t, database, served.deps, hidden)
-				headProject := `case when issue_key is null or ` + projectOfKey("issue_key") + ` = any((select dispatch_viewer_projects())::text[])
+				headProject := `case when issue_key is null or ` + projectOfKeySQL("issue_key") + ` = any((select dispatch_viewer_projects())::text[])
 					then (select project from repo_projects r where r.repo = lower(pull_request_heads.repo)) else '__hidden__' end`
 				holdToProjects(t, database, map[string]string{
 					"issues":               "project_key",
-					"issue_external_links": projectOfKey("issue_key"),
+					"issue_external_links": projectOfKeySQL("issue_key"),
 					"pull_request_heads":   headProject,
-					"events":               `coalesce(project_key, ` + projectOfKey("issue_key") + `)`,
+					"events":               `coalesce(project_key, ` + projectOfKeySQL("issue_key") + `)`,
 				})
 				forgetCommitPullReads(t, served)
 				standIn.fake.answers(openPullAt(71, "PRIV-1"))

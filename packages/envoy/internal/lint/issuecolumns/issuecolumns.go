@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -49,8 +48,6 @@ var Writers = []Writer{
 		ServerImportsNone: true},
 	{Path: "internal/dispatch/store/storetest/issuelistseed/issuelistseed.go", Reason: "the issue list's corpus fixture: it seeds synthetic issues, with their statuses, labels and parents, into the database of an issue-list test or of the load stack's seed, before the reads they measure, and which no request reaches: no package of the server imports it",
 		ServerImportsNone: true},
-	{Path: "internal/dispatch/store/storetest/request_calls.go", Reason: "the rows of the owner function proofs: it seeds synthetic issues, one with a parent, into a transaction of a test database that is rolled back, and which no request reaches: no package of the server imports it",
-		ServerImportsNone: true},
 }
 
 const judgedIssueColumns = "status|labels|parent_key"
@@ -61,9 +58,6 @@ var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueCo
 var identityColumns = []string{"key", "project_key"}
 
 func run(pass *analysis.Pass) (any, error) {
-	if fixtures.TestOnly(pass.Pkg.Path()) {
-		return nil, nil
-	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	within, inModule := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	found := make([]int, len(Writers))

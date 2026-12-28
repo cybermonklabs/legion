@@ -129,13 +129,13 @@ func leaveAgentTraces(t *testing.T, rig *privateProjectRig, title string) agentT
 	return left
 }
 
-type agentRead struct {
+type agentTraceRead struct {
 	path  string
 	shows []string
 }
 
 // reads are the answers that name the agents, each with what a member of the private project finds there.
-func (left agentTraces) reads() []agentRead {
+func (left agentTraces) reads() []agentTraceRead {
 	fields := func(agents ...agentOfHiddenProject) []string {
 		shown := make([]string, len(agents))
 		for index, agent := range agents {
@@ -150,7 +150,7 @@ func (left agentTraces) reads() []agentRead {
 	results := append(fields(hiddenEntryWriters...),
 		`"reason":"`+agentRetraction+`","actor":{"kind":"session","id":"`+privateHomeAgent.session+`"`)
 	v1, v2 := "/api/v1/issues/"+left.issue, "/api/v2/issues/"+left.issue
-	reads := []agentRead{
+	reads := []agentTraceRead{
 		{v1 + "/results", results},
 		{v2 + "/checks", results},
 		{v1 + "/steps", fields(hiddenStepWorkers...)},
@@ -170,8 +170,8 @@ func (left agentTraces) reads() []agentRead {
 	for index := range hiddenEntryWriters {
 		comment := left.comments[index]
 		from := url.QueryEscape("dispatch://" + left.issue + "/comment/" + comment)
-		reads = append(reads, agentRead{"/api/v1/references?from=" + from, files[index : index+1]},
-			agentRead{"/api/v2/references?from=" + from, files[index : index+1]})
+		reads = append(reads, agentTraceRead{"/api/v1/references?from=" + from, files[index : index+1]},
+			agentTraceRead{"/api/v2/references?from=" + from, files[index : index+1]})
 	}
 	return reads
 }

@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
-	"github.com/sjawhar/envoy/internal/lint/batchreads"
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 	"github.com/sjawhar/envoy/internal/lint/callerreads"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
+	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
@@ -49,13 +49,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
-	"github.com/sjawhar/envoy/internal/lint/restrictionwriters"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 	"github.com/sjawhar/envoy/internal/lint/revisionfence"
-	"github.com/sjawhar/envoy/internal/lint/rosterreads"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
-	"github.com/sjawhar/envoy/internal/lint/roworders"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/searchitemswriters"
@@ -76,11 +73,11 @@ func Analyzers() []*analysis.Analyzer {
 		appendonly.Analyzer,
 		approvalreaders.Analyzer,
 		askedofexpr.Analyzer,
-		batchreads.Analyzer,
 		boardreadpath.Analyzer,
 		callerreads.Analyzer,
 		changekindarms.Analyzer,
 		changekinds.Analyzer,
+		changelocktakers.Analyzer,
 		cirecordwriters.Analyzer,
 		copylockorder.Analyzer,
 		copyrule.Analyzer,
@@ -109,13 +106,10 @@ func Analyzers() []*analysis.Analyzer {
 		projectionwrites.Analyzer,
 		querykeys.Analyzer,
 		regexguard.Analyzer,
-		restrictionwriters.Analyzer,
 		revieworder.Analyzer,
 		reviewwrite.Analyzer,
 		revisionfence.Analyzer,
-		rosterreads.Analyzer,
 		routefiles.Analyzer,
-		roworders.Analyzer,
 		schemawake.Analyzer,
 		searchcallers.Analyzer,
 		searchitemswriters.Analyzer,

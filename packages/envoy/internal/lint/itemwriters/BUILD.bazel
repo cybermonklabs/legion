@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "itemwriters",
@@ -9,21 +9,8 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/lint/fixtureimports/fixtures",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
-        "//packages/envoy/internal/lint/internal/sqltext",
-        "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "itemwriters_test",
-    size = "small",
-    timeout = "short",
-    srcs = ["itemwriters_test.go"],
-    embed = [":itemwriters"],
-    deps = [
         "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",
     ],

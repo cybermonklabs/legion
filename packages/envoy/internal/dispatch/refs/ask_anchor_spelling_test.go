@@ -61,12 +61,12 @@ func TestAnIDInAnotherSpellingNamesNoNodeAndFailsNoRead(t *testing.T) {
 		asked = append(asked, target)
 		for _, spelling := range spellings(target.ID) {
 			asked = append(asked, Target{target.Kind, spelling})
-			if _, found, err := Node(ctx, tx, model.Actor{}, target.Kind, spelling, false); err != nil || found {
+			if _, found, err := Node(ctx, tx, model.ServerReader, target.Kind, spelling, false); err != nil || found {
 				t.Errorf("read the %s %q alone: found=%t err=%v, want no node and no error", target.Kind, spelling, found, err)
 			}
 		}
 	}
-	nodes, err := resolveTargets(ctx, tx, model.Actor{}, false, asked)
+	nodes, err := resolveTargets(ctx, tx, model.ServerReader, false, asked)
 	if err != nil {
 		t.Fatalf("read the nodes of %v: %v", asked, err)
 	}

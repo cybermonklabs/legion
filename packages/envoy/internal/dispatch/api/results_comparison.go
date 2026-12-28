@@ -36,6 +36,7 @@ type comparisonReader struct {
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
+	compared          map[string]comparison
 	issueHeads        map[string][]delivery.AttributedHead
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
@@ -180,6 +181,7 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 		at: at, repos: repos, facts: standingFacts{server: s},
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
+		compared:       map[string]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
 		docs:           map[string]checkapply.Doc{},
 		applying:       map[applyKey][]string{},
@@ -212,6 +214,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
+	c.compared[check.BlockID] = compared
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	c.prefetchDefaultBranch(ctx, *check, compared)

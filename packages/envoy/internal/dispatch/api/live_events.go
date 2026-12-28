@@ -282,6 +282,11 @@ func liveEventNeedsProjection(event model.Event) bool {
 	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedPrefix)
 }
 
+// judgedByItsRow reports whether the row policy alone decides who reads an event of kind, by a row that its payload names.
+func judgedByItsRow(kind string) bool {
+	return kind == agentMarkEvent || kind == model.RoleUndeliveredEventType || contracts.IsDispatchResultEvent(kind)
+}
+
 // pageReader answers the socket's reader with what they see now. The epoch's own viewer serves a
 // reader who saw every row, for a page that names nothing a reader may not see. Creating a project
 // ends no access epoch, so for any other reader that viewer would withhold the events of a new
@@ -301,7 +306,9 @@ func (d *socketEventDelivery) pageReader(page []relayedEvent) (model.Actor, erro
 		viewer = viewerFrom(d.ctx)
 	}
 	if caller.Credential != nil && !viewer.All && (!access.SeesEveryRow(viewer) ||
-		slices.ContainsFunc(page, func(event relayedEvent) bool { return liveEventNeedsProjection(event.Event) })) {
+		slices.ContainsFunc(page, func(event relayedEvent) bool {
+			return judgedByItsRow(event.Event.Type) || liveEventNeedsProjection(event.Event)
+		})) {
 		var err error
 		if viewer, err = d.server.eventReaderViewer(d.ctx, caller); err != nil {
 			return model.Actor{}, err
@@ -322,7 +329,7 @@ func (s *server) readableEvents(ctx context.Context, reader model.Actor, ids []i
 	if err != nil {
 		return nil, err
 	}
-	return s.readEventRows(ctx, model.Actor{}, prefix+eventSelect+`
+	return s.readEventRows(ctx, reader, prefix+eventSelect+`
 		where e.id = any($1::bigint[]) and `+eventPeopleKnown+marks+records+`
 		order by e.id asc
 	`, arguments...)

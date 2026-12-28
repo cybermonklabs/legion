@@ -248,6 +248,12 @@ func (s *server) openAsk(
 		askedOf = &canonical
 	}
 
+	if owner.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *owner.IssueKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+	}
 	if r, ok = s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
 		return model.Ask{}, nil, nil, false
 	}
@@ -860,8 +866,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			-- An ask's own project_key stays empty until the key fill reaches it, so its owner names the project.
-			-- At a cut an ask can stand before the first state its issue has, and is then not listed.
-			where (a.issue_key is null or i.key is not null)
+			-- At a cut an ask can stand before the first state its issue has or before its document, and is then not listed.
+			where (a.issue_key is null or i.key is not null) and `+inboxsql.AskDocumentExists+`
 				and (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (

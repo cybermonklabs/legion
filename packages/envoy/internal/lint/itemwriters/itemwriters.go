@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -25,13 +24,13 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var itemRowTables = []string{
-	sqltext.TablePattern("comments"), sqltext.TablePattern("messages"), sqltext.TablePattern("asks"),
-	sqltext.TablePattern("comment_block_state"), sqltext.TablePattern("message_block_state"), sqltext.TablePattern("ask_block_state"),
+	"comments", "messages", "asks",
+	"comment_block_state", "message_block_state", "ask_block_state",
 }
 
 var (
 	itemRowWrite = regexp.MustCompile(
-		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)`)
+		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)\b`)
 	formattedTableWrite = regexp.MustCompile(
 		`\b(?:insert\s+into|delete\s+from)\s+%[sq]\b|\bupdate\s+%[sq]\b[^%]*\bset\b`)
 	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+$`)
@@ -69,10 +68,6 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutCutover":   holdTableException,
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
-	},
-	"internal/dispatch/api/artifact_removal.go": {
-		"removeArtifact": "the document's owner lock (openArtifactWrite); its tables are the document's " +
-			"owed compaction and owed search terms, no item row",
 	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
@@ -124,9 +119,6 @@ var ItemRowWriters = map[string]map[string]string{
 			"lockedMessageForCorrection)",
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
-	},
-	"internal/dispatch/api/system_message.go": {
-		"systemMessagePosted": "the supplied issue's advisory owner before lockDeliveredMessage, with issue and author reread after the lock",
 	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
@@ -215,24 +207,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"freezeVarying":    baselineCutException,
 		"recomputeVarying": baselineCutException,
 	},
-	"internal/dispatch/store/live_undelivered_marks.go": {
-		"repairUndeliveredMark": "the stored summary issue's owner through TryLockOwners before the message row, revalidated before source attachment",
-	},
-	"internal/dispatch/store/row_security_copy_refresh.go": {
-		"refreshRowSecurityWithOwners": "the target item's canonical owners before its row lock, acquired by lockCopiedItemOwners or checked by the caller-held owner entry point",
-	},
-	"internal/dispatch/store/row_security_live_fill.go": {
-		"fillUndeliveredIdentities": "the captured messages' canonical owners through lockCopiedItemOwners before source identity attachment",
-	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
-	},
-	"internal/dispatch/store/meaning_vectors_private.go": {
-		"emptyMeaningVectorPartition": "none, and none to take: it moves vector rows to the default partition and queues repairs, not item rows",
-	},
-	"internal/dispatch/store/storetest/release_states.go": {
-		"TakeKeysAway": "none, and none to take: storetest puts a test's own database back as the release before left it, never a serving database",
 	},
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": {
 		"writeBoard": issueListSeedException,
@@ -240,9 +217,6 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/storetest/listseed/listseed.go": {
 		"Seed":       listSeedException,
 		"seedPerson": listSeedException,
-	},
-	"internal/dispatch/store/storetest/request_rows.go": {
-		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",
 	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
@@ -298,9 +272,6 @@ type located struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	if fixtures.TestOnly(pass.Pkg.Path()) {
-		return nil, nil
-	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	answered := map[string]map[string]bool{}
 	files := map[string]*ast.File{}

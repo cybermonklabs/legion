@@ -266,7 +266,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				// The cutover ends every earlier grant, so only what a deployed database can hold before it runs stands here.
 				switch version {
-				case 20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224210442,
+				case 20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224180034, 20261224210442,
 					20261225072844, 20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946,
 					20261226082000:
 					return true

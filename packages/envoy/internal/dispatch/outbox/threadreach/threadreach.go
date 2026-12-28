@@ -91,22 +91,22 @@ const RecipientsQuery = `
 	order by 1, found.rank nulls last, followed.since, 2
 `
 
-// LeavesQuery looks each comment below a root up by its id: under a policy the planner would otherwise read every comment
-// for each session that left.
+// LeavesQuery carries each comment's author and time down the thread. A second read of the comments by the ids of the walk can become a read of all comments,
+// since PostgreSQL cannot know how many replies a comment has.
 const LeavesQuery = `
 	with recursive
 	up as (
-		select c.id as key, c.id, c.reply_to, 0 as depth
+		select c.id as key, c.id, c.reply_to, c.author, c.created_at, 0 as depth
 		from comments c
 		where c.id = any($1::uuid[])
 		union
-		select u.key, c.id, c.reply_to, u.depth + 1
+		select u.key, c.id, c.reply_to, c.author, c.created_at, u.depth + 1
 		from up u
 		join comments c on c.id = u.reply_to
 		where u.depth < $2
 	),
 	left_thread as (
-		select u.key, u.id as root, f.session_id, f.since
+		select u.key, u.id as root, u.author, u.created_at, f.session_id, f.since
 		from up u
 		join comment_thread_follows f on f.comment_id = u.id and not f.follows
 		where u.reply_to is null
@@ -115,18 +115,17 @@ const LeavesQuery = `
 	from left_thread l
 	where not exists (
 		with recursive below as (
-			select l.root as id, 0 as depth
+			select l.root as id, l.author, l.created_at, 0 as depth
 			union
-			select c.id, b.depth + 1
+			select c.id, c.author, c.created_at, b.depth + 1
 			from below b
 			join comments c on c.reply_to = b.id
 			where b.depth < $2
 		)
 		select 1
 		from below b
-		cross join lateral (select posted.author, posted.created_at from comments posted where posted.id = b.id offset 0) c
-		where c.author->>'kind' = 'session' and c.author->>'id' = l.session_id
-		  and c.created_at > l.since
+		where b.author->>'kind' = 'session' and b.author->>'id' = l.session_id
+		  and b.created_at > l.since
 	)
 	order by 1, 2
 `

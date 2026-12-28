@@ -156,7 +156,7 @@ func TestARoleMessageWithheldFromItsHolderIsKeptUnderItsCause(t *testing.T) {
 				item := listenerTestEnvelope(contracts.RoleTopicPrefix+check.role, "dispatch-7")
 				item.Source, item.SourceEventID = "dispatch", "7"
 
-				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 				cfg.roleForwards.settled(t)
 				waitForKeptRoleMessage(t, harness.client, check.role, item.EventID)
 				awaitKeptHandoversIdle(t, &cfg, check.role)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -197,16 +198,48 @@ func TestATextSearchFunctionTakesItsLimitAfterThePolicy(t *testing.T) {
 				}
 			})
 			readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
-				var every, ranked, limited, unranked int
-				if err := tx.QueryRow(t.Context(), "select (select count(*) from "+table.matching("null", "null")+"), (select count(rank) from "+table.matching("null", "null")+
-					"), (select count(*) from "+table.matching("null", "5")+" m join public."+table.name+" t on t."+table.key+" = m."+table.key+
-					" where ts_rank_cd(t.search, plainto_tsquery('english', 'astrolabium'), 32) = m.rank and m.rank > 0.5), (select count(*) filter (where rank is null) from "+
-					table.matching("null", "5")+")").Scan(&every, &ranked, &limited, &unranked); err != nil {
+				var every, limited int
+				if err := tx.QueryRow(t.Context(), "select (select count(*) from "+table.matching("null", "null")+"), (select count(*) from "+table.matching("null", "5")+")").
+					Scan(&every, &limited); err != nil {
 					t.Fatal(err)
 				}
-				if every < 7 || ranked != 0 || limited != 5 || unranked != 0 {
-					t.Errorf("no limit gives %d keys and %d ranks, a limit of 5 gives the 5 of the highest rank %d times and %d without a rank; want every key, no rank, 5, 0",
-						every, ranked, limited, unranked)
+				if every < 7 || limited != 5 {
+					t.Errorf("no limit gives %d keys and a limit of 5 gives %d, want at least 7 and 5", every, limited)
+				}
+			})
+		})
+	}
+}
+
+// Control: order the rows of a text search function, and a limited search reads every match.
+func TestALimitedTextSearchStopsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	database := openTextSearchStore(t)
+	const matches, most = 300, 3
+	for _, table := range textSearchTables {
+		t.Run(table.name, func(t *testing.T) {
+			table.write(t, database, "many", "astrolabium notes", "project_key = 'SEEDA'", []string{}, matches)
+			readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
+				read := func(limit string) (keys, fetched int64) {
+					t.Helper()
+					total := func() (rows int64) {
+						t.Helper()
+						if err := tx.QueryRow(t.Context(), "select pg_stat_get_xact_tuples_fetched('public."+table.name+"'::regclass)").Scan(&rows); err != nil {
+							t.Fatal(err)
+						}
+						return rows
+					}
+					before := total()
+					if err := tx.QueryRow(t.Context(), "select count(*) from "+table.matching("null", limit)).Scan(&keys); err != nil {
+						t.Fatal(err)
+					}
+					return keys, total() - before
+				}
+				if keys, fetched := read("null"); keys < matches || fetched < matches {
+					t.Fatalf("a search with no limit gives %d keys and fetches %d rows, want at least %d of each", keys, fetched, matches)
+				}
+				if keys, fetched := read(strconv.Itoa(most)); keys != most || fetched >= matches/10 {
+					t.Errorf("a search with a limit of %d gives %d keys and fetches %d of %d matching rows, want the limit and a few", most, keys, fetched, matches)
 				}
 			})
 		})
@@ -461,7 +494,7 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 		if table.name == "search_text_versions" {
 			key = "kind text, id text, event_seq integer"
 		}
-		returns[table.function+"(tsquery,text,integer)"] = "TABLE(" + key + ", rank real)"
+		returns[table.function+"(tsquery,text,integer)"] = "TABLE(" + key + ", item tid)"
 	}
 	for function, want := range returns {
 		var definer, stable, safe, pinned, public, limited, request bool

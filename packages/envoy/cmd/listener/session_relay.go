@@ -2442,7 +2442,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 			return recipient, roleFrameResult{}
 		}
 	}
-	return verdict, roleFrameResult{}
+	return verdict.withoutListenerFields(msg.Data), roleFrameResult{}
 }
 
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {

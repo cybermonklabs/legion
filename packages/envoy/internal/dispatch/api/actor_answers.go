@@ -25,14 +25,16 @@ func (s *server) redactHiddenActors(ctx context.Context, encoded []byte, kept ..
 		return nil, false, err
 	}
 	viewer := viewerFrom(ctx)
-	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
+	judge, err := judgeAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
 	if err != nil {
 		return nil, false, err
 	}
-	redacted, changed := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
-		own := viewer.Person != "" && agentOwner(viewer, agent) == viewer.Person
-		return !(own && slices.Contains(kept, agent.ID)) && hides(agent)
-	})
+	keeps := func(agent contracts.DispatchWorkflowActor) bool {
+		return viewer.Person != "" && agentOwner(viewer, agent) == viewer.Person && slices.Contains(kept, agent.ID)
+	}
+	redacted, changed := agents.HideAndUntitle(
+		func(agent contracts.DispatchWorkflowActor) bool { return !keeps(agent) && judge.hides(agent) },
+		func(agent contracts.DispatchWorkflowActor) bool { return !keeps(agent) && judge.untitled(agent) })
 	return redacted, changed, nil
 }
 
@@ -177,7 +179,7 @@ func (s *server) hideNamed(r *http.Request, status int, encoded []byte) ([]byte,
 	if err != nil && status >= http.StatusBadRequest && !placed {
 		var agents contracts.DispatchAgents
 		if agents, err = contracts.FindDispatchAgents(encoded); err == nil {
-			redacted, changed = agents.Hide(namesAgent)
+			redacted, changed = agents.HideAndUntitle(namesAgent, namesAgent)
 		}
 	}
 	if err != nil {

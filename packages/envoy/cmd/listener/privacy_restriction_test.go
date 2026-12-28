@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -65,6 +66,7 @@ func TestNoListenerDeliversAsPublicOnceTheFirstRestrictionCommits(t *testing.T) 
 						values ('PRIV-1', 'PRIV', 1, 'An issue', '{"kind":"user","id":"alice"}', 'U')`); err != nil {
 					t.Fatal(err)
 				}
+				dispatchstoretest.TurnRowSecurityOn(t, database)
 				dispatch := setupPublishTestClientOn(t, hub)
 				stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), dispatch, database, withRecipientAccess(outbox.Deps{}).RecipientMayReadEnvelope)
 				if err != nil {

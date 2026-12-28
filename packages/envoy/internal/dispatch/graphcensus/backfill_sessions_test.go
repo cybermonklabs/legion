@@ -26,6 +26,13 @@ const (
 
 func seedCopiesOnDispatchsForm(t *testing.T, database *store.Store, cause model.Event) {
 	t.Helper()
+	var comment string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into comments (issue_key, author, body) values ('CENS-1', '{"kind":"user","id":"alice"}', 'A remark with two published copies.')
+		returning id::text
+	`).Scan(&comment); err != nil {
+		t.Fatalf("write the comment whose copies were published: %v", err)
+	}
 	for project, session := range map[string]string{contracts.NoProject: preStoreCopied, "CENS": preStoreCopiedInAProject} {
 		form, err := native.DispatchAgentSubject(project, session)
 		if err != nil {
@@ -33,8 +40,8 @@ func seedCopiesOnDispatchsForm(t *testing.T, database *store.Store, cause model.
 		}
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published)
-			values (gen_random_uuid(), $1, $2, $3, now(), true)
-		`, form, cause.ID, session); err != nil {
+			values ($4, $1, $2, $3, now(), true)
+		`, form, cause.ID, session, comment); err != nil {
 			t.Fatalf("record the copy published to %s on %s: %v", session, form, err)
 		}
 	}

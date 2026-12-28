@@ -364,17 +364,21 @@ func TestOnlyARequestAndTheOwnerRunTheKeyLookupFunctions(t *testing.T) {
 		var definer, stable, parallel, pinned, public, limited, request bool
 		var result string
 		var grantees []string
+		settings := []string{"search_path=pg_catalog, public, pg_temp"}
+		if lookup.function == keyLookupOfEachItem {
+			settings = append(settings, "plan_cache_mode=force_generic_plan")
+		}
 		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's',
-			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
+			coalesce(p.proconfig = $4::text[], false),
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
 			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
-			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, "public."+lookup.function+"("+lookup.arguments+")", LimitedReaderRole, RequestRole).
+			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, "public."+lookup.function+"("+lookup.arguments+")", LimitedReaderRole, RequestRole, settings).
 			Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", lookup.function, err)
 		}
 		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the two request roles alone",
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, its settings alone %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the two request roles alone",
 				lookup.function, definer, stable, parallel, pinned, public, limited, request, grantees)
 		}
 		if result != lookup.result {

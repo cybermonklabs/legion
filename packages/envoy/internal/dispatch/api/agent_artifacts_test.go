@@ -324,6 +324,79 @@ func TestAnAgentsFileTakesAndListsNoCommentOrAsk(t *testing.T) {
 	}
 }
 
+// TestNoWriteLogsAnEventOnAConversationsFile: an event takes its project from its issue or its project's document, so one
+// on a file of an agent's conversation would stand without a project and be shown to every full member. The walk sends
+// each route of the table that writes to a document by its id a request that the route takes for a document, and fails for
+// a route that names no such request.
+func TestNoWriteLogsAnEventOnAConversationsFile(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	upload := func(content string) string {
+		t.Helper()
+		response := multipartRequest(t, handler, "/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes(content), "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return decodeBody[artifactUploadResponse](t, response).Artifact.ID
+	}
+	file := upload("the first version")
+	if again := upload("the second version"); again != file {
+		t.Fatalf("the second upload made the file %s, want a version of %s", again, file)
+	}
+
+	type refusedWrite struct {
+		body any
+		code string
+	}
+	edit := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "a", "with": "b"}}}
+	writes := map[string]refusedWrite{
+		"PATCH /artifacts/{id}":                           {map[string]any{"name": "other.png"}, "ARTIFACT_KIND_MISMATCH"},
+		"DELETE /artifacts/{id}":                          {nil, "ARTIFACT_NOT_UNTOUCHED"},
+		"DELETE /artifacts/{id}/subscribers/{session_id}": {nil, "ARTIFACT_AGENT_OWNED"},
+		"POST /artifacts/{id}/approval-requests":          {map[string]any{}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/asks":                       {map[string]any{"question": "Nice?"}, "ARTIFACT_AGENT_OWNED"},
+		"POST /artifacts/{id}/blocks/{block_id}/keep":     {map[string]any{"text_sha256": strings.Repeat("0", 64)}, "TARGET_NOT_FOUND"},
+		"POST /artifacts/{id}/comments":                   {map[string]any{"body": "Nice."}, "ARTIFACT_AGENT_OWNED"},
+		"POST /artifacts/{id}/edits":                      {edit, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/plan-reviews":               {map[string]any{"version": 1}, "NOT_PLAN_DOCUMENT"},
+		"POST /artifacts/{id}/rebuild":                    {map[string]any{}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/rebuilds":                   {map[string]any{}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/restores":                   {map[string]any{}, "ARTIFACT_KIND_MISMATCH"},
+		"POST /artifacts/{id}/reviews":                    {map[string]any{"state": "approved", "version": 1}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/versions":                   {map[string]any{"summary": "Named"}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/versions/{number}/reviews":  {map[string]any{"state": "approved"}, "NOT_DOCUMENT"},
+	}
+	place := strings.NewReplacer("{id}", file, "{session_id}", agentSession, "{block_id}", "b1", "{number}", "1")
+	walked := 0
+	for _, route := range (&server{}).routes() {
+		if route.Method == http.MethodGet || !strings.Contains(route.Pattern, "/artifacts/{id}") {
+			continue
+		}
+		walked++
+		name := route.Method + " " + route.Pattern[strings.Index(route.Pattern, "/artifacts/{id}"):]
+		write, known := writes[name]
+		if !known {
+			t.Errorf("%s %s writes to a document by its id, and the walk has no request for it", route.Method, route.Pattern)
+			continue
+		}
+		response := dispatchRequest(t, handler, route.Method, place.Replace(route.Pattern), write.body, "alice")
+		if code := decodeBody[refusalAnswer](t, response).Code; code != write.code {
+			t.Errorf("%s %s of a conversation's file: status=%d body=%s, want %s", route.Method, route.Pattern, response.Code, response.Body.String(), write.code)
+		}
+	}
+	if walked < len(writes) {
+		t.Errorf("the walk sent %d writes, want at least one for each of the %d it knows", walked, len(writes))
+	}
+
+	var logged []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(type order by id), '{}') from events where artifact_id = $1 or payload::text like '%' || $1::text || '%'`, file).Scan(&logged); err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) != 0 {
+		t.Errorf("the file has the events %v, want none", logged)
+	}
+}
+
 func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

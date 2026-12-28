@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -33,7 +32,6 @@ var AskOpeningWriterCensus = map[string]string{
 	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
 	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
 	"writeBoard":          "internal/dispatch/store/storetest/issuelistseed/issuelistseed.go",
-	"catalogueAsk":        "internal/dispatch/store/storetest/request_calls.go",
 	"writeEvalAsks":       "going/eval/write.go",
 }
 
@@ -77,9 +75,6 @@ type found struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	if fixtures.TestOnly(pass.Pkg.Path()) {
-		return nil, nil
-	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	within, inModule := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	files := map[string]*ast.File{}

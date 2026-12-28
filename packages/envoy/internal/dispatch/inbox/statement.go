@@ -550,8 +550,9 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	ask_edits(ask_id, previous, edited_by, at) as materialized (
 		select * from (` + bindFragment(inboxsql.AskEdits(ctx), pageAsks+`::text[]`) + `) edit
 	),
-	ask_openings(ask_id, event_id) as materialized (
-		select * from (` + bindFragment(events.OpenedEventIDsSQL(ctx), pageAsks+`::text[]`) + `) opened
+	ask_openings(events) as materialized (
+		select coalesce(jsonb_object_agg(opened.ask_id, opened.event_id), '{}')
+		from (` + bindFragment(events.OpenedEventIDsSQL(ctx), pageAsks+`::text[]`) + `) opened(ask_id, event_id)
 	)`
 	replyScopes := refs.CommentScopesForRows(`select distinct on (r.id)
 		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
@@ -572,7 +573,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 			select ` + inboxsql.AskReadColumns + `,
 			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
-			       (select opened.event_id from ask_openings opened where opened.ask_id = a.id::text), ` + rankColumns(atCut) + `,
+			       ((select opened.events from ask_openings opened)->>a.id::text)::bigint, ` + rankColumns(atCut) + `,
 			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
 			` + inboxsql.AskReadFrom + `
 			` + refs.IssuePriorityJoin + snoozeJoin + rankJoin(atCut, `a.issue_key`) + `

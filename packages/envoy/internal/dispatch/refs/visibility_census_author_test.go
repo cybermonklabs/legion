@@ -162,6 +162,8 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 				readCtx = store.WithViewer(ctx, store.Viewer{Person: reader.who.Viewer.Person,
 					Sees: reader.who.Viewer.Sees, Open: reader.who.Viewer.Open})
 				q = requests.Pool
+			} else {
+				reader.who = recordedReader(t, database.Pool, reader.who)
 			}
 			got, found, err := Node(readCtx, q, reader.who, wrote.kind, wrote.id, true)
 			if err != nil {

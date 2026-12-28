@@ -543,6 +543,13 @@ func visibleLinkEnd(alias, param string) string {
 		VisibleEnd(AnyKind, alias+`.to_kind`, alias+`.to_id`, true, param) + `)`
 }
 
+// VisibleItem is VisibleEnd over the ids an edge's from side carries, for a read whose rows also hold an artifact's
+// uuid itself, in artifactExpr. It finds the artifact by that uuid, and so tests the spelling of no id.
+func VisibleItem(kinds NodeKinds, kindExpr, idExpr, artifactExpr, param string) string {
+	return addressPredicate(kinds, kindExpr, idExpr, `case `+kindExpr+` when 'artifact' then
+			(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id = `+artifactExpr+`) else `+idExpr+` end`, param, visibleWhere)
+}
+
 // unreservedEnd is VisibleEnd without its test of the source's own row (unreservedWhere).
 func unreservedEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
 	return endPredicate(kinds, kindExpr, idExpr, byRefKey, param, unreservedWhere)
@@ -553,6 +560,10 @@ func endPredicate(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param
 	if !byRefKey {
 		address = `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
 	}
+	return addressPredicate(kinds, kindExpr, idExpr, address, param, where)
+}
+
+func addressPredicate(kinds NodeKinds, kindExpr, idExpr, address, param string, where func(kindExpr, address, authorIs string) string) string {
 	stale := ""
 	if kinds.mayBeStanding() {
 		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
