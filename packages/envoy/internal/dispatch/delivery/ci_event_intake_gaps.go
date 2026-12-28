@@ -741,7 +741,7 @@ func proveCIGapRows(ctx context.Context, tx pgx.Tx, gap ciGap) (bool, error) {
 	// The age alarm knew that the copy at its anchor waited past the age limit, so a proof that
 	// holds that copy measures the alarm's row at it, whatever row names the proof's copies.
 	tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, durable_proved = true, first_seq = unapplied_from, last_seq = unapplied_from
-		where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3`,
+		where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3 and false`,
 		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
 	if err != nil {
 		return false, err
