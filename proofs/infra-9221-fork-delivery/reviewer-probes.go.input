@@ -1,0 +1,199 @@
+package api
+
+// against trees 19eaad9f (ca4e2010) and adce2007. Not for commit.
+//
+// To run, copy this file into packages/envoy/internal/dispatch/api/ of the tree under test, then
+// from packages/envoy run:
+//   go test ./internal/dispatch/api -run 'TestReviewerProbe' -count=1 -v
+// with the package's normal test database. The helpers it calls (resultsGitHubServed,
+// writeKnownMergeOnBase, writeKnownBranchLanding, recordAfterMerge, readResults, readChecksV2,
+// standsAt, closeCheck*) exist unchanged in both trees.
+//
+// Traced expectation (not executed):
+//   - Probe 1, "refused unrelated carrier": red at ca4e2010, 0ae51605 and adce2007. The exact
+//     recorded merge reads other_commit, and v1 reads older. "no refused carrier": green.
+//     The close steps hold in all trees, and must stay the same after a fix.
+//   - Probe 2, "held source walked first": green at adce2007. "refused source walked first": red at
+//     adce2007, because B's exact merge reads other_commit. Both are red at 43462e76, before the
+//     unreadParents change.
+
+import (
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	reviewerProbeMergeB = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	reviewerProbeHeadB  = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+)
+
+var reviewerProbeRoutes = []struct {
+	name string
+	read func(*testing.T, http.Handler, string) issueResults
+}{
+	{"v1", readResults},
+	{"v2", readChecksV2},
+}
+
+// TestReviewerProbeAnUnrelatedRefusedCarrierKeepsTheRecordedMerge.
+//
+// Pull request 70 of the issue merged into maintenance at baseMergeCommit. Unattributed pull
+// request 71 squashes maintenance into main, and its head holds baseMergeCommit. With
+// refusedCarrier, unattributed pull request 72 carries maintenance into release, and GitHub
+// refuses its comparison with baseMergeCommit. If 72 does not hold the merge, the walk is
+// complete with landing 71. If it holds it, 72 is queued and finds no landing. Either way 71's
+// sources include 70, so the exact recorded merge reads at_basis on maintenance. The control
+// (no 72) is that complete read.
+//
+// Close stays a delivery decision. The pass at the recorded merge never permits close. The pass
+// at the landing permits close only when the delivery read is complete (control).
+func TestReviewerProbeAnUnrelatedRefusedCarrierKeepsTheRecordedMerge(t *testing.T) {
+	t.Parallel()
+	const repo, branch, release = "acme/widgets", "maintenance", "release"
+	for _, route := range reviewerProbeRoutes {
+		for _, refusedCarrier := range []bool{true, false} {
+			name := route.name + "/no refused carrier"
+			if refusedCarrier {
+				name = route.name + "/refused unrelated carrier"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var refusals atomic.Int32
+				handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+					func(base, commit string) (int, string) {
+						switch {
+						case base == afterMergeH1 && commit == baseMergeCommit:
+							return http.StatusOK, "behind"
+						case base == afterMergeC1 && commit == baseMergeCommit:
+							refusals.Add(1)
+							return http.StatusForbidden, ""
+						case base == "main" && commit == afterMergeM:
+							return http.StatusOK, "identical"
+						case base == branch || base == release:
+							return http.StatusNotFound, ""
+						default:
+							return http.StatusOK, "diverged"
+						}
+					})
+				issue := issueInRepository(t, handler, afterMergeProject, repo, "A recorded merge beside an unrelated carrier").Key
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+				writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+				writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, afterMergeM)
+				if refusedCarrier {
+					writeKnownBranchLanding(t, database, 72, branch, release, afterMergeC1, strayCommit)
+				}
+				source := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+
+				read := route.read(t, handler, issue)
+				if got := refusals.Load(); refusedCarrier != (got > 0) {
+					t.Fatalf("refused carrier comparisons = %d with refusedCarrier = %v", got, refusedCarrier)
+				}
+				if answer := checkOf(t, read, "k5").PassStands.Answer; answer == "yes" {
+					t.Fatalf("the pass at the recorded merge stands for delivery: %q", answer)
+				}
+
+				// Close independence. These steps hold before and after a fix.
+				refusedOpen := func(what string) {
+					t.Helper()
+					response := closeCheckPatch(t, handler, issue, "done")
+					if response.Code != http.StatusConflict && response.Code != http.StatusServiceUnavailable {
+						t.Errorf("%s: close status %d, want a 409 or 503 refusal (body %s)", what, response.Code, response.Body.String())
+					}
+					closeCheckStatus(t, database, issue, "triage", false)
+				}
+				refusedOpen("close with only the pass at the recorded merge")
+				landing := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+				again := checkOf(t, route.read(t, handler, issue), "k5")
+				if refusedCarrier {
+					if again.PassStands.Answer == "yes" {
+						t.Errorf("the landing pass stands while a carrier comparison is refused: %+v", again.PassStands)
+					}
+					refusedOpen("close while a carrier comparison is refused")
+				} else {
+					if again.PassStands.Answer != "yes" || !slices.Equal(again.PassStands.Results, []string{landing}) {
+						t.Errorf("the control's landing pass does not stand: %+v", again.PassStands)
+					}
+					requireTaken(t, "close with the landing pass on a complete read", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+					closeCheckStatus(t, database, issue, "done", true)
+				}
+
+				// Result currency on the first read. This is the defect at ca4e2010 and adce2007.
+				stands := standsAt(t, read, "k5", source, "the exact recorded merge", model.CommitAtBasis, false)
+				if stands.Basis == nil || stands.Basis.Branch != branch || stands.Basis.MergeCommit != baseMergeCommit {
+					t.Fatalf("the exact recorded merge lost its base: %+v", stands)
+				}
+				if route.name == "v1" && resultRead(t, read, "k5", source).Currency != model.CurrencyCurrent {
+					t.Error("v1 did not mark the exact recorded merge current")
+				}
+			})
+		}
+	}
+}
+
+// TestReviewerProbeAnUnreadAttributedSourceDoesNotDependOnMergeOrder.
+//
+// Two pull requests of the issue merged into maintenance at the same stored time. A is carried by
+// unattributed landing 71 (a squash into main): 71's head holds A's merge. GitHub refuses the
+// comparison of 71's head with B's merge. MergeOfIssue orders by NewestMergeFirst, so with equal
+// times the higher number is walked first. Both orders give the same facts, so B's exact merge
+// must read the same in both. adce2007's TestAnUnreadableAttributedSquashKeepsTheRecordedSource
+// sets the expected answer as at_basis.
+func TestReviewerProbeAnUnreadAttributedSourceDoesNotDependOnMergeOrder(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, route := range reviewerProbeRoutes {
+		for _, refusedFirst := range []bool{false, true} {
+			numberA, numberB := 70, 69
+			name := route.name + "/held source walked first"
+			if refusedFirst {
+				numberA, numberB = 69, 70
+				name = route.name + "/refused source walked first"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var refusals atomic.Int32
+				handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+					func(base, commit string) (int, string) {
+						switch {
+						case base == afterMergeH1 && commit == baseMergeCommit:
+							return http.StatusOK, "behind"
+						case base == afterMergeH1 && commit == reviewerProbeMergeB:
+							refusals.Add(1)
+							return http.StatusForbidden, ""
+						case base == "main" && commit == afterMergeM:
+							return http.StatusOK, "identical"
+						case base == branch:
+							return http.StatusNotFound, ""
+						default:
+							return http.StatusOK, "diverged"
+						}
+					})
+				issue := issueInRepository(t, handler, afterMergeProject, repo, "Two recorded sources of one squash").Key
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+				writeKnownMergeOnBase(t, database, repo, numberA, headCommit, issue, branch, baseMergeCommit)
+				writeKnownMergeOnBase(t, database, repo, numberB, reviewerProbeHeadB, issue, branch, reviewerProbeMergeB)
+				writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, afterMergeM)
+				sourceA := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+				sourceB := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", reviewerProbeMergeB)
+
+				read := route.read(t, handler, issue)
+				if refusals.Load() == 0 {
+					t.Fatal("the read never reached the refused comparison of B")
+				}
+				check := checkOf(t, read, "k5")
+				if len(check.ComparedWith) != 1 || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != afterMergeM {
+					t.Fatalf("delivery is not landing 71: %+v", check.ComparedWith)
+				}
+				standsAt(t, read, "k5", sourceA, "the exact merge of the carried source A", model.CommitAtBasis, false)
+				got := standsAt(t, read, "k5", sourceB, "the exact merge of the unread source B", model.CommitAtBasis, false)
+				if got.Basis == nil || got.Basis.Branch != branch || got.Basis.MergeCommit != reviewerProbeMergeB {
+					t.Fatalf("B's exact merge lost its base: %+v", got)
+				}
+			})
+		}
+	}
+}

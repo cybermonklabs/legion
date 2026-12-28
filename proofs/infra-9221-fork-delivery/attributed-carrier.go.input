@@ -1,0 +1,94 @@
+package api
+
+import (
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+func TestAnUnreadableAttributedSquashKeepsTheRecordedSource(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, route := range []struct {
+		name string
+		read func(*testing.T, http.Handler, string) issueResults
+	}{
+		{"v1", readResults},
+		{"v2", readChecksV2},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			var refusals atomic.Int32
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(base, commit string) (int, string) {
+					switch {
+					case base == afterMergeH1 && commit == baseMergeCommit:
+						refusals.Add(1)
+						return http.StatusForbidden, ""
+					case base == "main" && commit == afterMergeM:
+						return http.StatusOK, "identical"
+					case base == branch:
+						return http.StatusNotFound, ""
+					default:
+						return http.StatusOK, "diverged"
+					}
+				})
+			issue := issueInRepository(t, handler, afterMergeProject, repo, "A recorded source of a directly attributed squash").Key
+			closeCheckDocument(t, handler, issue, afterMergeChecks)
+			writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+			source := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+			wrongTrunk := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", baseMergeCommit)
+
+			mergedAt, err := time.Parse(time.RFC3339, afterMergeT)
+			if err != nil {
+				t.Fatal(err)
+			}
+			landedAt := mergedAt.Add(time.Hour)
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: repo, Number: 71, HeadRef: branch, HeadSHA: afterMergeH1, BaseRef: "main", State: "merged",
+				IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+				MergedAt: &landedAt, MergeCommitSHA: afterMergeM,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5", "k6")
+			closeCheckStatus(t, database, issue, "triage", false)
+			landing := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+			trunk := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", afterMergeM)
+
+			var cached bool
+			err = database.Pool.QueryRow(t.Context(), `select exists(select 1 from commit_holds
+				where repo = $1 and commit_sha = $2 and merge_sha = $3)`, repo, afterMergeH1, baseMergeCommit).Scan(&cached)
+			if err != nil || cached {
+				t.Fatalf("carrier comparison already cached=%v, error=%v", cached, err)
+			}
+			before := refusals.Load()
+			read := route.read(t, handler, issue)
+			if refusals.Load() == before {
+				t.Fatal("the read never reached the forbidden carrier comparison")
+			}
+			for _, expected := range []struct{ check, decidingResult string }{{"k5", landing}, {"k6", trunk}} {
+				got := checkOf(t, read, expected.check)
+				if len(got.ComparedWith) != 1 || got.ComparedWith[0].Branch != "main" || got.ComparedWith[0].MergeCommit != afterMergeM ||
+					got.PassStands.Answer != "yes" || !slices.Equal(got.PassStands.Results, []string{expected.decidingResult}) {
+					t.Errorf("%s lost the verified main decision: comparison=%+v pass=%+v", expected.check, got.ComparedWith, got.PassStands)
+				}
+			}
+			standsAt(t, read, "k6", wrongTrunk, "the original maintenance merge on a default-only check", "other_commit", false)
+			requireTaken(t, "close with both verified main results", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+
+			got := standsAt(t, read, "k5", source, "the exact recorded source of the unreadable attributed squash", "at_basis", false)
+			if got.Basis == nil || got.Basis.Branch != branch || got.Basis.MergeCommit != baseMergeCommit {
+				t.Errorf("the exact recorded source lost %s at %s: %+v", branch, baseMergeCommit, got)
+			}
+			if route.name == "v1" && resultRead(t, read, "k5", source).Currency != "current" {
+				t.Error("v1 did not mark the exact recorded source current")
+			}
+		})
+	}
+}
