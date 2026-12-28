@@ -45,7 +45,7 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 	item, err := envelope(model.Event{
 		ID: 1, Project: "TT", ProjectKey: new("TT"), Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
 		Payload: model.ControllerFeedEventPayload{Project: "TT", Text: body},
-	}, "", nil)
+	}, "", nil, false)
 	if err != nil {
 		t.Fatalf("encode the controller feed: %v", err)
 	}

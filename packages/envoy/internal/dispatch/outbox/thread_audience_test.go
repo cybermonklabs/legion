@@ -12,7 +12,7 @@ func TestAgentTopicEnvelopeOmitsStoredThreadAudience(t *testing.T) {
 	key := "COVE-1"
 	stored := json.RawMessage(`{"body":"Read this.","thread_logins":["subscriber@example.com"],"details":{"thread_logins":[]}}`)
 	event := model.Event{ID: 7, Type: "comment.created", IssueKey: &key, Project: "COVE", Payload: stored}
-	frame, err := envelope(event, "", nil)
+	frame, err := envelope(event, "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
