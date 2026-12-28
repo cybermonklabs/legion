@@ -66,7 +66,7 @@ export function readConversationPage(
   const query = { view: "conversation", ...(cursor === null ? {} : { cursor }) };
   return api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query as never, {
     signal,
-  }) as Promise<ConversationPage>;
+  }) as Promise<unknown> as Promise<ConversationPage>;
 }
 
 export function nodeOperationsRequest(

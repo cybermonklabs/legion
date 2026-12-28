@@ -68,9 +68,7 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
-const ConversationTreeTab = React.lazy(
-  () => import("../conversation-tree/ConversationTreeTab")
-);
+const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
