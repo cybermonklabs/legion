@@ -11,6 +11,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
@@ -207,8 +208,11 @@ func TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted(t *testing.T) {
 
 func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	t.Parallel()
+	const bound = 400 * time.Millisecond
 	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
+	service, server := newTestServiceInstance(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+	}))
 	artifactID := documentOfIssue(t, database, service, 1)
 	connection := admitSocket(t, server.URL, artifactID, "the browser that holds the room when the delete commits")
 	markDocumentDeleted(t, database, "DOC-1", artifactID)
@@ -252,6 +256,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
+	testwait.Quiet(t, "the restore", restored, 3*bound, "the close sits idle for that long with the owner's lock, past the limit of its session")
 	refused, response, err := documentDialer(t).Dial(countedSocketURL(server.URL, artifactID, "1"), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err == nil {
 		_ = refused.Close()
