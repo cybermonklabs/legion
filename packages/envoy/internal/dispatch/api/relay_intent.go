@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -134,7 +135,7 @@ func (s *server) tryIntent(
 			return model.IntentOutcome{}, err
 		}
 		if s.intentShouldRetry(intent, attempt.createdAt(), outcome, now) {
-			return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
+			return s.recordIntentRetry(ctx, intent, outcome, fence)
 		}
 	}
 
@@ -152,7 +153,7 @@ func (s *server) tryIntent(
 	if answer.handOn {
 		turn.Release(true)
 	}
-	attemptState, failure := deliveryOutcome(answer.outcome.failure, answer.outcome.queued)
+	attemptState, failure := deliveryOutcome(intentFailure(intent, answer.outcome), answer.outcome.queued)
 	return settle(relaySettle{
 		claim:         answer.claim,
 		intentState:   intentStateForOutcome(answer.outcome),
@@ -438,6 +439,9 @@ func (s *server) intentShouldRetry(
 }
 
 func intentMayRetry(outcome sendOutcome) bool {
+	if outcome.answer != nil {
+		return rolesend.DecidePost(*outcome.answer) == rolesend.TryAgain
+	}
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
@@ -501,7 +505,7 @@ func (s *server) settlePastBoundIntent(
 }
 
 func (s *server) recordIntentRetry(
-	ctx context.Context, intent model.DeliveryIntent, failure string, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, outcome sendOutcome, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	delay := retry.Delay(intent.AttemptCount + 1)
 	tx, err := s.begin(ctx)
@@ -515,7 +519,7 @@ func (s *server) recordIntentRetry(
 		    last_error = $2,
 		    next_attempt_at = now() + make_interval(secs => $3)
 		where id = $1 and state = 'pending'
-	`, intent.ID, failure, delay.Seconds()); err != nil {
+	`, intent.ID, intentFailure(intent, outcome), delay.Seconds()); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -524,7 +528,7 @@ func (s *server) recordIntentRetry(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{Retry: true, Error: failure}, nil
+	return model.IntentOutcome{Retry: true, Error: outcome.failure}, nil
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {

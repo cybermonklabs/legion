@@ -67,9 +67,13 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	}
 	if !advertisesDelivery(target, delivery) {
 		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
-			resolveError: fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)}
+			resolveError: modeRefusalText(target.SessionID, target.Title, delivery)}
 	}
 	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
+}
+
+func modeRefusalText(sessionID, title, delivery string) string {
+	return fmt.Sprintf("session %s (%s) does not advertise %s", sessionID, title, delivery)
 }
 
 type deliveryTarget struct {

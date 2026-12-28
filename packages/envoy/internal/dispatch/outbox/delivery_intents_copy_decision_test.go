@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -215,10 +218,10 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	const holder = "s-unheld-holder"
 	role := legionclaim.RoleToken("t", relayIssue, "reviewer")
 	target := "role:" + role
-	t.Run("the mention has one attempt", func(t *testing.T) {
-		t.Parallel()
+	oneAttempt := func(t *testing.T, options ...func(*api.DepsInput)) {
+		t.Helper()
 		listener := newStandInListener(t, map[string]string{claimant: answersStored, follower: answersStored}, nil)
-		rig := newRelayRig(t, listener)
+		rig := newRelayRig(t, listener, options...)
 		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
 		ask := seedAsk(t, rig.database, relayIssue, model.Actor{Kind: "user", ID: "alice"}, "Who reads the order?")
 		seedFollower(t, rig.database, ask, follower)
@@ -238,7 +241,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 		atRest("the outbox resting after the refused first try, with the mention kept")
 		attempt := commentAttempt(t, rig.database, comment, target, 1)
 		if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {
-			t.Fatalf("the role mention's attempt reads %+v, want %s with no session: the listener kept it",
+			t.Fatalf("the role mention's attempt reads %+v, want %s with no session: it was kept",
 				attempt, model.DeliveryStateQueued)
 		}
 		if at := publishedAt(t, rig.database, created); at != nil {
@@ -254,6 +257,18 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 				t.Errorf("%s's subject holds %d copies of the comment's event, want 1 (%+v)",
 					session, copies, listener.lanes.of(session))
 			}
+		}
+	}
+	t.Run("the mention has one attempt", func(t *testing.T) {
+		t.Parallel()
+		oneAttempt(t)
+	})
+	t.Run("the role service kept the mention's one attempt", func(t *testing.T) {
+		t.Parallel()
+		sender := &keepingRoleSender{}
+		oneAttempt(t, func(input *api.DepsInput) { input.RoleSender = sender })
+		if sends := sender.sends.Load(); sends != 1 {
+			t.Errorf("the role service got %d sends of the mention, want 1", sends)
 		}
 	})
 
@@ -430,4 +445,11 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
+}
+
+type keepingRoleSender struct{ sends atomic.Int32 }
+
+func (s *keepingRoleSender) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	s.sends.Add(1)
+	return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
 }

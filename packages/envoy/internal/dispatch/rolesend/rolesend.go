@@ -12,22 +12,25 @@ import (
 )
 
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
-// nobody answers is Unavailable with MaybeStored, one that nobody listens for is Unavailable with no
-// reason, and one that the role service answers with a bare status is StatusAnswer.
+// nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
+// listens for is Unavailable with no reason, and one that the role service answers with a bare status
+// is StatusAnswer.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
 
 // Request is one try of a send.
 type Request struct {
-	// Role is the role's name, as contracts.RoleClaimOf reads it.
+	// Role is the role as the envelope's topic names it. contracts.RoleClaimOf gives its bare name and
+	// its own project, which can differ from the item's.
 	Role string
 	// Envelope is stored as it is, so its EventID and DedupeKey are Dispatch's own.
 	Envelope contracts.Envelope
 	// PublicationID is the id by which Envoy drops a repeat: the envelope's DedupeKey, or an id of
 	// its own for a copy that is kept again under the same key.
 	PublicationID string
-	// Projects is every project that the message names: the item's own, and its child's.
+	// Projects is every project that the message names, the item's own and its child's, sorted and
+	// each once.
 	Projects []string
 	// ConnectedOnly asks for a running session. Without one Envoy stores nothing and answers
 	// SessionStopped.
@@ -77,8 +80,8 @@ const (
 	// Unavailable says that a later try can succeed. This one stored nothing, unless its reason is
 	// MaybeStored.
 	Unavailable Outcome = "unavailable"
-	// EndedByEnvoy says that Envoy had the message and stopped delivering it. It is final: no caller
-	// ever sends such a message again under a new id.
+	// EndedByEnvoy says that Envoy stored an earlier try under the same PublicationID and has stopped
+	// delivering it. It is final: Dispatch sends nothing of the message again, under any id.
 	EndedByEnvoy Outcome = "ended"
 )
 
@@ -204,11 +207,10 @@ type Account struct {
 	Why string
 }
 
-// TellAnswer is Tell for a try that got an answer. What an EndedByEnvoy answer says of the message is
-// known of all its tries, so its two known reasons take the place of what was kept. Any other reason
-// under it can mean that nobody knows whether the message was read, so it is never NotDelivered. Its
-// Failure is then the bare word, unless a cause was kept, and the page gives no warning of a second
-// delivery with that word.
+// TellAnswer is Tell for a try that got an answer. An EndedByEnvoy answer says how the message ended,
+// so its own words take the place of what was kept. A reason under it that Dispatch does not know can
+// mean that nobody can say whether the message was read: its Failure is the cause that the page warns
+// for, and the word stands in Why alone.
 func TellAnswer(kept string, answer Answer) Account {
 	last := Words(answer.Reason)
 	if answer.Reason == MaybeStored {
@@ -222,10 +224,9 @@ func TellAnswer(kept string, answer Answer) Account {
 		return Tell("", contracts.RoleSendUnreadCause)
 	case recipientRefused:
 		return Tell("", last)
+	default:
+		return Account{Failure: contracts.RoleSendUnconfirmedCause, Arrival: MayHaveArrived, Why: last}
 	}
-	told := Tell(kept, last)
-	told.Arrival = MayHaveArrived
-	return told
 }
 
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
