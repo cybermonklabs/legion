@@ -1175,7 +1175,9 @@ export class Writes {
     this.#emit(
       readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
     );
-    if (refreshedAll) void this.#client.invalidateQueries();
+    if (refreshedAll) {
+      void pressThroughReads(this.#client, entry.madeUnder, () => this.#client.invalidateQueries());
+    }
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }

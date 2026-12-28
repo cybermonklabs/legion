@@ -22,6 +22,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { ACTION_BOUND_MS, armHandOff, pressLive, pressOfWrite } from "../../components/focus-place";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -1782,6 +1783,46 @@ test("409 KEY_COMMITTED is a landing: null, nothing kept, and every read refresh
     expect(invalidate).toHaveBeenCalledWith();
     await tick(60_000);
     expect(attempts).toBe(2);
+  });
+});
+
+test("the press of a write that was made before lasts until the refresh of every read has an answer", async () => {
+  await onFakeClock(async () => {
+    const add = document.createElement("button");
+    document.body.append(add);
+    add.focus();
+    armHandOff(add);
+    const press = pressOfWrite();
+    const client = signedIn();
+    const reread = Promise.withResolvers<string[]>();
+    let reads = 0;
+    const people = new QueryObserver(client, {
+      queryFn: () => {
+        reads += 1;
+        return reads === 1 ? [] : reread.promise;
+      },
+      queryKey: ["people"],
+    });
+    const stop = people.subscribe(() => undefined);
+    try {
+      await settle();
+      const writes = new Writes(client, storeOf().tab.page(), memoryFiles());
+      const landed = statusWrite(writes, () =>
+        Promise.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
+      );
+      await settle();
+      expect(await landed).toBeNull();
+      expect(reads).toBe(2);
+      await tick(ACTION_BOUND_MS + 1_000);
+      expect(pressLive(press)).toBe(true);
+
+      reread.resolve(["bob"]);
+      await tick(ACTION_BOUND_MS + 1_000);
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      stop();
+      add.remove();
+    }
   });
 });
 
