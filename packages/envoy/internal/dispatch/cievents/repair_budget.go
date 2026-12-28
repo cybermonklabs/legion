@@ -451,6 +451,23 @@ type repairPass struct {
 	reads    map[string]*installationReads
 	quotaMu  sync.Mutex
 	quotas   map[int64]*passQuota
+	// lost holds the error of the first read that lost the NATS connection, which ends the pass's
+	// reads (connectionLost).
+	lost atomic.Pointer[error]
+}
+
+// loseConnection records err, a read's that lost the NATS connection, unless one is recorded.
+func (p *repairPass) loseConnection(err error) {
+	p.lost.CompareAndSwap(nil, &err)
+}
+
+// connectionLost answers the error of the first read of the pass that lost the NATS connection, or
+// nil: no read of the pass starts after it.
+func (p *repairPass) connectionLost() error {
+	if lost := p.lost.Load(); lost != nil {
+		return *lost
+	}
+	return nil
 }
 
 type passQuota struct {
@@ -602,6 +619,7 @@ type readJob struct {
 }
 
 type accountScan struct {
+	pass      *repairPass
 	reads     *installationReads
 	page      []lossReceipt
 	end       bool
@@ -647,7 +665,7 @@ func (sc *accountScan) reserve() (context.Context, bool) {
 
 func (sc *accountScan) waitForRoom(ctx context.Context) bool {
 	if ctx.Err() != nil || sc.reads.pastDeadline || sc.reads.stopped.Load() || sc.reads.mismatched.Load() ||
-		!time.Now().Before(sc.reads.deadline) {
+		sc.pass.connectionLost() != nil || !time.Now().Before(sc.reads.deadline) {
 		return false
 	}
 	if int(sc.done.Load()) >= len(sc.jobs) {
@@ -669,7 +687,7 @@ func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func
 	for range CIRepairReadWorkers {
 		wg.Go(func() {
 			for j := range sc.queue {
-				if stopped.Load() || sc.reads.stopped.Load() || ctx.Err() != nil {
+				if stopped.Load() || sc.reads.stopped.Load() || sc.pass.connectionLost() != nil || ctx.Err() != nil {
 					sc.finish(j)
 					continue
 				}
@@ -679,8 +697,11 @@ func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func
 					sc.reads.sent.Add(1)
 				}
 				_, limited := githubapp.AsRateLimit(err)
+				if lostConnection(err) {
+					sc.pass.loseConnection(err)
+				}
 				halted := limited || errors.Is(err, errPastDeadline) || errors.Is(err, errAtCeiling) ||
-					errors.Is(err, errNoWindow) || errors.Is(err, errInstallationStopped)
+					errors.Is(err, errNoWindow) || errors.Is(err, errInstallationStopped) || lostConnection(err)
 				j.retry = halted || errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
 				sc.finish(j)
 				if halted || ctx.Err() != nil {
