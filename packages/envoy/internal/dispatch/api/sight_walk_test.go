@@ -458,11 +458,14 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int) sightWalkTally {
 	child := f.seen
 	child.issue = seenChild
 	routes := f.rig.served.routes()
+	probeWalk := time.Now()
+	defer func() { t.Logf("SIGHTEND %.4f", time.Since(probeWalk).Seconds()) }()
 	for at, route := range routes {
 		if sightWalkPartOf(at, route) != part {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
+		t.Logf("SIGHTROW %d %s %.4f", at, name, time.Since(probeWalk).Seconds())
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
