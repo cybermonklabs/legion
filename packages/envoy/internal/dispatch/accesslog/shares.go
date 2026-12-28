@@ -23,7 +23,7 @@ const ShareMessage = "dispatch: caller share"
 // requests, one series for each caller kind (caller_kind) and none for a caller's key.
 const CallerDatabaseSeconds = "envoy_dispatch_caller_database_seconds_total"
 
-const callerDatabaseSecondsHelp = "Database time of the server's requests, each request's database time charged to its caller's kind: person, session, token or address"
+const callerDatabaseSecondsHelp = "Database time of each request that writes an access-log line, charged to its caller's kind: person, session, token or address"
 
 type chargeKind uint8
 
