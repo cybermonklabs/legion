@@ -1,19 +1,19 @@
 # Related-item recall measurement (`cb-related-recall`)
 
-This directory prepares the retained related-item recall measurement against search head `cec62c7d00bba768f7f602e178f810bfc998d88e`.
+This directory prepares the retained related-item recall measurement against the search head that each command names.
 It is an issue-pod measurement harness, not a repository test, and it never enters a production pull request.
 
 ## Boundary and privacy
 
 Run this measurement in the issue pod only, never in a cluster Job or in CI.
-Its input is a private Dispatch export restored to mode 600 inside the issue pod.
+Its input is a Dispatch export, the text of real issues, written to a file of mode 600 inside the issue pod.
 Keep exported corpus files, database dumps, and raw pair logs out of the repository and out of public artifacts.
 
-`store-export.sh` takes the private storage prefix from `RECALL_EXPORT_PREFIX` rather than hardcoding a bucket path.
+No script here uploads anything: the export, its load and every log stay in the issue pod.
 
 ## Files
 
-- `api__related_recall_measure_test.go`: the retained `//go:build measure` harness adapted to `cec62c7d`, with production owner exclusions in both compared paths, historical text staging, unchanged scoring formulas and corpus predicates, exact restoration assertions, and `TestLoadRelatedRecallCorpus`.
+- `api__related_recall_measure_test.go`: the retained `//go:build measure` harness, with production owner exclusions in both compared paths, historical text staging, unchanged scoring formulas and corpus predicates, exact restoration assertions, and `TestLoadRelatedRecallCorpus`.
 
 - `census.sql`: records and checks `recall_load.census` on the kept template database.
 
@@ -29,7 +29,6 @@ Keep exported corpus files, database dumps, and raw pair logs out of the reposit
 
 - `parent-sequence.sh`: executes the parent's serialized `checks` (`summary_test.py`, `bash -n`, vet/build of `head`, `recency`, and `omit-target-markdown`), `measure` (`load`, `census`, unpinned `head`), and separately authorized `controls` sequences while retaining exact commands, timestamps, exit codes, and logs.
 
-- `store-export.sh`: stores or restores the private corpus export by exact GCS generation and SHA-256 into mode 600.
 
 ## Owned PostgreSQL 18 server
 
@@ -43,7 +42,7 @@ The server requires `pg_textsearch` 1.5.1 in `shared_preload_libraries`, `pg_tex
 
 ```bash
 RECALL_PARENT_OUT=/legion/scratch/tmp/recall-run-out \
-  bash scripts/search-measure/infra7302/cb-related-recall/parent-sequence.sh checks
+  bash scripts/search-measure/infra7302/cb-related-recall/parent-sequence.sh checks "$HEAD"
 ```
 
 2. Read the baseline on a fresh restored export, after starting PostgreSQL 18 on port 5499 and restoring the corpus to mode 600:
@@ -53,7 +52,7 @@ RECALL_PARENT_OUT=/legion/scratch/tmp/recall-run-out \
 DISPATCH_TEST_DATABASE_URL='postgres://recall@127.0.0.1:5499/recall_admin?sslmode=disable' \
 DISPATCH_RECALL_CORPUS='/legion/scratch/tmp/recall-private/recall.jsonl' \
 DISPATCH_RECALL_TEMPLATE='recall_infra_e40c56c6' \
-  bash scripts/search-measure/infra7302/cb-related-recall/parent-sequence.sh measure
+  bash scripts/search-measure/infra7302/cb-related-recall/parent-sequence.sh measure "$HEAD"
 ```
 
 The baseline runs with `DISPATCH_RECALL_MAIN_RATIO=133/138` and `DISPATCH_RECALL_MAIN_COUNT` unset, recording measured `M` in `head/main-count.txt`.
@@ -65,7 +64,7 @@ If `M` changes, use it only after the architect of `INFRA-7165` reads it.
 3. After that read and the parent's authorization, repeat the same environment and output directory with:
 
 ```bash
-bash scripts/search-measure/infra7302/cb-related-recall/parent-sequence.sh controls
+bash scripts/search-measure/infra7302/cb-related-recall/parent-sequence.sh controls "$HEAD"
 ```
 
 Both controls use the sound baseline's `M` as `DISPATCH_RECALL_MAIN_COUNT` against that same head, template and corpus.
@@ -115,7 +114,7 @@ DISPATCH_RECALL_MAIN_COUNT="$M" \
 RECALL_BUILD_OUT="$RECALL_PARENT_OUT/build-omit-target-markdown" \
 RECALL_OUT="$RECALL_PARENT_OUT/omit-target-markdown" \
   bash scripts/search-measure/infra7302/cb-related-recall/recall.sh run \
-    --control omit-target-markdown cec62c7d00bba768f7f602e178f810bfc998d88e
+    --control omit-target-markdown "$HEAD"
 ```
 
 Every harness change invalidates previous build keys.

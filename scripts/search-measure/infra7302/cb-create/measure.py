@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The near-copy replay of Verification v63's cb-create at an application head, as a measurement.
 
-The near-copy mode builds the head's committed source with near_copy_replay_measure_test.go.txt
-installed in its api package. It checks the replay's inputs with the replay's own parsers in a run
+The near-copy mode builds the head's committed packages/envoy with near_copy_replay_measure_test.go.txt
+installed in its api package, holding the lock file NEAR_COPY_BUILD_LOCK where that is set. It checks the replay's inputs with the replay's own parsers in a run
 that opens no database, then runs TestNearCopyRefusalReplay once. A pass needs the binary's exit 0,
 the measurement's own run and pass events, no skip, and one result line whose two rates and named
 pairs hold their bars; a test summary alone is no pass.
@@ -89,16 +89,16 @@ def bind_measurement(revision):
 
 
 def unpack_head(repo, head, source):
-    """Writes head's committed tree, not repo's working copy, to source."""
+    """Writes head's committed packages/envoy, not repo's working copy, to source."""
     at = git(repo, "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}").decode().strip()
     if at != head:
         raise Refusal(f"{repo} reads --head {head} as {at}")
     os.mkdir(source)
-    archive = subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", head], stdout=subprocess.PIPE)
+    archive = subprocess.Popen(["git", "-C", repo, "archive", "--format=tar", head, MODULE], stdout=subprocess.PIPE)
     unpacked = subprocess.run(["tar", "-x", "-C", source], stdin=archive.stdout)
     archive.stdout.close()
     if archive.wait() != 0 or unpacked.returncode != 0:
-        raise Refusal(f"git archive {head} | tar -x exited {archive.returncode} and {unpacked.returncode}")
+        raise Refusal(f"git archive {head} {MODULE} | tar -x exited {archive.returncode} and {unpacked.returncode}")
     target = os.path.join(source, INSTALLED)
     if not os.path.isdir(os.path.dirname(target)):
         raise Refusal(f"{head} holds no {os.path.dirname(INSTALLED)}")
@@ -229,7 +229,9 @@ def measure(args, manifest, work):
     binary = os.path.join(work, "near-copy.test")
     manifest["go"] = go_facts(module)
 
-    compile_argv = ["go", "test", "-c", "-o", binary, PACKAGE]
+    compile_argv = ["go", "test", "-c", "-vet=off", "-o", binary, PACKAGE]
+    if os.environ.get("NEAR_COPY_BUILD_LOCK"):
+        compile_argv = ["flock", os.environ["NEAR_COPY_BUILD_LOCK"], *compile_argv]
     manifest["commands"]["compile"] = compile_argv
     step = {"name": "compile", "started": now()}
     code = run_logged(compile_argv, module, os.environ, os.path.join(out, "compile.log"))

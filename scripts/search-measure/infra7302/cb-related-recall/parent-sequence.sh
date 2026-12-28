@@ -3,10 +3,9 @@ set -uo pipefail
 umask 077
 export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-head=cec62c7d00bba768f7f602e178f810bfc998d88e
-mode=${1:-}
-[[ $# == 1 && ($mode == checks || $mode == measure || $mode == controls) ]] || {
-	printf 'usage: parent-sequence.sh checks|measure|controls\n' >&2
+mode=${1:-} head=${2:-}
+[[ $# == 2 && ($mode == checks || $mode == measure || $mode == controls) && $head =~ ^[0-9a-f]{40}$ ]] || {
+	printf 'usage: parent-sequence.sh checks|measure|controls <40-hex head>\n' >&2
 	exit 64
 }
 : "${RECALL_PARENT_OUT:?RECALL_PARENT_OUT must name a new private directory on the issue volume}"
@@ -14,6 +13,11 @@ export RECALL_REPO=${RECALL_REPO:-/legion/repos/github.com/cybermonklabs/legion}
 export RECALL_BUILD_LOCK=/legion/scratch/tmp/pod.lock
 mkdir -p -m 700 "$RECALL_PARENT_OUT" || exit 2
 out=$(cd "$RECALL_PARENT_OUT" && pwd)
+if [[ $mode == checks ]]; then
+	[[ ! -e $out/head.sha ]] || { printf '%s already holds a sequence\n' "$out" >&2; exit 2; }
+	printf '%s\n' "$head" >"$out/head.sha"
+fi
+[[ $(cat "$out/head.sha" 2>/dev/null) == "$head" ]] || { printf '%s holds no builds of this head: run checks first\n' "$out" >&2; exit 2; }
 record() {
 	local name=$1 rc
 	shift
@@ -30,7 +34,7 @@ record() {
 
 if [[ $mode == checks ]]; then
 	record parser python3 "$here/summary_test.py" || exit 2
-	for script in recall.sh store-export.sh parent-sequence.sh; do
+	for script in recall.sh parent-sequence.sh; do
 		record "syntax-$script" bash -n "$here/$script" || exit 2
 	done
 	for variant in head recency omit-target-markdown; do

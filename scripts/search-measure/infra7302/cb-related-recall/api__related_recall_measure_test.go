@@ -456,9 +456,6 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := srv.prepareSearchOfThePresent(ctx, srv.deps.Store.Pool); err != nil {
-		return nil, err
-	}
 	return recallOldKeywordSearch(ctx, srv, project, text)
 }
 
