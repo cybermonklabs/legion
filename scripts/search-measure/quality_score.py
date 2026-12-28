@@ -197,7 +197,7 @@ def validate_run_queries(query_set, runs, *, blind_gate=False):
 
 def keep_items(runs, removed_owners, owner_of=None):
     """Make one owner cache and keep rule for all uses of a group of runs."""
-    removed_owners = set(removed_owners)
+    removed_owners = {owner.upper() for owner in removed_owners}
     if not removed_owners:
         return lambda key: True
 
@@ -214,12 +214,14 @@ def keep_items(runs, removed_owners, owner_of=None):
         return owners[key]
 
     def kept(key):
-        return item_owner(key, lookup) not in removed_owners
+        owner = item_owner(key, lookup)
+        return owner is None or owner.upper() not in removed_owners
 
     return kept
 
 
-def prepare_rankings(query_set, runs, *, run_removals: Mapping[str, set[str]] | None = None, keep_item=None):
+def prepare_rankings(query_set, runs, *, run_removals: Mapping[str, set[str]] | None = None, keep_item=None,
+                     order_results=iter):
     """Apply owner and run-specific exclusions before taking each ranking's top ten."""
     validate_run_queries(query_set, runs)
     if run_removals is None:
@@ -237,7 +239,7 @@ def prepare_rankings(query_set, runs, *, run_removals: Mapping[str, set[str]] | 
         stored[qid] = [key for key in query.pool if kept(key)]
         for label, by_id in lines.items():
             line = by_id[qid]
-            results = line["results"] if standing_request(line) is not None else []
+            results = order_results(line["results"]) if standing_request(line) is not None else ()
             keyed = ((item_key(result["kind"], result["id"]), result) for result in results)
             excluded = run_removals.get(label, ())
             ranked[label][qid] = list(islice((row for row in keyed if row[0] not in excluded and kept(row[0])), TOP))

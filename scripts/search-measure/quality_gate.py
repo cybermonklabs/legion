@@ -8,18 +8,22 @@ import unicodedata
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from itertools import chain, islice
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts, write_artifact
 from quality_output import PublicOutput, choice, commit as public_commit, fields, join, message, phrase, position, token
 from quality_run import MODES, RunRefused
-from quality_score import (Estimate, ScoreRefused, group_failure_counts, paired_differences, print_run_details,
-                           public_failed_counts, query_half_summary, score_runs, tuning_ids_text)
+from quality_score import (Estimate, ScoreRefused, UngradedItems, group_failure_counts, paired_differences,
+                           prepare_rankings, print_run_details, public_failed_counts, query_half_summary, score_runs,
+                           tuning_ids_text)
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, Diagnostic, SetRefused, diagnostic_id, select_half, with_diagnostics
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
+PLACEMENT_REVERSE_RECORD = "search-gate-placement-reverse.json"
+PLACEMENT_REVERSE_DEPTH = 50
 METRIC = "nDCG@10"
 AGENT_INTERVAL_FLOOR = -0.05
 MIN_CLASS_SIZE = 20
@@ -471,6 +475,73 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
             "lost_first_relevant_hit": query_half_summary(kept, lost)}
 
 
+def _placement_result_order(hits):
+    return chain(reversed(hits[:PLACEMENT_REVERSE_DEPTH]), islice(hits, PLACEMENT_REVERSE_DEPTH, None))
+
+
+def reverse_top_50(run):
+    """Reverse the saved ranking prefix while keeping each query and its tail."""
+    def reverse(line):
+        ordered = _placement_result_order(line["results"])
+        prefix = [hit | {"rank": rank} for rank, hit in enumerate(islice(ordered, PLACEMENT_REVERSE_DEPTH), 1)]
+        return line | {"results": [*prefix, *ordered]}
+
+    return replace(run, lines=[reverse(line) for line in run.lines])
+
+
+def placement_baseline_commit(whole):
+    """Verify the two saved baseline modes identify the same build."""
+    commits = {public_commit(pair["main"].header.get("commit")).lower() for pair in whole.values()}
+    if len(commits) != 1:
+        reason = "placement reverse control requires matching baseline commits"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
+    return public_commit(commits.pop())
+
+
+def require_placement_reverse_grades(query_set, baselines, grades, *, keep_item):
+    """Check which grades the reverse comparison will need without building a reversed run."""
+    prepared = prepare_rankings(query_set, baselines, keep_item=keep_item, order_results=_placement_result_order)
+    missing = prepared.candidates().keys() - grades.keys()
+    if missing:
+        raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
+
+
+def placement_reverse_control(artifacts, gate, query_set, baselines, judged, *, keep_item, baseline_commit):
+    """Score the baseline reverse only after this invocation has frozen its gate."""
+    current = SetArtifacts(artifacts.issue, client=artifacts.client)
+    versions = current.file_versions(GATE_RECORD)
+    if (len(versions) != gate["gate_runs"] or not versions
+            or json.loads(current.read_file(current.files[GATE_RECORD], versions[-1]["number"])) != gate):
+        reason = "placement reverse control requires the frozen gate record from this run"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
+
+    seed = gate["numbers"]["seed"]
+    aimed = gate["first_aimed_classes"]
+    pairs, modes = set(), {}
+    for mode, main in baselines.items():
+        reversed_run = reverse_top_50(main)
+        runs = {"main": main, "change": reversed_run}
+        modes[mode] = compare(query_set, runs, judged.judge_id, judged.grades, aimed,
+                              keep_item=keep_item, seed=seed)
+        if judged.unjudged or judged.refused:
+            pairs.update(prepare_rankings(query_set, runs, keep_item=keep_item).candidates())
+    failed = [reading for mode in modes.values() for reading in mode["readings"].values()
+              if reading["verdict"] == "fail"]
+    if failed and not any(reading["agents"]["n"] and any(part["n"] for part in reading["people"].values())
+                          for reading in failed):
+        reason = "placement reverse control found no paired ranking loss"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
+    control_judgments = judged.for_reported_pairs(pairs)
+    record = build_record(dry_run=True, commit=baseline_commit, named=aimed, first=aimed, count=gate["gate_runs"],
+                          query_set=query_set, judged=replace(control_judgments, calls=0), seed=seed, modes=modes, steps={},
+                          leave_out=gate["numbers"]["leave_out"])
+    record.update(PublicOutput().record(fields(control=phrase("placement-reverse-top-50"),
+                                               gate_commit=public_commit(gate["commit"]),
+                                               frozen_gate_version=versions[-1]["number"])))
+    save_record(current, record, protected=True, name=PLACEMENT_REVERSE_RECORD)
+    return record["verdict"]
+
+
 def print_comparison(numbers, *, protected=False):
     writer = PublicOutput(print)
     failures = numbers["failed_queries"]
@@ -517,8 +588,9 @@ def print_comparison(numbers, *, protected=False):
     writer.line(message("  Lost first relevant hit, held-out: {}", losses["held_out"]))
 
 
-def save_record(artifacts, record, *, protected=False):
-    name = DRY_RECORD if record["kind"] == "dry_run" else GATE_RECORD
+def save_record(artifacts, record, *, protected=False, name=None):
+    if name is None:
+        name = DRY_RECORD if record["kind"] == "dry_run" else GATE_RECORD
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / name
         path.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")

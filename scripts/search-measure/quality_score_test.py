@@ -9,6 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dispatch_read import DispatchRefused
+from quality_run import SavedRun
+from quality_score import keep_items, prepare_rankings
+from quality_set import read_set
 from quality_set_test import agent, data
 from score_set import main
 
@@ -47,6 +50,18 @@ class FixtureReads:
 
 
 class ScoreCommandTest(unittest.TestCase):
+    def test_owner_comparison_folds_case_without_rewriting_judgment_keys(self):
+        removed, kept = "issue:infra-4896", "issue:acme-2"
+        row = agent(pool={removed: 3, kept: 2}, opened=[kept], unreadable=[])
+        queries = read_set(data(row), "ACME-42")
+        hit = answer(row["id"], kept)
+        runs = {"full": SavedRun({"set_version": 1, "mode": "full"}, [hit])}
+        eligible = keep_items(runs.values(), {"INFRA-4896"})
+        prepared = prepare_rankings(queries, runs, keep_item=eligible)
+        self.assertEqual(prepared.stored[row["id"]], [kept])
+        self.assertEqual(set(prepared.candidates()), {(row["id"], kept)})
+        self.assertEqual(set(queries.queries[0].pool), {removed, kept})
+
     def test_missing_dispatch_settings_are_named_on_stderr(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bearer = directory / "bearer"

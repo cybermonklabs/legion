@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import quality_gate
+import score_set
 import copy_run_test
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
@@ -31,6 +33,7 @@ CHANGED_COMMIT = "b" * 40
 RULING_CASES = "INFRA-8556/ruling-search-cases.json@1"
 RULING_INDEX = "/api/v1/issues/INFRA-8556/artifacts"
 RULING_FILE = f"{RULING_INDEX}/ruling-search-cases-json/versions/1"
+PLACEMENT_CONTROL_RECORD = "search-gate-placement-reverse.json"
 
 
 def pinned_cases(wording="blue PARCEL label"):
@@ -1384,6 +1387,347 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertEqual(output, [])
                 self.assertNotIn(private, str(refusal.exception))
                 self.assertNotIn(held, str(refusal.exception))
+
+    def placement_answers(self):
+        self.version_three()
+        keys = [f"issue:ACME-{index}" for index in range(1, 53)]
+        source = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        meta, *queries = map(json.loads, gzip.decompress(self.client.routes[source]).splitlines())
+        for query in queries:
+            query["pool"] = {key: 3 if key == ITEM else 0 for key in keys}
+            query["opened" if query["part"] in ("a", "c") else "named"] = [ITEM]
+            query["unreadable"] = []
+        self.client.routes[source] = gzip.compress(
+            "\n".join(json.dumps(row) for row in (meta, *queries)).encode())
+        for (side, mode), path in self.paths.items():
+            ordered = keys if side == "main" else [*keys[:1], *keys[2:50], keys[1], *keys[50:]]
+            self.write_run(path, mode, 3, side, [answer(qid, *ordered) for qid in self.ids])
+
+        def publish(issue, name, path, **_):
+            content = Path(path).read_bytes()
+            self.records.setdefault((issue, name), []).append(content)
+            prefix = f"/api/v1/issues/{issue}/artifacts"
+            entries = self.client.routes.setdefault(prefix, [])
+            slug = name.removesuffix(".json").replace(".", "-")
+            entry = next((row for row in entries if row.get("name") == name), None)
+            if entry is None:
+                entry = {"kind": "file", "name": name, "slug": slug, "versions": []}
+                entries.append(entry)
+            version = len(entry["versions"]) + 1
+            entry["versions"].append({"number": version})
+            self.client.routes[f"{prefix}/{slug}/versions/{version}"] = content
+
+        self.enterContext(patch("quality_gate.write_artifact", side_effect=publish))
+        return keys
+
+    def placement_gate(self, *extras, status=0, no_judge=True):
+        try:
+            return self.gate("--placement-reverse-control", *extras, status=status, no_judge=no_judge)
+        except SystemExit as error:
+            self.fail(f"placement reverse control CLI is unavailable: {error.code}")
+
+    def test_placement_reverse_control_follows_the_frozen_gate_and_counts_no_run(self):
+        reverse = quality_gate.reverse_top_50
+        readback = f"/api/v1/issues/{CHANGE}/artifacts/search-gate-record/versions/1"
+
+        def reverse_after_readback(run):
+            self.assertIn(readback, self.client.reads)
+            self.assertEqual(len(self.records[CHANGE, GATE_RECORD]), 1)
+            return reverse(run)
+
+        self.placement_answers()
+        with (patch("quality_judge._gateway_grade", side_effect=AssertionError("unexpected judge call")) as gateway,
+              patch("score_set._grade_runs", wraps=score_set._grade_runs) as grade,
+              patch("quality_gate.compare", wraps=quality_gate.compare) as compare_control,
+              patch("quality_gate.reverse_top_50", side_effect=reverse_after_readback)):
+            out, err = self.placement_gate()
+        self.assertEqual(grade.call_count, 1)
+        self.assertEqual(err, "")
+        self.assertEqual(gateway.call_count, 0)
+        [gate] = self.records[CHANGE, GATE_RECORD]
+        [control] = self.records[CHANGE, PLACEMENT_CONTROL_RECORD]
+        gate, control = json.loads(gate), json.loads(control)
+        self.assertEqual((gate["kind"], gate["verdict"], gate["gate_runs"]), ("gate", "pass", 1))
+        self.assertEqual((control["kind"], control["verdict"], control["gate_runs"]), ("dry_run", "fail", 1))
+        self.assertEqual(control["control"], "placement-reverse-top-50")
+        self.assertEqual(control["frozen_gate_version"], 1)
+        self.assertEqual(control["commit"], "c" * 40)
+        self.assertEqual(control["gate_commit"], COMMIT)
+        self.assertNotIn((CHANGE, "search-gate-dry-run.json"), self.records)
+        self.assertIn("Placement reverse control verdict: fail", out)
+        self.assertTrue(out.endswith("Gate verdict: pass\n"))
+        for mode in MODES:
+            self.assertEqual(control["numbers"]["modes"][mode]["verdict"], "fail")
+        self.assertEqual(compare_control.call_count, len(MODES))
+        for call in compare_control.call_args_list:
+            runs = call.args[1]
+            baseline = read_saved_run(self.paths["main", runs["main"].mode])
+            self.assertEqual(runs["main"].header, baseline.header)
+            self.assertEqual(runs["main"].lines[0]["results"], baseline.lines[0]["results"])
+            self.assertEqual(runs["change"].lines[0]["results"][0]["id"], "ACME-50")
+        self.assertEqual(control["numbers"]["leave_out"], gate["numbers"]["leave_out"])
+        self.assertEqual(control["numbers"]["judge"], gate["numbers"]["judge"])
+        self.assertEqual(control["numbers"]["judge_stats"]["calls"], 0)
+
+    def test_placement_reverse_control_refuses_before_the_gate_record_is_written(self):
+        self.placement_answers()
+        self.gate()
+        with patch("score_set.save_record"):
+            out, err = self.placement_gate(status=1)
+        self.assertIn("requires the frozen gate record", err)
+        self.assertEqual(len(self.records[CHANGE, GATE_RECORD]), 1)
+        self.assertNotIn((CHANGE, PLACEMENT_CONTROL_RECORD), self.records)
+        self.assertNotIn("Placement reverse control verdict:", out)
+
+    def test_placement_reverse_control_preserves_ranks_after_50(self):
+        keys = self.placement_answers()
+        run = read_saved_run(self.paths["main", "full"])
+        original = getattr(quality_gate, "reverse_top_50", None)
+        self.assertTrue(callable(original), "reverse_top_50 is unavailable")
+        reversed_run = original(run)
+        self.assertEqual([line["id"] for line in reversed_run.lines], self.ids)
+        self.assertEqual(reversed_run.header, run.header)
+        for saved, reversed_row in zip(run.lines, reversed_run.lines, strict=True):
+            self.assertEqual([row["id"] for row in reversed_row["results"]],
+                             [key.removeprefix("issue:") for key in [*reversed(keys[:50]), *keys[50:]]])
+            self.assertEqual([row["rank"] for row in reversed_row["results"]], list(range(1, 53)))
+            self.assertEqual(reversed_row["results"][50:], saved["results"][50:])
+            self.assertEqual([reversed_row["results"][rank - 1]["id"] for rank in (1, 10, 11, 50, 51, 52)],
+                             ["ACME-50", "ACME-41", "ACME-40", "ACME-1", "ACME-51", "ACME-52"])
+            self.assertEqual(reversed_row["requests"], saved["requests"])
+            self.assertEqual([row["id"] for row in saved["results"]], [key.removeprefix("issue:") for key in keys])
+
+    def test_placement_reverse_control_detects_a_disabled_reversal(self):
+        self.placement_answers()
+        original = getattr(quality_gate, "reverse_top_50", None)
+        self.assertTrue(callable(original), "reverse_top_50 is unavailable")
+        with patch.object(quality_gate, "reverse_top_50", side_effect=lambda run: run):
+            out, err = self.placement_gate(status=1)
+        self.assertIn("Placement reverse control verdict: pass", out)
+        self.assertIn("reverse control must fail", err)
+        [control] = self.records[CHANGE, PLACEMENT_CONTROL_RECORD]
+        self.assertEqual(json.loads(control)["verdict"], "pass")
+        [gate] = self.records[CHANGE, GATE_RECORD]
+        self.assertEqual(json.loads(gate)["verdict"], "pass")
+        self.assertEqual(json.loads(gate)["gate_runs"], 1)
+
+    def remove_placement_pool_grades(self, *pairs):
+        source = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        meta, *queries = map(json.loads, gzip.decompress(self.client.routes[source]).splitlines())
+        by_id = {query["id"]: query for query in queries}
+        for qid, item in pairs:
+            del by_id[qid]["pool"][item]
+        self.client.routes[source] = gzip.compress(
+            "\n".join(json.dumps(row) for row in (meta, *queries)).encode())
+
+    def placement_rank_50_gap(self):
+        keys = self.placement_answers()
+        qid = self.held[2]
+        self.remove_placement_pool_grades((qid, "issue:ACME-50"))
+        for mode, replacement in (
+            ("full", answer(qid, *keys, requests=[request(), request(503)])),
+            ("keywords_only", answer(qid, requests=[request(503), request(503)])),
+        ):
+            self.write_run(self.paths["main", mode], mode, 3, "main", [
+                replacement if query_id == qid else answer(query_id, *keys) for query_id in self.ids])
+        return qid
+
+    def test_disabling_placement_grade_check_spends_a_counted_gate(self):
+        self.placement_rank_50_gap()
+        with patch("score_set.require_placement_reverse_grades"):
+            out, err = self.placement_gate(status=1)
+        self.assertEqual(err, "judgments: Ungraded items (1)\n")
+        self.assertIn("Gate runs: 1\n", out)
+        [gate] = self.records[CHANGE, GATE_RECORD]
+        record = json.loads(gate)
+        self.assertEqual((record["verdict"], record["gate_runs"]), ("pass", 1))
+        self.assertCountEqual(
+            (name for issue, name in self.records if issue == ISSUE),
+            ["answers-gate-acme-100-main-full.jsonl.gz", "answers-gate-acme-100-change-full.jsonl.gz",
+             "answers-gate-acme-100-main-keywords_only.jsonl.gz", "answers-gate-acme-100-change-keywords_only.jsonl.gz"])
+        self.assertNotIn((CHANGE, PLACEMENT_CONTROL_RECORD), self.records)
+
+    def test_placement_reverse_control_refuses_missing_rank_50_before_publication(self):
+        qid = self.placement_rank_50_gap()
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[index].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": "judge2-sample-v3-jsonl", "name": "judge2-sample-v3.jsonl",
+             "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        self.client.routes[f"{index}/judge2-sample-v3-jsonl/versions/1"] = (
+            json.dumps({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n")
+        self.client.routes["/api/v1/issues/ACME-50"] = {"status": "todo", "title": "Synthetic parcel"}
+        gateway_token = self.root / "gateway-token"
+        gateway_token.write_text("fixture-token", encoding="utf-8")
+        with (patch("quality_judge._gateway_grade", side_effect=AssertionError("unexpected judge call")) as gateway,
+              patch("score_set._grade_runs", wraps=score_set._grade_runs) as grade,
+              patch("quality_gate.reverse_top_50", wraps=quality_gate.reverse_top_50) as reverse,
+              patch("quality_gate.compare", wraps=quality_gate.compare) as compare_control):
+            out, err = self.placement_gate("--gateway-url", "http://127.0.0.1:1",
+                                           "--gateway-token-file", str(gateway_token), status=1, no_judge=False)
+        reverse.assert_not_called()
+        compare_control.assert_not_called()
+        self.assertEqual(grade.call_count, 1)
+        gateway.assert_not_called()
+        self.assertEqual((out, err), ("", "judgments: Ungraded items (1)\n"))
+        self.assertEqual(self.records, {})
+        self.assertEqual(self.client.routes[f"/api/v1/issues/{CHANGE}/artifacts"], [])
+        self.assert_hidden((qid, "ACME-50"), out, err)
+
+    def test_placement_reverse_grade_check_takes_ten_after_owner_exclusion(self):
+        keys = self.placement_answers()
+        qid = self.tuning[1]
+        self.remove_placement_pool_grades((qid, "issue:ACME-40"))
+        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "acme-52"}]
+        self.client.routes["/api/v1/issues/acme-52"] = {"children": []}
+        self.write_run(self.paths["main", "keywords_only"], "keywords_only", 3, "main", [
+            answer(query_id, *keys[:49], "issue:ACME-52", "issue:ACME-51") if query_id == qid
+            else answer(query_id, *keys) for query_id in self.ids])
+        out, err = self.placement_gate(status=1)
+        self.assertEqual((out, err), ("", "judgments: Ungraded items (1)\n"))
+        self.assertEqual(self.records, {})
+
+    def test_placement_reverse_grade_check_ignores_left_out_queries_and_unused_hits(self):
+        keys = self.placement_answers()
+        left_out, failed, kept = self.held[:3]
+        self.remove_placement_pool_grades((left_out, "issue:ACME-50"), (failed, "issue:ACME-50"),
+                                          (kept, "issue:ACME-51"))
+        for mode in MODES:
+            self.write_run(self.paths["main", mode], mode, 3, "main", [
+                answer(qid, requests=[request(503)]) if qid == failed else answer(qid, *keys) for qid in self.ids])
+        out, err = self.placement_gate()
+        self.assertEqual(err, "")
+        self.assertIn("Placement reverse control verdict: fail\nGate verdict: pass\n", out)
+        [control] = self.records[CHANGE, PLACEMENT_CONTROL_RECORD]
+        record = json.loads(control)
+        self.assertEqual((record["gate_runs"], record["frozen_gate_version"]), (1, 1))
+
+    def test_placement_reverse_control_carries_a_failing_gate_with_the_first_paired_person(self):
+        self.assert_rank_50_person_gate(reverse_available=True)
+
+    def test_copy_preserves_a_failing_gate_when_the_reverse_control_refuses(self):
+        with patch.object(quality_gate, "reverse_top_50", side_effect=lambda run: run):
+            self.assert_rank_50_person_gate(reverse_available=False)
+
+    def assert_rank_50_person_gate(self, *, reverse_available):
+        keys = self.placement_answers()[:50]
+        source = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        meta, *queries = map(json.loads, gzip.decompress(self.client.routes[source]).splitlines())
+        person = next(query for query in queries if query["part"] == "b")
+        self.assertTrue(person["held_out"])
+        person["pool"][ITEM] = 0
+        del person["pool"][keys[-1]]
+        self.client.routes[source] = gzip.compress(
+            "\n".join(json.dumps(row) for row in (meta, *queries)).encode())
+        saved = self.placement_judgments({"query": person["id"], "item": keys[-1], "grade": 3})
+        for (side, mode), path in self.paths.items():
+            ordered = keys if side == "main" else keys[::-1]
+            self.write_run(path, mode, 3, side, [answer(qid, *ordered) for qid in self.ids])
+
+        copy_run = copy_run_test.copy_run
+        output, scorer = [], []
+
+        def score(argv, **_):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = main([*argv[2:], "--no-judge", "--judgments", str(saved),
+                               "--cache", str(self.root / "cache")])
+            result = SimpleNamespace(returncode=status, stdout=stdout.getvalue(), stderr=stderr.getvalue())
+            scorer.append(result)
+            return result
+
+        spec = {"set": {"issue": ISSUE}, "models_under_test": ["none"], "dry_run": None,
+                "gate": {"issue": CHANGE, "aim": ["short"], "change": "change", "main": "main", "steps": {},
+                         "baseline_commit": "c" * 40, "placement_reverse_control": True}}
+        builds = [{"name": "main", "commit": "c" * 40}, {"name": "change", "commit": COMMIT}]
+        with patch("quality_judge._gateway_grade", side_effect=AssertionError("unexpected judge call")):
+            try:
+                status = copy_run._score_runs(spec, builds, read_set(self.client.routes[source], ISSUE), self.paths,
+                                              None, SimpleNamespace(run=score), output.append,
+                                              public=copy_run.PublicOutput(output.append))
+            except copy_run.PublicRefused as error:
+                self.fail(f"copy lost the frozen gate verdict: {error.detail}")
+        self.assertEqual(status, 1)
+        self.assertEqual(scorer[0].returncode, 1)
+        self.assertEqual(output[-1], "Gate verdict: fail")
+        [gate] = self.records[CHANGE, GATE_RECORD]
+        gate = json.loads(gate)
+        self.assertEqual((gate["verdict"], gate["gate_runs"]), ("fail", 1))
+        for mode in MODES:
+            for reading in gate["numbers"]["modes"][mode]["readings"].values():
+                self.assertEqual(reading["agents"]["mean"], -1.0)
+                self.assertEqual(reading["people"]["b"]["n"], 1)
+        if reverse_available:
+            self.assertEqual(scorer[0].stderr, "")
+            self.assertEqual(output[-2], "Placement reverse control verdict: fail")
+            [control] = self.records[CHANGE, PLACEMENT_CONTROL_RECORD]
+            control = json.loads(control)
+            self.assertEqual((control["verdict"], control["gate_runs"], control["frozen_gate_version"]),
+                             ("fail", 1, 1))
+            self.assertEqual(control["numbers"]["modes"], gate["numbers"]["modes"])
+            self.assertEqual(control["numbers"]["judge_stats"]["calls"], 0)
+        else:
+            self.assertIn("Placement reverse control refused: gate: placement reverse control found no paired ranking loss",
+                          output)
+            self.assertNotIn((CHANGE, PLACEMENT_CONTROL_RECORD), self.records)
+
+    def placement_judgments(self, *rows):
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.client.routes[index].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        common = {"model": "claude-opus-5-5", "prompt": JudgePrompt.parse(PROMPT).hash,
+                  "at": header(3)["frozen_at"]}
+        path = self.root / "placement-judgments.jsonl"
+        path.write_text("".join(json.dumps(common | row) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def test_placement_reverse_control_rejects_missing_pairs_as_the_only_failure(self):
+        keys = self.placement_answers()
+        source = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        meta, *queries = map(json.loads, gzip.decompress(self.client.routes[source]).splitlines())
+        queries[-1]["pool"][ITEM] = 0
+        self.client.routes[source] = gzip.compress(
+            "\n".join(json.dumps(row) for row in (meta, *queries)).encode())
+        novel = "issue:ACME-99"
+        for mode in MODES:
+            self.write_run(self.paths["change", mode], mode, 3, "change", [
+                answer(qid, novel if qid == "P003" else ITEM, *keys[1:]) for qid in self.ids])
+        saved = self.placement_judgments({"query": "P003", "item": novel, "grade": 3})
+        original = getattr(quality_gate, "reverse_top_50", None)
+        self.assertTrue(callable(original), "reverse_top_50 is unavailable")
+        with patch.object(quality_gate, "reverse_top_50", side_effect=lambda run: run) as reverse:
+            out, err = self.placement_gate("--judgments", str(saved), status=1)
+        self.assertIn("placement reverse control found no paired ranking loss", err)
+        self.assertNotIn("Placement reverse control verdict:", out)
+        self.assertEqual(reverse.call_count, len(MODES))
+        self.assertEqual(json.loads(self.records[CHANGE, GATE_RECORD][0])["verdict"], "pass")
+        self.assertNotIn((CHANGE, PLACEMENT_CONTROL_RECORD), self.records)
+
+    def test_placement_reverse_control_reports_promoted_saved_judgment_failures(self):
+        keys = self.placement_answers()
+        source = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        meta, *queries = map(json.loads, gzip.decompress(self.client.routes[source]).splitlines())
+        target = queries[2]
+        target["pool"].pop(keys[49])
+        self.client.routes[source] = gzip.compress(
+            "\n".join(json.dumps(row) for row in (meta, *queries)).encode())
+        for field, reason in (("unjudged", "synthetic unavailable item"), ("refused", "finish_reason content_filter")):
+            with self.subTest(status=field):
+                self.records.clear()
+                self.client.routes[f"/api/v1/issues/{CHANGE}/artifacts"] = []
+                saved = self.placement_judgments({"query": target["id"], "item": keys[49],
+                                                  "grade": None, field: reason})
+                with patch("quality_judge._gateway_grade", side_effect=AssertionError("unexpected judge call")) as gateway:
+                    out, err = self.placement_gate("--judgments", str(saved))
+                self.assertEqual(err, "")
+                self.assertIn("Placement reverse control verdict: fail", out)
+                self.assertEqual(gateway.call_count, 0)
+                [gate] = self.records[CHANGE, GATE_RECORD]
+                [control] = self.records[CHANGE, PLACEMENT_CONTROL_RECORD]
+                self.assertEqual(json.loads(gate)["numbers"]["judge_stats"][field], 0)
+                self.assertEqual(json.loads(control)["numbers"]["judge_stats"][field], 1)
 
 
 if __name__ == "__main__":
