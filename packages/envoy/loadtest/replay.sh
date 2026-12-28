@@ -482,13 +482,14 @@ cmd_replay_prepare() {
   at=$(now_ns)
   jq -n --arg key "$BUILD_KEY" --arg commit "$BUILD_COMMIT" \
     --arg binary_sha "$(jq -r .dispatch_binary_sha256 "$BIN/envoy-dispatch.json")" --arg seed "$seed_sha" \
-    --argjson before "$seed_migration" --argjson after "$migration_after" --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
+    --argjson before "$seed_migration" --argjson after "$migration_after" \
+    --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     --argjson seconds "$((SECONDS - started))" --argjson backfill "$backfill_seconds" \
     --argjson quiet "$QUIET_SECONDS" --arg at "$at" \
     '{key: $key, dispatch_commit: $commit, dispatch_binary_sha256: $binary_sha, seed_dump_sha256: $seed,
       migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
-      backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet, block_index_excluded: $excluded,
-      created_at: $at, last_used_at: $at}' >"$rec"
+      backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet,
+      block_index_excluded: $excluded, created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
   prune_prepared
 }
@@ -505,14 +506,15 @@ replay_move_ids() {
 
 wait_block_index_backfill() {
   local db=$1 seed=$2 log=$3 bound=$4 started=$SECONDS logged=$SECONDS pending deadline
-  BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
+  BLOCK_INDEX_SKIP=""
   BLOCK_INDEX_EXCLUDED=null
+  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
+  BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
   if [ -n "$BLOCK_INDEX_SKIP" ]; then
     BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$seed" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
       --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
     note "seed dump $seed: the block-index waits leave out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
   fi
-  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
   note "waiting for Dispatch's block-index backfill in $db (at most $bound s)"
   deadline=$((SECONDS + bound))
   while :; do
