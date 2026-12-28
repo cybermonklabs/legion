@@ -499,9 +499,11 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	if trips := withoutViewerResolve(t, counter.take()); len(trips) != 1 || !strings.Contains(trips[0], "issue_handover_facts") {
-		t.Fatalf("the row read sent %d statements beside its viewer's resolve, want one, which reads the issue's handover facts with its row:\n%s",
-			len(trips), strings.Join(roundTripLines(trips), "\n"))
+	trips, batched := counter.takeBatched()
+	if trips = withoutViewerResolve(t, trips); len(trips) != 1 || len(batched) != 2 ||
+		!strings.Contains(batched[0], issueHandoverColumns) || batched[1] != issueExternalLinksStatement {
+		t.Fatalf("the row read made %d round trips beside its viewer's resolve, batching %d statements, want one batch of two: the row's select, which reads the issue's handover facts in its own columns, and the issue's external links:\n%s",
+			len(trips), len(batched), strings.Join(issueReadStatementNames(batched), "\n"))
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
