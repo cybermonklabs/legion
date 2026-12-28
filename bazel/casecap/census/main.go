@@ -215,9 +215,9 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 			}
 			cache[file] = p
 		}
-		// A --tagged wrapper runs the tests of the files that carry exactly its build
-		// constraint, unless the target names the tests it runs itself.
-		eligible := req.ExactTag == "" || req.ExactTag == p.constraint || req.Run != ""
+		// A --tagged wrapper runs the tests of the files whose build constraint is its tag, alone or
+		// with testhooks, unless the target names the tests it runs itself.
+		eligible := req.ExactTag == "" || req.ExactTag == p.constraint || p.constraint == req.ExactTag+" && testhooks" || req.Run != ""
 		add := func(name string, inShard bool) error {
 			if seen[name] {
 				return fmt.Errorf("ambiguous Go case %s", name)
