@@ -526,6 +526,42 @@ func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
 	fs.StringVar(&cfg.lockRun, "lock-run", "", "the run id of ConfigMap dispatch-loadtest-lock in -namespace, as the caller read it from Kubernetes, with -service-run")
 }
 
+func parseGuardedTarget(fs *flag.FlagSet, args []string) (copyTarget, error) {
+	var cfg copyCLIConfig
+	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the copy's Postgres DSN (required)")
+	copyTargetFlags(fs, &cfg, "")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return nil, err
+	}
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("%s takes flags only", fs.Name())
+	}
+	if strings.TrimSpace(cfg.dsnFile) == "" {
+		return nil, errors.New("-dsn-file is required")
+	}
+	var dsn string
+	if err := readCredentials(credentialFile{"-dsn", "-dsn-file", cfg.dsnFile, &dsn}); err != nil {
+		return nil, err
+	}
+	return buildCopyTargetFromConfig(cfg, strings.TrimSpace(dsn))
+}
+
+func openGuardedTarget(ctx context.Context, target copyTarget) (*store.Store, func(), error) {
+	database, closeDatabase := target.existingStore(), func() {}
+	if database == nil {
+		opened, err := store.Open(ctx, target.targetDSN())
+		if err != nil {
+			return nil, nil, fmt.Errorf("open the copy's database: %w", err)
+		}
+		database, closeDatabase = opened, opened.Pool.Close
+	}
+	if _, err := target.guard(ctx, pgCopyProbe{pool: database.Pool}); err != nil {
+		closeDatabase()
+		return nil, nil, err
+	}
+	return database, closeDatabase, nil
+}
+
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.

@@ -301,6 +301,7 @@ go_library(
         "sample_filter.go",
         "schedule.go",
         "scrape_processes.go",
+        "search_fill.go",
         "search_times.go",
         "seed.go",
         "seed_polls.go",
@@ -1029,6 +1030,7 @@ go_test(
 # gazelle:exclude copy_largest_test.go
 # gazelle:exclude copy_rules_test.go
 # gazelle:exclude copy_workflow_test.go
+# gazelle:exclude search_fill_test.go
 # keep
 go_test(
     name = "loadtest_copy_rules_test",
@@ -1041,6 +1043,7 @@ go_test(
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_workflow_test.go",
+        "search_fill_test.go",
         "testmain_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -1488,6 +1491,7 @@ go_test(
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",

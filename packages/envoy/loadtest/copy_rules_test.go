@@ -450,6 +450,20 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 				after[kind], kind, copyTestMultiple*before[kind], copyTestMultiple, before[kind])
 		}
 	}
+	var compared, differ int64
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), count(*) filter (where s.search is distinct from stored.search)
+		  from search_items s
+		  join (select 'issue' as kind, key as id, search from issues
+		        union all select 'document', artifact_id::text, search from document_search
+		        union all select 'comment', id::text, search from comments
+		        union all select 'ask', id::text, search from asks
+		        union all select 'message', id::text, search from messages) stored using (kind, id)`).Scan(&compared, &differ); err != nil {
+		t.Fatal(err)
+	}
+	if all := countTable(t, ctx, database.Pool, "search_items"); compared != all || differ != 0 {
+		t.Errorf("of the copy's %d search_items %d have a source row and %d hold another vector than its stored search column, so a fill that reads those columns would write other rows", all, compared, differ)
+	}
 	if diff := searchWordCountDiff(t, ctx, database.Pool); len(diff) > 0 {
 		t.Errorf("the search word counts after the copy's rebuild do not hold its search_items (%d):\n%s", len(diff), strings.Join(diff[:min(len(diff), 20)], "\n"))
 	}

@@ -87,6 +87,31 @@ spec:
           hostnames: ["__STUB_EMBED_ALIAS__"]
         # @end
       terminationGracePeriodSeconds: __GRACE_SECONDS__
+      # @stubembed
+      initContainers:
+        - name: embedder-host
+          image: __ENVOY_IMAGE__
+          command: [/bin/sh, -c]
+          args:
+            - |
+              said=$(getent hosts "$1" | cut -d' ' -f1 | sort -u)
+              [ "$said" = "$2" ] || {
+                echo "the embedder's host leads to '$said', not to the stand-in's $2, so Dispatch does not start" >&2
+                exit 1
+              }
+            - embedder-host
+            - "__STUB_EMBED_ALIAS__"
+            - "__STUB_EMBED_IP__"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 256Mi
+      # @end
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__

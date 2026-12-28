@@ -102,9 +102,9 @@ func TestTheCILaneCommandRefusesProductionsInstance(t *testing.T) {
 	}
 }
 
-// TestEachGuardedCommandTakesTheCopyTargetFlags: loadgen copy, ci-lane and mix-credentials each
-// take every flag of the copy target guard, as copyTargetFlags defines it, with its meaning;
-// copy alone defaults -target, to cloudsql.
+// TestEachGuardedCommandTakesTheCopyTargetFlags: loadgen copy, ci-lane, fill-search-items and
+// mix-credentials each take every flag of the copy target guard, as copyTargetFlags defines it,
+// with its meaning; copy alone defaults -target, to cloudsql.
 func TestEachGuardedCommandTakesTheCopyTargetFlags(t *testing.T) {
 	t.Parallel()
 	want := flag.NewFlagSet("want", flag.ContinueOnError)
@@ -116,6 +116,7 @@ func TestEachGuardedCommandTakesTheCopyTargetFlags(t *testing.T) {
 	}{
 		{"copy", func() error { _, _, err := parseCopyCLI([]string{"-h"}); return err }, "cloudsql"},
 		{"ci-lane", func() error { return runCILaneRead([]string{"-h"}, io.Discard) }, ""},
+		{"fill-search-items", func() error { return runSearchFill([]string{"-h"}, io.Discard) }, ""},
 		{"mix-credentials", func() error { return runMixCredentialsCommand([]string{"-h"}) }, ""},
 	} {
 		var help commandHelp

@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type ciLaneReading struct {
@@ -29,23 +27,7 @@ op and id of the latest row of ci_lane_controls (0, none and "" where it holds n
 rows ci_check_runs holds. It prints them as one JSON line, {"view", "serving", "generation", "op",
 "id", "check_runs"}; a database that holds no ci_lane_serving prints {"view": false} alone. A target
 the guard refuses, production's instance among them, is read no further.`)
-	var cfg copyCLIConfig
-	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the copy's Postgres DSN (required)")
-	copyTargetFlags(fs, &cfg, "")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("ci-lane takes flags only")
-	}
-	if strings.TrimSpace(cfg.dsnFile) == "" {
-		return errors.New("-dsn-file is required")
-	}
-	var dsn string
-	if err := readCredentials(credentialFile{"-dsn", "-dsn-file", cfg.dsnFile, &dsn}); err != nil {
-		return err
-	}
-	target, err := buildCopyTargetFromConfig(cfg, strings.TrimSpace(dsn))
+	target, err := parseGuardedTarget(fs, args)
 	if err != nil {
 		return err
 	}
@@ -57,18 +39,11 @@ the guard refuses, production's instance among them, is read no further.`)
 }
 
 func readCILane(ctx context.Context, target copyTarget) (ciLaneReading, error) {
-	database := target.existingStore()
-	if database == nil {
-		opened, err := store.Open(ctx, target.targetDSN())
-		if err != nil {
-			return ciLaneReading{}, fmt.Errorf("open the copy's database: %w", err)
-		}
-		database = opened
-		defer opened.Pool.Close()
-	}
-	if _, err := target.guard(ctx, pgCopyProbe{pool: database.Pool}); err != nil {
+	database, closeDatabase, err := openGuardedTarget(ctx, target)
+	if err != nil {
 		return ciLaneReading{}, err
 	}
+	defer closeDatabase()
 	return queryCILane(ctx, database.Pool)
 }
 

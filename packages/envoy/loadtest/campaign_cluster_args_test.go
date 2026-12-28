@@ -54,8 +54,9 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 		"--webhook-no-record", "the test's day has no record", "--embed-no-record", "the test's day has no record",
 		"--stub-embed-latency", "250ms", "--stub-embed-documents-latency", "300ms"}
 	tc := newTestCampaign(t, nil)
-	if err := tc.run(append(dropFlags(tc.start, "-up-args", "-replay-args"),
-		"-up-args", file("up-args.json", 0o600, up), "-replay-args", file("replay-args.json", 0o600, replay))...); err != nil {
+	if err := tc.run(append(dropFlags(tc.start, "-up-args", "-replay-args", "-prepare-args"),
+		"-up-args", file("up-args.json", 0o600, up), "-replay-args", file("replay-args.json", 0o600, replay),
+		"-prepare-args", file("prepare-args.json", 0o600, []string{"--private-projects", "none", "--fill-search-items"}))...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	jobs := map[string][]string{}
@@ -70,6 +71,9 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 		if !slices.Contains(jobs[want], "--dispatch-commit") {
 			t.Errorf("the campaign made no %s Job that names its build's commit: %q", want, jobs[want])
 		}
+	}
+	if !slices.Contains(jobs[campaignRolePrepare], "--fill-search-items") {
+		t.Errorf("-prepare-args' --fill-search-items did not reach prepare: %q", jobs[campaignRolePrepare])
 	}
 	binary, err := os.Executable()
 	if err != nil {

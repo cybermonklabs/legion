@@ -71,6 +71,7 @@ CLUSTER_TEST_PARTS = [
     "image-open-docs",
     "layout-json",
     "background",
+    "embedder-host",
     "prewindow",
     "prewindow-failures",
     "prewindow-copies",

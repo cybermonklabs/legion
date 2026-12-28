@@ -1426,6 +1426,10 @@ case $verb in
       # The counts of the copy's vectors: the first prints the host and deployment that made them,
       # FAKE_COPY_VECTORS, or nothing for a copy with none.
       *"/work/loadgen copy-vectors "*)
+        [ -z "${FAKE_COPY_VECTORS_FAIL:-}" ] || {
+          printf 'loadgen copy-vectors: %s\n' "$FAKE_COPY_VECTORS_FAIL" >&2
+          exit 1
+        }
         printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${c##*copy-vectors }" >>"$FAKE_DIR/copy-vectors-runs"
         if [[ $c == *"-phase before"* ]]; then
           f=${c##*-step }
@@ -3240,7 +3244,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_COPY_VECTORS_FAIL
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -8673,6 +8677,7 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   "--prod-address $cloudsql_prod_addr --instance $inst|prepare takes no --instance" \
   "--prod-address $cloudsql_prod_addr --graph-wait-estimate 2h|prepare takes no --graph-wait-estimate" \
   "--prod-address $cloudsql_prod_addr --graph-wait-measured 45m|prepare takes no --graph-wait-measured" \
+  "--prod-address $cloudsql_prod_addr --fill-search-items --no-migrate-job|prepare: --fill-search-items takes no --no-migrate-job" \
   "--prod-address $cloudsql_prod_addr --graph-build-timeout 2x|--graph-build-timeout '2x' is not" \
   "--prod-address $cloudsql_prod_addr --graph-start-bound 2h|prepare takes no --graph-start-bound"; do
   read -r -a flags <<<"${bad%%|*}"
@@ -8810,6 +8815,7 @@ prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)
 [ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply probe fills-after-multiply graph-build-sized search-items-rebuild word-counts graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed vacuum checkpoint" ] ||
   fail "prepare.json's steps are not each step in order: '$steps'"
+! grep -q 'fill-search-items' "$fake/runner-starts" || fail "prepare without --fill-search-items filled the search table itself: $(grep fill-search-items "$fake/runner-starts")"
 grep -q "^psql dispatch .*/work/before-multiply-1.sql$" "$fake/pod-calls" && grep -q "^psql dispatch .*/work/before-multiply-2.sql$" "$fake/pod-calls" ||
   fail "each SQL before the multiply did not run on dispatch: $(cat "$fake/pod-calls")"
 { cmp -s "$before" "$fake/restore/work/before-multiply-1.sql" && cmp -s "$fill" "$fake/restore/work/before-multiply-2.sql" && cmp -s "$index" "$fake/restore/work/before-multiply-3.sql"; } ||
@@ -8889,10 +8895,50 @@ jq -e --arg i "$inst" --arg ms "$(sha256sum <"$mark" | cut -d' ' -f1)" --arg gs 
 pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done and then until no search index build runs on dispatch (none in the database and the background build's end line in dispatch-fill's log after its start, through a gap between two builds and two failures, each posted; prepare.json's search_index_build built, with that line and the two failures), the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases, dispatch's search_items_search and whether search_items_search_next and search_items_search_old are left (prepare.json's and the output's), loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, which copy.json's ready_at takes once (its ranking leaving it unwritten), job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix"
 }
 
+part_prepare_search_fill() {
+
+local prep_json calls
+prepare_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-search-fill
+FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --fill-search-items
+((RC == 0)) || fail "prepare --fill-search-items exited $RC: $(cat "$tmp/out")"
+in_order "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" \
+  "source-fill=$(kline 'prepare-fill-search-items')" "dispatch-fill-up=$(kline 'scale deployment dispatch-fill --replicas 1')" \
+  "dispatch-fill-deleted=$(kline 'delete deployment/dispatch-fill')" "rank-make=$(kline 'copy-rank-make')" "rank-deleted=$(kline 'delete deployment/dispatch-rank')" \
+  "multiply=$(kline 'copy-multiply')" "multiplied-fill=$(kline 'copy-fill-search-items')" \
+  "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')" "seed-finish=$(kline 'copy-seed-finish')"
+calls=$(grep -cE "^/work/loadgen fill-search-items -target cloudsql -dsn-file \"\\\$f\" -instance \"\\\$DSN_INSTANCE\" -prod-address $cloudsql_prod_addr -instance-prefix $cloudsql_prefix( sh)?\$" "$fake/runner-starts" || true)
+[ "$calls" = 2 ] && [ "$(grep -A1 -- '-fill-search-items ' "$fake/runner-starts" | grep -c '^DSN_DBNAME=dispatch$')" = 2 ] ||
+  fail "the search table's two fills are not loadgen fill-search-items on dispatch behind the copy target guard: $(grep -A14 -- '-fill-search-items ' "$fake/runner-starts")"
+prep_json=$fake/runner/work/copy/prepare.json
+jq -e '[.steps[].step] | index("migrate") < index("fill-search-items") and index("fill-search-items") < index("fill")
+  and index("multiply") < index("fill-search-items-multiplied") and index("fill-search-items-multiplied") < index("probe")' "$prep_json" >/dev/null ||
+  fail "prepare.json does not time the two fills in their place: $(jq -c '[.steps[].step]' "$prep_json")"
+pass "prepare --fill-search-items fills dispatch's search_items with loadgen fill-search-items behind the target guard, once after the migrate step and before dispatch-fill builds the search indexes, and once after the multiply emptied it and before the copy's Dispatch starts, each a timed step"
+}
+
 prepare_stop_setup() {
   prepare_setup
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$1
+}
+
+part_prepare_search_fill_stops() {
+
+prepare_stop_setup "$tmp/root-prepare-search-fill-no-step"
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --fill-search-items
+{ ((RC != 0)) && grep -qF "prepare: --fill-search-items needs a build that carries the migrate step" "$tmp/out"; } ||
+  fail "prepare --fill-search-items took a build whose own server migrates as it boots: exit $RC: $(cat "$tmp/out")"
+[ ! -s "$fake/pod-calls" ] && ! grep -q 'fill-search-items' "$fake/runner-starts" ||
+  fail "prepare --fill-search-items on a build without the migrate step restored or filled a database: $(cat "$fake/pod-calls")"
+
+prepare_stop_setup "$tmp/root-prepare-search-fill-failed"
+FAKE_MIGRATE=carries FAKE_RC_FAIL_JOB=copy-fill-search-items run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --fill-search-items
+{ ((RC != 0)) && grep -qF "loadgen fill-search-items ended with 1" "$tmp/out"; } || fail "prepare whose search table's fill failed exited $RC: $(cat "$tmp/out")"
+[ -z "$(kline 'scale deployment dispatch --replicas 1')" ] && ! grep -q '^copy-probe ' "$fake/runner-starts" ||
+  fail "prepare started the copy's Dispatch on a search table its fill left short"
+pass "prepare --fill-search-items refuses a build without the migrate step before the restore, and a fill that fails stops it with no Dispatch started"
 }
 
 part_prepare_graph_stops() {

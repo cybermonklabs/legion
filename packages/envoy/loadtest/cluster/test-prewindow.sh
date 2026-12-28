@@ -182,6 +182,47 @@ FAKE_EMBED_RESOLVES=203.0.113.9 run_cluster replay-mix --namespace "$ns" be --mi
 pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
 }
 
+part_embedder_host() {
+
+local pod word reading argv=() count_at stub_at roll_at run_at stop_at after_at
+replay_mix_setup "$tmp/root-embedder-host"
+FAKE_COPY_VECTORS="models.example.test embed-v-9" run_cluster replay-mix --namespace "$ns" eh --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day \
+  --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "replay-mix on a copy whose vectors another host made exited $RC: $(cat "$tmp/out")"
+count_at=$(awk 'NR == 1 { print $1 }' "$fake/copy-vectors-runs") after_at=$(awk 'NR == 2 { print $1 }' "$fake/copy-vectors-runs")
+stub_at=$(rline2 'stub-embed-eh' 'sh -c name=') run_at=$(rline 'run -source mix')
+roll_at=$(awk -v b="$base" 'NR > b && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
+stop_at=$(awk -v r="${run_at:-0}" 'NR > r && /scale deployment dispatch --replicas 0/ { print NR; exit }' "$fake/kubectl.log")
+in_order "count-before=$count_at" "stand-in=$stub_at" "first-roll=$roll_at" "load=$run_at" "servers-stopped=$stop_at" "count-after=$after_at"
+
+pod=$(doc_of Deployment dispatch | PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)["spec"]["template"]["spec"]))') ||
+  fail "the Deployment dispatch does not parse as YAML"
+jq -e '(.initContainers | length) == 1 and .initContainers[0].image == .containers[0].image and (.initContainers[0].resources | .requests == .limits and .requests.memory != null)' <<<"$pod" >/dev/null ||
+  fail "the Deployment dispatch holds no container of the server's image that ends before the server starts, or one with no resources for the quota: $(jq -c .initContainers <<<"$pod")"
+while IFS= read -r word; do argv+=("$(base64 -d <<<"$word")"); done < <(jq -r '.initContainers[0] | (.command + .args)[] | @base64' <<<"$pod")
+mkdir -p "$tmp/getent-bin"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$*" = "hosts models.example.test" ] || exit 2\n[ -n "$FAKE_GETENT" ] || exit 2\nprintf "%%b" "$FAKE_GETENT"\n' >"$tmp/getent-bin/getent"
+chmod +x "$tmp/getent-bin/getent"
+FAKE_GETENT='10.96.0.79      models.example.test\n' PATH=$tmp/getent-bin:$real_path "${argv[@]}" >"$tmp/init" 2>&1 ||
+  fail "the server does not start where its embedder's host leads to the stand-in: $(cat "$tmp/init")"
+for reading in '203.0.113.9     models.example.test\n' '10.96.0.79      models.example.test\n203.0.113.9     models.example.test\n' ''; do
+  ! FAKE_GETENT=$reading PATH=$tmp/getent-bin:$real_path "${argv[@]}" >"$tmp/init" 2>&1 ||
+    fail "the server starts, and its embed queue with it, where its embedder's host leads to '$reading'"
+  ! grep -qF models.example.test "$tmp/init" || fail "the check prints the embedder's host: $(cat "$tmp/init")"
+done
+
+replay_mix_setup "$tmp/root-embedder-identities"
+FAKE_COPY_VECTORS_FAIL="the copy's vectors are of 2 identities, 3 of a43cd4fbbbfb, 1 of df5967d34238" \
+  run_cluster replay-mix --namespace "$ns" er --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF '2 identities, 3 of a43cd4fbbbfb, 1 of df5967d34238' "$tmp/out" &&
+  grep -qF 'so no server was given an embedder and no load was sent' "$tmp/out"; } ||
+  fail "replay-mix on a copy whose vectors two embedders made exited $RC, or gives no counts: $(cat "$tmp/out")"
+! grep -qE '^(stub-embed|replay-mix)-er ' "$fake/runner-starts" && [ -z "$(rline 'rollout status deployment/dispatch')" ] ||
+  fail "replay-mix on a copy whose vectors two embedders made started the stand-in, a server or the load"
+pass "a run counts the copy's vectors, starts the stand-in under the host that made them, then rolls the servers, each of which starts only where that host leads to the stand-in, then sends load, and counts again once the servers stopped; a copy of two identities is refused with its counts before any of it"
+}
+
 prewindow_setup() {
 export FAKE_DRIVE_UNTIL_TERM=1
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})

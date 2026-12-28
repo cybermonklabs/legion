@@ -567,12 +567,14 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS fill-search-items" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
   scratch_target_opts prepare
   scratch_tool_opts prepare
+  [ -z "${OPT[fill-search-items]:-}" ] || [ -z "${OPT[no-migrate-job]:-}" ] ||
+    die "prepare: --fill-search-items takes no --no-migrate-job: loadgen fill-search-items writes the search table before the build's first server starts, so the build's migrate step runs before it"
   [ -n "${OPT[mark-sql]:-}" ] ||
     die "prepare: --mark-sql FILE is required: the SQL that marks the restored copy (copy_scratch.marker) before anything else connects, the recall check's own, so an input and no copy in the harness"
   [ -f "${OPT[mark-sql]}" ] || die "prepare: --mark-sql '${OPT[mark-sql]}' is not a file"
@@ -625,6 +627,8 @@ prepare_run() {
   started=$(utc_ms)
   scratch_up "$name"
   scratch_step up "$started"
+  [ -z "${OPT[fill-search-items]:-}" ] || state_is '.migrate_step // false' ||
+    die "prepare: --fill-search-items needs a build that carries the migrate step (envoy-dispatch migrate): this one migrates as its first server boots, after loadgen fill-search-items would have run, so nothing was restored"
   started=$(utc_ms)
   if [ -n "$SEED_MANIFEST" ]; then
     SEED_CREATOR_SQL=$(loadgen_local replay-creator-sql -seed-dump-sha256 "$(jq -r .seed.dump_sha256 "$SEED_MANIFEST")") ||
@@ -638,6 +642,7 @@ prepare_run() {
   prepare_mark "$name"
   [ -z "$SEED_MANIFEST" ] || prepare_seed_fixture
   prepare_migrate
+  prepare_search_fill prepare-fill-search-items fill-search-items scratch_step
   for i in ${PREPARE_BEFORE[@]+"${!PREPARE_BEFORE[@]}"}; do
     prepare_before_multiply "${PREPARE_BEFORE[i]}" "$((i + 1))"
   done
@@ -777,6 +782,18 @@ prepare_migrate() {
   started=$(utc_ms)
   migrate_job_run "${P}dispatch" || die "prepare: $MIGRATE_ERROR"
   scratch_step migrate "$started"
+}
+
+prepare_search_fill() {
+  local job=$1 step=$2 record=$3 started
+  [ -n "${OPT[fill-search-items]:-}" ] || return 0
+  started=$(utc_ms)
+  copy_load_state
+  note "prepare: filling dispatch's search_items (loadgen fill-search-items)"
+  copy_detached "$job" "$PREPARE_FILL_SECONDS" "loadgen fill-search-items" \
+    "$(printf '# %s\nDSN_DBNAME=dispatch\n%s\n/work/loadgen fill-search-items %s\n' "$job" "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET")"
+  note "prepare: loadgen fill-search-items is done: $(tail -n 1 -- "$RUN_DIR/logs/$job.log")"
+  "$record" "$step" "$started"
 }
 
 prepare_natsfree_apply() {

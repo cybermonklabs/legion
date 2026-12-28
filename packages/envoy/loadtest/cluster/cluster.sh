@@ -485,7 +485,11 @@
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
 #       (DISPATCH_EMBEDDER=azure at the host that made the copy's vectors, or
 #       https://stub-embed.<namespace>.svc where it holds none, SSL_CERT_FILE its certificate), so
-#       the window embeds in production's form. The stub embedder stops at the
+#       the window embeds in production's form. Each such pod resolves that host to the Service, and
+#       its container embedder-host ends it before Dispatch starts where the host leads elsewhere. A
+#       copy whose vectors carry more than one identity stops the run, with the count of each. The
+#       vectors are counted by identity before that roll and after the servers stop
+#       (<step>/vectors-before.json, vectors-after.json). The stub embedder stops at the
 #       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
 #       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
 #       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the
@@ -843,7 +847,8 @@
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects KEYS|none [copy's --multiple, --baseline-*]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
-#                  [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
+#                  [--graph-build-timeout D] [--fill-search-items] [--dispatch-env NAME=VALUE]...
+#                  <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags (instance.json, its
 #       name and login Secret from the tool's instance line); up --database cloudsql on them,
@@ -864,7 +869,11 @@
 #       prepare naming psql's error, then the guard again (prepare.json's mark {sha256, at,
 #       instance}, guard_sha256, guard_before and guard_after, each refused or passed); the
 #       head's migrate Job on dispatch (migrate, for a build that carries the step; a build without
-#       it migrates at its fill server's boot); each --before-multiply-sql FILE, in the order given,
+#       it migrates at its fill server's boot); with --fill-search-items, for a build whose servers
+#       fill no search_items, loadgen fill-search-items on dispatch behind the target guard, which
+#       writes nothing where search_items_fill reads done (fill-search-items; it refuses
+#       --no-migrate-job and a build without the migrate step, and runs for at most
+#       --graph-build-timeout); each --before-multiply-sql FILE, in the order given,
 #       once on dispatch in the SQL pod (psql -v ON_ERROR_STOP=1) behind the target guard
 #       (before-multiply-1, -2, ...), in a session of its own, while a second session, once the
 #       first holds a lock on a table, takes on that table the lock a write takes (ROW EXCLUSIVE)
@@ -908,7 +917,9 @@
 #       1, then dispatch-m1 deleted (graph-build-1x), loadgen hnsw-count -multiple 1 on the clone
 #       into hnsw-m1.json, of each HNSW index of embeddings and of meaning_vectors' partitions
 #       (hnsw-m1), and the clone deleted (delete-m1); and on the instance, copy at --multiple or the
-#       floors' multiple (copy, and its steps: ranking, the source's; multiply; probe, the probe
+#       floors' multiple (copy, and its steps: ranking, the source's; multiply; with
+#       --fill-search-items, fill-search-items-multiplied, the table the multiply emptied filled
+#       again before the copy's Dispatch starts; probe, the probe
 #       projects), whose ranking of the copy runs with -defer-ready, as the copy's build goes on past
 #       it, and whose seed-finish waits for the fills after the multiply and for the graphs
 #       built at the multiple (fills-after-multiply), and its parts, each from the copy's Dispatch's
@@ -4832,6 +4843,7 @@ copy_run() {
   started=$(utc_ms)
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
   copy_step multiply "$started"
+  prepare_search_fill copy-fill-search-items fill-search-items-multiplied copy_step
 
   github_fake_start
   COPY_DISPATCH_STARTED=$(utc_ms)

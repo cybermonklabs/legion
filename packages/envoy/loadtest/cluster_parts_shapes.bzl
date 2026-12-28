@@ -7,6 +7,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "restore-cloudsql-tenfold",
     "prepare-refusals",
     "prepare",
+    "prepare-search-fill",
+    "prepare-search-fill-stops",
     "prepare-graph-stops",
     "prepare-fill-paused",
     "prepare-m1-failed",
