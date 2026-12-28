@@ -971,17 +971,6 @@ export const NO_ROUTE_MESSAGE_PREFIX = "no route for ";
  *  each attempt may reach another process. */
 export const NO_ROUTE_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000];
 
-const ACCEPT_TIMEOUT_MS = 10_000;
-
-/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
- *  comment's take alone can reach a process of a build without its route, so it alone has time for
- *  the waits between sends. */
-export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
-  message: ACCEPT_TIMEOUT_MS,
-  comment:
-    ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0),
-};
-
 /** What a client says when every attempt of a request met a Dispatch process with no route for it. */
 export const NO_ROUTE_ROLLING_RELEASE_MESSAGE =
   "The Dispatch process that answered does not offer this action yet, because a new release of " +
@@ -1012,11 +1001,26 @@ export const sleep: Sleep = (ms, signal) => {
   return promise;
 };
 
+const JITTER = 0.25;
+
 /** `ms` jittered by ±25 %: a wait of `NO_ROUTE_RETRY_DELAYS_MS`, as a client waits it
  *  (`retryNoRoute`, and the Dispatch write client's own loop). */
 export function jitteredDelay(ms: number): number {
-  return ms * (0.75 + Math.random() * 0.5);
+  return ms * (1 - JITTER + Math.random() * 2 * JITTER);
 }
+
+export const NO_ROUTE_RETRY_LONGEST_MS =
+  NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
+
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
+ *  comment's take alone can reach a process of a build without its route, so it alone has time for
+ *  the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+};
 
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`

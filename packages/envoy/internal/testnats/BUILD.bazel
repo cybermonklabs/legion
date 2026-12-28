@@ -28,6 +28,9 @@ go_library(
         "legacykeys.go",
         "lost_at_the_drop.go",
         "memory.go",
+        "memory_directory.go",
+        "memory_directory_linux.go",
+        "memory_directory_other.go",
         "memory_linux.go",
         "memory_other.go",
         "nats.go",
@@ -62,6 +65,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testport",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
