@@ -51,7 +51,6 @@ type noticeHeader struct {
 	OwnerStep *record.NoticeStep `json:"ownerStep"`
 }
 
-// recordRoleNotice records whom a send reached: the session on the worker lane, and the epoch of the role.
 func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, published notify.Published, payload any, roles []claim.Role) {
 	token, roleTopic := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if !roleTopic {

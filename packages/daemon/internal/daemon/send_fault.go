@@ -15,8 +15,6 @@ import (
 
 const sendFaultAlertAfter = time.Hour
 
-// settleSendFault keeps on row whether the attempt that ended with cause met a fault of the setup, at its send or at
-// the question before it. An attempt without an answer changes nothing, since it says nothing about the setup.
 func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !row.Kind.WaitsForRole() || errors.As(cause, new(*notify.UndecidedError)) {
 		return nil
@@ -28,8 +26,6 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 	return r.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, met)
 }
 
-// watchSendFaults opens an alert for each fault that a message has waited an hour for, and closes the others. Only the
-// role service gives such a refusal. So a daemon that sends to the listener first drops the marks of an earlier start.
 func (r *outbox) watchSendFaults(ctx context.Context) {
 	if r.setupAlerts == nil || r.setupFaultsDropped {
 		return

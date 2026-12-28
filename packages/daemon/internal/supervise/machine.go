@@ -1893,8 +1893,7 @@ type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
-	// sessionKept says that this launch has read whether the controller's session is due to be left, and keeps it.
-	sessionKept bool
+	sessionKept                                            bool
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")

@@ -16,11 +16,10 @@ import (
 )
 
 type roleReply struct {
-	name   string
-	answer notify.RoleAnswer
-	code   int
-	lost   bool
-	// unheard is a decision whose answer does not reach the daemon.
+	name    string
+	answer  notify.RoleAnswer
+	code    int
+	lost    bool
 	unheard bool
 }
 
@@ -63,8 +62,6 @@ type roleSend struct {
 	topic, message, key, payload string
 }
 
-// roleServiceStandIn is the role service as the daemon meets it: it keeps the answer that it decided for a
-// publication id, and gives a repeat of that id the same answer whoever holds the role by then.
 type roleServiceStandIn struct {
 	t        *testing.T
 	mu       sync.Mutex
@@ -166,8 +163,7 @@ type servedRow struct {
 	id      int64
 	topic   string
 	role    string
-	// target is the session that the message is for: a held message's launch, or whoever holds the role.
-	target string
+	target  string
 }
 
 func (row refusalRow) served(t *testing.T, reply roleReply) *servedRow {

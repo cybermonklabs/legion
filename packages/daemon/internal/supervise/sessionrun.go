@@ -101,9 +101,6 @@ func diedEnding(beforeReady bool, cause string) string {
 	return "its process died after the controller was ready: " + cause
 }
 
-// leavingSession is the clear of the claim's session that the write of a launch makes. The claim in memory keeps
-// the session until the store has said that it took that write, so after a refused or an owed one each reader still
-// sees it. An owed write can have been taken without an answer, so each write that repairs it makes the clear again.
 type leavingSession struct {
 	abandoned AbandonedSession
 	epoch     uint64

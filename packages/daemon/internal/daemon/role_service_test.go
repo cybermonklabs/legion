@@ -308,8 +308,6 @@ func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn
 	return told, loggedLines(t, logs.String(), "superseded")
 }
 
-// raiseUntilTheWriteWaits raises the epoch of r's role in a transaction that stays open until another one waits for it,
-// or until the caller calls ended.
 func raiseUntilTheWriteWaits(t *testing.T, r *servedRow, epoch uint64) (ended func()) {
 	t.Helper()
 	pool := r.runner.pool
@@ -634,7 +632,6 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 	}
 }
 
-// alertRig runs rows in the outbox that a daemon's boot attaches, with each run followed by the outbox's own sweep.
 type alertRig struct {
 	t      *testing.T
 	runner *outbox
@@ -803,8 +800,6 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	})
 }
 
-// queueForAnUnheldSession queues a message to a tester whose recorded session another claim holds, so that the daemon
-// itself holds the message back until the caller calls freed.
 func queueForAnUnheldSession(t *testing.T, payload func(tester claim.Token) record.OutboxPayload) (runner *outbox, id int64, topic string, freed func()) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
