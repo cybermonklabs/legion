@@ -1445,8 +1445,10 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // testwait.MainGiveUpAt, the -timeout flag's deadline from the process's start less testwait's
 // margin, which is no later than any test's (testdb.ConnectEnd): it bounds the template
 // connection's connect, the wait for the build lock and the connects of the migrate's connection
-// string (serverTemplate), and the bounds the migration runner arms in the build of Open's
-// template end by it (templateClock; its lock_timeout ends there too, testdb.LockTimeoutUntil).
+// string (serverTemplate), and the bounds the migration runner arms on the clock of the build of
+// Open's template end by it (templateClock; its lock_timeout ends there too,
+// testdb.LockTimeoutUntil). The bounds that the build's Deadline holds and its statement_timeout
+// end testwait.CleanupShare later (setTemplateBounds).
 // go test's alarm starts only in m.Run, so a statement that hangs once it has its connection is
 // bounded here only by cmd/go's kill; the time this takes is the binary's before the tests, which
 // testdb.TeardownGrace's margin under that kill counts. It makes nothing, and the tests skip or

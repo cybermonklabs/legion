@@ -17,9 +17,10 @@ func CountedArgumentBytesForTest(arg any) int {
 
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
 
-// SetLockingForTest runs each later migration, search index build and index retirement of s on c.
-// Each lock wait, an index build's included, and the retry budget take lockTimeout, and each
-// statement takes statementTimeout. It leaves the Deadline to SetLockingDeadlineForTest.
+// SetLockingForTest sets five fields of the pgmigrate.Locking that each later migration, search
+// index build and index retirement of s runs under: Clock to c, Timeout, IndexBuildTimeout and
+// RetryBudget to lockTimeout, and StatementTimeout to statementTimeout. It leaves the Deadline to
+// SetLockingDeadlineForTest.
 func (s *Store) SetLockingForTest(c clock.Clock, lockTimeout, statementTimeout time.Duration) {
 	s.locking.Clock = c
 	s.locking.Timeout = lockTimeout
