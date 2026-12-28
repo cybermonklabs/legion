@@ -363,7 +363,7 @@ func recordCIPurgeLoss(ctx context.Context, tx pgx.Tx, epoch int64, from, throug
 	var marked int64
 	if err := tx.QueryRow(ctx, `with gone as (
 		select id, last_seq, gap_from, gap_to, detected_at, closed_at, counted_at from ci_event_gaps
-		where stream_epoch = $1 and reason = $2 and not operator_purge and first_seq <= $4 and last_seq >= $3
+		where stream_epoch = $1 and reason = $2 and not operator_purge and first_seq <= $4 and last_seq >= $3 and ($3 = 0 or last_seq <= $4)
 	), marked as (
 		update ci_event_gaps g set operator_purge = true, last_seq = least(g.last_seq, $4), gap_to = greatest(g.gap_to, $5)
 		from gone where g.id = gone.id and not g.operator_purge
