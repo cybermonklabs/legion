@@ -465,7 +465,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/session-moves/consume"],
     ]),
     fields: exclusions([
-      "generation person registration_proof sandbox_uid session_id",
+      "generation legacy_source_sandbox_uid person registration_proof sandbox_uid session_id",
       "session move identifiers, proof, timestamp and owner login",
     ]),
   },
