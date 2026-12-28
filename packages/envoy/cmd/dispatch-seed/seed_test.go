@@ -495,9 +495,10 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 // column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
 // seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
 // 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
-// columns back.
+// columns back. The search drain must still index a reply on this schema.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	database := storetest.Open(t)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
@@ -507,19 +508,46 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+		if _, err := database.Pool.Exec(ctx, string(text)); err != nil {
 			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
 		}
 	}
 	shape := newSizes(oldSchemaScale)
 	shape.leftOut = []string{"search table", "term statistics", "vacuum"}
-	seedAtOnceWithSizes(t, shape, database)
+	run := seedAtOnceWithSizes(t, shape, database)[0]
 	var replies int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
 		t.Fatal(err)
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+
+	var queueID int64
+	var replyID string
+	if err := database.Pool.QueryRow(ctx, `
+		select q.id, q.item_id
+		  from search_items_queue q
+		  join comments c on c.id::text = q.item_id
+		 where q.kind = 'comment' and c.reply_to is not null
+		   and not exists (select 1 from search_items s where s.kind = 'comment' and s.id = q.item_id)
+		 order by q.id
+		 limit 1`).Scan(&queueID, &replyID); err != nil {
+		t.Fatalf("find a seeded reply awaiting its search row: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue where id <> $1`, queueID); err != nil {
+		t.Fatalf("keep only the reply on the search queue: %v", err)
+	}
+	if err := run.settleSearchTable(ctx); err != nil {
+		t.Fatalf("index a reply before comments.answers: %v", err)
+	}
+	var indexed bool
+	if err := database.Pool.QueryRow(ctx,
+		`select exists (select 1 from search_items where kind = 'comment' and id = $1)`, replyID).Scan(&indexed); err != nil {
+		t.Fatalf("read the reply's search row: %v", err)
+	}
+	if !indexed {
+		t.Fatal("the search drain wrote no row for the reply")
 	}
 }
 
