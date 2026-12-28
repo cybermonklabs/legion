@@ -294,7 +294,7 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	})
 }
 
-const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
+const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
 
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
 // GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
