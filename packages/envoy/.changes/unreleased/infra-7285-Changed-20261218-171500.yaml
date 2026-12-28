@@ -7,11 +7,13 @@ body: |-
   `concurrently`. Migrations `20261218171510_priority_members_event_hour` and
   `20261218171511_priority_members_event_hour_fill` add and fill the column `newest_event_hour`, the
   hour of each member issue's newest event, which two of the indexes use, so another event of an
-  issue in the same hour can update its rows with no entry in any index of the table. Every function that keeps
-  `priority_members` runs as its owner with `search_path` set to `pg_catalog, public, pg_temp`, and
-  none grants `EXECUTE` to `PUBLIC` (migration `20261218171509_priority_members_owner_rights`). Each
-  access-log request line, and the line of each member of a read of several, names the commit its
-  process serves (`commit`), and `/metrics` serves
+  issue in the same hour can update its rows with no entry in any index of the table. The read role
+  `dispatch_reader` may read that column (migration
+  `20261228145500_dispatch_reader_priority_members_event_hour`).
+  Every function that keeps `priority_members` runs as its owner with `search_path` set to
+  `pg_catalog, public, pg_temp`, and none grants `EXECUTE` to `PUBLIC` (migration
+  `20261218171509_priority_members_owner_rights`). Each access-log request line, and the line of each
+  member of a read of several, names the commit its process serves (`commit`), and `/metrics` serves
   `envoy_dispatch_priorities_request_duration_seconds`, which times each priorities read by API
   version, full or summary form, and response status class.
 
