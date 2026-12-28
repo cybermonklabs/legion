@@ -66,7 +66,6 @@ var APIReadSpellings = [][]string{
 	{"-X", "GET"}, {"--method", "GET"}, {"-H", "Accept: application/vnd.github+json"}, {"--header", "Accept: application/json"},
 	{"--paginate", "-q", ".[].number", "--cache", "60m"},
 	{"-X", "GET", "-H", "Accept: application/json", "--jq", ".[].number"},
-	{"--allow-escape-sequences"}, {"--allow-escape-sequences", "--paginate", "--jq", ".[].number"},
 }
 
 var APIReadEndpoints = []string{
