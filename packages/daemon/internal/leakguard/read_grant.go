@@ -23,7 +23,7 @@ const readGrantScript = `: >"$1" && shift && GH_TOKEN=$GITHUB_READ && export GH_
 func (g *Guard) readGrantTarget() string {
 	base := g.base()
 	target := value(base, ReadGrantTargetVar)
-	if target == "" || !NamesAirlock(base) {
+	if target == "" {
 		return ""
 	}
 	if _, token := callersToken(base); token != "" {
