@@ -24,6 +24,7 @@ import { activityDescription } from "../activity/activity-model";
 import { DocumentRuntime } from "../doc/runtime";
 import { DocumentPage } from "../document/DocumentPage";
 import { renderRecipients } from "../inbox/ask-recipients-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { DetailsPeople } from "../issue-page/details-more";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -165,7 +166,9 @@ function drawn(client: QueryClient, ui: ReactNode, at = "/issues/CORE-1") {
   return render(
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={client}>
-        <MarginProvider>{ui}</MarginProvider>
+        <main>
+          <MarginProvider>{ui}</MarginProvider>
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1078,6 +1081,44 @@ test.each(LISTS)(
       ]);
       expect(sent).toEqual([]);
     } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocument))(
+  "$name hands the focus on where the read after a request takes 45 seconds, once it takes the button away",
+  async ({ open }) => {
+    const read = Promise.withResolvers<Subscriber[]>();
+    answer = taken;
+    const page = await open();
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const drawnPlace = within(page.container);
+      const button = drawnPlace.getByRole("button", { name: "Unsubscribe" });
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+      mocks.push(
+        spyOn(api, "getIssueSubscribers").mockImplementation(() => read.promise),
+        spyOn(api, "getArtifactSubscribers").mockImplementation(() => read.promise)
+      );
+      await user.keyboard("{Enter}");
+      await tick(45_000, 1_000);
+      expect(sent).toHaveLength(1);
+      expect(document.activeElement).toBe(button);
+
+      await act(async () => read.resolve([]));
+      await tick(1_000);
+      expect(button).not.toBeInTheDocument();
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      read.resolve([]);
+      realClock();
+      stopFixup();
       page.close();
     }
   }

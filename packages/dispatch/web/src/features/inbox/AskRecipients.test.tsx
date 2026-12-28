@@ -10,7 +10,16 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
 import { capitalClasses } from "../../__tests__/sentence-case";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  ApiError,
+  api,
+  askFollowerRequest,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+  unsubscribeIssueRequest,
+  type WriteBounds,
+} from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -294,6 +303,39 @@ test.each([
   }
 });
 
+const THREAD_KEY = ["ask-thread", "ask-1"];
+
+function renderThread(
+  client: QueryClient,
+  readFollowers: () => Promise<AskFollower[]>,
+  removeFollower: AskRecipientsProps["removeFollower"]
+) {
+  function Thread() {
+    const thread = useQuery({ queryFn: readFollowers, queryKey: THREAD_KEY });
+    return (
+      <main>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          followers={thread.data ?? []}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          removeFollower={removeFollower}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </main>
+    );
+  }
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Thread />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
 test.each([
   ["Unfollow hands the focus on once its write lands", "Unfollow"],
   ["Unsubscribe hands the focus on once its write lands", "Unsubscribe"],
@@ -303,7 +345,6 @@ test.each([
   const reread = Promise.withResolvers<[]>();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const threadKey = ["ask-thread", "ask-1"];
   let removed = false;
   const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
     action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
@@ -315,30 +356,7 @@ test.each([
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const readFollowers = async () => (removed ? reread.promise : followers.slice(0, 1));
-  function Host() {
-    const thread = useQuery({ queryFn: readFollowers, queryKey: threadKey });
-    return (
-      <main>
-        <AskRecipients
-          askId="ask-1"
-          claimant={null}
-          followers={thread.data ?? []}
-          owner={{ artifact_id: null, issue_key: "CORE-1" }}
-          removeFollower={remove}
-          route={null}
-          routeHolder={null}
-          routeStatus={null}
-        />
-      </main>
-    );
-  }
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <Host />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const view = renderThread(client, readFollowers, remove);
   const stopFixup = emulateChromiumFocusFixup();
   let notifications: HeldNotifications | undefined;
   try {
@@ -394,7 +412,6 @@ test.each([
   const reread = Promise.withResolvers<[]>();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const threadKey = ["ask-thread", "ask-1"];
   let removed = false;
   const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
     action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
@@ -410,30 +427,7 @@ test.each([
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const readFollowers = async () =>
     action === "Unfollow" && removed ? reread.promise : followers.slice(0, 1);
-  function Host() {
-    const thread = useQuery({ queryFn: readFollowers, queryKey: threadKey });
-    return (
-      <main>
-        <AskRecipients
-          askId="ask-1"
-          claimant={null}
-          followers={thread.data ?? []}
-          owner={{ artifact_id: null, issue_key: "CORE-1" }}
-          removeFollower={remove}
-          route={null}
-          routeHolder={null}
-          routeStatus={null}
-        />
-      </main>
-    );
-  }
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <Host />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const view = renderThread(client, readFollowers, remove);
   const stopFixup = emulateChromiumFocusFixup();
   try {
     const opener = await screen.findByRole("button", { name: action });
@@ -451,7 +445,7 @@ test.each([
     await tick(2_000);
     await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS, 5_000);
     await act(() =>
-      client.invalidateQueries({ queryKey: action === "Unfollow" ? threadKey : ["subscribers"] })
+      client.invalidateQueries({ queryKey: action === "Unfollow" ? THREAD_KEY : ["subscribers"] })
     );
     await tick(2_000);
     expect(opener).not.toBeInTheDocument();
@@ -471,6 +465,96 @@ test.each([
     read.mockRestore();
   }
 });
+
+const LATE_READS = [
+  { ending: "was taken", read: "fails", seconds: 120 },
+  { ending: "was taken", read: "takes 45 seconds", seconds: 45 },
+  { ending: "got no answer and whose repeat was refused", read: "fails", seconds: 120 },
+] as const;
+
+test.each(
+  (["Unfollow", "Unsubscribe"] as const).flatMap((action) =>
+    LATE_READS.map((late) => ({ action, ...late }))
+  )
+)(
+  "$action that $ending hands the focus on where the read after it $read, once a read takes the button away",
+  async ({ action, ending, read, seconds }) => {
+    const late = Promise.withResolvers<void>();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    let removed = false;
+    let answers = true;
+    const listed = async <T,>(rows: T[]): Promise<T[]> => {
+      if (!removed) return rows;
+      if (!answers && read === "fails") throw new NetworkError("/", new TypeError("no network"));
+      if (!answers) await late.promise;
+      return [];
+    };
+    const errors =
+      ending === "was taken"
+        ? []
+        : [
+            new NetworkError("/", new TypeError("Failed to fetch")),
+            new ApiError(403, { code: "SESSION_SCOPE", error: "refused" }),
+          ];
+    const remove = async (id: string, sessionId: string, bounds: WriteBounds) => {
+      const request = action === "Unfollow" ? askFollowerRequest : unsubscribeIssueRequest;
+      bounds.sent?.(request(id, sessionId));
+      removed = true;
+      answers = false;
+      const error = errors.shift();
+      if (error !== undefined) throw error;
+    };
+    const mocks = [
+      spyOn(api, "getIssueSubscribers").mockImplementation(() => {
+        const rows = [subscriber("bob", "Bob")];
+        return action === "Unsubscribe" ? listed(rows) : Promise.resolve(rows);
+      }),
+      spyOn(api, "listAgents").mockResolvedValue([]),
+      spyOn(api, "unsubscribeIssueSession").mockImplementation(remove),
+    ];
+    const view = renderThread(
+      client,
+      () => {
+        const rows = followers.slice(0, 1);
+        return action === "Unfollow" ? listed(rows) : Promise.resolve(rows);
+      },
+      remove
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const opener = await screen.findByRole("button", { name: action });
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
+      act(() => confirm.focus());
+      await user.keyboard("{Enter}");
+      await tick(seconds * 1_000, 1_000);
+      expect(removed).toBe(true);
+      expect(errors).toEqual([]);
+      expect(document.activeElement).toBe(opener);
+
+      answers = true;
+      await act(async () => late.resolve());
+      if (read === "fails") {
+        const queryKey = action === "Unfollow" ? THREAD_KEY : ["subscribers"];
+        await act(() => client.invalidateQueries({ queryKey }));
+      }
+      await tick(1_000);
+      expect(opener).not.toBeInTheDocument();
+      expect(document.activeElement).not.toBe(document.body);
+    } finally {
+      late.resolve();
+      realClock();
+      view.unmount();
+      stopFixup();
+      client.clear();
+      for (const mock of mocks) mock.mockRestore();
+    }
+  }
+);
 
 test.each([["Unfollow"], ["Unsubscribe"]] as const)(
   "%s says it is busy once its confirm closes while its write runs",

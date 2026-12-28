@@ -1,8 +1,8 @@
-import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
-import { invalidateWaitingForPaused } from "../../api/query-client";
+import { invalidateWaitingForPaused, untilAnswered } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
@@ -74,11 +74,21 @@ export function useListedWrite<TList, D = null, K = D>({
   const [landed, setLanded] = useState<{ readonly joined: number; readonly of: string }>();
   const settling = read !== undefined && read.of === subject;
   const pressedIn = useRef<string>(undefined);
-  const readThrough = (read: Promise<void> | undefined) =>
-    holdThrough(
-      read ??
-        (list === undefined ? Promise.resolve() : invalidateWaitingForPaused(client, readOf(list)))
-    );
+  const readThrough = (readBack: Promise<void> | undefined, end: (() => void) | undefined) => {
+    if (list === undefined) {
+      end?.();
+      return Promise.resolve();
+    }
+    const key = readOf(list);
+    const read = readBack ?? invalidateWaitingForPaused(client, key);
+    if (end !== undefined) {
+      void read
+        .catch(() => undefined)
+        .then(() => untilAnswered(client, hashKey(key)))
+        .then(end);
+    }
+    return holdThrough(read);
+  };
   const latestReadThrough = useRef(readThrough);
   latestReadThrough.current = readThrough;
   const pressOut = useRef<() => void>(undefined);
@@ -93,14 +103,11 @@ export function useListedWrite<TList, D = null, K = D>({
       if (outcome.kind === "landed") setLanded({ joined: outcome.write.joined, of: subject });
       const end = endPress();
       if (outcome.kind === "discarded") return end?.();
-      const reread = latestReadThrough.current(outcome.readBack);
-      if (outcome.kind === "refused") return void reread.finally(end);
+      const reread = latestReadThrough.current(outcome.readBack, end);
+      if (outcome.kind === "refused") return void reread;
       const now = { agent: agentIn(outcome.request), of: subject };
       setRead(now);
-      void reread.finally(() => {
-        setRead((last) => (last === now ? undefined : last));
-        end?.();
-      });
+      void reread.finally(() => setRead((last) => (last === now ? undefined : last)));
     });
     return () => {
       stop();
