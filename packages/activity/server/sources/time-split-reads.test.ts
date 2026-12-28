@@ -1080,9 +1080,6 @@ test("an eval cell's call written inside a string literal or a comment is no cal
     cell(`s = '''\\''' envoy_unsubscribe()'''`),
     cell(`s = '''a \\''' await tool.envoy_subscribe({'topics': ['${topic}']}) '''\nprint(s)`),
     cell(`""" envoy_unsubscribe() """`),
-    jsCell(`// await tool.envoy_subscribe({ topics: ['${topic}'] })\nconsole.log(1);`),
-    jsCell(`/* await tool.envoy_unsubscribe({}) */ console.log(1);`),
-    jsCell(`console.log(\`envoy_subscribe({ topics: ['${topic}'] })\`);`),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
   expect(
@@ -1092,10 +1089,7 @@ test("an eval cell's call written inside a string literal or a comment is no cal
   ).toEqual({ envoy: { at: 1000, op: "subscribe", topics: ["a.#"] } });
   expect(
     callFromRow(
-      call(
-        "eval",
-        jsCell(`await tool.envoy_subscribe({ topics: ["a.b"] }); // envoy_unsubscribe()`)
-      )
+      call("eval", cell("await tool.envoy_subscribe({'topics': ['a.b']})  # envoy_unsubscribe()"))
     )
   ).toEqual({ envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } });
   expect(callFromRow(call("eval", cell("envoy_unsubscribe({})")))).toEqual({
@@ -1103,22 +1097,53 @@ test("an eval cell's call written inside a string literal or a comment is no cal
   });
 });
 
+test("an eval cell that names an Envoy call is unparsed unless its language is py; one that names none is no call", () => {
+  const sub = "await tool.envoy_subscribe({ topics: ['a.b'] });";
+  const untyped = (code: string) => JSON.stringify({ code });
+  const notPython = [
+    jsCell(sub),
+    jsCell(`const s: string = "x";\nconst x: any = 1;\nconst y = x!/'/; ${sub} //'/1;`),
+    jsCell(
+      `const s: string = "x";\nconst f = (v: any) => v;\nconst y = f<string>/'/; ${sub} //'/1;`
+    ),
+    jsCell("try { await tool.envoy_subscribe`tag`({ topics: ['a.b'] }); } catch {}"),
+    jsCell("function envoy_unsubscribe() { return 1; }"),
+    jsCell(
+      "class H { #envoy_unsubscribe() {} run() { return this.#envoy_unsubscribe(); } }\nnew H().run();"
+    ),
+    jsCell("interface Helpers { envoy_unsubscribe(): void }\nconsole.log(1);"),
+    jsCell(`// envoy_unsubscribe\nconst s = \`\${await tool.\\u0065nvoy_unsubscribe({})}\`;`),
+    jsCell(
+      "const s20: string = 'q';\ndeclare const q20: unknown, r20 = await tool.envoy_subscribe({ topics: ['d2'] });"
+    ),
+    jsCell("// envoy_subscribe\nconst x = 1 / 2; await tool.\\u0065nvoy_unsubscribe({});"),
+    jsCell(`// ${sub}\nconsole.log(1);`),
+    jsCell("console.log(`envoy_unsubscribe({})`);"),
+    jsCell(`await tool["write"]({ path: "xd://envoy_subscribe", content: { topics: ["a.b"] } });`),
+    untyped("await tool.envoy_subscribe({'topics': ['a.b']})"),
+    JSON.stringify({ language: "javascript", code: sub }),
+  ];
+  expect(notPython.map((text) => [text, callFromRow(call("eval", text))])).toEqual(
+    notPython.map((text) => [text, { unparsed: expect.any(String) }])
+  );
+  const noName = [
+    jsCell("console.log('hi');"),
+    jsCell("await tool.write({ path: 'notes.md', content: 'x' });"),
+    untyped("print('hi')"),
+  ];
+  expect(noName.map((text) => [text, callFromRow(call("eval", text))])).toEqual(
+    noName.map((text) => [text, null])
+  );
+});
+
 test("an eval comment ends at LF, a cell that holds CR, U+2028 or U+2029 is unparsed, and a line end between an Envoy call name and its parenthesis is unparsed", () => {
   const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
-  const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
   const py = "await tool.envoy_subscribe({'topics': ['a.b']})";
-  expect(callFromRow(call("eval", jsCell(`const a = 1; // note\n${js}`)))).toEqual(subscribe);
-  expect(callFromRow(call("eval", jsCell(`const a = 1; // ${js}\nconsole.log(a);`)))).toBeNull();
   expect(callFromRow(call("eval", cell(`a = 1  # note\n${py}`)))).toEqual(subscribe);
   expect(callFromRow(call("eval", cell(`a = 1  # ${py}\nprint(a)`)))).toBeNull();
   const ends = { CRLF: "\r\n", CR: "\r", LS: "\u2028", PS: "\u2029" };
   for (const [name, end] of Object.entries(ends))
-    for (const text of [
-      jsCell(`const a = 1; // note${end}${js}`),
-      jsCell(`const a = 1; // ${js}${end}console.log(a);`),
-      cell(`a = 1  # note${end}${py}`),
-      cell(`a = 1  # ${py}${end}print(a)`),
-    ])
+    for (const text of [cell(`a = 1  # note${end}${py}`), cell(`a = 1  # ${py}${end}print(a)`)])
       expect([name, text, callFromRow(call("eval", text))]).toEqual([
         name,
         text,
@@ -1127,79 +1152,43 @@ test("an eval comment ends at LF, a cell that holds CR, U+2028 or U+2029 is unpa
   for (const text of [
     cell("await tool.envoy_subscribe\n({'topics': ['a.b']})"),
     cell("await tool.envoy_subscribe\r({'topics': ['a.b']})"),
-    jsCell("await tool.envoy_subscribe\n({ topics: ['a.b'] });"),
-    jsCell("await tool.envoy_unsubscribe\u2028({});"),
-    jsCell("await tool.write\n({ path: 'xd://envoy_subscribe', content: { topics: ['a.b'] } });"),
     cell("await tool.write\r({'path': 'xd://envoy_unsubscribe', 'content': {}})"),
-    jsCell("const s = 'a\rb'; await tool.envoy_subscribe({ topics: ['a.b'] });"),
     cell("s = 'a\rb'; await tool.envoy_subscribe({'topics': ['a.b']})"),
-    jsCell("const r = (0, /a\u2029b/); await tool.envoy_subscribe({ topics: ['a.b'] });"),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([
       text,
       { unparsed: expect.any(String) },
     ]);
-  for (const text of [
-    cell("await tool.envoy_subscribe \t({'topics': ['a.b']})"),
-    jsCell("await tool.envoy_subscribe\t ({ topics: ['a.b'] });"),
-  ])
-    expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
+  expect(
+    callFromRow(call("eval", cell("await tool.envoy_subscribe \t({'topics': ['a.b']})")))
+  ).toEqual(subscribe);
 });
 
 test("a write with a line end before its ( in an eval cell that names a subscription address is unparsed, also where its path is not literal; a write with a line end before its ( in a cell that names none is no call", () => {
   for (const text of [
-    jsCell(
-      "const to = 'xd://envoy_subscribe';\nawait tool.write\n({ path: to, content: { topics: ['a.b'] } });"
-    ),
     cell("to = 'xd://envoy_unsubscribe'\nawait tool.write\n({'path': to, 'content': {}})"),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([
       text,
       { unparsed: expect.any(String) },
     ]);
-  for (const text of [
-    jsCell("await tool.write\n({ path: 'notes.md', content: 'x' });"),
-    cell("await tool.write\n({'path': 'notes.md', 'content': 'x'})"),
-  ])
+  for (const text of [cell("await tool.write\n({'path': 'notes.md', 'content': 'x'})")])
     expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
 });
 
-test("an eval cell that names an Envoy call is read only when it holds printable ASCII, LF and tab alone, no JavaScript <!--, --> or leading #!, no Python line that starts with % or !, and no JavaScript backslash in code; any other such cell is unparsed", () => {
+test("an eval cell that names an Envoy call is read only when it holds printable ASCII, LF and tab alone and no line that starts with % or !; any other such cell is unparsed", () => {
   const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
-  const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
   const py = "await tool.envoy_subscribe({'topics': ['a.b']})";
   const refused = {
-    htmlOpen: [jsCell(`const a = 1; <!-- ${js}`), jsCell("<!-- await tool.envoy_unsubscribe({});")],
-    htmlClose: [
-      jsCell(`const a = 1;\n--> ${js}`),
-      jsCell(`const a = 1;\n  --> ${js}`),
-      jsCell(`const a = 1;\n/* c */ --> ${js}`),
-    ],
-    hashbang: [jsCell(`#! ${js}\nconsole.log(1);`)],
     nonAscii: [
       cell("await éenvoy_subscribe({'topics': ['a.b']})"),
-      jsCell("await éenvoy_subscribe({ topics: ['a.b'] });"),
-      jsCell("await x\u200cenvoy_unsubscribe({});"),
-      jsCell("await x\u200denvoy_subscribe({ topics: ['a.b'] });"),
-      jsCell(`const s = 'a\u2028b'; ${js}`),
-      jsCell(`const s = 'a\\\u2028b'; ${js}`),
       cell(`s = 'a\u2028b'\n${py}`),
       cell(`a = 1  # done!\u2028${py}`),
       cell(`x = 1 != 2\n# c\f${py}`),
       cell(`a = 1  # 5%\v${py}`),
     ],
-    carriageReturn: [
-      cell(`s = 'abc\\\r\ndef'\n${py}`),
-      jsCell(`const s = 'abc\\\r\ndef'; ${js}`),
-      cell(`s = 'a\\\rb'\n${py}`),
-      jsCell(`const s = 'a\\\rb'; ${js}`),
-    ],
+    carriageReturn: [cell(`s = 'abc\\\r\ndef'\n${py}`), cell(`s = 'a\\\rb'\n${py}`)],
     magicLine: [cell(`!echo ${py}`), cell(`%%bash\necho ${py}`), cell(`x = 1\n  %time ${py}`)],
-    backslashInCode: [
-      jsCell("await x\\u{62}envoy_subscribe({ topics: ['a.b'] });"),
-      jsCell("await x\\u0062envoy_subscribe({ topics: ['a.b'] });"),
-      jsCell(`await tool.\\u0065nvoy_unsubscribe({}); ${js}`),
-    ],
   };
   for (const [gate, texts] of Object.entries(refused))
     for (const text of texts)
@@ -1208,59 +1197,30 @@ test("an eval cell that names an Envoy call is read only when it holds printable
         text,
         { unparsed: expect.any(String) },
       ]);
-  for (const text of [
-    jsCell(js),
-    cell(py),
-    jsCell(`const s = 'a\\nb\\u00e9'; const r = /a\\.b/; // a\\b\n\t${js}`),
-    cell(`s = 'a\\nb'\nx = 1 != 2 and 5 % 2\nif x:\n\t${py}`),
-    jsCell(`let x = 2, y = 0; x-- > y; ${js}`),
-  ])
+  for (const text of [cell(py), cell(`s = 'a\\nb'\nx = 1 != 2 and 5 % 2\nif x:\n\t${py}`)])
     expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
-  for (const text of [jsCell(`// ${js}`), cell(`# ${py}`), cell(`x = 1 != 2  # ${py}`)])
+  for (const text of [cell(`# ${py}`), cell(`x = 1 != 2  # ${py}`)])
     expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
-  expect(callFromRow(call("eval", jsCell("const s = 'é'; console.log(s);")))).toBeNull();
+  expect(callFromRow(call("eval", cell("s = 'é'\nprint(s)")))).toBeNull();
 });
 
-test("the eval scanner's edges: a longer name, a string or comment that does not close, a brace after a backslash, text after an interpolation, a postfix slash are unparsed; a closed comment, a regex class or escape, a parenthesis in a topic keep the call", () => {
-  const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
-  const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
+test("the eval scanner's edges: a longer name, a string that does not close, a brace after a backslash, text after an interpolation are unparsed; a parenthesis in a topic keeps the call", () => {
   const py = "await tool.envoy_subscribe({'topics': ['a.b']})";
   for (const text of [
     cell(`await my_envoy_subscribe({'topics': ['a.b']})`),
     cell("do_envoy_subscribe(5)"),
     cell(`s = """abc\n${py}`),
-    jsCell(`const s = \`abc\n${js}`),
-    jsCell(`/* abc\n${js}`),
     cell(`print(f"\\{${py}}")`),
     cell(`print(f"{v} envoy_unsubscribe()")`),
-    jsCell(`let n = 1; n++ / 2; const p = "/"; ${js} const q = "x";`),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([
       text,
       { unparsed: expect.any(String) },
     ]);
-  for (const text of [
-    jsCell(`/* abc */\n${js}`),
-    jsCell(`const r = /[/]/; ${js}`),
-    jsCell(`const r = /\\//; ${js}`),
-  ])
-    expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
   expect(
     callFromRow(call("eval", cell("await tool.envoy_subscribe({'topics': ['a.)b']})")))
   ).toEqual({
     envoy: { at: 1000, op: "subscribe", topics: ["a.)b"] },
-  });
-});
-
-test("a backslash before LF does not carry a JavaScript regex to the next line, so a call after it is unparsed; an escaped slash keeps the call", () => {
-  const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
-  for (const text of [jsCell(`const r = /a\\\nb/; ${js}`), jsCell(`const r = /[a\\\n]b/; ${js}`)])
-    expect([text, callFromRow(call("eval", text))]).toEqual([
-      text,
-      { unparsed: expect.any(String) },
-    ]);
-  expect(callFromRow(call("eval", jsCell(`const r = /a\\/b/; ${js}`)))).toEqual({
-    envoy: { at: 1000, op: "subscribe", topics: ["a.b"] },
   });
 });
 
@@ -1313,15 +1273,12 @@ test("a cut write whose whole path comes first or in the middle is read by that 
   });
 });
 
-test("an eval call name in an f-string's braces, a template's code, or a regex is unparsed", () => {
+test("an eval call name in an f-string's braces is unparsed", () => {
   const topic = "dispatch.issue.EXA.EXA-1.>";
   for (const text of [
     cell(`print(f"{await tool.envoy_subscribe({'topics': ['${topic}']})}")`),
     cell(`print(rf'''x {await tool.envoy_unsubscribe({})}''')`),
     cell(`print(t"{await tool.envoy_subscribe({'topics': ['${topic}']})}")`),
-    jsCell(`console.log(\`\${(await tool.envoy_subscribe({ topics: ['${topic}'] })).text}\`);`),
-    jsCell(`const r = /envoy_subscribe({topics: ['${topic}']})/; console.log(r);`),
-    jsCell(`if (ok) /envoy_unsubscribe()/.test(s);`),
     cell(`await tool.write({'path': 'xd://envoy_subscribe', 'content': {'topics': ['${topic}']}})`),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([
@@ -1331,44 +1288,22 @@ test("an eval call name in an f-string's braces, a template's code, or a regex i
   for (const text of [
     cell(`print(f"envoy_subscribe {x}")`),
     cell(`print(f"{{envoy_subscribe({x})}}")`),
-    jsCell(`console.log(\`envoy_unsubscribe() \${x}\`);`),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
-  for (const text of [
-    jsCell(`const re = /'/g; await tool.envoy_subscribe({ topics: ["a.b"] });`),
-    cell(`print(f"{n}"); await tool.envoy_subscribe({'topics': ['a.b']})`),
-  ])
+  for (const text of [cell(`print(f"{n}"); await tool.envoy_subscribe({'topics': ['a.b']})`)])
     expect([text, callFromRow(call("eval", text))]).toEqual([
       text,
       { envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } },
     ]);
 });
 
-test("an eval call name after a slash that may divide, in a string's interpolation to its end, or taken by no name( call is unparsed, never no call or a false call", () => {
-  const sub = 'await tool.envoy_subscribe({topics: ["github.o.r.pr.1"]})';
+test("an eval call name in a string's interpolation to its end, or taken by no name( call, is unparsed, never no call or a false call", () => {
   const cases = {
-    slash: [
-      jsCell(`const ratio = (a) / 2; const p = \`/tmp/x\`;\n${sub};`),
-      jsCell(
-        `const secs = (Date.now() - t0) / 1000; console.log(\`took \${secs}s in /work\`);\n${sub};`
-      ),
-      jsCell(`const pct = (n) / 2; const sep = "/"; ${sub};`),
-      jsCell(`const half = (n) / 2; // later: ${sub}`),
-      jsCell(`const v = Math.round(x * 100) / 100 + \`ms /api\`;\n${sub};`),
-      jsCell(`const x = a / b; ${sub};`),
-      jsCell(`debugger\n/'/g; ${sub};`),
-    ],
     interpolation: [
-      jsCell(`const value = \`\${"\\"}" + ${sub}}\`;`),
       cell(`print(f"{'\\'}' + str(await tool.envoy_subscribe({'topics':['x.>']}))}")`),
-      jsCell(`\`\${ /* } */ ${sub} }\`;`),
     ],
     notCalled: [
-      jsCell("const s = tool.envoy_subscribe;\nawait s({topics: ['x.>']});"),
       cell("s = tool.envoy_subscribe\nawait s({'topics': ['x.>']})"),
-      jsCell("await Promise.all([{topics: ['x.>']}].map(tool.envoy_subscribe));"),
-      jsCell("await tool.envoy_subscribe?.({topics: ['x.>']});"),
-      jsCell("await tool.envoy_subscribe.call(tool, {topics: ['x.>']});"),
       cell("fns = {'u': tool.envoy_unsubscribe}\nawait fns['u']({})"),
     ],
   };
@@ -1385,14 +1320,11 @@ test("an eval call name after a slash that may divide, in a string's interpolati
     cell(`x = f"""{\n  1 # } "\n}"""\nawait tool.envoy_subscribe({'topics': ['a.b']})`),
     cell(`print(f"{f'{1}'}" + str(await tool.envoy_subscribe({'topics': ['a.b']})))`),
     cell(`print(f"{x:{w}}"); await tool.envoy_subscribe({'topics': ['a.b']})`),
-    jsCell(`const t = \`a \${b} c\`; await tool.envoy_subscribe({topics: ['a.b']});`),
-    jsCell(`const r = /'/g; await tool.envoy_subscribe({topics: ['a.b']});`),
   ])
     expect([text, callFromRow(call("eval", text))]).toEqual([
       text,
       { envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } },
     ]);
-  expect(callFromRow(call("eval", jsCell(`const half = n * 2; // later: ${sub}`)))).toBeNull();
   expect(
     callFromRow(call("eval", cell("print(await tool.read({'path': 'xd://envoy_subscribe'}))")))
   ).toBeNull();
@@ -1639,9 +1571,9 @@ test("an omp eval cell subscribes only through literal topics", () => {
 });
 
 test("an eval cell's topics come only from the topics argument of its envoy_subscribe call", () => {
-  const printedTopic = JSON.stringify({
-    code: "print('github.acme.exp-a.pr.62.>')\nawait tool.envoy_subscribe({'topics': mine})",
-  });
+  const printedTopic = cell(
+    "print('github.acme.exp-a.pr.62.>')\nawait tool.envoy_subscribe({'topics': mine})"
+  );
   expect(callFromRow(call("eval", printedTopic))).toEqual({
     unparsed: expect.any(String),
   });
@@ -1660,11 +1592,10 @@ test("an eval cell's topics come only from the topics argument of its envoy_subs
   expect(callFromRow(call("eval", printedBeside))).toEqual({
     envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-1008.>"] },
   });
-  const js = JSON.stringify({
-    language: "js",
-    code: "await tool.envoy_subscribe({ topics: ['github.o.r.pr.7.>', \"dispatch.issue.EXA.EXA-1.>\"] });",
-  });
-  expect(callFromRow(call("eval", js))).toEqual({
+  const mixed = cell(
+    "await tool.envoy_subscribe({'topics': ['github.o.r.pr.7.>', \"dispatch.issue.EXA.EXA-1.>\"]})"
+  );
+  expect(callFromRow(call("eval", mixed))).toEqual({
     envoy: {
       at: 1000,
       op: "subscribe",

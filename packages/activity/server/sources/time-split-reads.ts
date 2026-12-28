@@ -463,12 +463,9 @@ function envoyArguments(source: string, at: number, op: EnvoyCall["op"], content
 
 type Lexed = {
   code: string;
-  js: boolean;
   text: [number, number][];
   hidden: { from: number; to: number; where: string }[];
 };
-
-const regexBefore = new Set(["", ..."(,=:[!&|?{;+-*%<>~^"]);
 
 function hideRest(lex: Lexed, from: number, where: string) {
   lex.text.push([from, lex.code.length]);
@@ -476,26 +473,8 @@ function hideRest(lex: Lexed, from: number, where: string) {
   return lex.code.length;
 }
 
-function isLineEnd(c: string, js: boolean) {
-  return c === "\n" || c === "\r" || (js && (c === "\u2028" || c === "\u2029"));
-}
-
-function regexEnd(code: string, from: number) {
-  let inClass = false;
-  for (let k = from + 1; k < code.length && !isLineEnd(code.charAt(k), true); k++) {
-    const d = code.charAt(k);
-    if (d === "\\") {
-      if (isLineEnd(code.charAt(k + 1), true)) return -1;
-      k++;
-    } else if (d === "[") inClass = true;
-    else if (d === "]") inClass = false;
-    else if (d === "/" && !inClass) {
-      let end = k + 1;
-      while (/[a-z]/i.test(code.charAt(end))) end++;
-      return end;
-    }
-  }
-  return -1;
+function isLineEnd(c: string) {
+  return c === "\n" || c === "\r";
 }
 
 function formatSpec(lex: Lexed, from: number): number {
@@ -507,22 +486,22 @@ function formatSpec(lex: Lexed, from: number): number {
 }
 
 function stringLiteral(lex: Lexed, from: number): number {
-  const { code, js } = lex;
+  const { code } = lex;
   const c = code.charAt(from);
-  const quote = !js && code.startsWith(c.repeat(3), from) ? c.repeat(3) : c;
-  const braces = js
-    ? c === "`"
-    : /(?:^|\W)(?:[fFtT][rR]?|[rR][fFtT])$/.test(code.slice(Math.max(0, from - 3), from));
+  const quote = code.startsWith(c.repeat(3), from) ? c.repeat(3) : c;
+  const braces = /(?:^|\W)(?:[fFtT][rR]?|[rR][fFtT])$/.test(
+    code.slice(Math.max(0, from - 3), from)
+  );
   let first = -1;
   let end = from + quote.length;
   while (end < code.length && !code.startsWith(quote, end)) {
     const d = code.charAt(end);
-    if (d === "\\") end += braces && !js && code.charAt(end + 1) === "{" ? 1 : 2;
-    else if ((quote === "'" || quote === '"') && isLineEnd(d, js)) break;
-    else if (braces && !js && code.startsWith("{{", end)) end += 2;
-    else if (braces && (js ? code.startsWith("${", end) : d === "{")) {
+    if (d === "\\") end += braces && code.charAt(end + 1) === "{" ? 1 : 2;
+    else if (quote.length === 1 && isLineEnd(d)) break;
+    else if (braces && code.startsWith("{{", end)) end += 2;
+    else if (braces && d === "{") {
       if (first < 0) first = end;
-      end = scanCode(lex, end + (js ? 2 : 1), true) + 1;
+      end = scanCode(lex, end + 1, true) + 1;
     } else end++;
   }
   if (!code.startsWith(quote, end)) return hideRest(lex, from, "in a string that does not close");
@@ -533,46 +512,30 @@ function stringLiteral(lex: Lexed, from: number): number {
 }
 
 function scanCode(lex: Lexed, from: number, field: boolean): number {
-  const { code, js } = lex;
+  const { code } = lex;
   let depth = 0;
-  let prev = "";
   for (let i = from; i < code.length; ) {
     const c = code.charAt(i);
-    if (js ? code.startsWith("//", i) : c === "#") {
+    if (c === "#") {
       let end = i;
-      while (end < code.length && !isLineEnd(code.charAt(end), js)) end++;
+      while (end < code.length && !isLineEnd(code.charAt(end))) end++;
       lex.text.push([i, end]);
       i = end;
-    } else if (js && code.startsWith("/*", i)) {
-      const end = code.indexOf("*/", i + 2);
-      if (end < 0) return hideRest(lex, i, "in a comment that does not close");
-      lex.text.push([i, end + 2]);
-      i = end + 2;
-    } else if (js && c === "/") {
-      const end = regexBefore.has(prev) ? regexEnd(code, i) : -1;
-      if (end < 0) return hideRest(lex, i, "after a slash that may start a regex");
-      lex.text.push([i, end]);
-      lex.hidden.push({ from: i, to: end, where: "in a regex" });
-      prev = "literal";
-      i = end;
-    } else if (c === "'" || c === '"' || (js && c === "`")) {
+    } else if (c === "'" || c === '"') {
       i = stringLiteral(lex, i);
-      prev = "literal";
-    } else if (field && depth === 0 && (c === "}" || (!js && c === ":"))) {
+    } else if (field && depth === 0 && (c === "}" || c === ":")) {
       return c === "}" ? i : formatSpec(lex, i + 1);
     } else {
       if ("([{".includes(c)) depth++;
       else if (")]}".includes(c)) depth--;
-      if (!/\s/.test(c))
-        prev = /[\w$]/.test(c) || ("+-".includes(c) && code.charAt(i - 1) === c) ? "word" : c;
       i++;
     }
   }
   return code.length;
 }
 
-function codeOnly(code: string, js: boolean) {
-  const lex: Lexed = { code, js, text: [], hidden: [] };
+function codeOnly(code: string) {
+  const lex: Lexed = { code, text: [], hidden: [] };
   scanCode(lex, 0, false);
   const bare = code.split("");
   for (const [from, to] of lex.text)
@@ -606,21 +569,19 @@ function literalTopics(argument: string): string[] | null | undefined {
   return [...items.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2] ?? "");
 }
 
-function outsideGate(code: string, bare: string, js: boolean): string | undefined {
+function outsideGate(code: string): string | undefined {
   if (/[^\x20-\x7e\n\t]/.test(code)) return "a character other than printable ASCII, LF or tab";
-  if (js && (code.includes("<!--") || code.includes("-->") || code.startsWith("#!")))
-    return "<!--, --> or a leading #!";
-  if (!js && /^[ \t]*[%!]/m.test(code)) return "a line whose first non-blank character is % or !";
-  if (js && bare.includes("\\")) return "a backslash in code";
+  if (/^[ \t]*[%!]/m.test(code)) return "a line whose first non-blank character is % or !";
   return undefined;
 }
 
-function evalCall(at: number, code: string, js: boolean) {
+function evalCall(at: number, code: string, python: boolean) {
   if (!envoyName.test(code)) return null;
-  const { bare, hidden } = codeOnly(code, js);
-  const outside = outsideGate(code, bare, js);
+  if (!python) return { unparsed: "eval cell that names an Envoy call and is not Python" };
+  const outside = outsideGate(code);
   if (outside !== undefined)
     return { unparsed: `eval cell outside the scanner's gate (${outside})` };
+  const { bare, hidden } = codeOnly(code);
   const inHidden = hidden.find(({ from, to }) => envoyName.test(code.slice(from, to)));
   if (inHidden !== undefined) return { unparsed: `eval call name ${inHidden.where}` };
   for (const name of bare.matchAll(new RegExp(envoyName.source, "g")))
@@ -729,7 +690,7 @@ export function callFromRow(
   if (tool === "eval") {
     const cell = evalCell.safeParse(json(command));
     if (!cell.success) return { unparsed: "eval arguments do not parse" };
-    const call = evalCall(at, cell.data.code, cell.data.language === "js");
+    const call = evalCall(at, cell.data.code, cell.data.language === "py");
     if (!isError || call === null) return call;
     const why = "unparsed" in call ? `; ${call.unparsed}` : "";
     return { unparsed: `eval cell raised, so its Envoy call may or may not have run${why}` };
