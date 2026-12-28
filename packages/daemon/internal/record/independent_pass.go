@@ -80,9 +80,15 @@ func (p *StoredPlan) ReadStandsOnPull(task PlanTask, pr *PullRequest, evidence [
 func (p *StoredPlan) IndependentPassForDelivery(task PlanTask, pr *PullRequest, evidence []Attestation) (head string, stands bool) {
 	head = task.PassedHead
 	stands = p.IndependentPassStandsAt(task.Task, head, evidence)
-	if IssueMerged(pr) && pr.Task == task.Task && pr.HeadSHA != head && (!stands || !p.ReadStandsOnPull(task, pr, evidence)) {
-		head = pr.HeadSHA
-		stands = p.IndependentPassStandsAt(task.Task, head, evidence)
+	if IssueMerged(pr) && pr.Task == task.Task {
+		readStands := p.ReadStandsOnPull(task, pr, evidence)
+		if pr.HeadSHA == head {
+			return head, stands && readStands
+		}
+		if !stands || !readStands {
+			head = pr.HeadSHA
+			stands = p.IndependentPassStandsAt(task.Task, head, evidence)
+		}
 	}
 	return head, stands
 }

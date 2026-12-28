@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func TestMergeGateAndCheckedCloseReadTheSameIndependentEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, reviewed, delivered                  string
 		carry, shared, protectedInput, wantRelease bool
-		withdrawnPass                              bool
+		withdrawnPass, staleJoin                   bool
 		wantOwed                                   []string
 	}{
 		{name: "main_carries_the_pass", reviewed: implemented, delivered: "main-carried-head", carry: true, wantRelease: true},
@@ -31,6 +32,7 @@ func TestMergeGateAndCheckedCloseReadTheSameIndependentEvidence(t *testing.T) {
 		{name: "shared_pull_request", reviewed: implemented, delivered: implemented, shared: true, wantRelease: true},
 		{name: "protected_input_already_delivered", reviewed: implemented, delivered: implemented, protectedInput: true, wantRelease: true},
 		{name: "observed_unreleased_head", reviewed: implemented, delivered: "unreleased-head", wantOwed: []string{"d"}},
+		{name: "same_head_with_stale_join", reviewed: implemented, delivered: implemented, staleJoin: true, wantOwed: []string{"d"}},
 		{name: "standing_read_without_an_independent_pass", reviewed: "later-reviewed-head", delivered: "later-reviewed-head",
 			withdrawnPass: true, wantOwed: []string{"d"}},
 	} {
@@ -70,6 +72,24 @@ func TestMergeGateAndCheckedCloseReadTheSameIndependentEvidence(t *testing.T) {
 				t.Errorf("core merge gate queued %d starts, want one at its standing head", len(starts))
 				return
 			}
+			var standingJoin map[string]string
+			if tc.staleJoin {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					ctx, records := t.Context(), record.NewStore()
+					stored, err := records.Plan(ctx, tx, key, 1)
+					if err != nil {
+						return err
+					}
+					task, ok := stored.TaskOf("d")
+					if !ok || task.JoinedHead != implemented || task.JoinedInputs[record.ReadInputsKey("d")] == "" {
+						t.Fatalf("d has no recorded join at %s: %+v", implemented, task)
+					}
+					standingJoin = task.JoinedInputs
+					stale := maps.Clone(standingJoin)
+					stale[record.ReadInputsKey("d")] = record.ReadInputsDigest(map[string]string{"input": "older-head"})
+					return records.SetJoinedHeads(ctx, tx, key, 1, "d", task.JoinedHead, stale)
+				})
+			}
 			if tc.withdrawnPass {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutAttestation(t.Context(), tx, record.Attestation{Issue: key, Generation: 1,
@@ -82,6 +102,22 @@ func TestMergeGateAndCheckedCloseReadTheSameIndependentEvidence(t *testing.T) {
 				seedPR(t, f.pool, pr)
 			}
 			onTask(t, f.pool, f.engine, key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				if tc.staleJoin {
+					task, _ := s.plan.TaskOf("d")
+					evidence, err := f.engine.store.Attestations(ctx, tx, key, 1)
+					if err != nil {
+						return err
+					}
+					pull, err := f.engine.scopePullRequestRow(ctx, tx, s)
+					if err != nil {
+						return err
+					}
+					if task.PassedHead != implemented || pull == nil || pull.HeadSHA != implemented ||
+						!s.plan.IndependentPassStands("d", evidence) || s.plan.ReadStandsOnPull(task, pull, evidence) {
+						t.Fatalf("want d's open pull and independent pass at %s with a stale joined read, got task %+v, pull %+v and evidence %+v",
+							implemented, task, pull, evidence)
+					}
+				}
 				if tc.withdrawnPass {
 					task, _ := s.plan.TaskOf("d")
 					evidence, err := f.engine.store.Attestations(ctx, tx, key, 1)
@@ -134,12 +170,19 @@ func TestMergeGateAndCheckedCloseReadTheSameIndependentEvidence(t *testing.T) {
 				if projected.Why == nil || !strings.Contains(projected.Why.Reason, tc.delivered) {
 					t.Errorf("checked-close why = %+v, want it to name delivered head %s", projected.Why, tc.delivered)
 				}
-				seedRecord(t, f.pool, func(tx pgx.Tx) error {
-					return record.NewStore().PutAttestation(t.Context(), tx, record.Attestation{Issue: key, Generation: 1,
-						Task: "d", Attester: "d", Position: 2, Entry: 2, SourceHead: tc.delivered, ReadHead: tc.delivered,
-						Verdict: "pass", Report: "independent check of delivered work"})
-				})
-				read("checks-with-delivered-head-pass", stepClock.Add(22*time.Minute))
+				if tc.staleJoin {
+					seedRecord(t, f.pool, func(tx pgx.Tx) error {
+						return record.NewStore().SetJoinedHeads(t.Context(), tx, key, 1, "d", tc.delivered, standingJoin)
+					})
+					read("checks-with-current-joined-read", stepClock.Add(22*time.Minute))
+				} else {
+					seedRecord(t, f.pool, func(tx pgx.Tx) error {
+						return record.NewStore().PutAttestation(t.Context(), tx, record.Attestation{Issue: key, Generation: 1,
+							Task: "d", Attester: "d", Position: 2, Entry: 2, SourceHead: tc.delivered, ReadHead: tc.delivered,
+							Verdict: "pass", Report: "independent check of delivered work"})
+					})
+					read("checks-with-delivered-head-pass", stepClock.Add(22*time.Minute))
+				}
 				issue = issueOf(t, f.pool, f.engine, key)
 			}
 			if issue.Phase != phase.Done || issue.ClosedOnChecksAt == nil {
