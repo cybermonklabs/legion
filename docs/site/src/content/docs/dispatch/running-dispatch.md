@@ -535,7 +535,7 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before six optional indexes are built, by its own `deferred index migrations` job where its roles include `worker`, or by a `worker` process
+A server with the step off serves before seven optional indexes are built, by its own `deferred index migrations` job where its roles include `worker`, or by a `worker` process
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
@@ -1490,7 +1490,7 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them after it starts serving (the job `deferred index migrations`).
+With the step off or unset, a server starts serving before seven optional indexes are built, for a block's first recorded version, unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them after it starts serving (the job `deferred index migrations`).
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.

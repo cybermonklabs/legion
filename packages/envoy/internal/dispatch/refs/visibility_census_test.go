@@ -135,8 +135,8 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":      noNode,
 	"IssueRepositoryAfter": noNode + " - compares the proposed close basis internally and returns no repository to the caller",
 	"ItemBlockAt":          nodeDetail,
-	"ItemBlockTextsAt":     nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
 	"ItemIndexRead.Index":  serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
+	"ItemTextsAt":          nodeDetail + " - the reference list reads the source text of blocks, and the whole body of comments, refs.Edges already held to its caller",
 	"ItemsOwedWindows":     serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
@@ -374,6 +374,20 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			})
 		})
 	}
+	family("QueueCommentNode", func(recorder *recordingQueryer, record recordCall) {
+		record("QueueCommentNode", "QueueCommentNode of a missing comment", func() error {
+			var batch pgx.Batch
+			var node model.GraphNode
+			if err := QueueCommentNode(&batch, who, "00000000-0000-4000-8000-000000000002", &node); err != nil {
+				return err
+			}
+			err := sendQueued(recorder, &batch)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	})
 	family("QueueAskBacklinkCounts", func(recorder *recordingQueryer, record recordCall) {
 		record("QueueAskBacklinkCounts", "QueueAskBacklinkCounts of an ask", func() error {
 			batch := &pgx.Batch{}
