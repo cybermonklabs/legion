@@ -23,15 +23,14 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{decided: callerDecided, observed: callerObserved, judge: callerJudge,
-		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable, passObserved}}
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge,
+		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable}}
 }
 
 const (
 	passGate      = "pass (b): each refusal is the router's, before the handler, or a listed check of a request value"
 	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
 	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
-	passObserved  = "pass (e): a request that resolves a credential or runs an access gate is observed once, under the credential it presents, and no other is observed"
 )
 
 const (
@@ -99,6 +98,13 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		}
 	}
 	return "", callerReply{}, false
+}
+
+const passObserved = "pass (e): a request that resolves a credential or runs an access gate is observed once, under the credential it presents, and no other is observed"
+
+func init() {
+	callerRuleChecks.observed = callerObserved
+	callerRuleChecks.passes = append(callerRuleChecks.passes, passObserved)
 }
 
 func callerObserved(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, send func() callerReply) callerReply {

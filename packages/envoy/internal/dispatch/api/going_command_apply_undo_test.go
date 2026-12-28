@@ -43,7 +43,7 @@ func newCookieCommandWitness(t *testing.T, options testServerOptions) commandWit
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
 	options.identity = identity.CookieIdentity{
 		SigningKey: testSigningKey, Sessions: sessions, Principals: people,
-		Membership: &identity.Membership{People: people, Sessions: sessions},
+		Membership: &identity.Membership{People: people},
 	}
 	mux, _, _, served := newRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {

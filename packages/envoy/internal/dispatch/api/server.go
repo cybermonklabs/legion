@@ -372,6 +372,7 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	HorizonClock      clock.Clock
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -1070,6 +1071,7 @@ type server struct {
 	serverLiveState
 	serverWriteState
 	serverPrioritiesState
+	serverNoticeState
 	serverResultsState
 	serverQuestionsState
 	serverAuthState
@@ -1147,9 +1149,9 @@ type RouteMux interface {
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
-// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
-// database pool closes.
+// settled, and until the hub, every live socket (and every subscription it ran), the relay, the
+// horizon's observer (StartHorizonObserver) and the test hooks' listener have ended. Call it only
+// after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -1181,6 +1183,7 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		StartHorizonObserver: s.startHorizonObserver,
 	}
 }
 
@@ -1257,16 +1260,13 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
+	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
+	// with a Store and a metrics registry.
+	StartHorizonObserver func()
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, and for the comment lists' warm-up, then for every live socket and the
-// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -1275,6 +1275,7 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
+	s.horizonObserver.Wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1508,6 +1509,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
+	s.escapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
@@ -1846,13 +1848,13 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 // route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
 const liveSocketPattern = accesslog.LiveSocketRoute
 
-func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	observed := func(w http.ResponseWriter, r *http.Request) {
-		serve(w, observeAndClearAuthTime(r))
+func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		open(w, observeAndClearAuthTime(r))
 	}
 	admitted := s.refuseLimitedToken(liveSocketRoute(), trackTransactions(s.socketGate(liveSocketPattern,
 		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeSocketRefusal,
-			s.refuseUnstorableParameters(liveSocketPattern, observed)))))
+			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
@@ -2062,7 +2064,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(withoutAuthTime(poolguard.ForConcurrentWorker(accesslog.Detached(ctx))))
+		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
@@ -2077,6 +2079,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 		}
 		go func() {
+			check = check.WithContext(withoutAuthTime(check.Context()))
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
@@ -2537,6 +2540,10 @@ func presentedCredential(deps *Deps, r *http.Request) (credentialKind, string) {
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token
+}
+
+func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
+	return presentedCredential(&s.deps, r)
 }
 
 // The three credentials every request of their kind shares. Each is a fact of the deployment

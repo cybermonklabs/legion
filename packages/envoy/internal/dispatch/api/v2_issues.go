@@ -1166,7 +1166,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "check result", `select exists (select 1 from check_results where id = $1)`),
+	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
 		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
 }
 

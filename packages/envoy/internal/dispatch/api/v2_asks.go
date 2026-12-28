@@ -448,7 +448,7 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "ask", `select exists (select 1 from asks where id = $1)`), askNotFoundV2(id))
+	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {

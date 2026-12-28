@@ -205,37 +205,34 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-type heldV2 struct {
-	held bool
-	err  error
-}
-
-func (s *server) readHeldV2(ctx context.Context, id, what, exists string, more ...any) (read heldV2) {
+func (s *server) readHeldV2(ctx context.Context, id, what, exists string, missing error, more ...any) error {
+	held := false
 	if _, err := uuid.Parse(id); err == nil && !hidesID(ctx, id) {
-		if err := s.deps.Store.Pool.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&read.held); err != nil {
-			read.err = fmt.Errorf("read whether the %s exists: %w", what, err)
+		if err := s.deps.Store.Pool.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+			return fmt.Errorf("read whether the %s exists: %w", what, err)
 		}
 	}
-	return read
+	if !held {
+		return missing
+	}
+	return nil
 }
 
-func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, read heldV2, missing error) bool {
-	switch {
-	case read.err != nil:
-		s.writeHandlerError(w, r, read.err)
-	case !read.held:
-		s.writeHandlerError(w, r, missing)
+func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
+	refusal := s.readHeldV2(r.Context(), id, what, exists, missing, more...)
+	if refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 	}
-	return read.err == nil && read.held
+	return refusal == nil
 }
 
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "comment", `select exists (select 1 from comments where id = $1)`),
+	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
 		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "message", `select exists (select 1 from messages where id = $1)`),
+	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 
@@ -542,7 +539,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -661,9 +658,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
+	read, err := loadMessageDeliveryAttempt(r.Context(), s.deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

@@ -71,7 +71,11 @@ import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
-import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
+import {
+  capabilitiesForTarget,
+  RoleTarget,
+  TargetedMessageCard,
+} from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
@@ -269,8 +273,9 @@ function AgentTargetedMessage({
       answeredBy={answer?.author}
       body={
         <>
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
             <AgentName actor={read.message.author} className="font-semibold" inline />
+            <RoleTarget target={read.message.target} />
             <span>
               <Timestamp at={read.message.created_at} />
               <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />

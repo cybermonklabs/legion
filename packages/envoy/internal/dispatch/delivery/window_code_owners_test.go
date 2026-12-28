@@ -83,6 +83,11 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		selection := windowFixtureQuery(t, w, body.Query)
+		if selection == nil {
+			return
+		}
+		repositoryFields := selection.at("repository")
 		g.mu.Lock()
 		slowQuery := g.slowQuery
 		g.mu.Unlock()
@@ -95,19 +100,15 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		if base == "" {
 			base = "base"
 		}
-		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
+		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
-			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
-				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
+				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}, nil)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-			nodes := make([]any, len(g.pulls))
-			for i, p := range g.pulls {
-				nodes[i] = p
-			}
-			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": g.pulls}}, nil)
 		case strings.Contains(body.Query, "object(expression:"):
 			g.codeOwnersReads++
 			if g.codeOwnersRefused {
@@ -140,16 +141,29 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 					repository[name] = nil
 				}
 			}
+			for alias, fixture := range repository {
+				field := repositoryFields.field(alias)
+				if field.name == "object" {
+					repository[alias] = field.children.project(fixture, nil)
+				} else {
+					delete(repository, alias)
+				}
+			}
 			data["repository"] = repository
 		case strings.Contains(body.Query, "team(slug:"):
 			t.Errorf("the window read a team's members: %s", body.Query)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
-			repository := map[string]any{"nameWithOwner": nameWithOwner}
+			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner}, nil)
 			for i, n := range windowAliasNumbers(body.Variables) {
-				repository[fmt.Sprintf("p%d", i)] = nil
+				alias := fmt.Sprintf("p%d", i)
+				field := repositoryFields.field(alias)
+				if field.name != "pullRequest" {
+					continue
+				}
+				repository[alias] = nil
 				for _, pull := range g.pulls {
 					if pull["number"] == n {
-						repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
+						repository[alias] = field.children.projectObject(pull, nil)
 					}
 				}
 			}
