@@ -635,23 +635,37 @@ type sightWalkTally struct {
 	unwalkedReports      map[string]string
 }
 
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1(t *testing.T) { holdSightWalkPart(t, 0) }
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1(t *testing.T) { holdSightWalkPart(t) }
 
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2(t *testing.T) { holdSightWalkPart(t, 1) }
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2(t *testing.T) { holdSightWalkPart(t) }
 
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3(t *testing.T) { holdSightWalkPart(t, 2) }
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3(t *testing.T) { holdSightWalkPart(t) }
 
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4(t *testing.T) { holdSightWalkPart(t, 3) }
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4(t *testing.T) { holdSightWalkPart(t) }
 
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5(t *testing.T) { holdSightWalkPart(t, 4) }
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5(t *testing.T) { holdSightWalkPart(t) }
 
-// holdSightWalkPart seeds a sight walk (newSightWalk), deals every row its server lists to the
-// parts, walks the rows dealt to part (walkSightPart) and holds them to the deal: the server lists
-// every row it mounts, each is dealt to one of the sightWalkParts parts, each report row is one of
-// them, and the part walks or leaves out as a test hook every row dealt to it and walks each
-// report row dealt to it.
-func holdSightWalkPart(t *testing.T, part int) {
+// sightWalkTests is the sight walk's parts in their order, which testPartOf holds to
+// sightWalkParts.
+func sightWalkTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5,
+	}
+}
+
+// holdSightWalkPart takes its part's place from the running test's name among the parts
+// (sightWalkTests, testPartOf), seeds a sight walk (newSightWalk), deals every row its server
+// lists to the parts, walks the rows dealt to part (walkSightPart) and holds them to the deal: the
+// server lists every row it mounts, each is dealt to one of the sightWalkParts parts, each report
+// row is one of them, and the part walks or leaves out as a test hook every row dealt to it and
+// walks each report row dealt to it.
+func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
+	part := testPartOf(t, sightWalkParts, sightWalkTests())
 	walk := newSightWalk(t)
 	served := walk.f.rig.served
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -550,7 +552,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	}
 }
 
-// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1 to Part4: every read row of the table
+// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1 to Part8: every read row of the table
 // (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
 // a read-only credential and its writer: the golden file's answer of a machine login's narrowed
 // token (read-person, P, session S) and the same answer with the project scope person and no
@@ -583,9 +585,10 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
-// The rows are dealt, in the table's order, to four top-level tests, Part1 to Part4 (driveParts,
-// driveReadPartOf), so no one test sends them all. Each part deals every row of the table and
-// fails where a row is dealt to no part, so the parts drive every row between them. In each part
+// The rows are dealt, in the table's order, to eight top-level tests, Part1 to Part8 (driveParts,
+// driveReadPartOf), so no one test sends them all. Each part knows its place from its name among
+// the parts (driveReadTests, testPartOf), deals every row of the table and fails where a row is
+// dealt to no part, so the parts drive every row between them. In each part
 // the rows dealt to it are dealt again, in order, to two worlds (driveWorlds), each a store
 // cloned from the seeded template, with a server and a tracer of its own (newDriveWorld). The
 // worlds run at once, beside each other inside the part's own -parallel slot, and each sends its
@@ -615,25 +618,84 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // each other part the calibration and the pre-check run either way.
 // If these tests fail because they are brittle, delete them.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1(t *testing.T) {
-	driveReadPart(t, 0)
+	driveReadPart(t)
 }
 
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart2(t *testing.T) {
-	driveReadPart(t, 1)
+	driveReadPart(t)
 }
 
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart3(t *testing.T) {
-	driveReadPart(t, 2)
+	driveReadPart(t)
 }
 
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart4(t *testing.T) {
-	driveReadPart(t, 3)
+	driveReadPart(t)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart5(t *testing.T) {
+	driveReadPart(t)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart6(t *testing.T) {
+	driveReadPart(t)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart7(t *testing.T) {
+	driveReadPart(t)
+}
+
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart8(t *testing.T) {
+	driveReadPart(t)
+}
+
+// driveReadTests is the drive's parts in their order, which testPartOf holds to driveParts.
+func driveReadTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart2,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart3,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart4,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart5,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart6,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart7,
+		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart8,
+	}
+}
+
+// testPartOf is the place, from 0, of the running test t among tests, the top-level tests that
+// run a case's parts in order. It fails t unless there are parts tests, each named for its place
+// (<case>Part1, <case>Part2, ...) after one case, and t is one of them: so every part runs as a
+// test, and a test runs the part its name says.
+func testPartOf(t *testing.T, parts int, tests []func(*testing.T)) int {
+	t.Helper()
+	if len(tests) != parts {
+		t.Fatalf("%d tests run the %d parts of %s's case", len(tests), parts, t.Name())
+	}
+	part, base := -1, ""
+	for at, test := range tests {
+		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+		name = name[strings.LastIndex(name, ".")+1:]
+		suffix := fmt.Sprintf("Part%d", at+1)
+		if !strings.HasSuffix(name, suffix) || at > 0 && strings.TrimSuffix(name, suffix) != base {
+			t.Fatalf("the test in place %d of %s's parts is %s, want %sPart%d", at+1, t.Name(), name, base, at+1)
+		}
+		base = strings.TrimSuffix(name, suffix)
+		if name == t.Name() {
+			part = at
+		}
+	}
+	if part < 0 {
+		t.Fatalf("%s is none of the %d parts of %s", t.Name(), parts, base)
+	}
+	return part
 }
 
 // driveParts is the number of top-level tests the read rows are dealt to. Each part is a test of
 // its own, so the case cap holds each part, and each part pays its own template, worlds,
-// calibration and pre-check.
-const driveParts = 4
+// calibration and pre-check: about ten seconds on a hosted runner, mostly waits, so each part's
+// rows must fit in what the cap leaves.
+const driveParts = 8
 
 // driveReadPartOf deals the read row at index at of the table's read rows (drivenRows) to a part,
 // round robin, so each part gets rows from every stretch of the table.
@@ -646,8 +708,9 @@ func driveReadPartOf(at int) int {
 // calibration and pre-check.
 const driveWorlds = 2
 
-func driveReadPart(t *testing.T, part int) {
+func driveReadPart(t *testing.T) {
 	t.Parallel()
+	part := testPartOf(t, driveParts, driveReadTests())
 	all, drives := drivenRows(t, readWritesNothing)
 	var rows []string
 	for at, name := range all {
