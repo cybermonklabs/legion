@@ -71,8 +71,10 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 // says of each of those projects and of every other one that is private or has a switch to private
 // open. Sync then writes the key of each project whose newest switch is prepared or committed, as
 // that switch's revision and state, and deletes the key of each one whose switch a newer row
-// cancelled, both only over the key it read. A project that no switch explains it leaves alone and
-// answers, also beside the error of a write that failed.
+// cancelled, both only over the key it read. A key that the server refuses to write keeps no other
+// one from being written or deleted. A write with no answer ends the Sync, since each later one
+// would wait for its own. A project that no switch explains it leaves alone and answers, also
+// beside the error of a write that failed.
 func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Context, named map[string]int64) (map[string]ProjectPrivacy, error)) (PrivateProjectsSync, error) {
 	synced, err := p.writer.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]bus.ProjectPrivacy, error) {
 		projects, err := read(ctx, named)

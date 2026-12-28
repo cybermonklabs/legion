@@ -46,9 +46,9 @@ var errLocked = errors.New("another transaction holds a lock that the repair nee
 // with no lease, since each pass is cheap, writes a key only over the one it read, and repairs a
 // project only as the database stands under the project's lock. A project that the database lost
 // whole goes to the first of Admins (DISPATCH_ADMINS) that may own one. A pass first repairs each
-// project whose lock is free, then waits two seconds at most, for all of them together, for those
-// that another transaction holds, and the next pass follows at once while one is left: a lock that
-// somebody holds must not keep another project open.
+// project that no other transaction holds. Then it tries each other one again, with an equal share
+// of two seconds as the longest wait for any one lock, and the next pass follows at once while one
+// is still held: a project that somebody holds must not keep another one open.
 //
 // Compared, where it is set, has room for one value and is sent one: nil once a pass has read both
 // stores and stored its repairs, or the error of the first pass that NATS refused the bucket or
@@ -103,6 +103,7 @@ func (w *Writer) Run(ctx context.Context) {
 }
 
 func (w *Writer) pass(ctx context.Context) {
+	w.locked = false
 	if !w.Bucket.Connected() {
 		w.report(waitingForNATS, nil)
 		if !w.Bucket.AwaitConnected(ctx) {
@@ -181,7 +182,6 @@ func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedP
 			failures = append(failures, err)
 		}
 	}
-	w.locked = false
 	for _, project := range locked {
 		if err := attempt(project, cmp.Or(w.lockWait, lockWait)/time.Duration(len(locked))); err != nil {
 			w.locked = w.locked || errors.Is(err, errLocked)

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -157,6 +159,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			complete = complete && key.at != 0
 		}
 	}
+	var failed []error
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
 		var err error
@@ -175,8 +178,14 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			continue
 		}
 		if err != nil {
-			return pass, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err)
+			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
+			if _, answered := errors.AsType[*nats.APIError](err); !answered {
+				break
+			}
 		}
+	}
+	if len(failed) > 0 {
+		return pass, errors.Join(failed...)
 	}
 	if !complete {
 		return pass, nil

@@ -269,13 +269,19 @@ type heldLock struct {
 	waiting int
 }
 
-func (r *rig) holdProject(t *testing.T, key string) *heldLock {
+func (r *rig) hold(t *testing.T) *heldLock {
 	t.Helper()
 	tx, err := r.database.Pool.Begin(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
-	require.NoError(t, store.LockOwner(t.Context(), tx, store.ProjectOwner(key)))
 	return &heldLock{tx: tx}
+}
+
+func (r *rig) holdProject(t *testing.T, key string) *heldLock {
+	t.Helper()
+	held := r.hold(t)
+	require.NoError(t, store.LockOwner(t.Context(), held.tx, store.ProjectOwner(key)))
+	return held
 }
 
 func (h *heldLock) queue(t *testing.T, r *rig, what string, act func()) (done chan struct{}) {
@@ -334,7 +340,9 @@ func TestARepairThatWaitsForItsProjectHoldsUpNoOther(t *testing.T) {
 	r.process(t, &logtest.Buffer{}).pass(t.Context())
 	r.requireKeys(t, "HELDA", "HELDB", "ONE")
 	r.restore(t, backup)
-	first, second := r.holdProject(t, "HELDA"), r.holdProject(t, "HELDB")
+	first, second := r.holdProject(t, "HELDA"), r.hold(t)
+	_, err := second.tx.Exec(t.Context(), `select 1 from projects where key = 'HELDB' for update`)
+	require.NoError(t, err)
 	writer := r.restarted(t)
 	compared := make(chan error, 1)
 	writer.Compared = compared
@@ -400,17 +408,37 @@ func TestARepairPublishesItsEvent(t *testing.T) {
 	}
 }
 
+func (r *rig) takeNoNewKey(t *testing.T) {
+	t.Helper()
+	stream, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	stream.Config.MaxMsgs = int64(stream.State.Msgs)
+	_, err = r.admin.UpdateStream(&stream.Config)
+	require.NoError(t, err)
+}
+
+func TestARefusedKeyKeepsNoOtherKeyOnTheList(t *testing.T) {
+	r := newPublicRig(t)
+	r.create(t, "ZED", owner)
+	r.setVisibility(t, "ZED", "private")
+	writer := r.restarted(t)
+	writer.pass(t.Context())
+	r.requireKeys(t, "ZED")
+	r.takeNoNewKey(t)
+	r.setVisibility(t, "ONE", "private")
+	r.setVisibility(t, "ZED", "public")
+	writer.pass(t.Context())
+	require.Contains(t, r.logs.String(), "write ONE in KV bucket", "control: the full bucket takes no key of ONE")
+	r.requireKeys(t)
+}
+
 func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	r := newPublicRig(t)
 	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
 	require.NoError(t, err)
 	_, err = kv.Put("ONE", []byte("1 committed"))
 	require.NoError(t, err)
-	stream, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
-	require.NoError(t, err)
-	stream.Config.MaxMsgs = int64(stream.State.Msgs)
-	_, err = r.admin.UpdateStream(&stream.Config)
-	require.NoError(t, err)
+	r.takeNoNewKey(t)
 	r.setVisibility(t, "PUB", "private")
 	writer := r.restarted(t)
 	compared := make(chan error, 1)
