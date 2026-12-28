@@ -74,7 +74,9 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		w.mu.Lock()
 		w.binding[issue] = append(w.binding[issue], binding)
 		w.mu.Unlock()
-		writeOutsideTaskTestJSON(w.r.t, rw, map[string]any{"placement": report.Placement{
+		// The confirmation names the durable report route, as Dispatch confirms it for a launch bound with
+		// report_write_route=reports (dispatch.ConfirmTaskLaunch).
+		writeOutsideTaskTestJSON(w.r.t, rw, map[string]any{"report_write_route": report.DurableWriteRoute, "placement": report.Placement{
 			Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
 		}})
 	default:
