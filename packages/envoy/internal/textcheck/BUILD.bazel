@@ -26,7 +26,6 @@ go_test(
     data = [":environment_read_sources"],  # keep
     embed = [":textcheck"],
     deps = [
-        "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/testgo",
     ],
 )

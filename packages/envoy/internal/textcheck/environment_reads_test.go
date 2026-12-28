@@ -18,8 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 const (
@@ -77,7 +75,7 @@ func environmentReadsFrom(checkerDir string, roots ...string) (reads, supportImp
 					return
 				}
 				repoDir := path.Join("packages/envoy/internal/textcheck", filepath.ToSlash(filepath.Dir(relative)))
-				if !tables.IsTestSupport(repoDir) {
+				if !isTestSupport(repoDir) {
 					supportImporters = append(supportImporters, at)
 				}
 				break
@@ -112,6 +110,19 @@ func environmentReadsFrom(checkerDir string, roots ...string) (reads, supportImp
 		return nil, nil, err
 	}
 	return reads, supportImporters, nil
+}
+
+func isTestSupport(dir string) bool {
+	for dir = path.Clean(dir); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if strings.HasSuffix(path.Base(dir), "test") {
+			return true
+		}
+		switch dir {
+		case "packages/envoy/internal/dispatch/testlimits", "packages/envoy/internal/dispatch/benchtime", "packages/envoy/internal/tests3":
+			return true
+		}
+	}
+	return false
 }
 
 func goFiles(roots []string, shallow bool, each func(at string, file *ast.File, fileSet *token.FileSet)) (read int, err error) {
