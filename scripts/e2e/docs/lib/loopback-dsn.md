@@ -109,7 +109,7 @@ There is no second, weaker parser to fall back on.
 The file must exist and load as libpq.
 An explicitly empty, relative, missing or unloadable path refuses without discovery or fallback.
 When the input is absent, `ctypes.util.find_library("pq")` keeps its normal discovery behavior.
-[`dispatch-delivery-intents.sh`](../dispatch-delivery-intents.md) sets this input to its declared library under Bazel and keeps that library's directory in `LD_LIBRARY_PATH` for its dependencies.
+The Bazel tool `loopback_libpq` sets this input to the pinned PostgreSQL client library in the test's runfiles.
 
 # lib/loopback-dsn.sh
 
