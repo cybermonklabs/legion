@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,6 +36,13 @@ func newOutsideRig(t *testing.T, adjust ...func(*testServerOptions)) outsideRig 
 	}
 	handler, database, deps := newTestServer(t, options)
 	return outsideRig{handler: handler, database: database, deps: deps, documents: deps.Docs.(*docs.Service), settles: settles}
+}
+
+func serveOutside(t *testing.T, deps Deps) http.Handler {
+	t.Helper()
+	mux := http.NewServeMux()
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	return mux
 }
 
 func (rig outsideRig) settle(t *testing.T, document string) {
@@ -172,6 +180,9 @@ type outsideEvent struct {
 		Reason       string   `json:"reason"`
 		AskID        string   `json:"ask_id"`
 		AskState     string   `json:"ask_state"`
+		AskWaitingOn string   `json:"ask_waiting_on"`
+		Turn         string   `json:"turn"`
+		SessionID    string   `json:"session_id"`
 		ThreadLogins []string `json:"thread_logins"`
 	} `json:"payload"`
 }

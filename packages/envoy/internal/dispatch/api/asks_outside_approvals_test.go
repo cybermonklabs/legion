@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -36,7 +37,7 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 	rig := newOutsideRig(t)
 	first, second := rig.backends(t)
 	sessions := []string{"session-asks-first", "session-asks-second", "session-asks-third"}
-	for index, versions := range [][2]string{{"v1", "v2"}, {"v2", "v1"}} {
+	for index, versions := range [][3]string{{"v1", "v2", "v1"}, {"v2", "v1", "v2"}} {
 		t.Run(versions[0]+", then "+versions[1], func(t *testing.T) {
 			issue := createOutsideIssue(t, rig.handler, "ONCE", fmt.Sprintf("Approve at once %d", index), "A spec.\n")
 			request := func(turn int) func(http.Handler) *httptest.ResponseRecorder {
@@ -46,7 +47,7 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 			}
 
 			answers := rig.queue(t, issue.Key, outsideWriter{backend: first, send: request(0)}, outsideWriter{backend: second, send: request(1)})
-			answers = append(answers, outsideSession(sessions[2]).send(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil))
+			answers = append(answers, request(2)(rig.handler))
 
 			asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
 			if len(asks) != 1 || asks[0].Kind != "approval" || asks[0].State != "open" {
@@ -63,8 +64,14 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 					t.Errorf("request %d answers %s, want the one request %s", turn+1, answers[turn].Body.String(), asks[0].ID)
 				}
 			}
-			if opened := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "ask.opened"); len(opened) != 1 {
-				t.Errorf("two first requests and a later one append %d ask.opened, want one", len(opened))
+			var events []string
+			for _, event := range outsideEventsOf(t, rig.handler, issue.Key) {
+				events = append(events, strings.Join(strings.Fields(event.Type+" "+event.Payload.ID+" "+event.Payload.AskID+" "+event.Payload.SessionID), " "))
+			}
+			if want := []string{
+				"issue.created", "ask.opened " + asks[0].ID, "ask.follower_added " + asks[0].ID + " " + sessions[1], "ask.follower_added " + asks[0].ID + " " + sessions[2],
+			}; !slices.Equal(events, want) {
+				t.Errorf("two first requests and a later one leave the events %q, want %q", events, want)
 			}
 		})
 	}
