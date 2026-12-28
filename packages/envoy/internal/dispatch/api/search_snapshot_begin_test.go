@@ -20,7 +20,9 @@ import (
 
 // A keyword search of the present sent to GET /api/v1/search opens the transaction its keyword
 // statement runs in with the same BEGIN SQL beginKeywordRead sends, so the repeatable read, read only
-// snapshot TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is the route's.
+// snapshot TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is the route's. Before
+// that statement it sends in that transaction each statement the method sends after its BEGIN: the
+// scan's settings, the statement bound among them.
 func TestAKeywordSearchOpensItsSnapshotWithBeginKeywordRead(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -30,19 +32,21 @@ func TestAKeywordSearchOpensItsSnapshotWithBeginKeywordRead(t *testing.T) {
 	query := url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}
 	parameters := searchParametersOf(t, served, query)
 	response := serveSearchRoute(t, handler, newDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
-	begins := trace.routeBegins(t, "the keyword statement", searchStatementUnknown(parameters, response), parameters.keywordStatement())
-	want := trace.methodBegin(t, "beginKeywordRead", func(ctx context.Context) (pgx.Tx, error) {
+	openings := trace.routeOpenings(t, "the keyword statement", searchStatementUnknown(parameters, response), parameters.keywordStatement())
+	want := trace.methodOpening(t, "beginKeywordRead", func(ctx context.Context) (pgx.Tx, error) {
 		return served.beginKeywordRead(ctx, parameters, served.statementBound())
 	})
-	requireTheMethodsBegin(t, "GET /api/v1/search?keywords_only=true", "the keyword statement", begins, "beginKeywordRead", want)
+	requireTheMethodsOpening(t, "GET /api/v1/search?keywords_only=true", "the keyword statement", openings, "beginKeywordRead", want)
 }
 
 // A search of the present sent to GET /api/v1/search that runs its meaning statement opens that
 // statement's transaction with the same BEGIN SQL beginMeaningRead sends, so the repeatable read,
 // read only snapshot TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is the
-// route's. A search that answers degraded or with an error after it sent that statement is put to the
-// test as well. When the route never sent the meaning statement, or no send of it completed or was
-// ended by Postgres with SQLSTATE 57014, the test fails and says the result is unknown.
+// route's. Before that statement it sends in that transaction each statement the method sends after
+// its BEGIN: the scan's settings, the statement bound among them. A search that answers degraded or
+// with an error after it sent that statement is put to the test as well. When the route never sent
+// the meaning statement, or no send of it completed or was ended by Postgres with SQLSTATE 57014,
+// the test fails and says the result is unknown.
 func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -53,21 +57,23 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	parameters := searchParametersOf(t, served, query)
 	response := serveSearchRoute(t, handler, newDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
 	meaning, _ := meaningStatementFor(parameters.statements(), parameters.project, parameters.filtered())
-	begins := trace.routeBegins(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
-	want := trace.methodBegin(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
+	openings := trace.routeOpenings(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
+	want := trace.methodOpening(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
 		bound, _ := served.searchBounds(ctx)
 		return served.beginMeaningRead(ctx, parameters, bound)
 	})
-	requireTheMethodsBegin(t, "GET /api/v1/search", "the meaning statement", begins, "beginMeaningRead", want)
+	requireTheMethodsOpening(t, "GET /api/v1/search", "the meaning statement", openings, "beginMeaningRead", want)
 }
 
 // A related-item check sent to POST /api/v1/projects/{key}/related opens the present-time
 // transaction of its meaning statement, and that of its read of other projects' answered questions,
 // with the same BEGIN SQL beginMeaningScan sends, so the repeatable read, read only snapshot
-// TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is each read's. The read of
-// other projects runs in a worker that logs its failure and leaves the answer's search as it is, so
-// a read whose statement the trace does not hold, sent on the check's own context and answered by
-// Postgres, fails the test and says the result is unknown.
+// TestASearchOfThePresentReadsOneReadOnlySnapshot finds in that method is each read's. Before each
+// read it sends in that read's transaction each statement the method sends after its BEGIN: the
+// scan's settings, the statement bound among them. The read of other projects runs in a worker that
+// logs its failure and leaves the answer's search as it is, so a read whose statement the trace does
+// not hold, sent on the check's own context and answered by Postgres, fails the test and says the
+// result is unknown.
 func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T) {
 	t.Parallel()
 	trace := &searchBeginTrace{}
@@ -81,7 +87,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 	}, "alice"))
 	testwait.Returns(t, "the check's read workers", served.readWorkers.Wait)
 	unknown := fmt.Sprintf("the check answered %d %s", response.Code, response.Body.String())
-	want := trace.methodBegin(t, "beginMeaningScan", served.beginMeaningScan)
+	want := trace.methodOpening(t, "beginMeaningScan", served.beginMeaningScan)
 	meaning := relatedMeaningStatementFor("RBEGIN")
 	for _, read := range []struct {
 		name string
@@ -91,8 +97,8 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 		{"the check's read of other projects' answered questions", []string{relatedOtherProjectsSQL}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			requireTheMethodsBegin(t, "POST /api/v1/projects/RBEGIN/related", read.name,
-				trace.routeBegins(t, read.name, unknown, read.sqls...), "beginMeaningScan", want)
+			requireTheMethodsOpening(t, "POST /api/v1/projects/RBEGIN/related", read.name,
+				trace.routeOpenings(t, read.name, unknown, read.sqls...), "beginMeaningScan", want)
 		})
 	}
 }
@@ -122,6 +128,11 @@ func (s searchBeginStatement) reachedPostgres() bool {
 type searchBeginBatch struct {
 	queued []*searchBeginStatement
 	next   int
+}
+
+type searchOpening struct {
+	begin string
+	after []string
 }
 
 type searchBeginTrace struct {
@@ -181,10 +192,10 @@ func (s *searchBeginTrace) statements() []searchBeginStatement {
 	return seen
 }
 
-func (s *searchBeginTrace) routeBegins(t *testing.T, name, unknown string, sqls ...string) []string {
+func (s *searchBeginTrace) routeOpenings(t *testing.T, name, unknown string, sqls ...string) []searchOpening {
 	t.Helper()
 	seen := s.statements()
-	var begins []string
+	var openings []searchOpening
 	reached := false
 	var last error
 	for at, statement := range seen {
@@ -203,19 +214,19 @@ func (s *searchBeginTrace) routeBegins(t *testing.T, name, unknown string, sqls 
 		}
 		reached = reached || statement.reachedPostgres()
 		last = statement.err
-		begins = append(begins, openerOf(t, seen, at, name).sql)
+		openings = append(openings, openingOf(t, seen, at, name))
 	}
-	if len(begins) == 0 {
+	if len(openings) == 0 {
 		t.Fatalf("UNKNOWN: the route did not send %s on its own context (%s), so its transaction was not put to the test", name, unknown)
 	}
 	if !reached {
 		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres with SQLSTATE 57014 (%s; the last one answered %v)",
-			len(begins), name, unknown, last)
+			len(openings), name, unknown, last)
 	}
-	return begins
+	return openings
 }
 
-func openerOf(t *testing.T, seen []searchBeginStatement, at int, name string) searchBeginStatement {
+func openingOf(t *testing.T, seen []searchBeginStatement, at int, name string) searchOpening {
 	t.Helper()
 	statement := seen[at]
 	opener := at - 1
@@ -229,13 +240,18 @@ func openerOf(t *testing.T, seen []searchBeginStatement, at int, name string) se
 		t.Fatalf("UNKNOWN: the transaction the route ran %s in was opened by %q, which the route did not send on its own context outside a batch",
 			name, seen[opener].sql)
 	}
+	opening := searchOpening{begin: seen[opener].sql}
 	for _, between := range seen[opener+1 : at] {
-		if between.conn == statement.conn && endsOrSetsATransaction(between.sql) {
+		if between.conn != statement.conn {
+			continue
+		}
+		if endsOrSetsATransaction(between.sql) {
 			t.Fatalf("the route sent %q after its BEGIN %q and before %s, so that BEGIN is not shown to be the one %s ran under",
 				between.sql, seen[opener].sql, name, name)
 		}
+		opening.after = append(opening.after, between.sql)
 	}
-	return seen[opener]
+	return opening
 }
 
 var transactionBoundaries = []string{"begin", "start", "commit", "end", "abort"}
@@ -275,7 +291,7 @@ func endsOrSetsATransaction(sql string) bool {
 	return false
 }
 
-func (s *searchBeginTrace) methodBegin(t *testing.T, method string, begin func(context.Context) (pgx.Tx, error)) string {
+func (s *searchBeginTrace) methodOpening(t *testing.T, method string, begin func(context.Context) (pgx.Tx, error)) searchOpening {
 	t.Helper()
 	ctx := context.WithValue(testwait.Context(t), methodSearchRead{}, true)
 	from := len(s.statements())
@@ -283,28 +299,40 @@ func (s *searchBeginTrace) methodBegin(t *testing.T, method string, begin func(c
 	if err != nil {
 		t.Fatalf("begin a transaction with %s: %v", method, err)
 	}
+	opened := len(s.statements())
 	conn := tx.Conn()
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the transaction %s opened: %v", method, err)
 	}
 	var begins []searchBeginStatement
-	for _, statement := range s.statements()[from:] {
-		if statement.method && statement.conn == conn && searchTransactionBegins(statement.sql) {
+	var after []string
+	for _, statement := range s.statements()[from:opened] {
+		switch {
+		case !statement.method || statement.conn != conn:
+		case searchTransactionBegins(statement.sql):
 			begins = append(begins, statement)
+		case len(begins) > 0:
+			after = append(after, statement.sql)
 		}
 	}
 	if len(begins) != 1 || begins[0].batched {
 		t.Fatalf("UNKNOWN: the trace saw %d BEGINs %s sent on the connection it returned, want one, outside a batch",
 			len(begins), method)
 	}
-	return begins[0].sql
+	return searchOpening{begin: begins[0].sql, after: after}
 }
 
-func requireTheMethodsBegin(t *testing.T, route, name string, begins []string, method, want string) {
+func requireTheMethodsOpening(t *testing.T, route, name string, openings []searchOpening, method string, want searchOpening) {
 	t.Helper()
-	for _, begin := range begins {
-		if begin != want {
-			t.Errorf("%s opened the transaction of %s with %q, want the BEGIN SQL %s sends, %q", route, name, begin, method, want)
+	for _, opening := range openings {
+		if opening.begin != want.begin {
+			t.Errorf("%s opened the transaction of %s with %q, want the BEGIN SQL %s sends, %q", route, name, opening.begin, method, want.begin)
+		}
+		for _, sql := range want.after {
+			if !slices.Contains(opening.after, sql) {
+				t.Errorf("%s sent no %q in the transaction of %s between its BEGIN and that statement; %s sends it after its BEGIN",
+					route, sql, name, method)
+			}
 		}
 	}
 }
