@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
