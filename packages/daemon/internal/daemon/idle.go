@@ -30,19 +30,24 @@ var _ issuePods = (*sandbox.Runtime)(nil)
 var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
 func podRepository(ctx context.Context, rt runtime.Runtime, claims iter.Seq[supervise.Claim]) (string, error) {
-	var pod supervise.Claim
-	found := false
+	var current, awaited supervise.Claim
 	for c := range claims {
-		if c.Locator != nil && (!found || c.Token < pod.Token) {
-			pod, found = c, true
+		switch {
+		case c.Locator != nil && (current.Locator == nil || c.Token < current.Token):
+			current = c
+		case c.Locator == nil && c.AwaitsPod != nil && (awaited.AwaitsPod == nil || c.Token < awaited.Token):
+			awaited = c
 		}
 	}
-	if !found {
-		return "", nil
+	if current.Locator == nil {
+		if readIssuePod(rt, awaited.Issue, podOf(podLocator(awaited))) != podRead {
+			return "", nil
+		}
+		current = awaited
 	}
-	repository, err := rt.PodRepository(ctx, runtime.Known{Claim: pod.Token, Locator: pod.Locator})
+	repository, err := rt.PodRepository(ctx, runtime.Known{Claim: current.Token, Locator: podLocator(current)})
 	if err != nil {
-		return "", fmt.Errorf("ask the pod through the claim %s: %w", pod.Token, err)
+		return "", fmt.Errorf("ask the pod through the claim %s: %w", current.Token, err)
 	}
 	return repository, nil
 }
