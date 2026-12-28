@@ -384,6 +384,39 @@ func TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite(t *testing.T) {
 	}
 }
 
+// A read of /api/v2's answers opens its snapshot with the statement beginMyAnswersRead sends, so the
+// read only mode TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite finds in that method is the read's.
+func TestTheAnswersReadOnAPIV2OpensItsSnapshotWithBeginMyAnswersRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &roundTrips{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store:    &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
+		identity: headerIdentity(database),
+	})
+	countedTreesRead(t, handler, "/api/v2/me/answers")
+	read := counter.take()
+	ctx := context.WithValue(context.Background(), countedRead{}, true)
+	tx, err := served.beginMyAnswersRead(ctx)
+	if err != nil {
+		t.Fatalf("begin the answers read's transaction: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the answers read's transaction: %v", err)
+	}
+	method := counter.take()
+	if len(method) == 0 || !strings.HasPrefix(method[0], "begin") {
+		t.Fatalf("UNKNOWN: the trace saw %q from beginMyAnswersRead, not its begin", method)
+	}
+	begin := slices.IndexFunc(read, func(statement string) bool { return strings.HasPrefix(statement, "begin") })
+	if begin < 0 {
+		t.Fatalf("the read of /api/v2's answers sent no begin:\n%s", strings.Join(roundTripLines(read), "\n"))
+	}
+	if read[begin] != method[0] {
+		t.Errorf("the read of /api/v2's answers opened its snapshot with %q, want the statement beginMyAnswersRead sends, %q", read[begin], method[0])
+	}
+}
+
 func seedConversationFileAsk(t *testing.T, database *store.Store, session string) string {
 	t.Helper()
 	var ask string
