@@ -493,6 +493,9 @@ jobs:
         with:
           go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
           cache: false
+          # Without both, setup-go lists Go's versions through GitHub's API, which the installation's hourly limit counts.
+          go-download-base-url: https://go.dev/dl
+          token: ''
 
       - name: Export the Go release used by the build
         if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
