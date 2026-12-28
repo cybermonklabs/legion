@@ -681,8 +681,6 @@ func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls 
 
 func (s *Postgres) DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error {
 	const mark = `where issue = $1 and tree = $1 and generation = $2 and arm = $3`
-	// The original and a re-held copy can overlap. Lock the mark before deleting a row so
-	// two drops cannot both see the other copy and leave a mark with no reminder queued.
 	if _, err := tx.Exec(ctx, `select 1 from architect_stalled_notices `+mark+` for update`,
 		row.Issue, int64(generation), string(ArchitectSlowBeforeGate)); err != nil {
 		return fmt.Errorf("lock the design-gate reminder mark for %s: %w", row.Issue, err)
@@ -969,8 +967,6 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 
 const startNeedsSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'`
 
-// The statement startWaitsForSlot joins must name the row outbox, and the mark it reads is
-// SuperviseRequest.NeedsSlot.
 const startWaitsForSlot = startNeedsSlot + ` and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 func supervisedClaimSQL(alias string) string {
@@ -1004,10 +1000,7 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindTaskAttestationRead,
-	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
+var lifecycleIndexKinds = laneKinds[LaneLifecycle]
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 
@@ -1020,8 +1013,6 @@ func kindInList(kinds []OutboxKind) builtSQL {
 }
 
 var lifecycleKindInList = kindInList(lifecycleIndexKinds)
-
-var lifecycleLaneKindInList = kindInList(laneKinds[LaneLifecycle])
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
@@ -1039,7 +1030,7 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
+var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8, deferred_until = null,
 		lease_slot_admitted_at = case when outbox.kind = $3 and ` + startNeedsSlot + `
 			then (select slots.admitted_at from slots where slots.issue = outbox.issue) end
 		where outbox.id = $6 and ` + outboxClaimable + `

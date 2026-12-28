@@ -80,8 +80,6 @@ func (r *outbox) stagedExecute(ctx context.Context, row record.OutboxRow) error 
 	return r.execute(ctx, row)
 }
 
-// The staging driver writes one fault per line: its name, and the issue it holds when the fault
-// names one.
 func (r *outbox) hasOwnerFault(name, issue string) bool {
 	data, err := os.ReadFile(r.ownerFaults)
 	if err != nil {

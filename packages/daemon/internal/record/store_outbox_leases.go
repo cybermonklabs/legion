@@ -94,7 +94,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null, failing_since = null, lease_slot_admitted_at = null
+		first_publish = null, failing_since = null, lease_slot_admitted_at = null, deferred_until = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -212,10 +212,7 @@ type OutboxRetry struct {
 	LastError   string
 	AwaitsPodAt *time.Time
 	FailedAt    *time.Time
-	// Deferred marks a row put back without running its effect, as a deferral behind another
-	// row's GitHub rate limit does. It leaves failing_since as it was: a row that did not run
-	// neither ended its run of failures nor started one. FailedAt must be nil with it.
-	Deferred bool
+	Deferred    bool
 }
 
 // RetryOutbox accepts a lease an enqueue marked queued again, and applies its backoff to the new
@@ -224,8 +221,9 @@ type OutboxRetry struct {
 //
 // AwaitsPodAt and FailedAt set the respective column only on the first wait or failure. A nil
 // field clears its column, ending that run of waits or failures, except that a Deferred retry
-// leaves failing_since as it was. Pods read awaits_pod_since (pods.StartWaitsForPodSQL), not
-// LastError.
+// leaves failing_since as it was. A Deferred retry records NextAt as deferred_until, so the row is
+// not overdue before it; any other retry clears it. Pods read awaits_pod_since
+// (pods.StartWaitsForPodSQL), not LastError.
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error {
 	if retry.Deferred && retry.FailedAt != nil {
 		return fmt.Errorf("retry outbox row %d: a deferral runs no effect, so it records no failure", id)
@@ -234,6 +232,7 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		failing_since = case when $7::boolean then failing_since
 			when $6::timestamptz is null then null else coalesce(failing_since, $6::timestamptz) end,
+		deferred_until = case when $7::boolean then $3::timestamptz end,
 		lease_token = '', lease_until = null, lease_slot_admitted_at = null where id = $1 and `+heldUnder("$2"),
 		id, leaseToken, retry.NextAt, storetext.FarSideError(retry.LastError), retry.AwaitsPodAt, retry.FailedAt, retry.Deferred); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
@@ -249,7 +248,7 @@ func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, l
 }
 
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
-	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4, failing_since = null,
+	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4, failing_since = null, deferred_until = null,
 		lease_token = '', lease_until = null, lease_slot_admitted_at = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
 		return fmt.Errorf("hold outbox row %d: %w", id, err)
 	}

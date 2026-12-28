@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerFaults points r at a faults file through OWNER_FAULTS_FILE, as the daemon reads it, and
-// returns the setter that writes the file's whole fault list.
 func ownerFaults(t *testing.T, r *outbox) func(faults ...string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "owner-faults")

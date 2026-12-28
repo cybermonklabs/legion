@@ -31,7 +31,6 @@ type Gauges struct {
 	ageReadFailures                 uint64
 }
 
-// No scrape shows the age without the time of the sweep that read it.
 type outboxSweep struct {
 	ran     bool
 	at      time.Time

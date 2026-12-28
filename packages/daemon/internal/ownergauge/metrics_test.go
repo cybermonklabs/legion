@@ -27,8 +27,6 @@ func TestTheGaugesAreSilentOutsideTheActorsRuntime(t *testing.T) {
 	}
 }
 
-// samples keys each scraped sample by its name and its labels in name order, so an assertion
-// holds whatever order the handler writes them in.
 func samples(t *testing.T, body string) map[string]float64 {
 	t.Helper()
 	read := map[string]float64{}
@@ -68,8 +66,6 @@ func samples(t *testing.T, body string) map[string]float64 {
 	return read
 }
 
-// The sample names and label values are the external contract, so the test writes them out rather
-// than reading the constants the handler prints.
 func loopSample(loop string) string {
 	return `owner_loop_last_run_timestamp_seconds{deployment="test-daemon",loop="` + loop + `",owner="legion-test"}`
 }

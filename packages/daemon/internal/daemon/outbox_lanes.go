@@ -190,7 +190,9 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	if err != nil && ctx.Err() != nil {
 		return false
 	}
-	r.wakeLanes(work.lanes)
+	if err == nil || work.ageErr != nil {
+		r.wakeLanes(work.lanes)
+	}
 	switch {
 	case work.ageErr != nil:
 		r.ownerMetrics.OutboxAgeReadFailed()
@@ -205,8 +207,6 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	return pauseErr == nil
 }
 
-// unfinishedWork is one read of the lanes with work left. ageErr set means that read answered and
-// only the age did not, so its lanes are every lane the project has.
 type unfinishedWork struct {
 	lanes  []record.LaneKey
 	age    float64

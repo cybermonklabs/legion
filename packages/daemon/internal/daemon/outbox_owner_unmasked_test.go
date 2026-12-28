@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,14 +131,6 @@ func clearBoundStart(t *testing.T, r *outbox) {
 	}
 }
 
-// assertUnmaskedAge reads the hold-end time the clear stored on start id, T, and requires the
-// overdue age to be exactly 0 s at T and 20 s at T + 20 s. before is a PostgreSQL clock read taken
-// before the clear statement ran, apart from the stamp, and the age read there must be 0: a stamp
-// earlier than before (its transaction's start, when a barrier wait came between, or the grant of a
-// lease the clear should have read as expired) ages the start already at before. A stamp equal to
-// before reads 0 there too, so a case whose before is its transaction's start cannot tell the
-// transaction's clock from the statement's. atRead, when given, checks the start after each read
-// from T.
 func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, id int64, before time.Time, atRead func(time.Duration)) {
 	t.Helper()
 	*now = before
@@ -187,23 +182,73 @@ func recordBoundStartTask(t *testing.T, r *outbox) {
 	}
 }
 
-// openReplacementPullAt applies the opening of a replacement pull request through the daemon's
-// workflow while a second connection holds the project barrier. The fact's transaction begins, waits
-// behind the barrier, and the holder lets the barrier go 1 s later. It returns the holder's clock
-// read just before that release: the clear runs after it, and the fact's transaction began at least
-// 1 s before it.
-func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
+type backendTransaction struct {
+	pid   int32
+	began time.Time
+}
+
+type clearingRecords struct {
+	record.Store
+	mu     sync.Mutex
+	clears []backendTransaction
+}
+
+func (s *clearingRecords) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error {
+	var at backendTransaction
+	if err := tx.QueryRow(ctx, `select pg_backend_pid(), now()`).Scan(&at.pid, &at.began); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.clears = append(s.clears, at)
+	s.mu.Unlock()
+	return s.Store.ClearSlotBinding(ctx, tx, issue)
+}
+
+func (s *clearingRecords) lastClear() (backendTransaction, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.clears) == 0 {
+		return backendTransaction{}, false
+	}
+	return s.clears[len(s.clears)-1], true
+}
+
+func boundTaskBranch(t *testing.T, r *outbox) string {
 	t.Helper()
 	var branch string
-	if err := r.pool.QueryRow(t.Context(), `select t.branch from issues i join plan_tasks t
-		on t.issue = i.key and t.generation = i.generation and t.task = i.slot_binding_task
-		where i.key = 'LEGION-208'`).Scan(&branch); err != nil {
-		t.Fatalf("read the bound task's recorded branch: %v", err)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, "LEGION-208")
+		if err != nil || issue == nil || issue.SlotBinding == nil {
+			return fmt.Errorf("read the bound issue LEGION-208: %+v, %v", issue, err)
+		}
+		bound := issue.SlotBinding.Task
+		stored, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read the plan of %s at generation %d: %v, %v", issue.Key, issue.Generation, stored, err)
+		}
+		for _, task := range stored.Tasks {
+			if task.Task == bound {
+				branch = task.Branch
+			}
+		}
+		if branch == "" || branch == "legion/LEGION-208" {
+			return fmt.Errorf("the bound task %s's recorded branch = %q, want its own branch", bound, branch)
+		}
+		if task, ok := stored.TaskOfBranch(*issue, "acme/widgets", branch); !ok || task != bound {
+			return fmt.Errorf("branch %s resolves to task %q (%t), want the bound task %s", branch, task, ok, bound)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if branch == "" || branch == "legion/LEGION-208" {
-		t.Fatalf("the bound task's recorded branch = %q, want its own branch", branch)
-	}
-	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
+	return branch
+}
+
+func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
+	t.Helper()
+	branch := boundTaskBranch(t, r)
+	records := &clearingRecords{Store: r.records}
+	engine := workflow.New(records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
 		quietLogger(), workflowtest.Core)
 	ctx := t.Context()
 	holder, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -229,11 +274,19 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 		}, engine)
 		applied <- outcome{result, err}
 	}()
+	var waiters []backendTransaction
 	if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-		var waits bool
-		err := holder.QueryRow(ctx, `select exists (select from pg_locks where not granted and $1::int = any(pg_blocking_pids(pid)))`,
-			holderPID).Scan(&waits)
-		return err == nil && waits
+		rows, err := r.pool.Query(ctx, `select distinct a.pid, a.xact_start from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where not l.granted and $1::int = any(pg_blocking_pids(l.pid))`, holderPID)
+		if err != nil {
+			return false
+		}
+		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backendTransaction, error) {
+			var waiter backendTransaction
+			return waiter, row.Scan(&waiter.pid, &waiter.began)
+		})
+		waiters = found
+		return err == nil && len(found) > 0
 	}) {
 		_ = holder.Rollback(context.Background())
 		got := <-applied
@@ -248,6 +301,13 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	}
 	if got := <-applied; got.err != nil || got.result.Refusal != nil {
 		t.Fatalf("apply replacement-opened = %+v, %v; want it accepted", got.result.Refusal, got.err)
+	}
+	cleared, ok := records.lastClear()
+	if !ok || !slices.ContainsFunc(waiters, func(waiter backendTransaction) bool {
+		return waiter.pid == cleared.pid && waiter.began.Equal(cleared.began)
+	}) {
+		t.Fatalf("the slot binding's clear ran in backend %d's transaction begun at %s (recorded %t); want one that waited behind the barrier: %+v",
+			cleared.pid, cleared.began, ok, waiters)
 	}
 	settleOwedPasses(t, r.pool, engine)
 	testrank.Drain(t, r.pool, engine)
@@ -330,8 +390,6 @@ func TestAGenerationChangeStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	assertUnmaskedStartAges(t, r, now, id, reenterTheChildAt(t, r, now), nil)
 }
 
-// reenterTheChildAt re-enters the child through the workflow and returns its transaction's start,
-// a clock read taken before the clear.
 func reenterTheChildAt(t *testing.T, r *outbox, now *time.Time) time.Time {
 	t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},

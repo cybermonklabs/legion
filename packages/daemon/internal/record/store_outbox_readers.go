@@ -254,25 +254,23 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 
 var lifecycleSlotStartSQL = builtSQL(`outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot)
 
-// Hold time never contributes to the overdue age. A live lease still counts after admission
-// releases its slot, from the grant recorded by the claim. A lease with no recorded grant counts
-// from a current slot, and not at all once that slot is gone, since its grant cannot be known.
 var lifecycleOverdueSinceSQL = builtSQL(`case
-	when ` + lifecycleSlotStartSQL + ` and current_slot.issue is null
-		and (outbox.lease_until is null or outbox.lease_until <= $2 or outbox.lease_slot_admitted_at is null) then null
-	else greatest(coalesce(outbox.failing_since, outbox.next_at), outbox.hold_released_at, held_pause.ended_at,
-		case when outbox.lease_until > $2
-			then coalesce(outbox.lease_slot_admitted_at, current_slot.admitted_at)
-			else current_slot.admitted_at end) end`)
+	when outbox.deferred_until is not null and outbox.next_at > $2 then null
+	when ` + lifecycleSlotStartSQL + ` and slot_grant.at is null then null
+	else greatest(coalesce(outbox.failing_since, outbox.next_at), outbox.hold_released_at, held_pause.ended_at, slot_grant.at) end`)
 
 var oldestOverdueLifecycleSQL builtSQL = `select greatest(extract(epoch from ($2::timestamptz - min(` + lifecycleOverdueSinceSQL + `))), 0)::double precision
 	from outbox left join project_pauses held_pause on held_pause.id = outbox.held_by_pause
 	left join slots current_slot on current_slot.issue = outbox.issue and ` + lifecycleSlotStartSQL + `
-	where outbox.project = $1 and kind in ` + lifecycleLaneKindInList + `
+	cross join lateral (select case when outbox.lease_until > $2
+		then coalesce(outbox.lease_slot_admitted_at, current_slot.admitted_at)
+		else current_slot.admitted_at end as at) slot_grant
+	where outbox.project = $1 and kind in ` + lifecycleKindInList + `
 	and (lease_until > $2 or ` + outboxPauseFree + `)`
 
 // OldestOverdueLifecycle returns seconds since the oldest lifecycle work of the project became
-// overdue, or zero when no eligible work is past due.
+// overdue, or zero when no eligible work is past due. Hold time never counts, and a row put back
+// without running is not overdue before its new due time.
 func (s *Postgres) OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err

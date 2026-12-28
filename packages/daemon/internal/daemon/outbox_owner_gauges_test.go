@@ -32,7 +32,6 @@ func outboxGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
 	return r, &now, insertGaugeRow(t, r, now)
 }
 
-// insertGaugeRow adds the fixture's unfinished lifecycle row, due at due.
 func insertGaugeRow(t *testing.T, r *outbox, due time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -113,52 +112,78 @@ func TestAWaitOrRoutineRefusalClearsTheFirstFailure(t *testing.T) {
 	}
 }
 
-// A row deferred behind another row's GitHub rate limit did not run, so the deferral neither ends
-// the run of failures it was in nor starts one.
-func TestADeferralBehindARateLimitKeepsTheRowsRunOfFailures(t *testing.T) {
+func TestADeferredRowIsNotOverdueBeforeItsNewDueTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		failed bool
+		name    string
+		failure string
+		limit   time.Duration
 	}{
-		{"after a failure", true},
-		{"with no failure", false},
+		{"with no failure", "", time.Hour},
+		{"after a failure", "seeded", time.Hour},
+		{"after a failed run, behind a rate limit past the overdue bound", "run", 45 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, now, id := outboxGaugeFixture(t)
 			first := *now
-			var failing *time.Time
-			if tc.failed {
-				failing = &first
+			if _, err := r.pool.Exec(t.Context(), `update outbox set kind = $2 where id = $1`, id, string(record.OutboxKindTaskAttestationRead)); err != nil {
+				t.Fatal(err)
 			}
-			if _, err := r.pool.Exec(t.Context(), `update outbox set kind = $2, failing_since = $3 where id = $1`,
-				id, string(record.OutboxKindTaskAttestationRead), failing); err != nil {
+			var failing *time.Time
+			switch tc.failure {
+			case "seeded":
+				failing = &first
+				if _, err := r.pool.Exec(t.Context(), `update outbox set failing_since = $2 where id = $1`, id, first); err != nil {
+					t.Fatal(err)
+				}
+			case "run":
+				failing = &first
+				r.settle(t.Context(), claimGaugeRow(t, r, id, *now), errors.New("effect failed"))
+			}
+			var due time.Time
+			if err := r.pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&due); err != nil {
 				t.Fatal(err)
 			}
 			*now = now.Add(time.Minute)
-			until := now.Add(time.Hour)
+			if due.After(*now) {
+				*now = due
+			}
+			until := now.Add(tc.limit)
 			r.limits = map[githubrest.Budget]rateLimit{githubrest.BudgetCore: {row: id + 1, err: errors.New("API rate limit exceeded"), until: until}}
 			if err := r.runRow(t.Context(), record.OutboxRow{ID: id, Kind: record.OutboxKindTaskAttestationRead}); err != nil {
 				t.Fatal(err)
 			}
-			var since *time.Time
+			var since, deferred *time.Time
 			var nextAt time.Time
-			if err := r.pool.QueryRow(t.Context(), `select failing_since, next_at from outbox where id = $1`, id).Scan(&since, &nextAt); err != nil {
+			if err := r.pool.QueryRow(t.Context(), `select failing_since, deferred_until, next_at from outbox where id = $1`, id).
+				Scan(&since, &deferred, &nextAt); err != nil {
 				t.Fatal(err)
 			}
-			if !nextAt.Equal(until) {
-				t.Fatalf("the deferred row is due at %v, want %v, the end of the rate limit", nextAt, until)
+			if !nextAt.Equal(until) || deferred == nil || !deferred.Equal(until) {
+				t.Fatalf("the deferred row is due at %v and deferred until %v, want both %v, the end of the rate limit", nextAt, deferred, until)
 			}
 			if (since == nil) != (failing == nil) || since != nil && !since.Equal(first) {
 				t.Fatalf("the deferral left failing_since = %v, want %v", since, failing)
 			}
-			*now = now.Add(time.Minute)
-			want := 0.0
-			if tc.failed {
+			for _, at := range []time.Time{now.Add(time.Minute), until.Add(-time.Second)} {
+				*now = at
+				assertOutboxAge(t, r, 0)
+			}
+			const late = 30 * time.Second
+			*now = until.Add(late)
+			want := late.Seconds()
+			if failing != nil {
 				want = now.Sub(first).Seconds()
 			}
 			assertOutboxAge(t, r, want)
+			claimGaugeRow(t, r, id, *now)
+			if err := r.pool.QueryRow(t.Context(), `select deferred_until from outbox where id = $1`, id).Scan(&deferred); err != nil {
+				t.Fatal(err)
+			}
+			if deferred != nil {
+				t.Fatalf("the claim left deferred_until = %v, want it cleared", deferred)
+			}
 		})
 	}
 }
@@ -296,6 +321,45 @@ func TestAFailedAgeReadWakesTheLanesAndLeavesBothGaugesUnchanged(t *testing.T) {
 	}
 	if !unfinished {
 		t.Errorf("row %d finished before the recovered sweep; want the same row still unfinished", id)
+	}
+}
+
+type commitFailingRecords struct{ record.Store }
+
+func (s commitFailingRecords) OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
+	age, err := s.Store.OldestOverdueLifecycle(ctx, tx, project, now)
+	if err == nil {
+		_, _ = tx.Exec(ctx, `select 1/0`)
+	}
+	return age, err
+}
+
+func TestASweepWhoseCommitFailsWakesNoLane(t *testing.T) {
+	t.Parallel()
+	r, now, _ := outboxGaugeFixture(t)
+	key := record.LaneKey{Issue: "LEGION-208", Lane: record.LaneLifecycle}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1)}
+	r.running = true
+	r.lanes = map[record.LaneKey]*outboxLane{key: lane}
+	*now = now.Add(time.Minute)
+	assertOutboxAge(t, r, 60)
+	select {
+	case <-lane.wake:
+	default:
+		t.Fatalf("the committed sweep did not wake lane %v", key)
+	}
+	r.records = commitFailingRecords{r.records}
+	*now = now.Add(time.Minute)
+	if r.sweep(t.Context()) {
+		t.Fatal("a sweep whose commit failed reported success")
+	}
+	select {
+	case <-lane.wake:
+		t.Errorf("the sweep whose commit failed woke lane %v", key)
+	default:
+	}
+	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != 60 {
+		t.Errorf("the sweep whose commit failed changed the overdue age from 60 to %g", got)
 	}
 }
 

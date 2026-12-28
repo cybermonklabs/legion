@@ -417,8 +417,8 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 // answer nil for an empty input. A call a silent table names fails when it sends a statement or
 // does the other thing, and a silent call that answers ErrNeedsExclusive under ForTrees("A") holds
 // the guard over a read the test cannot see, so it fails until argumentCalls reaches that read. The
-// other control is that the trace sees each read the plan names (listedFencedReads) read tree
-// state across the project under Exclusive().
+// other control is that the trace sees each read listedFencedReads names read tree state across
+// the project under Exclusive().
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	const lanes = 4
@@ -453,7 +453,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	}
 	for _, name := range listedFencedReads {
 		if !reading[name] {
-			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
+			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and listedFencedReads names it as such a read: the check cannot see it", name)
 		}
 	}
 	fenced := 0

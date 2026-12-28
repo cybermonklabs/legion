@@ -19,7 +19,12 @@ func stagedSupervision(conns runtime.Conns, specs supervise.Specs, _ *supervisor
 
 func stagedNoInstall(supervise.Claim) bool { return false }
 
-func stagedOwnerFaults(*outbox, []string) {}
+func stagedOwnerFaults(r *outbox, environ []string) {
+	if path, ok := envValue(environ, "OWNER_FAULTS_FILE"); ok {
+		r.log.Warn("OWNER_FAULTS_FILE is set, but this daemon was built without the legion_stagefault tag, so it injects no owner faults",
+			"owner_faults_file", path)
+	}
+}
 
 func (r *outbox) stagedSweepBlock(context.Context) error { return nil }
 

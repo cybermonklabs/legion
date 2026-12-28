@@ -540,8 +540,6 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	// A column a later migration adds holds null in a predecessor's row; a column that held a
-	// value and lost it still shows, since only null-valued top-level columns are left out.
 	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0) || (select coalesce(jsonb_object_agg(key, value), '{}')
 		from jsonb_each(to_jsonb(o) - 'write_mark') where value <> 'null'::jsonb))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)

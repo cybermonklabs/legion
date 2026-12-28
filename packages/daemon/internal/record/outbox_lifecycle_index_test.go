@@ -73,8 +73,6 @@ func TestTheOverdueGaugeCountsEveryKindOfTheLifecycleLane(t *testing.T) {
 	for _, kind := range LaneKinds(LaneLifecycle) {
 		counted(kind)
 	}
-	// The loop above takes its kinds from the list the overdue query is built from, so a kind
-	// dropped from that list is hidden from both. These kinds are named independently of it.
 	for _, kind := range []OutboxKind{OutboxKindWaitDue, OutboxKindSupervise, OutboxKindCheckWake} {
 		counted(kind)
 	}
