@@ -253,7 +253,8 @@ async function startParent(
   clock: PassClock,
   listener: MailListener,
   files: Files,
-  prior: readonly unknown[] = []
+  prior: readonly unknown[] = [],
+  saved = true
 ) {
   processes += 1;
   const { default: envoyExtension }: EnvoyModule = await import(
@@ -281,7 +282,7 @@ async function startParent(
     sessionManager: {
       ...topLevelSession,
       getSessionId: () => PARENT,
-      getSessionFile: () => files.parent,
+      getSessionFile: () => (saved ? files.parent : undefined),
       getBranch: entries,
       getEntries: entries,
     },
@@ -349,7 +350,7 @@ async function startParent(
         id: "Main",
         kind: "main",
         session: { sessionManager: { getSessionId: () => PARENT } },
-        sessionFile: files.parent,
+        sessionFile: saved ? files.parent : null,
       },
       scout
     );
@@ -762,6 +763,26 @@ describe("mail for a task subagent that has ended", () => {
       expect(settledSeqs(listener)).toEqual([1]);
       expect(parent.cards).toEqual([]);
       expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a parent that keeps no session file wakes its parked subagent for a message",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files, [], false);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      await child.end("parked");
+      let woken: Awaited<ReturnType<typeof parent.startChild>> | undefined;
+      parent.state.wake = async () => {
+        woken = await parent.startChild();
+      };
+      listener.send("ses_peer", "are you there?");
+      await clock.wait("the woken subagent's message", () => settledSeqs(listener).length === 1);
+      expect(woken?.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(parent.cards).toEqual([]);
     })
   );
 
