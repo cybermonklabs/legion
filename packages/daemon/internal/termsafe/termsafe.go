@@ -45,3 +45,7 @@ func Escaped(s string, max int) string {
 	}
 	return b.String()
 }
+
+func planted() { fmt.Printf("%d", "x") }
+
+var _ = planted
