@@ -44,12 +44,12 @@ func signedRoleReader(t *testing.T, db *store.Store) cookieRequest {
 	}
 	handler := http.NewServeMux()
 	testcleanup.Add(t, Register(handler, ctx, deps).Wait)
-	gen, err := sessions.EnsureSession(ctx, "alice@d.example")
+	gen, err := sessions.EnsureSession(ctx, snapshotReader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedPeople(t, db, "alice@d.example")
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", gen, testSigningKey, true))
+	seedPeople(t, db, snapshotReader)
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(snapshotReader, gen, testSigningKey, true))
 	if err != nil {
 		t.Fatal(err)
 	}
