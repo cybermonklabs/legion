@@ -885,7 +885,7 @@ func (f *storedFacts) Predicate(_ context.Context, repo, sha, issue string) pred
 	case fact.Stored:
 		return predicateAnswer{learned: true}
 	}
-	if live, read := f.copies.request.predicateOf(repo, sha); read && !live.failed && !live.learned {
+	if live, read := f.copies.request.predicateOf(repo, sha); read && !live.failed {
 		return predicateAnswer{}
 	}
 	return predicateAnswer{failed: true}
