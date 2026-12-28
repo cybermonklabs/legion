@@ -37,13 +37,15 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** Go orders strings by their bytes, and `<` orders them by their UTF-16 units. */
-export function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    const difference = (a[i] as number) - (b[i] as number);
+/** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
+export function compareUtf8(a: string, b: string): number {
+  const left = textBytes(a);
+  const right = textBytes(b);
+  for (let i = 0; i < left.length && i < right.length; i++) {
+    const difference = (left[i] as number) - (right[i] as number);
     if (difference !== 0) return difference;
   }
-  return a.length - b.length;
+  return left.length - right.length;
 }
 
 export function wireText(value: string | Uint8Array, what: string): string {
@@ -148,7 +150,15 @@ export function nestsPastGoDepth(text: string): boolean {
   return false;
 }
 
-export function readNativeJson(text: string): unknown {
+/** What the value of a JSON object does not show: its text, and whether it names a member twice. */
+export interface NativeJsonSource {
+  readonly text: string;
+  readonly doubled: boolean;
+}
+
+/** The value of the JSON `text` as Go reads it: of a member that an object names twice it keeps the
+ *  last, as encoding/json does. It gives `sources` the source of each object. */
+export function readNativeJson(text: string, sources?: WeakMap<object, NativeJsonSource>): unknown {
   if (nestsPastGoDepth(text)) {
     throw new SyntaxError(
       `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
@@ -182,18 +192,18 @@ export function readNativeJson(text: string): unknown {
     skipBlank();
     switch (text[at]) {
       case "{": {
-        at++;
+        const start = at++;
         const object: Record<string, unknown> = {};
+        let doubled = false;
         skipBlank();
-        if (text[at] === "}") {
-          at++;
-          return object;
-        }
-        for (;;) {
+        let open = text[at] !== "}";
+        if (!open) at++;
+        while (open) {
           skipBlank();
           const key = readString();
           skipBlank();
           at++;
+          doubled ||= Object.hasOwn(object, key);
           Object.defineProperty(object, key, {
             value: readValue(),
             writable: true,
@@ -201,8 +211,10 @@ export function readNativeJson(text: string): unknown {
             configurable: true,
           });
           skipBlank();
-          if (text[at++] === "}") return object;
+          open = text[at++] !== "}";
         }
+        sources?.set(object, { text: text.slice(start, at), doubled });
+        return object;
       }
       case "[": {
         at++;

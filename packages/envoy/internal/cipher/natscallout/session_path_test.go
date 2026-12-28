@@ -63,16 +63,38 @@ func requirePathRefusal(t *testing.T, err error, session, label string) *Refusal
 
 func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 	t.Parallel()
-	today := natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames"},
-		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"},
-	}
 	for name, paths := range map[string]pathsFunc{"no stored paths": nil, "stored on legacy": onPath(sessionpath.Legacy)} {
 		t.Run(name, func(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
-			require.Equal(t, today, decision.Grant)
+			require.Equal(t, sessionAnswer(t, a), decision.Grant)
+		})
+	}
+}
+
+func TestRoleSendsStayWithASessionOnLegacy(t *testing.T) {
+	t.Parallel()
+	a := newSession(t, "ses_a", 15*time.Minute)
+	send, _ := roleSubjects(t, a)
+	for name, row := range map[string]struct {
+		admission sessionpath.Admission
+		want      natsgrant.Permissions
+	}{
+		"legacy": {sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("a-link")}, sessionAnswer(t, a)},
+		"native-with-a-program-from-before": {sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("a-link"), TwoSubscribes: true}, natsgrant.Permissions{
+			Publish:     []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames"},
+			Subscribe:   []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"},
+			PublishDeny: []string{">"},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: pathAnswer(row.admission, nil, nil), NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
+			require.NoError(t, err)
+			require.Equal(t, row.want, decision.Grant)
+			sends := matchesAny(decision.Grant.Publish, send, true) && !matchesAny(decision.Grant.PublishDeny, send, false)
+			require.Equal(t, row.admission.Path == sessionpath.Legacy, sends, "whether the session may send to a role")
 		})
 	}
 }

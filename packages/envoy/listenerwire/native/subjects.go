@@ -17,6 +17,12 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
+// ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
+// some project's mailbox subject can name.
+func ValidRole(role string) bool {
+	return len(role) <= RoleMaxBytes && ValidSubjectToken(role)
+}
+
 func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
@@ -78,6 +84,10 @@ func underRole(prefix, project, role string) (string, error) {
 	}
 	return bounded(prefix + project + "." + role)
 }
+
+// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
+// those of every session.
+const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
 
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)
@@ -146,7 +156,8 @@ func RoleCallSubject(verb, sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
 }
 
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads the held roles that
+// the service serves.
 func RoleHoldersSubject(identity string) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: identity %q is not one subject token", identity)

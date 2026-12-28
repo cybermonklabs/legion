@@ -51,7 +51,16 @@
           "token_type": "DPoP",
           "expires_in": 3600,
           "credential_id": "cred-pod-1",
-          "credential_expires_at": "2026-12-01T00:00:00Z"
+          "credential_expires_at": "2026-12-01T00:00:00Z",
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "owner": "legion-example",
+            "binding_generation": 0,
+            "on_behalf_of": "person:a&b@example.com"
+          }
         }
       },
       "expect": {
@@ -61,7 +70,16 @@
           "token_type": "DPoP",
           "expires_in": 3600,
           "credential_id": "cred-pod-1",
-          "credential_expires_at": "2026-12-01T00:00:00Z"
+          "credential_expires_at": "2026-12-01T00:00:00Z",
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "owner": "legion-example",
+            "binding_generation": 0,
+            "on_behalf_of": "person:a&b@example.com"
+          }
         }
       }
     },

@@ -126,8 +126,8 @@ var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM
 // With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
 // reads of the control store, its reply prefix and the callout's timeout: the render of
 // defaultRenderInput differs from that frozen text only by the entries of its publish denies that
-// name a barrier, by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
+// name a barrier, by the two reads, which stand in the publish allow list of the user built on
+// natsgrant.Dispatch and in no other user's, by that user's subscribe of its reply prefix, and by the
 // line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
 // no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
 // subscribe and the render without them carry the same pod-template annotations, so they roll no
@@ -146,11 +146,11 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
-	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"`
+	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that hold the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
 	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
-	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
+	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {

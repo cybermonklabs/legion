@@ -2,7 +2,14 @@ import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import { isWellFormedText, isWholeNumber, readNativeJson, wireText } from "./envoy-native-text";
+import {
+  compareUtf8,
+  isWellFormedText,
+  isWholeNumber,
+  type NativeJsonSource,
+  readNativeJson,
+  wireText,
+} from "./envoy-native-text";
 
 type Fields = Record<string, unknown>;
 
@@ -18,27 +25,22 @@ export function bodyText(what: string, body: string | Uint8Array): string {
   }
 }
 
-export function readBody(what: string, body: string | Uint8Array, maxBytes?: number): unknown {
+export function readBody(
+  what: string,
+  body: string | Uint8Array,
+  maxBytes?: number,
+  sources?: WeakMap<object, NativeJsonSource>
+): unknown {
   if (maxBytes !== undefined) {
     const bytes = typeof body === "string" ? utf8Bytes(body) : body.length;
     if (bytes > maxBytes) throw new Error(`${what}: an encoding longer than ${maxBytes} bytes`);
   }
   const text = bodyText(what, body);
   try {
-    return readNativeJson(text);
+    return readNativeJson(text, sources);
   } catch (error) {
     throw new Error(`${what}: not JSON: ${(error as Error).message}`);
   }
-}
-
-function precedesInUtf8(a: string, b: string): boolean {
-  for (let at = 0; at < a.length && at < b.length; ) {
-    const x = a.codePointAt(at) as number;
-    const y = b.codePointAt(at) as number;
-    if (x !== y) return x < y;
-    at += x > 0xffff ? 2 : 1;
-  }
-  return a.length < b.length;
 }
 
 export class RecordReader {
@@ -47,8 +49,13 @@ export class RecordReader {
     private readonly fields: Fields
   ) {}
 
-  static parse(what: string, body: string | Uint8Array, maxBytes?: number): RecordReader {
-    return RecordReader.of(what, readBody(what, body, maxBytes));
+  static parse(
+    what: string,
+    body: string | Uint8Array,
+    maxBytes?: number,
+    sources?: WeakMap<object, NativeJsonSource>
+  ): RecordReader {
+    return RecordReader.of(what, readBody(what, body, maxBytes, sources));
   }
 
   static of(what: string, value: unknown): RecordReader {
@@ -66,7 +73,7 @@ export class RecordReader {
     let unknown: string | undefined;
     for (const key of Object.keys(this.fields)) {
       if (required.includes(key) || optional.includes(key)) continue;
-      if (unknown === undefined || precedesInUtf8(key, unknown)) unknown = key;
+      if (unknown === undefined || compareUtf8(key, unknown) < 0) unknown = key;
     }
     if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
     for (const key of required) {
@@ -77,6 +84,10 @@ export class RecordReader {
 
   has(key: string): boolean {
     return key in this.fields;
+  }
+
+  value(key: string): unknown {
+    return this.fields[key];
   }
 
   isNull(key: string): boolean {
