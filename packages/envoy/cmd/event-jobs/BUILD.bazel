@@ -73,6 +73,7 @@ go_test(
         "gitfacts_proofs_test.go",
         "gitfacts_test.go",
         "main_test.go",
+        "quotation_categories_test.go",
         "rocq_test.go",
     ],
     args = [

@@ -17,16 +17,20 @@ type leanGrammar struct {
 	rewrites      bool
 	interpolators []string
 
-	command     string
-	declaration []leanToken
-	last        leanToken
-	modifies    bool
-	parsers     leanParserScope
-	startsType  bool
-	parserType  string
+	command       string
+	declaration   []leanToken
+	last          leanToken
+	modifies      bool
+	parsers       leanParserScope
+	startsType    bool
+	parserType    string
+	quotationOpen bool
 }
 
-func (g *leanGrammar) read(token leanToken) {
+func (g *leanGrammar) read(token leanToken, rest []byte) {
+	atQuotationStart := g.quotationOpen
+	g.quotationOpen = string(token.text) == "(" && !token.beginsLine &&
+		token.column == g.last.column+len(g.last.text) && (string(g.last.text) == "`" || string(g.last.text) == "``")
 	g.parserType = ""
 	if g.last.kind == leanAttributeRegistration {
 		if !token.beginsLine && token.isName() && !bytes.Contains(token.text, []byte("«")) {
@@ -42,7 +46,7 @@ func (g *leanGrammar) read(token leanToken) {
 	}
 	switch {
 	case g.parsers.refers(token, g.last, g.command != "") || token.kind == leanRaw:
-		g.raw = true
+		g.raw = g.raw || !atQuotationStart || !g.parserQuotationCategory(token, rest)
 	case (token.kind == leanGrammarCommand || token.kind == leanAttributeRegistration) && !token.inAttribute:
 		starts := token.beginsLine && g.last.kind != leanBar || leanCommandAttach[string(g.last.text)]
 		if g.last.kind == leanModifier {
@@ -69,6 +73,19 @@ func (g *leanGrammar) read(token leanToken) {
 		g.modifies = false
 	}
 	g.last = token
+}
+
+func (g *leanGrammar) parserQuotationCategory(token leanToken, rest []byte) bool {
+	if token.kind != leanName || g.rewritesPlaceholder(token) {
+		return false
+	}
+	name := strings.TrimPrefix(string(leanPlainName(token.text)), "_root_.")
+	if !strings.HasPrefix(name, "Lean.Parser.") {
+		return false
+	}
+	lexer := leanLexer{rest: rest}
+	separator, _, _ := lexer.word()
+	return separator == "|" && !bytes.HasPrefix(lexer.rest, []byte(">"))
 }
 
 func (g *leanGrammar) declare(ended bool) {

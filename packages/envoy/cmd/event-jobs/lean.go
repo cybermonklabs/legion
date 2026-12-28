@@ -125,7 +125,7 @@ func scanLean(text []byte, interpolators map[string]bool, declarations *leanDecl
 		if token.kind == leanBlank {
 			continue
 		}
-		grammar.read(token)
+		grammar.read(token, lexer.rest)
 		if reader != nil && !inInterpolation {
 			if reader.parserTypes != nil {
 				reader.observeParserType(token, lexer.rest, &grammar)
