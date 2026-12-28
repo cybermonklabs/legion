@@ -511,3 +511,17 @@ func requireNoSessionPastTheBound(t *testing.T, database *store.Store) {
 		t.Errorf("event_recipients holds %d session row(s) past the %d-byte bound, want none", long, native.NativeSessionIDMaxBytes)
 	}
 }
+
+func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every copy of %s (unpublished, unsettled)", issueKey, commentID), func() ([2]int, bool) {
+		var unpublished, unsettled int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from events where issue_key = $1 and published_at is null),
+			       (select count(*) from comment_fallback_copies where comment_id = $2 and settled_at is null)
+		`, issueKey, commentID).Scan(&unpublished, &unsettled); err != nil {
+			t.Fatalf("count the outbox's work on %s: %v", issueKey, err)
+		}
+		return [2]int{unpublished, unsettled}, unpublished == 0 && unsettled == 0
+	})
+}

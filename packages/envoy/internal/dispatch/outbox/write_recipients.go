@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -129,7 +130,7 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 		answer.Subjects = append(answer.Subjects, subject)
 		return
 	}
-	id, ok := sessionOfSubject(subject)
+	id, ok := subjectnames.AgentSession(subject)
 	if ok {
 		answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 	}
