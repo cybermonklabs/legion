@@ -813,8 +813,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		case info.host == s.gitHubAPIHost:
 			result.rate.class, result.rate.gap = result.refusal.Class()
 			fields = append(fields, result.rate.fields()...)
-		case info.host == gitHubGitHost && result.upstreamStatus == http.StatusTooManyRequests:
-			fields = append(fields, "class", githubrate.GitTransportClass)
+		// MUTANT: a 429 of git's own transport names no class.
 		}
 		if aborted {
 			fields = append(fields, "aborted", true)
