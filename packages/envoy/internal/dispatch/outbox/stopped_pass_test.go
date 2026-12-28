@@ -903,7 +903,7 @@ func TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure(t *testing.T) {
 	cancel()
 	cut := fmt.Errorf("the handover the stop cut: %w", ctx.Err())
 
-	if verdict := judgeSend(ctx, deps, cut, &roleForward{keptFor: "reviewer"}, "expired copy"); verdict != (sendVerdict{outcome: sendReleased}) {
+	if verdict := judgeSend(ctx, deps, cut, "expired copy"); verdict != (sendVerdict{outcome: sendReleased}) {
 		t.Errorf("a send the pass's own stop ended is judged %+v, want it released at once", verdict)
 	}
 	if lines := recorder.Records(); len(lines) != 0 {
