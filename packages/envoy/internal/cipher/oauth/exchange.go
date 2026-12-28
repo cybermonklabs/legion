@@ -216,8 +216,20 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {
 			return nil, fmt.Errorf("oauth: a subject token signed with %q is refused: its issuer signs with a published key", token.SignatureAlgorithm)
 		}
+		if endless(token.Claims.ToMapClaims()) {
+			return nil, errors.New("oauth: a subject token whose exp is null, 0 or after the year 9999 is refused")
+		}
 		return keys.Key(ctx, token.KeyID, string(token.SignatureAlgorithm))
 	}
+}
+
+// endless reports whether claims name an exp outside the range that the exchange takes: null, one that is
+// read as 0, or one after oidc.MaxNumericDate. An exp that is absent, that is no number or that has passed
+// is left to the checks that follow.
+func endless(claims jwt.MapClaims) bool {
+	_, named := claims["exp"]
+	exp, err := claims.GetExpirationTime()
+	return named && err == nil && (exp.Int64() == 0 || exp.Int64() > oidc.MaxNumericDate)
 }
 
 var errIssuerNotTaken = errors.New("oauth: the subject token's iss names no issuer the exchange takes")
