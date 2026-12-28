@@ -178,15 +178,18 @@ session that subscribed to an issue's topic subscribed for exactly that activity
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
 hours the stream still holds shows no receipts.
 
-`lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when an
-answer to a person is not stored: the post, the answer's text and the command that sends it. After a
-write that may have landed, it says to read the conversation first. `sendDispatchAnswer`
-(`@legion/envoy-client/host/dispatch-answer`) sends an answer for a host with records and tells the
-session: it waits 1 s after the first failed try, doubles each wait up to one minute, and ends when
-Dispatch stores the answer, refuses it for good, or the session ends. It gives `post` the options of
-a client that sends one request, for `postDeliveryReply` to take. After ten minutes without an
-accepted sign-in, `waitingAnswerNotice` says once that the answer waits and is sent by itself. Each
-notice has an id made from the attempt. Where `beforeRecord` is set, the host's `tell` ends only once
+`lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
+try of an answer to a direct post, or to a message outside an issue, is stored: the post, the
+answer's text and the command that sends it. After a write that may have landed, it says to read the
+conversation first.
+
+`sendDispatchAnswer` (`@legion/envoy-client/host/dispatch-answer`) sends an answer for a host with
+records and tells the session: it waits 1 s after the first failed try, doubles each wait up to one
+minute, and ends when Dispatch stores the answer, refuses it for good, or the session ends. It gives
+`post` the options of a client that sends one request, for `postDeliveryReply` to take. It tells of
+an answer to any post of a person that is not stored (`unstoredAnswerNotice`), with the words of
+`lostAnswerNotice`. After ten minutes without an accepted sign-in, `waitingAnswerNotice` says once
+that the answer waits and is sent by itself. Each notice has an id made from the attempt. Where `beforeRecord` is set, the host's `tell` ends only once
 the notice is on disk, because the caller records the answer next.
 
 ## Consumer delivery
