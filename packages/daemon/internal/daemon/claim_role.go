@@ -135,7 +135,7 @@ func preparationOfRun(ctx context.Context, tx pgx.Tx, records record.Store, plan
 		return "", nil
 	}
 	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
-	given, _, err := record.ResolvePreparation(ctx, tx, records, planned, run.Ref.Task(), place, run.Entry.GivenPull)
+	given, _, err := record.ResolveRunPreparation(ctx, tx, records, planned, run)
 	if err != nil {
 		return "", err
 	}

@@ -379,6 +379,9 @@ func TestAMigratedLaterReviewerPreparesItsBranchOrReadsItsBoundPullRequest(t *te
 					generation, position, keptAttempt, forkHead, plannerStarts, roles)
 			}
 			if !tc.bound {
+				if offered, from, ok := workingCopyStart(step.text); !ok || offered != branch || from == "" {
+					t.Errorf("the migrated reviewer's brief offers no working-copy preparation for %s: %q", branch, step.text)
+				}
 				number := r.prepareTaskBranch(c, step)
 				head := r.repo.Head(t, branch)
 				if !r.ancestor(input, head) {
@@ -427,7 +430,164 @@ func TestAMigratedLaterReviewerPreparesItsBranchOrReadsItsBoundPullRequest(t *te
 	}
 }
 
+func TestAnOpenV34ReviewerResumesAtItsSavedStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		bound bool
+	}{
+		{name: "unbound"},
+		{name: "bound", bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, input, _ := seedV34LaterReviewer(t, tc.bound, true)
+			ctx, pool := t.Context(), r.st.Pool()
+			reviewer := r.token(claim.RoleReviewer)
+			branch := claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
+			number := r.openPullOf(branch)
+			if (number != 0) != tc.bound {
+				t.Fatalf("the release fixture has pull request number %d on %s, want bound=%t", number, branch, tc.bound)
+			}
+
+			readStartedAt := func(mark record.StepRun, end string) time.Time {
+				t.Helper()
+				var started time.Time
+				var starts int
+				var steps string
+				if err := pool.QueryRow(ctx, `select s.started_at,
+					(select count(*) from step_starts p where p.issue = s.issue and p.task = s.task and (s.run = 'open' or p.kind = 'step')),
+					(select string_agg(role, ' ' order by position) from plan_steps where issue = s.issue and generation = s.generation and task = s.task)
+					from step_starts s join plan_tasks t using (issue, generation, task)
+					where s.issue = $1 and s.generation = 1 and s.task = 'join' and s.kind = 'step' and s.place = 2
+					and s.starts = 1 and s.entry = 1 and s.claim = $2 and s.role = 'reviewer'
+					and s.branch = $5 and s.run = $6 and s.end_commit = $7
+					and not s.given_pull_known and s.given_pull_repo = '' and s.given_pull_number = 0
+					and coalesce(s.pr_number, 0) = $3 and coalesce(s.pr_repo, '') = case when $3 = 0 then '' else $4::text end
+					and (select coalesce(max(p.number), 0) from pull_requests p where p.issue = s.issue and p.branch = s.branch) = $3
+					and ($6 = 'ended' or (t.state = 'running' and t.running_kind = 'step' and t.position = 2 and t.step_wait = ''))
+					and exists (select 1 from step_starts p where (p.issue, p.generation, p.task) = (s.issue, s.generation, s.task)
+						and p.kind = 'step' and p.place = 1 and p.role = 'planner' and p.run = 'ended')`,
+					r.key, reviewer, number, liveRepo, branch, mark, end).Scan(&started, &starts, &steps); err != nil {
+					runs := textRows(t, pool, `select row(generation, kind, place, starts, claim, entry, started_at, run,
+						given_pull_known, given_pull_repo, given_pull_number, pr_repo, pr_number, start_commit, end_commit, start_totals)::text
+						from step_starts where issue = $1 and task = 'join' order by generation, kind, place, starts`, r.key)
+					t.Fatalf("read the original reviewer run at generation 1, step 2, start 1, entry 1, %s at %q with unknown pull selection and pull request %d: %v; saved starts: %q", mark, end, number, err, runs)
+				}
+				if started.IsZero() || starts != 2 || steps != "planner reviewer" {
+					t.Fatalf("the saved task has start time %v, %d step starts and steps %q; want the ended planner and the original reviewer", started, starts, steps)
+				}
+				return started
+			}
+			started := readStartedAt(record.RunOpen, "")
+			var lastStart int64
+			if err := pool.QueryRow(ctx, `select last_start_row from claims
+				where token = $1 and issue = $2 and role = 'reviewer' and state = 'queued' and given_entry = 0`,
+				reviewer, r.key).Scan(&lastStart); err != nil || lastStart != 0 {
+				t.Fatalf("the original reviewer claim's last start = %d, %v; want a queued claim still owed its first start", lastStart, err)
+			}
+			r.boot()
+			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the boot to take the saved reviewer's start", func() bool {
+				c, found, err := r.st.ReadClaim(ctx, reviewer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return found && c.LastStartRow > 0
+			})
+			if got := readStartedAt(record.RunOpen, ""); !got.Equal(started) {
+				t.Fatalf("after boot the review run started at %v, want the original start at %v", got, started)
+			}
+			wantGrant := branch
+			if tc.bound {
+				wantGrant = ""
+			}
+			if grant, err := branchPreparationOf(r.st)(ctx, r.key, claim.RoleReviewer, reviewer); err != nil || grant != wantGrant {
+				t.Fatalf("the original open reviewer's preparation branch = %q, %v; want %q", grant, err, wantGrant)
+			}
+
+			c, step := r.stepWhere("the original open reviewer's brief", func(step taskStep) bool { return step.task == "join" })
+			if c.token != reviewer || step.place != 2 || step.phase != string(phase.Reviewing) || step.branch != branch ||
+				!strings.Contains(step.text, "Keep the saved review instructions.") {
+				t.Fatalf("the saved review went to %s: %+v; want %s at step 2 on %s with its saved instructions", c.token, step, reviewer, branch)
+			}
+			if got := readStartedAt(record.RunOpen, ""); !got.Equal(started) {
+				t.Fatalf("after delivery the review run started at %v, want the original start at %v", got, started)
+			}
+			if !tc.bound {
+				if offered, from, ok := workingCopyStart(step.text); !ok || offered != branch || from != input {
+					t.Fatalf("the original open reviewer's brief is missing `legion working-copy --branch %s --from %s`: %q", branch, input, step.text)
+				}
+				t.Logf("delivered working-copy command: `legion working-copy --branch %s --from %s`", branch, input)
+				number = r.prepareTaskBranch(c, step)
+				head := r.repo.Head(t, branch)
+				if !r.ancestor(input, head) {
+					t.Fatalf("prepared branch %s at %s lacks its saved input %s", branch, head, input)
+				}
+				if got := readStartedAt(record.RunOpen, ""); !got.Equal(started) {
+					t.Fatalf("after binding pull request #%d the review run started at %v, want the original start at %v", number, got, started)
+				}
+				answer := r.d.submitReview(api.ReviewSubmitRequest{GrantID: c.grant(), Event: record.ReviewApprove, Head: head, Body: "The saved input is present."})
+				if answer.Head != head {
+					t.Fatalf("the review records head %s, want %s", answer.Head, head)
+				}
+				r.waitPhase(phase.Merging)
+				r.completeReview(c, step, head)
+				if got := readStartedAt(record.RunEnded, head); !got.Equal(started) {
+					t.Fatalf("after handoff the review run started at %v, want the original start at %v", got, started)
+				}
+				if pulls := r.repo.PullRequests(); len(pulls) != 1 || pulls[0].Number != number || pulls[0].Head != branch {
+					t.Fatalf("GitHub holds %+v, want only the reviewer-created pull request %d on %s", pulls, number, branch)
+				}
+				t.Logf("the original generation 1, step 2, start 1, entry 1 completed on the only pull request %s#%d, on %s at %s", liveRepo, number, branch, head)
+				postReview := textRows(t, pool, `select row(kind, starts, role, run)::text from step_starts
+					where issue = $1 and generation = 1 and task = 'join' and kind <> 'step' order by kind, starts`, r.key)
+				t.Logf("post-review runs: %q", postReview)
+				return
+			}
+			if strings.Contains(step.text, "`legion working-copy --branch ") || strings.Contains(step.text, "`gh pr create") {
+				t.Fatalf("the original open reviewer was offered preparation despite its bound pull request: %q", step.text)
+			}
+			var launches int
+			for _, call := range r.rt.Calls() {
+				if (call.Method != "Spawn" && call.Method != "Resume") || call.Spec.Claim != reviewer {
+					continue
+				}
+				launches++
+				if call.Spec.ReviewHead != input || call.Spec.PrepareBranch != "" {
+					t.Fatalf("the bound reviewer launched at %q preparing %q, want review of original pull request #%d at %s",
+						call.Spec.ReviewHead, call.Spec.PrepareBranch, number, input)
+				}
+			}
+			if launches != 1 {
+				t.Fatalf("the original bound reviewer launched %d times, want one launch", launches)
+			}
+			if pulls := r.repo.PullRequests(); len(pulls) != 1 || pulls[0].Number != number || pulls[0].Head != branch {
+				t.Fatalf("GitHub holds %+v, want only the original pull request %d on %s", pulls, number, branch)
+			}
+			t.Logf("the reviewer launched on the original %s#%d at %s", liveRepo, number, input)
+			c.endTurn()
+		})
+	}
+}
+
 func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int) {
+	t.Helper()
+	r, input, attempt := seedV34LaterReviewer(t, bound, false)
+	ctx, st := t.Context(), r.st
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the database with its saved reviewer: %v", err)
+	}
+	var legacyWriter bool
+	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch')`, r.key).Scan(&legacyWriter); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.taskRows()["join"]; legacyWriter || row.position != 2 || row.wait != record.StepWaitJoin {
+		t.Fatalf("migration left the old writer=%t and join=%+v; want only the saved wait at position 2", legacyWriter, row)
+	}
+	return r, input, attempt
+}
+
+func seedV34LaterReviewer(t *testing.T, bound, openRun bool) (*tasksRig, string, int) {
 	t.Helper()
 	ctx := t.Context()
 	later := migrationsFrom(t, "20261223125516_pull_request_merge_read_fence.up.sql")[1:]
@@ -452,9 +612,11 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 
 	inputBranch, joinBranch := claim.IssueBranch(r.key), claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
 	input := r.repo.Commit(t, inputBranch, map[string]string{"a.txt": "the input to the saved review\n"}, "a passed before the migration")
+	if bound || openRun {
+		r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+joinBranch, input)
+	}
 	var pull struct{ Number int }
 	if bound {
-		r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+joinBranch, input)
 		request := httptest.NewRequest(http.MethodPost, "/repos/"+liveRepo+"/pulls", strings.NewReader(fmt.Sprintf(
 			`{"title":%q,"head":%q,"base":"main","body":%q}`, title, joinBranch, "Dispatch: "+r.key)))
 		reply := httptest.NewRecorder()
@@ -501,14 +663,6 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 			values ($1, 1, 'a', 'step', 1, 1, $2, $3, 'ended', 1, $4, 'implementer'),
 			       ($1, 1, 'join', 'step', 1, 1, $5, $3, 'ended', 1, $6, 'planner')`,
 			r.key, r.token(claim.RoleImplementer), now, inputBranch, r.token(claim.RolePlanner), joinBranch)
-		var err error
-		attempt, err = recordtest.SeedLegacyJoinWait(ctx, tx, r.key, 1, "join", now)
-		if err != nil {
-			return err
-		}
-		saved := fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: reviewing. Task: join. Step 2 of 2: reviewer. Keep the saved review instructions.",
-			joinBranch, r.taskDir(joinBranch), title, r.key)
-		begin := record.WaitedStart{StartTask: saved, StepWaitFrom: phase.Reviewing}
 		if bound {
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Generation: 1, Task: "join",
 				Repo: liveRepo, Number: pull.Number, Branch: joinBranch, Base: "main", State: record.PullRequestOpen,
@@ -516,6 +670,43 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 				return err
 			}
 		}
+		saved := fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: reviewing. Task: join. Step 2 of 2: reviewer. Keep the saved review instructions.",
+			joinBranch, r.taskDir(joinBranch), title, r.key)
+		if openRun {
+			reviewer := r.token(claim.RoleReviewer)
+			place := record.StepPlace{Task: "join", Kind: record.PlaceStep, Place: 2}
+			kept := record.StepRecord{ID: workflow.StepID(r.key, 1, place, 1), Task: "join", Kind: record.PlaceStep,
+				Step: 2, Role: "reviewer", Type: "review", Agent: string(reviewer), Generation: 1, StartedAt: &now}
+			startHead := ""
+			if bound {
+				startHead = input
+				kept.StartCommit = &startHead
+			}
+			row, err := json.Marshal(kept)
+			if err != nil {
+				return err
+			}
+			exec(`update plan_tasks set join_attempt = 1, joined_head = $2, joined_inputs = jsonb_build_object('a', $2::text)
+				where issue = $1 and generation = 1 and task = 'join'`, r.key, input)
+			exec(`insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
+				values ($1, 'reviewer', $2, '', '', 'join', 2)`, r.key, reviewer)
+			exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, tree_epoch,
+				launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, $2, $3, $3, 'reviewer', 0, '', '', 'queued', 1, 0, 0, 0, 0)`, reviewer, r.project, r.key)
+			exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task,
+				given_task, entry_from, plan_artifact, plan_version, branch, pr_repo, pr_number, role, record, start_commit, start_totals)
+				values ($1, 1, 'join', 'step', 2, 1, $2, $3, 'open', 1, $4, $4, 'planning', $5, 1, $6,
+				case when $7::integer > 0 then $8::text end, nullif($7, 0), 'reviewer', $9, $10,
+				'{"generation":0,"live":false,"fromZero":0}'::jsonb)`,
+				r.key, reviewer, now, saved, artifact, joinBranch, pull.Number, liveRepo, row, startHead)
+			return nil
+		}
+		var err error
+		attempt, err = recordtest.SeedLegacyJoinWait(ctx, tx, r.key, 1, "join", now)
+		if err != nil {
+			return err
+		}
+		begin := record.WaitedStart{StartTask: saved, StepWaitFrom: phase.Reviewing}
 		if err := r.records.KeepWaitedStart(ctx, tx, r.key, 1, "join", begin); err != nil {
 			return err
 		}
@@ -524,17 +715,7 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 			r.key, attempt, now)
 		return nil
 	}); err != nil {
-		t.Fatalf("seed the previous release's waiting reviewer: %v", err)
-	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the database with its saved reviewer: %v", err)
-	}
-	var legacyWriter bool
-	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch')`, r.key).Scan(&legacyWriter); err != nil {
-		t.Fatal(err)
-	}
-	if row := r.taskRows()["join"]; legacyWriter || row.position != 2 || row.wait != record.StepWaitJoin {
-		t.Fatalf("migration left the old writer=%t and join=%+v; want only the saved wait at position 2", legacyWriter, row)
+		t.Fatalf("seed the previous release's reviewer: %v", err)
 	}
 	return r, input, attempt
 }

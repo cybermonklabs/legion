@@ -117,6 +117,22 @@ func ResolvePreparation(ctx context.Context, tx pgx.Tx, store Store, plan *Store
 	if _, requiresMissingPull := plan.branchPreparationAt(task.String(), place); !requiresMissingPull {
 		return given, nil, nil
 	}
+	return readPreparationPull(ctx, tx, store, task, given)
+}
+
+// ResolveRunPreparation also resolves an open later reviewer's unknown selection.
+func ResolveRunPreparation(ctx context.Context, tx pgx.Tx, store Store, plan *StoredPlan, run Run) (PullRequestSnapshot, *PullRequest, error) {
+	task, place, given := run.Ref.Task(), run.Ref.Place().TaskPlace(), run.Entry.GivenPull
+	if run.Mark != RunOpen || given.Known || task.zero() || !plan.PreparationBarred(task.String(), place) {
+		return ResolvePreparation(ctx, tx, store, plan, task, place, given)
+	}
+	if bound := run.PullRequest; bound != nil {
+		return PullRequestSnapshot{Known: true, Repo: bound.Repo, Number: bound.Number}, nil, nil
+	}
+	return readPreparationPull(ctx, tx, store, task, given)
+}
+
+func readPreparationPull(ctx context.Context, tx pgx.Tx, store Store, task TaskID, given PullRequestSnapshot) (PullRequestSnapshot, *PullRequest, error) {
 	current, err := store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil {
 		return given, nil, err

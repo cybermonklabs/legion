@@ -209,7 +209,7 @@ func (s *server) completionPushes(ctx context.Context, tx pgx.Tx, p completionPo
 	if !ok || p.plan.Implements(p.task) {
 		return false, nil
 	}
-	given, _, err := record.ResolvePreparation(ctx, tx, s.records, p.plan, p.taskID, place, p.run.Entry.GivenPull)
+	given, _, err := record.ResolveRunPreparation(ctx, tx, s.records, p.plan, p.run)
 	if err != nil {
 		return false, err
 	}

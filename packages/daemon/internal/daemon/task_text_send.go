@@ -138,7 +138,7 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 			branch := active.BranchOf(issue.Key)
 			given := run.Entry.GivenPull
 			if place.Kind == record.PlaceStep {
-				given, own, err = record.ResolvePreparation(ctx, tx, records, stored, active.ID, place, given)
+				given, own, err = record.ResolveRunPreparation(ctx, tx, records, stored, run)
 				if err != nil {
 					return "", err
 				}
