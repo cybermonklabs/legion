@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { hasReadingPane, isPhone } from "./reading-pane";
-import { clickExpandedControl, expandedState, settledState } from "./settled";
+import { clickExpandedControl, expandedState, setExpanded, settledState } from "./settled";
 
 export function inboxList(within: Page | Locator): Locator {
   return within.getByTestId("inbox-list");
@@ -123,6 +123,14 @@ export async function headControls(page: Page): Promise<Locator> {
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
   return headControls(page);
+}
+
+export async function openPageControl(page: Page): Promise<Locator> {
+  const surface = hasReadingPane(page) ? inboxPane(page) : readingView(page);
+  const head = surface.locator("[data-ask-card-head]").first();
+  await expect(head, "the open row's frame head").toBeVisible();
+  await setExpanded("the frame head's menu", head.locator("[data-ask-more]").first(), "open");
+  return head.getByRole("link", { exact: true, name: "Open page" });
 }
 
 export function listScrollTop(page: Page): Promise<number> {

@@ -349,6 +349,18 @@ export function putProjectDefaultRepository(
   );
 }
 
+export function putIssueDesignGates(
+  issue: string,
+  gates: Body<"/api/v1/issues/{key}/design-gates", "put">["gates"],
+  options: ApiOptions = {}
+) {
+  return put(
+    "/api/v1/issues/{key}/design-gates",
+    { body: { gates }, params: { key: issue } },
+    options
+  );
+}
+
 export async function mintAgentToken(name: string, login: string): Promise<string> {
   const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
   return minted.token;

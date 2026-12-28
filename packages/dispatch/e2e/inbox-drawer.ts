@@ -1,7 +1,8 @@
-import type { Locator, Page, TestInfo } from "@playwright/test";
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { settledState } from "./settled";
 
 export const session = {
   actor: { id: "e2e-inbox-drawer", kind: "session" as const },
@@ -21,6 +22,18 @@ export async function seedAsk(question: string): Promise<{ askId: string; issueK
 
 export function drawer(page: Page) {
   return page.getByRole("dialog", { name: "Inbox" });
+}
+
+export async function openDrawerRow(page: Page, rowId: string): Promise<void> {
+  const row = drawer(page).locator(`[data-inbox-row="${rowId}"]`).first();
+  const card = row.locator("[data-ask-card], [data-inbox-thread-body]").first();
+  const age = row.locator("time").first();
+  const state = await settledState(`the drawer's row ${rowId}`, [
+    ["open", card],
+    ["closed", age],
+  ]);
+  if (state === "closed") await age.click();
+  await expect(card, `the drawer's row ${rowId}, opened as its card`).toBeVisible();
 }
 
 export function peekTrigger(page: Page): Locator {

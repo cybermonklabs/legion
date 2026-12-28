@@ -18,6 +18,7 @@ import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
 import { asUser, signIn } from "./users";
+import "./inbox-layout-widths-shipping";
 
 /** Where the Inbox has `id` open: the reading view's row below the split width, the selected
  *  row beside the column from it, and the address's `item` at both. Beside the column the row

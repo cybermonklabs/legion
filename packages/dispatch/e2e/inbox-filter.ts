@@ -1,12 +1,16 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
-import { control, openFilterPanel, rowControls } from "./filters";
+import { control, openDisplayMenu, openFilterPanel, rowControls } from "./filters";
 import { isPhone } from "./reading-pane";
 import { clickWithRendererDiagnosis, expandedState, setExpanded, settledState } from "./settled";
 
 export function assigneeFilter(page: Page): Locator {
   return page.getByRole("button", { name: "Filter by assignee" });
+}
+
+export function assigneeValue(page: Page): Locator {
+  return assigneeFilter(page).locator(":scope > span").nth(1);
 }
 
 export function assigneeOptions(page: Page): Locator {
@@ -51,6 +55,18 @@ export async function pressDone(
     shows === "done" ? /^Done$/ : /^Inbox\b/
   );
   await hidePhoneOptions(page);
+}
+
+export async function showDone(page: Page, shown: boolean): Promise<void> {
+  const previous = new URL(page.url()).searchParams.get("show");
+  if ((previous === "done") !== shown) await pressDone(page, shown ? "done" : "inbox");
+  await expect.poll(() => new URL(page.url()).searchParams.get("show")).toBe(shown ? "done" : null);
+}
+
+export async function openViewFields(page: Page): Promise<Locator> {
+  if (!isPhone(page)) return openDisplayMenu(page);
+  await showPhoneOptions(page);
+  return page.getByRole("dialog", { exact: true, name: "Inbox options" }).locator("[data-view-fields]");
 }
 
 export async function openFilterFields(page: Page): Promise<Locator> {

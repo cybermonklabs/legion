@@ -145,6 +145,43 @@ export async function chooseDisplay(
   await displayChoice(await openDisplayMenu(page, label), section, value).click();
 }
 
+export function viewFieldRow(container: Locator, section: string): Locator {
+  return container
+    .locator("[data-field-row][aria-expanded]")
+    .filter({ has: container.page().getByText(section, { exact: true }) });
+}
+
+export async function openViewField(container: Locator, section: string): Promise<Locator> {
+  const row = viewFieldRow(container, section);
+  await setExpanded(`the View's ${section} row`, row, "open");
+  const choices = container.getByRole("group", { exact: true, name: section });
+  await expect(choices).toHaveCount(1);
+  return choices;
+}
+
+export async function chooseViewField(container: Locator, section: string, value: string): Promise<void> {
+  const choices = await openViewField(container, section);
+  await choices.locator("label", {
+    has: container.page().locator(`input[type="radio"][value="${value}"]`),
+  }).click();
+  await expect(choices).toHaveCount(0);
+}
+
+export async function showDismissedInDrawer(page: Page, drawer: Locator): Promise<void> {
+  const more = control(controlRow(drawer), CONTROL.moreMenu);
+  await setExpanded("the drawer's More", more, "open");
+  const dismissed = page
+    .getByRole("menu", { exact: true, name: "More" })
+    .getByRole("menuitemcheckbox", { exact: true, name: "Dismissed" });
+  const state = await settledState("the drawer's Dismissed item", [
+    ["checked", dismissed.and(page.locator('[aria-checked="true"]'))],
+    ["unchecked", dismissed.and(page.locator('[aria-checked="false"]'))],
+  ]);
+  if (state === "unchecked") await dismissed.click();
+  await expect(dismissed).toHaveAttribute("aria-checked", "true");
+  await shutMore(drawer);
+}
+
 export function filterPicker(page: Page, picker: "Claimed by" | "Labels" | "Status"): Locator {
   return page
     .getByRole("button", {
