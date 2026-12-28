@@ -160,8 +160,9 @@ A fact passes through one pipeline:
 - A step run's task, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run.
 
-- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
+- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`.
   The daemon writes the rules of that submission into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
+  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer; the footer names the entry only where the reviewer's claim serves one when it submits.
 
 - A review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
   One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
@@ -297,6 +298,10 @@ A fact passes through one pipeline:
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
+- An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.
+  Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
+  A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
+
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.
@@ -332,6 +337,8 @@ A fact passes through one pipeline:
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write that lane, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A decision stays away while the approval that replaced it stands in its gate.
+  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
   The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.

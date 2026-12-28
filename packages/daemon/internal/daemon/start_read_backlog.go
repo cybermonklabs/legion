@@ -14,7 +14,7 @@ const (
 )
 
 type githubBacklog interface {
-	StreamPoint(ctx context.Context) (intake.StreamPoint, error)
+	DispatchTarget(ctx context.Context) (int64, error)
 	GitHubCaughtUp(ctx context.Context, through int64) (intake.GitHubCatchUp, error)
 }
 
@@ -33,14 +33,13 @@ func (w *workflowRuntime) awaitGitHubBacklog(ctx context.Context) bool {
 	if backlog == nil {
 		return true
 	}
-	point, err := backlog.StreamPoint(ctx)
+	through, err := backlog.DispatchTarget(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("start read: the notification stream's last sequence could not be read, so the start reads without waiting for the GitHub backlog", "error", err)
 		}
 		return false
 	}
-	through := int64(point.Seq)
 	bound, every := cmp.Or(w.catchUpBound, startReadCatchUpBound), cmp.Or(w.catchUpEvery, startReadCatchUpEvery)
 	deadline := time.Now().Add(bound)
 	tick := time.NewTicker(every)

@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -243,5 +242,5 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 }
 
 func handoffConsumerName(token string) string {
-	return consumernames.DaemonHandoffName(token)
+	return "legion-go-" + token + "-answers"
 }

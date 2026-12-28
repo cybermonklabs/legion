@@ -1105,8 +1105,14 @@ What the daemon does depends on the original message:
   Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
   the daemon owes the architect that decision again. After `expired` it queues one new catch-up that
   names it. After `recipient_refused`, and for a tree whose architect can hear nothing now, as one
-  that is done or waits for its slot, the architect's next start names it. A decision that a newer
-  approval has replaced does not come back.
+  that is done or waits for its slot, the architect's next start names it. While the tree is in the
+  run that sent the catch-up, a decision that a newer approval has replaced does not come back as
+  long as that approval stands. A request for changes on a later version ends it, and the older
+  request may then come back beside the newer one. Once the tree was admitted again, and until its
+  design step is registered again, the daemon no longer holds what may have replaced a decision:
+  every request for changes and every answer comes back, and the catch-up tells the architect to
+  read each. The approval does not come back once the tree was admitted again, since the admission
+  has already kept the one that stands.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
   architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
@@ -1181,10 +1187,14 @@ daemon at its start.
 For those consumers, the NATS user the daemon connects as needs these permissions:
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
-`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
-more. That set cannot hold the delete of the daemon's earlier consumers (below), so a daemon user
-of either hub that should delete them sets `permissions` instead: the table's entries and that
-delete.
+`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table, and the hub
+adds the publish denies of the protected consumers that a daemon does not own. That set cannot hold
+the delete of the daemon's earlier consumers (below), so a daemon user of either hub that should
+delete them sets `permissions` instead: the table's entries, that delete, and a copy of those
+publish denies. A hub adds none of those denies to a `permissions` user's rules.
+Without the copy, the user can create, drain and acknowledge every consumer of the stream. Take the
+list from the configuration that the hub renders for a `daemon: true` user, and copy it again when
+the hub's `protectedConsumers` or its `envoy-infra` release changes.
 
 | Publish | Subscribe |
 | --- | --- |
@@ -1220,8 +1230,9 @@ done. The table holds no consumer delete, since the delete names the project and
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
 admits by its service token, which the service answers with the same set. A user of either hub
 that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
-both): the table's entries, and
-`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project.
+both): the table's entries,
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project,
+and a copy of the publish denies that the hub renders for `daemon: true`, as above.
 A daemon whose user lacks the delete still starts. NATS does not answer the delete it refuses, so
 the daemon waits two seconds for it, logs `NATS refused the daemon a permission` with the subject
 at error and `intake: an earlier release's durable consumer's delete was not answered in time` at
@@ -1230,12 +1241,16 @@ subject, which an `aws:NatsService`'s `auth-error` log filter counts into its `A
 A release that renames one of the daemon's consumers adds the old name to those deletes, so its
 delete goes into the grant before that release reaches the daemon.
 
-The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's four: a holder of the daemon's seed can read, recreate with another filter,
-and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included, so only each daemon's own filter keeps another project's notices from it (a
-`daemon/-/-` entry's grant names each consumer of the account's projects with its filter instead). It
-can also create a push consumer whose delivery subject is any subject at
+The builder's consumer subjects end in `>`, but the auth service and the GCP hubs add literal
+denies for each configured protected durable that the daemon does not own.
+The broker requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`, nonempty
+space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+For static listener ids with interior spaces or characters a service entry cannot carry, give the machine-id list as `json=` followed by a JSON string array.
+Render both before deploying a broker that requires them; it refuses absent, malformed, repeated
+or inconsistent lists.
+A daemon still reaches every project's daemon durables and unlisted consumers on the stream, so only
+each daemon's own filter keeps another project's notices from it.
+It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
@@ -1244,7 +1259,8 @@ included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
-delete, and `permissions` names the table's entries with that delete; a user sets one of the two.
+delete, with the hub's denies of protected consumers. `permissions` names the table's entries, that
+delete and a copy of those denies. A user sets one of the two.
 
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
@@ -1269,7 +1285,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 
 | Setting | What it is |
 | --- | --- |
-| `ENVOY_MACHINE_ID` | Required. Names this listener; its durable consumer is `listener-<machine id>`. A space in the id is a hyphen in the name, and a `.`, `*`, `>`, `/` or `\` is `%` and two hex digits, so `host.example.internal` names `listener-host%2Eexample%2Einternal`. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable. |
+| `ENVOY_MACHINE_ID` | Required. Names this listener; its durable consumer is `listener-<machine id>`. A space in the id is a hyphen in the name, and a `.`, `*`, `>`, `/` or `\` is `%` and two hex digits, so `host.example.internal` names `listener-host%2Eexample%2Einternal`. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, or whose durable is the reserved `listener-ci-repairs`. |
 | `ENVOY_INSTANCE_ID` | Names this process among the listeners that run for one machine id. Every JSON line the listener writes carries it as `instance`, beside `machine_id`, and the listener's main NATS client is named `envoy-listener <instance>`. Unset or empty, the listener takes the host name, which in Kubernetes is the pod's name, and refuses to start when the host name is empty or cannot be read. |
 | `NATS_URLS` | Required. Comma-separated NATS addresses, such as `nats://<nats-host>:4222`. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. |
 | `NATS_NKEY_SEED_FILE` | The NATS user to connect as, as a file holding its seed. |

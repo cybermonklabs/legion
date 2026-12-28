@@ -138,8 +138,8 @@ revision:
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
-  daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds of
-  `DaemonConsumerKind`, and its hand-off consumer's `legion-go-<token>-answers`,
+  daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
+  `github`, `wake`, `kept` and `ready`, and its hand-off consumer's `legion-go-<token>-answers`,
   token the project's lowercase letters and digits, and the session store a key `CheckKey` passes
   or the `DurableKey` of a listener's durable (`ListenerDurablePrefix`, the prefix
   `bus.ListenerDurable` names it by). Any other key is `ErrInvalidKey`, naming it, and the

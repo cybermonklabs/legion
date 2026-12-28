@@ -512,11 +512,9 @@ minute that was not stored.
 
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
-NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
-`daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
-whose grant the auth service narrows to the account's exchange projects, receives them on
-`_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
+NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
+receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
 stream, its subject, headers and checksum included: a minute whose one message would take more
 goes as parts, each a message of its own under the next `seq`, the first with the windows, then
 whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
@@ -651,10 +649,8 @@ next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its bundle as they were at the pod's creation.
 An issue launch names the owners for which its slot can use credentials in the pod it starts
-in. A new installation of the slot's App does not open an update round. The next pod mounts
-the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
-round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
-lacks an owner of its current App.
+in. An owner that the pod lacks opens no update round. The next pod mounts the new owner's
+files.
 The controller has no update round. The daemon replaces its pod at the next launch when the
 review App gains an owner that the pod lacks.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
@@ -1359,16 +1355,18 @@ What each part is for:
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
-  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events and the shared wake. It reads private intake only for its account's exchange projects.
-  The scoped grant does not let the daemon delete either name of its project wake consumer.
-  The daemon reads the file again at each connect. The key outranks the variable
+  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
+  daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
   of the token
   ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/configuration.md#configuration)
   in docs/kubernetes/configuration.md).
+  The broker's auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`,
+  nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+  Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
+  Render both before deploying a broker that requires them; a missing, malformed, repeated or inconsistent list refuses its start.
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -2091,9 +2089,10 @@ Closing the terminal leaves the project without one, and the daemon logs
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
    A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
-   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
+   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
+   A release whose daemon can no longer serve an older pod raises the floor. The daemon keeps each
+   pod below it, so have the roles of those issues push, move the issues to `backlog` before you take
+   the release and to `todo` once it runs and their old pods are gone (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,

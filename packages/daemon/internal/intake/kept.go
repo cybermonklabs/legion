@@ -660,7 +660,7 @@ func WithStreamPositionForTests(ctx context.Context, project string, point Strea
 }
 
 func (c *Consumers) StreamPoint(ctx context.Context) (StreamPoint, error) {
-	stream, err := readNotificationStream(ctx, c.js)
+	stream, err := c.js.Stream(ctx, notificationStream)
 	if err != nil {
 		return StreamPoint{}, fmt.Errorf("read the position of %s: %w", notificationStream, err)
 	}

@@ -25,9 +25,7 @@ type standInBacklog struct {
 	caught   atomic.Bool
 }
 
-func (b *standInBacklog) StreamPoint(context.Context) (intake.StreamPoint, error) {
-	return intake.StreamPoint{Seq: uint64(b.last)}, nil
-}
+func (b *standInBacklog) DispatchTarget(context.Context) (int64, error) { return b.last, nil }
 
 func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intake.GitHubCatchUp, error) {
 	b.mu.Lock()
@@ -116,12 +114,12 @@ func TestTheStartReadReadsAtOnceWhereTheStreamCannotBeRead(t *testing.T) {
 
 type unreadableStream struct{}
 
-func (unreadableStream) StreamPoint(context.Context) (intake.StreamPoint, error) {
-	return intake.StreamPoint{}, errors.New("nats: timeout")
+func (unreadableStream) DispatchTarget(context.Context) (int64, error) {
+	return 0, errors.New("nats: timeout")
 }
 
 func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCatchUp, error) {
-	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after StreamPoint answered")
+	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after DispatchTarget answered")
 }
 
 func assertBacklogLines(t *testing.T, logs *syncBuffer, caughtUp bool) {
