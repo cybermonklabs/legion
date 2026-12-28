@@ -1542,38 +1542,46 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
 	}
 	queued := false
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, snapshot.Issue)
-		if err != nil || issue == nil || !record.InWorkflow(*issue) {
-			return err
-		}
-		told, err := workflow.ToldTaskCheckFailure(ctx, tx, snapshot.Issue, pull.Repository, pull.Head, check)
-		if err != nil || told {
-			return err
-		}
-		worker := launched
-		if worker == "" {
-			if worker, err = w.taskCheckFailureRoleWorker(ctx, tx, *issue, role); err != nil {
-				return err
-			}
-		}
-		first, err := w.records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
-			workflow.TaskCheckFailureKey(snapshot.Issue, pull.Repository, pull.Head, check, worker))
-		if err != nil || !first {
-			return err
-		}
-		row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
-			Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
-		if err != nil {
-			return err
-		}
-		queued = true
-		return w.records.Enqueue(ctx, tx, row)
+		queued, err = w.queueTaskCheckFailure(ctx, tx, snapshot.Issue, pull, check, role, launched)
+		return err
 	})
 	if err == nil && queued {
 		w.log.Info("workflow: told a CI failure", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindRoleMessage)
 	}
 	return err
+}
+
+func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
+	issue, err := w.records.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return false, err
+	}
+	told, err := workflow.ToldTaskCheckFailure(ctx, tx, key, pull.Repository, pull.Head, check)
+	if err != nil || told {
+		return false, err
+	}
+	took, err := workflow.TakeTaskCheckFailure(ctx, tx, key, pull.Repository, pull.Head, check)
+	if err != nil || !took {
+		return false, err
+	}
+	worker := launched
+	if worker == "" {
+		if worker, err = w.taskCheckFailureRoleWorker(ctx, tx, *issue, role); err != nil {
+			return false, err
+		}
+	}
+	first, err := w.records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
+		workflow.TaskCheckFailureKey(key, pull.Repository, pull.Head, check, worker))
+	if err != nil || !first {
+		return false, err
+	}
+	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
+		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
+	if err != nil {
+		return false, err
+	}
+	return true, w.records.Enqueue(ctx, tx, row)
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {

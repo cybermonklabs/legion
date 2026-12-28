@@ -20,6 +20,8 @@ const checkFailureDelivery = "check-failure-delivery"
 // task workflow told of a failed check.
 const TaskCheckFailureSource = "task-check-failure"
 
+const taskCheckFailureOnceSource = "task-check-failure-once"
+
 func checkFailureHead(pr record.PullRequest) string {
 	return taskCheckFailureHead(pr.Issue, pr.Repo, pr.HeadSHA)
 }
@@ -38,6 +40,14 @@ func TaskCheckFailureKey(issue, repo, head, check string, recipient claim.Token)
 func ToldTaskCheckFailure(ctx context.Context, tx pgx.Tx, issue, repo, head, check string) (bool, error) {
 	told, err := taskCheckFailureMarks(ctx, tx, taskCheckFailureHead(issue, repo, head))
 	return len(told[check]) > 0, err
+}
+
+// TakeTaskCheckFailure takes in tx the one notice of the failed CI job of check at head of repo for issue, and answers
+// false when another transaction took it. Its key names no recipient and is processed_events' primary key, so a second
+// transaction that takes it, also one of another daemon or for another recipient, waits until the first ends and then
+// finds it taken.
+func TakeTaskCheckFailure(ctx context.Context, tx pgx.Tx, issue, repo, head, check string) (bool, error) {
+	return record.NewStore().MarkProcessed(ctx, tx, taskCheckFailureOnceSource, taskCheckFailureHead(issue, repo, head)+check)
 }
 
 func taskCheckFailureMarks(ctx context.Context, tx pgx.Tx, prefix string) (map[string][]string, error) {
