@@ -133,7 +133,7 @@ import {
   type InboundOutage,
   type InboundUnavailable,
   inboundRestoredNoticeText,
-  inboundUnavailable,
+  inboundUnavailableWithTopics,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
@@ -6680,14 +6680,11 @@ function installRegistration(
       : inboundUnavailableNoticeText(outage, retrying);
     sendNotice(text);
   };
-  const inboundOutage = inboundUnavailable(
+  const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
-      // R3: automatic outage notices removed. Only GitHub-withheld events get
-      // one warning per interruption because the session may need to check
-      // GitHub for missed events it cannot replay.
       if (outage.kind === "github_withheld") {
         sendGithubWithheldOnce(outage, false, retrying);
       }

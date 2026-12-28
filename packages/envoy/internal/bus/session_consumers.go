@@ -1165,7 +1165,7 @@ type consumerStart struct {
 	caller       bool
 	afterStop    bool
 	judged       *judgedEnd
-	initialFloor uint64 // last known consumer start from the session entry
+	initialFloor uint64
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1292,11 +1292,6 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		startSeq = state.firstStart()
 	default:
 		if start.initialFloor > 0 {
-			// The session entry records the consumer start of the last accepted
-			// registration. When the consumer disappeared (external deletion or
-			// broker loss) and the client sends no resume point, start there
-			// instead of at firstOwnMessage, which may skip messages published
-			// between that registration and the deletion.
 			startSeq = start.initialFloor
 		} else if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
 			return nil, err

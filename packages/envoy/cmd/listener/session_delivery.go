@@ -825,12 +825,10 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	filter := sessionConsumerFilter(body.SessionID, topics)
 	kept := m.keptStart(body.SessionID)
-	// When the consumer disappeared (external deletion, broker loss) and the
-	// client sends no resume point, use the session entry's ConsumerStart as a
-	// floor so that planCreate does not fall through to firstOwnMessage. The
-	// session entry records the consumer start of the last accepted registration.
-	// Only use the floor when it names a position in the current stream: a
-	// numeric match against a replaced stream is a coincidence, not a position.
+	if kept.start > 0 && kept.streamID != "" && kept.streamID != streamID {
+		m.forgetKept(body.SessionID)
+		kept = keptCreate{}
+	}
 	var initialFloor uint64
 	if startSeq == 0 && kept.start == 0 && d != nil {
 		if entry, err := d.sessions.Get(body.SessionID); err == nil && entry.ConsumerStart > 0 &&
@@ -889,7 +887,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
 	if refusal != nil {
 		if kept.start > 0 {
-			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error})
+			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error, streamID: streamID})
 		}
 		m.logRegistrationSteps(body.SessionID, steps, "refused")
 		return sessionDeliveryOutcome{}, refusal, unlock
@@ -967,6 +965,7 @@ type consumerCreate struct {
 	err         error
 	unconfirmed bool
 	detached    bool
+	streamID    string
 }
 
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
@@ -974,8 +973,9 @@ type consumerCreate struct {
 // registration creates the consumer at that start (bus.SessionConsumers.Prepare's kept), so the
 // session is never started later than it was told, and its answer warns of the failure.
 type keptCreate struct {
-	start uint64
-	cause string
+	start    uint64
+	cause    string
+	streamID string
 }
 
 // warning is the answer's warning to sessionID's next registration that the create of its
@@ -1023,7 +1023,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		cancelShown()
 		cancelBound()
 	}
-	creating := &consumerCreate{start: create.Start, ends: ends, done: make(chan struct{})}
+	creating := &consumerCreate{start: create.Start, ends: ends, done: make(chan struct{}), streamID: streamID}
 	m.createsMu.Lock()
 	if m.creates == nil {
 		m.creates = make(map[string]*consumerCreate)
@@ -1120,7 +1120,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			if m.kept == nil {
 				m.kept = make(map[string]keptCreate)
 			}
-			m.kept[sessionID] = keptCreate{start: creating.start.StartSeq, cause: err.Error()}
+			m.kept[sessionID] = keptCreate{start: creating.start.StartSeq, cause: err.Error(), streamID: creating.streamID}
 		}
 	}
 	close(creating.done)

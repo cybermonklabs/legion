@@ -256,3 +256,52 @@ export function inboundUnavailable(
     },
   };
 }
+
+/**
+ * Wraps inboundUnavailable so that a github_withheld refusal suppressed by a deeper current outage
+ * is still told as ended when that deeper outage recovers.  When the base tracker's say() drops
+ * github_withheld because refused or unreached is current, the wrapper records it via refusalKind
+ * and adds it to the restored list on accepted().
+ */
+export function inboundUnavailableWithTopics(
+  tell: (outage: InboundOutage) => void,
+  options: InboundUnavailableOptions = {},
+): InboundUnavailable {
+  let withheld: InboundOutage | undefined
+  let ended: { outage: InboundOutage; telling: InboundOutageTelling }[] = []
+  const tracker = inboundUnavailable(tell, {
+    ...options,
+    restored: (outage, telling) => {
+      ended.push({ outage, telling })
+    },
+  })
+  return {
+    noRelay: tracker.noRelay,
+    newSession() {
+      withheld = undefined
+      ended = []
+      tracker.newSession()
+    },
+    refused(error) {
+      if (refusalKind(error) === "github_withheld") {
+        withheld = { kind: "github_withheld", why: messageFor(error) }
+      }
+      tracker.refused(error)
+    },
+    accepted() {
+      ended = []
+      tracker.accepted()
+      const github = withheld
+      withheld = undefined
+      const lastTelling = ended.at(-1)?.telling
+      if (
+        github !== undefined &&
+        ended.length > 0 &&
+        !ended.some(({ outage }) => outage.kind === github.kind)
+      ) {
+        ended.push({ outage: github, telling: lastTelling! })
+      }
+      for (const { outage, telling } of ended) options.restored?.(outage, telling)
+    },
+  }
+}

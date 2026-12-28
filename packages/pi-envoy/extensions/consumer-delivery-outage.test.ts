@@ -587,6 +587,126 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "deep-first: refused then github_withheld — the wrapper sends one warning on recovery and resets the flag for the next episode",
+    inRow(async () => {
+      const error =
+        "the repositories of PRIV's issues could not be read";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-deep-first-ordering", { clock });
+
+        // Episode 1: refuse with consumer_error (depth 2) first.
+        let logBefore = logged.length;
+        session.refuse({ status: 503, reason: "consumer_error" });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the consumer_error refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
+
+        // Now refuse with repositories_unknown (depth 1). The base tracker's
+        // say() suppresses tell because consumer_error is deeper. The wrapper's
+        // refused() records withheld via refusalKind.
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        // tell was suppressed by depth — no card from tell.
+        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
+
+        // Accept: wrapper adds github_withheld to restored list, restored fires.
+        session.accept();
+        await session.tick(clock);
+        // The restored callback fires sendGithubWithheldOnce(ended, true).
+        expect(session.cards("Envoy GitHub topics followed again")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
+
+        // Episode 2: refuse github_withheld again. Flag was reset by restored.
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        // tell fires directly (no deeper outage current) — one new card.
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        await session.stop();
+      });
+    })
+  );
+
+  test(
+    "shallow-first: github_withheld then refused — recovery resets the flag for the next episode",
+    inRow(async () => {
+      const error =
+        "the repositories of PRIV's issues could not be read";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-shallow-first-ordering", { clock });
+
+        // Episode 1: refuse github_withheld first (depth 1).
+        let logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        // tell fires for github_withheld — one card.
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+
+        // Now refuse with consumer_error (deeper). This overrides in base tracker.
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "consumer_error" });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the deeper refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        // Accept: wrapper adds github_withheld to restored, resetting the flag.
+        session.accept();
+        await session.tick(clock);
+
+        // Episode 2: refuse github_withheld again. If flag was stuck, no card.
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        // Two cards total: one from episode 1, one from episode 2.
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
+        await session.stop();
+      });
+    })
+  );
+
   const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`;
 
   async function refusedTick(session: {
