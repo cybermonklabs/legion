@@ -104,21 +104,11 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	var next *continuation.Token
+	var link string
 	if page.expires != nil {
-		next = &continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
+		link = continuedPageLink(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
 	}
-	s.writeContinuedIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page), read.steps, next)
-}
-
-func (s *server) writeContinuedIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2, steps bool, next *continuation.Token) {
-	if steps && len(page.Items) > 0 && !s.addListedIssueSteps(w, r, page.Items) {
-		return
-	}
-	if next != nil {
-		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), next.Encode()))
-	}
-	s.writeIssueListPageV2(w, r, page, false)
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page), read.steps, read.billingOwner, link)
 }
 
 func (s *server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
@@ -515,12 +505,12 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
 		return
 	}
-	var next *continuation.Token
+	var link string
 	if end := place + len(items); end < total {
-		next = &continuation.Token{ID: token.ID, Place: uint32(end), Expires: *header.expiresAt}
+		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: *header.expiresAt})
 	}
-	s.writeContinuedIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}),
-		slices.Contains(filters.Include, "steps"), next)
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}),
+		slices.Contains(filters.Include, "steps"), slices.Contains(filters.Include, "billing_owner_email"), link)
 }
 
 var errKeptKeysGone = errors.New("the continuation's key rows are gone")
@@ -575,6 +565,10 @@ func inKeptOrder(summaries []issueListItemV2, keys []string) ([]issueListItemV2,
 		ordered[index] = summaries[summary]
 	}
 	return ordered, true
+}
+
+func continuedPageLink(r *http.Request, next continuation.Token) string {
+	return continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), next.Encode())
 }
 
 func changedAfterNextLink(r *http.Request, through int64) string {

@@ -1429,6 +1429,10 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = append(w.out, `,"children":`...)
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
 	w.out = append(w.out, '}')
+	if issue.BillingOwnerEmail != nil {
+		w.out = append(w.out, `,"billing_owner_email":`...)
+		w.out = appendJSONStringPtr(w.out, *issue.BillingOwnerEmail)
+	}
 	if len(issue.ComponentsReasonTree) > 0 {
 		tree, err := json.Marshal(issue.ComponentsReasonTree)
 		if err != nil {

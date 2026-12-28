@@ -220,7 +220,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"page read without limit holds %d). The runs of the page's issues are read together. include=steps beside "+
 	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
 	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
-	"GET /api/v2/issues/{key}/steps reads an issue's steps.",
+	"GET /api/v2/issues/{key}/steps reads an issue's steps. "+
+	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
+	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit, maxListLimit, maxListLimit, 2*maxListLimit,
 	maxListLimit, defaultListLimit)
@@ -232,7 +234,7 @@ const issueListTotalText = " total counting every readable issue the filters mat
 const issueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
 	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads ` +
-	"the next part of that kept list, each issue (and with include=steps its steps) as it stands now, and answers " +
+	"the next part of that kept list, each issue, with the members include= names, as it stands now, and answers " +
 	`Link: <...>; rel="next" while rows stay after it; a later page may send another limit. ` +
 	`Follow the rel="next" link as it is and read no part of page_token. ` +
 	"An offset beside continuation=true or page_token, whatever its value, is 400 PAGE_TOKEN_OFFSET; a page_token " +
@@ -286,7 +288,7 @@ type issueFiltersV2 struct {
 	Ancestor     *string    `query:"ancestor"`
 	Key          []string   `query:"key"`
 	ChangedAfter *int64     `query:"changed_after" min:"0"`
-	Include      []string   `query:"include,comma" enum:"steps" renders:"steps"`
+	Include      []string   `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
 }
 
 type issueListV2Query struct {
@@ -611,6 +613,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
 		return
 	}
+	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
 	if !fits {
 		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
@@ -748,7 +751,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
-		known: claimRoster, steps: steps,
+		known: claimRoster, steps: steps, billingOwner: billingOwner,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -785,7 +788,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
-		listed: claimRoster, steps: steps,
+		listed: claimRoster, steps: steps, billingOwner: billingOwner,
 	}
 	if plain.texts.board {
 		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
