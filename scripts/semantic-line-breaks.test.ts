@@ -837,10 +837,8 @@ test("--write adds no byte order mark to a file whose first character shares its
 });
 
 const PIPE_BUFFER = 64 * 1024;
-const SLOW_READER = `{ dd bs=1 count=${PIPE_BUFFER} 2>/dev/null; cat; }`;
+const SLOW_READER = `{ dd bs=1 count=${PIPE_BUFFER} 2>/dev/null && cat; }`;
 const FIRST_LINE_READER = "head -n 1";
-// Each pipe row is one process run. Its guard is at least twice the slowest reading:
-// 2.9 s, with twelve copies of these rows running at once on a 16-CPU pod.
 const PIPE_ROW_GUARD_MS = 10_000;
 
 function throughPipe(stream: "stdout" | "stderr", reader: string, args: string[]) {
@@ -878,47 +876,63 @@ async function twoSentenceHeadings(count: number) {
   return { path, text, refusals };
 }
 
-test("check prints every finding to a pipe whose reader takes its first 64 KiB one byte at a time, and exits 1", async () => {
-  const { path, findings } = await twoSentenceLines(3000);
-  const expected = findings.join("");
-  expect(expected.length).toBeGreaterThan(4 * PIPE_BUFFER);
-  const { exitCode, piped, other } = throughPipe("stdout", SLOW_READER, [path]);
-  expect(other).toBe("");
-  expect(piped.length).toBe(expected.length);
-  expect(piped).toBe(expected);
-  expect(exitCode).toBe(1);
-}, PIPE_ROW_GUARD_MS);
+test(
+  "check prints every finding to a pipe whose reader takes its first 64 KiB one byte at a time, and exits 1",
+  async () => {
+    const { path, findings } = await twoSentenceLines(3000);
+    const expected = findings.join("");
+    expect(expected.length).toBeGreaterThan(4 * PIPE_BUFFER);
+    const { exitCode, piped, other } = throughPipe("stdout", SLOW_READER, [path]);
+    expect(other).toBe("");
+    expect(piped.length).toBe(expected.length);
+    expect(piped).toBe(expected);
+    expect(exitCode).toBe(1);
+  },
+  PIPE_ROW_GUARD_MS
+);
 
-test("--write names every refusal to a pipe whose reader takes its first 64 KiB one byte at a time, and exits 2", async () => {
-  const { path, text, refusals } = await twoSentenceHeadings(3000);
-  const expected = refusals.join("");
-  expect(expected.length).toBeGreaterThan(4 * PIPE_BUFFER);
-  const { exitCode, piped, other } = throughPipe("stderr", SLOW_READER, ["--write", path]);
-  expect(other).toBe("");
-  expect(piped.length).toBe(expected.length);
-  expect(piped).toBe(expected);
-  expect(exitCode).toBe(2);
-  expect(await readFile(path, "utf8")).toBe(text);
-}, PIPE_ROW_GUARD_MS);
+test(
+  "--write names every refusal to a pipe whose reader takes its first 64 KiB one byte at a time, and exits 2",
+  async () => {
+    const { path, text, refusals } = await twoSentenceHeadings(3000);
+    const expected = refusals.join("");
+    expect(expected.length).toBeGreaterThan(4 * PIPE_BUFFER);
+    const { exitCode, piped, other } = throughPipe("stderr", SLOW_READER, ["--write", path]);
+    expect(other).toBe("");
+    expect(piped.length).toBe(expected.length);
+    expect(piped).toBe(expected);
+    expect(exitCode).toBe(2);
+    expect(await readFile(path, "utf8")).toBe(text);
+  },
+  PIPE_ROW_GUARD_MS
+);
 
-test("check exits 2 for an unreadable file when the reader of its findings stops after one line", async () => {
-  const { path, findings } = await twoSentenceLines(3000);
-  const missing = join(dirname(path), "no-such-guide.md");
-  const { exitCode, piped, other } = throughPipe("stdout", FIRST_LINE_READER, [missing, path]);
-  expect(piped).toBe(findings[0] ?? "");
-  expect(other).toStartWith(`${missing}: `);
-  expect(other.trimEnd().split("\n")).toHaveLength(1);
-  expect(exitCode).toBe(2);
-}, PIPE_ROW_GUARD_MS);
+test(
+  "check exits 2 for an unreadable file when the reader of its findings stops after one line",
+  async () => {
+    const { path, findings } = await twoSentenceLines(3000);
+    const missing = join(dirname(path), "no-such-guide.md");
+    const { exitCode, piped, other } = throughPipe("stdout", FIRST_LINE_READER, [missing, path]);
+    expect(piped).toBe(findings[0] ?? "");
+    expect(other).toStartWith(`${missing}: `);
+    expect(other.trimEnd().split("\n")).toHaveLength(1);
+    expect(exitCode).toBe(2);
+  },
+  PIPE_ROW_GUARD_MS
+);
 
-test("--write exits 2 when the reader of its refusals stops after one line", async () => {
-  const { path, text, refusals } = await twoSentenceHeadings(3000);
-  const { exitCode, piped, other } = throughPipe("stderr", FIRST_LINE_READER, ["--write", path]);
-  expect(piped).toBe(refusals[0] ?? "");
-  expect(other).toBe("");
-  expect(exitCode).toBe(2);
-  expect(await readFile(path, "utf8")).toBe(text);
-}, PIPE_ROW_GUARD_MS);
+test(
+  "--write exits 2 when the reader of its refusals stops after one line",
+  async () => {
+    const { path, text, refusals } = await twoSentenceHeadings(3000);
+    const { exitCode, piped, other } = throughPipe("stderr", FIRST_LINE_READER, ["--write", path]);
+    expect(piped).toBe(refusals[0] ?? "");
+    expect(other).toBe("");
+    expect(exitCode).toBe(2);
+    expect(await readFile(path, "utf8")).toBe(text);
+  },
+  PIPE_ROW_GUARD_MS
+);
 
 for (const [shape, args] of [
   ["no argument", () => []],
