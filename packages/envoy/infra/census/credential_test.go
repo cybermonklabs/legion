@@ -3,6 +3,7 @@ package census
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/stretchr/testify/require"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
@@ -108,20 +112,61 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 	for _, remaining := range []time.Duration{29 * time.Minute, 30 * time.Minute} {
 		t.Run("initial token "+remaining.String(), func(t *testing.T) {
 			w := newStartWorld(t)
-			w.deps.mint = func(ctx context.Context, credential Credential, kubeconfig string, client *http.Client) (mintedToken, error) {
-				token, err := mint(ctx, credential, kubeconfig, client)
-				token.expires = w.deps.clock.Now().Add(remaining)
-				return token, err
-			}
+			w.fixture.SetIDTokenSigner(func(map[string]any) string { return tokenExpiring(w.deps.clock.Now().Add(remaining)) })
 			result := w.run(t)
 			if remaining < 30*time.Minute {
 				noReading(t, result, ReasonTokenExpiry)
 				require.NotContains(t, result.NoReading.Message, "eyJ")
+				require.Zero(t, w.fixture.Effects().HoldReads)
+				require.Zero(t, w.fixture.Effects().Jobs)
 			} else {
 				require.NotNil(t, result.Reading)
 			}
 		})
 	}
+}
+
+func TestOperatorTokenExpiresAtTheEarlierOfItsClaimAndItsStatus(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		claim, status time.Duration
+		want          ReasonCode
+	}{
+		{"claim first", 29 * time.Minute, time.Hour, ReasonTokenExpiry},
+		{"status first", time.Hour, 29 * time.Minute, ReasonTokenExpiry},
+		{"both later", 31 * time.Minute, 31 * time.Minute, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			public, _ := holdKey(t)
+			w := operatorWorld(t, public)
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if !strings.HasSuffix(r.URL.Path, "/serviceaccounts/envoy-operator/token") {
+					return false
+				}
+				now := w.deps.clock.Now()
+				response(out, http.StatusCreated, authenticationv1.TokenRequest{
+					TypeMeta: metav1.TypeMeta{APIVersion: "authentication.k8s.io/v1", Kind: "TokenRequest"},
+					Status:   authenticationv1.TokenRequestStatus{Token: tokenExpiring(now.Add(row.claim)), ExpirationTimestamp: metav1.NewTime(now.Add(row.status))},
+				})
+				return true
+			}
+			result := w.run(t)
+			if row.want == "" {
+				require.NotNil(t, result.NoReading, "the fixture's route issued no such token")
+				require.Equal(t, ReasonHoldUnreadable, result.NoReading.Code)
+				return
+			}
+			noReading(t, result, row.want)
+			require.Zero(t, w.fixture.Effects().HoldReads)
+			require.Zero(t, w.fixture.Effects().Jobs)
+		})
+	}
+}
+
+func tokenExpiring(at time.Time) string {
+	return "e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, at.Unix())) + ".c2ln"
 }
 
 //nolint:paralleltest // t.Setenv puts the ambient AWS key and the executable switch in the environment x/oauth2 reads.
@@ -240,7 +285,7 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 	t.Parallel()
 	for _, operator := range []bool{false, true} {
 		for _, field := range []string{"token_url", "credential_source.url"} {
-			for _, address := range []string{"http off loopback", "http on loopback", "https off loopback"} {
+			for _, address := range []string{"http off loopback", "302 to http off loopback", "307 to http off loopback", "308 to http off loopback", "http on loopback", "https off loopback"} {
 				t.Run(fmt.Sprintf("operator=%t/%s/%s", operator, field, address), func(t *testing.T) {
 					t.Parallel()
 					w := newStartWorld(t)
@@ -249,7 +294,7 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 						w = operatorWorld(t, public)
 						answerHold(t, w, signedRelease(t, private, 1))
 					}
-					received := &recorder{}
+					received, asked := &recorder{}, &recorder{}
 					server := httptest.NewUnstartedServer(received.before(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 						if r.URL.Path == "/subject" {
 							_, _ = io.WriteString(out, "fixture-workload-subject")
@@ -262,12 +307,22 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 					trusted := httptest.NewTLSServer(http.NotFoundHandler())
 					t.Cleanup(trusted.Close)
 					switch address {
-					case "http off loopback":
+					case "http off loopback", "302 to http off loopback", "307 to http off loopback", "308 to http off loopback":
 						require.NoError(t, server.Listener.Close())
 						listener, host := listenOffLoopback(t)
 						server.Listener = listener
 						origin, routes[host] = "http://"+host, listener.Addr().String()
 						server.Start()
+						if code, _, redirected := strings.Cut(address, " to "); redirected {
+							status, err := strconv.Atoi(code)
+							require.NoError(t, err)
+							unencrypted := origin
+							redirecting := httptest.NewServer(asked.before(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+								http.Redirect(out, r, unencrypted+r.URL.Path, status)
+							})))
+							t.Cleanup(redirecting.Close)
+							origin = redirecting.URL
+						}
 					case "http on loopback":
 						server.Start()
 					case "https off loopback":
@@ -294,11 +349,15 @@ func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
 					require.NoError(t, os.WriteFile(w.fixture.CredentialsFile, raw, 0600))
 
 					result := w.run(t)
-					if address == "http off loopback" {
+					if strings.HasSuffix(address, "http off loopback") {
 						require.Empty(t, received.requests(), "an unencrypted address receives nothing")
 						require.Equal(t, censusfixturetest.Effects{}, w.fixture.Effects())
 						noReading(t, result, ReasonTokenMint)
-						require.Contains(t, result.NoReading.Message, field)
+						if address == "http off loopback" {
+							require.Contains(t, result.NoReading.Message, field)
+						} else {
+							require.Len(t, asked.requests(), 1)
+						}
 						require.NotContains(t, result.NoReading.Message, "address-query")
 						require.NotContains(t, result.NoReading.Message, "source-header")
 						return

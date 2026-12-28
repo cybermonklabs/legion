@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,16 +30,11 @@ func TestHoldCallerClaimsAgainWhenAnotherRunAppearsAfterItsCreate(t *testing.T) 
 			t.Parallel()
 			w := newStartWorld(t)
 			w.req.HoldID = "own"
-			run := batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: other, UID: "other-uid"}}
-			if tc.jobHold != "" {
-				run.Annotations = map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": tc.jobHold}
-			}
-			lists, present := 0, true
+			run := scheduledRun(other, "other-uid", tc.jobHold)
+			lists, terminating := 0, 0
 			var created []time.Time
-			var holds []string
+			var holds, deletes []string
 			var deletedAt, nameFree time.Time
-			terminating := 0
-			var deletes []string
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				jobs := strings.HasSuffix(r.URL.Path, "/jobs")
 				switch {
@@ -50,57 +46,29 @@ func TestHoldCallerClaimsAgainWhenAnotherRunAppearsAfterItsCreate(t *testing.T) 
 					created = append(created, w.deps.clock.Now())
 				case r.Method == http.MethodGet && jobs:
 					lists++
-					if lists < 2 {
+					switch {
+					case lists == 1:
 						return false
+					case lists == 2:
+						w.fixture.AddJob(run, "", w.deps.clock.Now())
+					case lists == 4 && !tc.wantDelete:
+						w.fixture.AddJob(run, batchv1.JobComplete, w.deps.clock.Now())
 					}
-					if !present {
-						answer := httptest.NewRecorder()
-						w.fixture.ServeHTTP(answer, r)
-						var listed batchv1.JobList
-						if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
-							w.fault("list: %v", err)
-						}
-						own := false
-						for _, job := range listed.Items {
-							if job.Name == "nats-census-read" && job.UID == "job-1" {
-								own = true
-								if job.DeletionTimestamp != nil {
-									terminating++
-								}
-							}
-						}
-						if !own && nameFree.IsZero() {
-							nameFree = w.deps.clock.Now()
-						}
-						response(out, answer.Code, listed)
-						return true
+					listed := w.answerJobs(out, r)
+					own := slices.IndexFunc(listed, func(job batchv1.Job) bool { return job.UID == "job-1" })
+					if own < 0 && nameFree.IsZero() {
+						nameFree = w.deps.clock.Now()
 					}
-					items := []batchv1.Job{run}
-					if lists == 2 {
-						items = []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-read", UID: "job-1", Annotations: map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": "own"}}}, run}
-					} else if !tc.wantDelete {
-						present = false
+					if own >= 0 && listed[own].DeletionTimestamp != nil {
+						terminating++
 					}
-					response(out, 200, batchv1.JobList{Items: items})
 					return true
-				case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/jobs/"):
-					var options metav1.DeleteOptions
-					name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-					if !w.decode(r, &options) || options.Preconditions == nil || options.Preconditions.UID == nil {
-						w.fault("delete of %s without a UID", name)
-						return false
+				case r.Method == http.MethodDelete:
+					deleted := w.deletedJob(r)
+					deletes = append(deletes, deleted)
+					if deleted == other+" other-uid" {
+						deletedAt = w.deps.clock.Now()
 					}
-					deletes = append(deletes, name+" "+string(*options.Preconditions.UID))
-					if name != other {
-						return false
-					}
-					if *options.Preconditions.UID != types.UID("other-uid") {
-						kubeStatus(out, 409, "Conflict")
-						return true
-					}
-					present, deletedAt = false, w.deps.clock.Now()
-					response(out, 200, metav1.Status{Status: "Success"})
-					return true
 				}
 				return false
 			}
@@ -136,54 +104,20 @@ func TestHoldCallerAfterItsCreateKeepsHistoryAndDeletesEveryOtherRun(t *testing.
 			t.Parallel()
 			w := newStartWorld(t)
 			w.req.HoldID = "own"
-			ended := metav1.NewTime(w.deps.clock.Now().Add(-time.Hour))
-			history := batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{Name: "nats-census-0", UID: "history", Annotations: map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": "foreign"}},
-				Status:     batchv1.JobStatus{CompletionTime: &ended, Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True", LastTransitionTime: ended}}},
-			}
-			others := []batchv1.Job{
-				{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-1", UID: "active-1", Annotations: map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": "foreign"}}},
-				{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-2", UID: "active-2"}},
-			}[:tc.others]
+			w.fixture.AddJob(scheduledRun("nats-census-0", "history", "foreign"), batchv1.JobComplete, w.deps.clock.Now().Add(-time.Hour))
+			others := []batchv1.Job{scheduledRun("nats-census-1", "active-1", "foreign"), scheduledRun("nats-census-2", "active-2", "")}[:tc.others]
 			lists := 0
-			gone := map[string]bool{}
 			var deletes []string
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+			w.hook = func(_ http.ResponseWriter, r *http.Request) bool {
 				switch {
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs"):
-					lists++
-					answer := httptest.NewRecorder()
-					w.fixture.ServeHTTP(answer, r)
-					var listed batchv1.JobList
-					if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
-						w.fault("list: %v", err)
-					}
-					if !gone[history.Name] {
-						listed.Items = append(listed.Items, history)
-					}
-					if lists >= 2 {
+					if lists++; lists == 2 {
 						for _, other := range others {
-							if !gone[other.Name] {
-								listed.Items = append(listed.Items, other)
-							}
+							w.fixture.AddJob(other, "", w.deps.clock.Now())
 						}
 					}
-					response(out, answer.Code, listed)
-					return true
-				case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/jobs/"):
-					var options metav1.DeleteOptions
-					name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-					if !w.decode(r, &options) || options.Preconditions == nil || options.Preconditions.UID == nil {
-						w.fault("delete of %s without a UID", name)
-						return false
-					}
-					deletes = append(deletes, name+" "+string(*options.Preconditions.UID))
-					if name == "nats-census-read" {
-						return false
-					}
-					gone[name] = true
-					response(out, 200, metav1.Status{Status: "Success"})
-					return true
+				case r.Method == http.MethodDelete:
+					deletes = append(deletes, w.deletedJob(r))
 				}
 				return false
 			}
@@ -192,4 +126,33 @@ func TestHoldCallerAfterItsCreateKeepsHistoryAndDeletesEveryOtherRun(t *testing.
 			require.NotNil(t, result.Reading, "the caller's last claim gives the reading")
 		})
 	}
+}
+
+func scheduledRun(name string, uid types.UID, hold string) batchv1.Job {
+	run := batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid, Labels: map[string]string{"app": "nats-census"}}}
+	if hold != "" {
+		run.Annotations = map[string]string{"envoy-infra.sjawhar.dev/census-hold-id": hold}
+	}
+	return run
+}
+
+func (w *startWorld) answerJobs(out http.ResponseWriter, r *http.Request) []batchv1.Job {
+	answer := httptest.NewRecorder()
+	w.fixture.ServeHTTP(answer, r)
+	var listed batchv1.JobList
+	if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
+		w.fault("list: %v", err)
+	}
+	response(out, answer.Code, listed)
+	return listed.Items
+}
+
+func (w *startWorld) deletedJob(r *http.Request) string {
+	var options metav1.DeleteOptions
+	name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+	if !w.decode(r, &options) || options.Preconditions == nil || options.Preconditions.UID == nil {
+		w.fault("delete of %s without a UID", name)
+		return name
+	}
+	return name + " " + string(*options.Preconditions.UID)
 }
