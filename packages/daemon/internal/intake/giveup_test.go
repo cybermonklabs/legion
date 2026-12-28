@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -746,5 +747,34 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 		case row.neither && !errors.Is(err, errIssueNameInNeitherForm):
 			t.Errorf("decode %s = %v; want a name in neither form", row.subject, err)
 		}
+	}
+}
+
+func TestAnEventOfARepositoryNoLongerFollowedIsAcknowledgedOnceItsFailureIsDeleted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(time.Now()))
+	consumer := githubConsumerName(run.spec.Project)
+	first := newDelivery(t, consumer, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1), 1, time.Now())
+	consumeDelivery(ctx, first, run, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))
+	if _, found := intakeRecordOf(t, pool, consumer, 1); !found {
+		t.Fatal("UNKNOWN: the event left no open failure, so this case tests nothing")
+	}
+	run.repositories = []ghrepo.Repository{ghrepo.MustParse("acme/another")}
+	refuseFailureDeletes(t, pool)
+	refused := first.deliveredAgain(2)
+	handled := consumeDelivery(ctx, refused, run)
+	if acks, _, naks := refused.asked(); handled || acks != 0 || len(naks) != 1 {
+		t.Errorf("while the store refuses the delete: handled %t, %d acks and %d naks; want the event put back", handled, acks, len(naks))
+	}
+	if _, err := pool.Exec(ctx, `drop trigger refuse_clear on intake_failures`); err != nil {
+		t.Fatal(err)
+	}
+	again := first.deliveredAgain(3)
+	handled = consumeDelivery(ctx, again, run)
+	_, found := intakeRecordOf(t, pool, consumer, 1)
+	if acks, _, _ := again.asked(); !handled || acks != 1 || found {
+		t.Errorf("once the store takes the delete: handled %t, %d acks and an open failure: %t; want it acknowledged with none", handled, acks, found)
 	}
 }
