@@ -16,7 +16,8 @@ import (
 )
 
 // Both documents are the committed entries under packages/contracts/schemas byte for byte, and
-// openAPIWriter writes each of them in its one pass, without handing the document to json.Encoder.
+// openAPIWriter writes each of them in its one pass, without handing the document to json.Encoder,
+// as the bytes json.Encoder writes for it.
 // The committed entries are the render of the tree they are committed with: a change to a route
 // or a shape regenerates them with `go run ./cmd/dispatch openapi` in packages/envoy, and
 // openapifiles.Read assembles them into the document compared here.
@@ -34,6 +35,11 @@ func TestOpenAPIDocumentIsTheCommittedBytes(t *testing.T) {
 			t.Fatalf("openAPIWriter handed the /api/v%d document to json.Encoder", version)
 		}
 		requireOpenAPIBytes(t, "openAPIWriter", written, "the committed document", committed)
+		encoded, err := encodeOpenAPISpecByEncoder(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireOpenAPIBytes(t, "openAPIWriter", written, "json.Encoder", encoded)
 	})
 }
 
@@ -176,6 +182,27 @@ func (m openAPIRefusingFirstMarshaler) MarshalJSON() ([]byte, error) {
 
 type openAPINamedString string
 
+type openAPINamedInt int
+
+type openAPIZeroOnce struct{ calls *int }
+
+func (z openAPIZeroOnce) IsZero() bool {
+	*z.calls++
+	return *z.calls == 1
+}
+
+type openAPIOmitsZero struct {
+	Value openAPIZeroOnce `json:"value,omitzero"`
+}
+
+type openAPIAppender int
+
+func (a openAPIAppender) AppendText(text []byte) ([]byte, error) {
+	return append(text, "appended"...), nil
+}
+
+type openAPINested []openAPINested
+
 func openAPICycle() map[string]any {
 	cycle := map[string]any{}
 	cycle["self"] = cycle
@@ -282,6 +309,14 @@ func TestOpenAPIWriterWritesWhatTheEncoderWrites(t *testing.T) {
 			calls := 0
 			return withExtension(map[string]any{"a": "first", "count": openAPICountingMarshaler{calls: &calls}})()
 		},
+		"zero once": func() *openapi31.Spec {
+			calls := 0
+			return withExtension(openAPIOmitsZero{Value: openAPIZeroOnce{calls: &calls}})()
+		},
+		"appender":         withExtension(openAPIAppender(1)),
+		"number":           withExtension(json.Number("9007199254740993")),
+		"bad number":       withExtension(json.Number("bad")),
+		"recursive type":   withExtension(openAPINested{{{}}, {}}),
 		"cycle":            withExtension(openAPICycle()),
 		"deep":             withExtension(openAPINest(10_001)),
 		"not a number":     withExtension(math.NaN()),
@@ -361,6 +396,7 @@ func TestOpenAPISimpleMapIsTheRoundTrip(t *testing.T) {
 		},
 		"converted values": {Examples: []any{
 			[]string{"a"}, []string(nil), map[string]int{"k": 1}, map[string]int(nil), uint8(3), int32(-2), uint64(1 << 60), true,
+			openAPINamedInt(4),
 		}},
 		"nested": {
 			Properties:           map[string]jsonschema.SchemaOrBool{"a": object.ToSchemaOrBool(), "b": {TypeBoolean: &no}},
@@ -399,6 +435,9 @@ func TestOpenAPISimpleMapIsTheRoundTrip(t *testing.T) {
 		"struct":        {Examples: []any{struct{ A int }{1}}},
 		"marshaler":     {Examples: []any{openAPIValueMarshaler{Name: "v"}}},
 		"named key":     {Examples: []any{map[openAPINamedString]any{"k": 1.0}}},
+		"number":        {Examples: []any{json.Number("9007199254740993")}},
+		"bad number":    {Examples: []any{json.Number("bad")}},
+		"appender":      {Examples: []any{openAPIAppender(3)}},
 		"cycle":         {Examples: []any{openAPICycle()}},
 		"deep value":    {Examples: []any{openAPINest(10_001)}},
 	}

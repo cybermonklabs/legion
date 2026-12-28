@@ -302,8 +302,7 @@ func openAPIPlainValue(value any, depth int) (any, bool) {
 
 func openAPIBasicValue(v reflect.Value, depth int) (any, bool) {
 	t := v.Type()
-	if t.Implements(openAPIMarshalerType) || t.Implements(openAPITextMarshalerType) ||
-		reflect.PointerTo(t).Implements(openAPIMarshalerType) || reflect.PointerTo(t).Implements(openAPITextMarshalerType) {
+	if t.NumMethod() > 0 || reflect.PointerTo(t).NumMethod() > 0 {
 		return nil, false
 	}
 	switch t.Kind() {
