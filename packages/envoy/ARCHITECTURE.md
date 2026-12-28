@@ -22,6 +22,10 @@ The three share one module, which pins their dependency versions, and one image;
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
   It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
+
+- `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
+
+  The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
