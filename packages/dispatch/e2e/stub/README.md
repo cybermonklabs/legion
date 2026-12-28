@@ -77,3 +77,8 @@ The nightly job re-records `stub` and `stub-phone`. Replace only those project
 directories with the matching directories from its `dispatch-browser-recordings-<attempt>`
 artifact. Do not copy over them: a copy keeps recordings that no row writes. Keep the Firefox and
 WebKit directories in place; use `bun run e2e:stub:record` to refresh their recordings.
+
+`e2e/stub/recordings-contract.test.ts` wants a display tree for each stored text of a recorded
+answer. Two reads may leave out the `Dispatch-Trees: 1` header, and their answers then hold no
+tree: an issue's `coverage`, and its `results` with `results=standing&comparisons=none`. A page that
+reads one of the two without the header must draw none of its texts. The test does not check that.

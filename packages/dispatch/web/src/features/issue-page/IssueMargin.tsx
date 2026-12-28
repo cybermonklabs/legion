@@ -294,12 +294,10 @@ export function IssueMarginPanel({
   );
   const referencesValue = useRef<HTMLDivElement>(null);
   const referencesControl = useRef<HTMLButtonElement>(null);
-  const referencesHeading = useRef<HTMLButtonElement>(null);
   const referencesRetry = useRetryHandOff(() =>
     firstUsable(
       referencesValue.current?.querySelector<HTMLElement>("a[href]"),
-      referencesControl.current,
-      referencesHeading.current
+      referencesControl.current
     )
   );
   const approvalWaits = useWaitingRequests(issue.key).length > 0;
@@ -634,12 +632,7 @@ export function IssueMarginPanel({
         </Row>
         <DetailsPeople issue={issue} state={state} />
       </PropertySection>
-      <PropertySection
-        drawerBox={drawerBox}
-        headingRef={referencesHeading}
-        name="references"
-        sections={sections}
-      >
+      <PropertySection drawerBox={drawerBox} name="references" sections={sections}>
         {}
         <Row glyph={LINED_SQUARE} label={PROPERTY_LABELS.approval}>
           <div className="contents" data-node-words="">
@@ -656,24 +649,17 @@ export function IssueMarginPanel({
         </Row>
         <Row valueRef={referencesValue} wide>
           {}
-          {issue.referenced_by_count === 0 ? (
-            <span
-              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
-            >
-              {referencedByControlName(0)}
-            </span>
-          ) : (
-            <button
-              aria-controls={referencesPanelId}
-              aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
-              onClick={() => setReferencesOpen((open) => !open)}
-              ref={referencesControl}
-              type="button"
-            >
-              {referencedByControlName(referencesListed)}
-            </button>
-          )}
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
+          <button
+            aria-controls={referencesPanelId}
+            aria-expanded={referencesOpen}
+            className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
+            onClick={() => setReferencesOpen((open) => !open)}
+            ref={referencesControl}
+            type="button"
+          >
+            {referencedByControlName(referencesListed)}
+          </button>
           {}
           {referencesOpen && readingReferences ? (
             <ReferencedBy

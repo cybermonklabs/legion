@@ -227,6 +227,40 @@ describe("under Codex's shared app server", () => {
     expect(queued[0]?.join(" ")).toContain("after-late-replay")
   })
 
+  test("a message refused three times while the transcript is read arrives itself, not as a failure notice", async () => {
+    const run = await startSharedAppServer(1, { endingCatchUps: 3 })
+    const transcript = join(run.root, "late-transcript.jsonl")
+    await run.record(A, "alpha", "startup", transcript)
+    await run.until("thread A registered, with its relay subject", () => run.live(A))
+    const reply = "_INBOX.slow-read"
+    const answers = () =>
+      run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
+    const settled = () => answers().filter((answer) => answer === "nak" || answer === "done").length
+    const send = (delivered: number) => run.send(A, 1, "the message itself", reply, delivered)
+
+    for (const delivered of [1, 2, 3]) {
+      send(delivered)
+      await run.until(
+        `delivery ${delivered} answered, or its failure notice waiting for the read`,
+        () => settled() === delivered || readdirSync(run.root).includes("held-catch-up"),
+      )
+    }
+    writeFileSync(transcript, "{}\n")
+    send(4)
+    await run.until("the message answered once the transcript is read", () =>
+      answers().includes("done"),
+    )
+
+    const queued = run.queued().map((args) => args.join(" "))
+    expect(queued).toEqual([expect.stringContaining("the message itself")])
+    expect(queued[0]).not.toContain("message not shown")
+    const refused = ["received", "refused:startup_deferral", "nak"]
+    const verdicts = answers().filter(
+      (answer) => answer !== "progress" && !answer.startsWith("refusal:"),
+    )
+    expect(verdicts).toEqual([...refused, ...refused, ...refused, "received", "done"])
+  })
+
   test("a thread ending while its transcript is unreadable cancels its delivery before a late file appears", async () => {
     const run = await startSharedAppServer(1)
     const transcript = join(run.root, "ended-transcript.jsonl")

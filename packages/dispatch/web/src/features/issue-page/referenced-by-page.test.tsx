@@ -410,7 +410,7 @@ function notesBlock(block: string): GraphEdge {
 
 test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
   const user = userEvent.setup();
-  const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
+  const restore = stubDetailsReads(issue);
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
   const edges = [
     ...comments.slice(0, 19),
