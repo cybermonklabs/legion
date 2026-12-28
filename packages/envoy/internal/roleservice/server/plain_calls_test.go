@@ -65,7 +65,6 @@ func TestTheBuiltProgramsServeARole(t *testing.T) {
 	require.NoError(t, err)
 	p.listen(t, other)
 
-	// The service has a right of its own on each stream of role mail, so one role has its mail in each.
 	var names [topology.RoleMailStreams]string
 	for slices.Contains(names[:], "") {
 		name := p.role(openProject)
@@ -97,7 +96,6 @@ func TestTheBuiltProgramsServeARole(t *testing.T) {
 			item := row.item(t, role.Role)
 			answer := row.from.send(t, item)
 			require.Equal(t, native.RoleSendOutcomeDelivered, answer.Outcome, "%+v", answer)
-			// The minute pass can push for a role before this one too.
 			for push := (native.RolePush{}); push.Role != role.Role; {
 				message, err := pushes.NextMsgWithContext(testwait.Context(t))
 				require.NoError(t, err)
@@ -148,7 +146,6 @@ func TestTheBuiltProgramsServeARole(t *testing.T) {
 		conn, catchup := p.connect(t, other.credential), native.RoleCallVerbCatchup
 		for _, subject := range []string{
 			holder.callSubject(t, catchup),
-			// A right for every session under the caller's own context would open this one alone.
 			strings.Replace(other.callSubject(t, catchup), other.identity, holder.identity, 1),
 			p.dispatch.callSubject(t, "holders"),
 			"$KV." + bus.RoleLeasesBucket + "." + names[0],

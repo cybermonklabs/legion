@@ -107,12 +107,12 @@ func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOpti
 	})
 }
 
+// SubjectRead is what the leader has on one subject. FromServer says that the server can have written the value: its
+// header block is none that a client writes (WrittenByClient). A value without a header says nothing of it.
 type SubjectRead struct {
-	Listed bool
-	Seq    uint64
-	Marker bool
-	// FromServer says that the server can have written the value: its header block is none that a client
-	// writes (WrittenByClient). A value without a header says nothing of it.
+	Listed     bool
+	Seq        uint64
+	Marker     bool
 	FromServer bool
 }
 

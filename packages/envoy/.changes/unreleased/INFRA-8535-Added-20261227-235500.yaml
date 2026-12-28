@@ -10,8 +10,8 @@ body: |-
   service publish into a listener's inbox.
 
   It needs the stores `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes`,
-  `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES`, and creates none of them. A new process takes no request
-  before it has opened each: until then `/readyz` answers 503 and names what is missing. So a deployment
+  `envoy_role_groups` and the four streams `ENVOY_ROLE_MAILBOXES_<n>`, and creates none of them. A new
+  process takes no request before it has opened each: until then `/readyz` answers 503 and names what is missing. So a deployment
   makes the stores before it runs this release. Without a group's record, each send and call for a role
   of that group hears `unavailable`.
 time: 2026-12-27T23:55:00Z

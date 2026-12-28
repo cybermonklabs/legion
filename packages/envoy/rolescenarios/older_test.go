@@ -52,8 +52,6 @@ func (r *rig) newestLease(of rolelease.Role) *nats.RawStreamMsg {
 	return newest
 }
 
-// hides takes one record out of the leases by its number. Each server then names the one before it, as one that
-// searches wrongly does.
 func (r *rig) hides(record *nats.RawStreamMsg) {
 	r.t.Helper()
 	if err := r.leases().DeleteMsg(leasesStore, record.Sequence); err != nil {
@@ -61,7 +59,6 @@ func (r *rig) hides(record *nats.RawStreamMsg) {
 	}
 }
 
-// deletes takes a lease away as a person does, with all its values.
 func (r *rig) deletes(of rolelease.Role) {
 	r.t.Helper()
 	if err := r.leases().PurgeStream(leasesStore, &nats.StreamPurgeRequest{Subject: leaseOf + of.Key()}); err != nil {
@@ -69,7 +66,6 @@ func (r *rig) deletes(of rolelease.Role) {
 	}
 }
 
-// writes stores a lease as a replica would have done some time ago.
 func (r *rig) writes(l rolelease.Lease) {
 	r.t.Helper()
 	text, err := rolelease.EncodeLease(l)

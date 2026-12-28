@@ -100,7 +100,6 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	return p
 }
 
-// opens gives the replica stores on connections of their own, in place of those that it had.
 func (p *replica) opens(url string) {
 	t := p.r.t
 	t.Helper()
@@ -645,9 +644,6 @@ func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {
 	return pushed
 }
 
-// takes reads every push to the agent that a replica has sent so far. The engine does not wait for the
-// servers to take a push, so each replica sends a last message behind its own, on the connection that the
-// engine pushes with.
 func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
 	a.r.t.Helper()
 	const last = "last"

@@ -214,12 +214,12 @@ type answer struct {
 	} `json:"state"`
 }
 
-// isFor says whether a names no subject outside asked, which can have wildcards.
 func (a answer) isFor(asked string) bool {
 	return (a.Message == nil || a.Message.Subject == asked) && bus.SubjectContainsAll(asked, a.State.Subjects)
 }
 
 type config struct {
+	Subjects             []string          `json:"subjects"`
 	Metadata             map[string]string `json:"metadata"`
 	MaxAge               time.Duration     `json:"max_age"`
 	Discard              string            `json:"discard"`
@@ -239,6 +239,8 @@ func (s *stream) judge(c config) error {
 		}
 	}
 	switch {
+	case !slices.Equal(c.Subjects, []string{s.prefix + wholeStream}):
+		return fmt.Errorf("%w: %s takes %q, not %s%s", errUnfit, s.name, c.Subjects, s.prefix, wholeStream)
 	case c.MaxAge != 0:
 		return fmt.Errorf("%w: %s drops an unread message after %s", errUnfit, s.name, c.MaxAge)
 	case c.Discard != "new":
@@ -355,11 +357,12 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	if listed.Total > 0 {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
-	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
+	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+2), Data: body}
 	for name, value := range meta {
 		msg.Header[name] = []string{value}
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
+	msg.Header.Set(nats.ExpectedStreamHdr, s.name)
 	_, err = s.write(ctx, msg)
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)

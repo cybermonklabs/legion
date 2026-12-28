@@ -34,7 +34,6 @@ func answerAt(t *testing.T, world *storetest.World, key string) native.Answer {
 	return answer
 }
 
-// hears is what the owner of the mark reads: an answer with another id says nothing to it.
 func (s *passScene) hears(what, want string) {
 	s.Helper()
 	got := answerAt(s.T, s.world, answerOfA)
@@ -125,6 +124,7 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 		}, "", false},
 		{"a lease that names no owner", reclaims(""), "", false},
 		{"a lease that names another owner", reclaims("owner-2"), "", false},
+		{"mail waits at a role that names another owner", func(s *passScene) { reclaims("owner-2")(s); s.stores("reviewer", "m1") }, "", false},
 		{"a lease that cannot be decoded", func(s *passScene) { suspendedAgent(s); put(s.T, &s.world.Leases, "ACME.tester", "{}") }, "", true},
 		{"a key that cannot be decoded", func(s *passScene) { suspendedAgent(s); put(s.T, &s.world.Links, "suspended.ACME.tester", "{}") }, "", true},
 		{"the leases were lost 299 s ago", serves(func(g *roleservice.Groups) { g.Small.LeasesLostAt = start.Add(-2*time.Hour - 239*time.Second) }), "", false},
@@ -278,8 +278,8 @@ func TestAPassLooksAtARoleThatWasClaimedAfterTheMarksWereLost(t *testing.T) {
 	s.stores("tester", "m1")
 	s.world.Seen("ses_a", "p")
 	cut := s.on(storetest.Around(s.world.Stores(), refuses("Links.Read "+answerOfA)))
-	if got := cut.Claim(t.Context(), agent("ses_a"), native.RoleClaimRequest{Role: "tester", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}); got.Result != native.RoleClaimResultHeld {
-		t.Fatalf("the claim = %+v", got)
+	if got := s.claimsOn(cut, agent("ses_a"), "tester", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
+		t.Fatalf("a claim that cannot know what the owner heard = %+v", got)
 	}
 	s.hears("a claim that could not say so", native.AnswerStateNone)
 	s.pass()

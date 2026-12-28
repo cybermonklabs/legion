@@ -61,13 +61,26 @@ type facts struct {
 	lease, key uint64
 }
 
-func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, endsKey bool) (facts, error) {
+type keyRead int
+
+const (
+	keyIfWanted keyRead = iota
+	keyAfterLease
+	keyBeforeLease
+)
+
+func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, key keyRead) (f facts, err error) {
+	if key == keyBeforeLease {
+		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
+			return facts{}, err
+		}
+	}
 	lease, revision, err := e.lease(ctx, role)
 	if err != nil {
 		return facts{}, err
 	}
-	f := facts{Facts: rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt}, lease: revision}
-	if endsKey || lease.None() {
+	f.Lease, f.LeasesLostAt, f.lease = lease, group.LeasesLostAt, revision
+	if key == keyAfterLease || key == keyIfWanted && lease.None() {
 		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
 			return facts{}, err
 		}
@@ -88,7 +101,7 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, end
 		}
 	}
 	f.Now = e.now()
-	if !endsKey && !lease.None() && f.WantsKey() {
+	if key == keyIfWanted && !lease.None() && f.WantsKey() {
 		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
 			return facts{}, err
 		}

@@ -40,8 +40,6 @@ func leaderReadBucketAt(t *testing.T, uri, bucket string) KeyValue {
 	return kv
 }
 
-// refusesOther reads over a connection on which the first request to api for "asked", or the first two, go out
-// for "other". The read has to give want after one such answer, and ErrOtherSubject after two.
 func refusesOther[T any](t *testing.T, uri, bucket, api string, want T, read func(kv KeyValue) (T, error)) {
 	t.Helper()
 	for others, fails := range map[int]error{1: nil, 2: ErrOtherSubject} {

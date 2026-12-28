@@ -95,8 +95,6 @@ func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.
 	awaitWriters(t, cluster, config)
 }
 
-// awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
-// new stream yet answers a write with "no responders".
 func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamConfig) {
 	t.Helper()
 	for _, subject := range config.Subjects {

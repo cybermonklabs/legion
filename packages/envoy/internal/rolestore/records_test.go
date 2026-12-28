@@ -284,6 +284,9 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		"mail of a stream that takes itself for another": {mail, topology.RoleMailNumberMetadataKey, func(c *nats.StreamConfig) {
 			c.Metadata = topology.RoleMailStream(0).Metadata()
 		}},
+		"mail of some projects alone": {mail, "takes", func(c *nats.StreamConfig) {
+			c.Subjects = []string{topology.RoleMailStream(2).Prefix() + "ACME.>"}
+		}},
 		"mail that ends by its age": {mail, "after 72h", func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
 		"mail that makes room": {mail, "to make room", func(c *nats.StreamConfig) {
 			c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false

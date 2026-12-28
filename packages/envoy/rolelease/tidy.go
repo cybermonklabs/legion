@@ -16,8 +16,7 @@ const (
 )
 
 const (
-	linkAge = 30 * 24 * time.Hour
-	// tidyClocks is how far the clock that wrote a lease, or that judged its end, can be from another one.
+	linkAge    = 30 * 24 * time.Hour
 	tidyClocks = 20 * time.Second
 )
 

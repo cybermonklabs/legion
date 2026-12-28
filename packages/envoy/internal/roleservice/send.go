@@ -75,7 +75,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		if err != nil {
 			return SendAnswer{}, err
 		}
-		f, err := e.read(ctx, group, role, false)
+		f, err := e.read(ctx, group, role, keyIfWanted)
 		if err != nil {
 			return SendAnswer{}, err
 		}
@@ -132,7 +132,7 @@ func (e *Engine) takeBack(ctx context.Context, role rolelease.Role, m message) e
 	if err == nil {
 		var stored rolelease.CopyRecord
 		if stored, err = copyRecord(c); err == nil && stored.NoticeID == m.record.NoticeID {
-			err = e.stores.Mail.End(ctx, role.Mailbox()+"."+m.id, c.Sequence)
+			err = e.mail.TakeBack(ctx, rolemailbox.Name(role.Mailbox()), c.Ref)
 		}
 	}
 	if errors.Is(err, rolemailbox.ErrGone) {
@@ -155,7 +155,7 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 }
 
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
-	f, err := e.read(ctx, group, role, false)
+	f, err := e.read(ctx, group, role, keyIfWanted)
 	if err == nil {
 		stored := rolelease.Unread{ID: m.id, First: f.Now, Mentions: m.record.Mentions}
 		err = errors.Join(e.answerSend(ctx, f.Facts, stored), e.nudge(ctx, f.Facts, []rolelease.Unread{stored}))

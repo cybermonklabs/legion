@@ -65,12 +65,13 @@ func (e *Engine) allMarks(ctx context.Context) (AllMarks, error) {
 
 func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) (markedRole, error) {
 	for range writeTries {
-		f, err := e.read(ctx, group, role, true)
+		f, err := e.read(ctx, group, role, keyBeforeLease)
 		if err != nil {
 			return markedRole{}, err
 		}
 		landed := true
-		switch key, do := rolelease.TidyKey(f.Facts); do {
+		key, do := rolelease.TidyKey(f.Facts)
+		switch do {
 		case rolelease.Write:
 			value, err := rolelease.EncodeSuspendedRole(key)
 			if err != nil {
@@ -87,9 +88,10 @@ func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) 
 		if !landed {
 			continue
 		}
-		tidied := markedRole{role: role, read: true, kept: f.Mark.Stands == rolelease.Yes}
+		tidied := markedRole{role: role, read: true, mark: f.Mark.Stands}
 		if holder := f.Named(); holder != nil {
 			tidied.holder = *holder
+			tidied.keyed = do != rolelease.Delete && key.Session == holder.Session
 		}
 		return tidied, nil
 	}

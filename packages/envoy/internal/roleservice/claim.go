@@ -28,7 +28,7 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 	}
 	defer end()
 	for range writeTries {
-		f, err := e.read(ctx, group, role, true)
+		f, err := e.read(ctx, group, role, keyAfterLease)
 		if err != nil {
 			return native.RoleClaimAnswer{}, err
 		}
@@ -101,7 +101,7 @@ func (e *Engine) release(ctx context.Context, by rolelease.Caller, ask native.Ro
 	}
 	defer end()
 	for range writeTries {
-		f, err := e.read(ctx, group, role, true)
+		f, err := e.read(ctx, group, role, keyAfterLease)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}
@@ -152,7 +152,7 @@ func (e *Engine) readHolder(ctx context.Context, by rolelease.Caller, ask native
 		return native.RoleLeaseRead{}, err
 	}
 	defer end()
-	f, err := e.read(ctx, group, role, false)
+	f, err := e.read(ctx, group, role, keyIfWanted)
 	if err != nil {
 		return native.RoleLeaseRead{}, err
 	}

@@ -3,7 +3,8 @@ package roleservice_test
 import (
 	"context"
 	"reflect"
-	"strings"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,9 +172,7 @@ func TestAnActWithAnOlderLeaseLeavesTheKeyOfTheNextHolder(t *testing.T) {
 	for what, act := range map[string]func(s *passScene, e *roleservice.Engine) error{
 		"a pass": func(s *passScene, e *roleservice.Engine) error { return e.Pass(s.Context()) },
 		"a repeated claim": func(s *passScene, e *roleservice.Engine) error {
-			by := agent("ses_b")
-			by.Context = strings.Repeat("c", 64)
-			e.Claim(s.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft})
+			s.claimsOn(e, agent("ses_b"), "reviewer", native.RoleClaimModeSoft)
 			return nil
 		},
 	} {
@@ -195,6 +194,74 @@ func TestAnActWithAnOlderLeaseLeavesTheKeyOfTheNextHolder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The agent claims with one project more between the two reads of the pass, whichever comes first.
+func TestAPassWritesNoOlderKey(t *testing.T) {
+	for _, first := range []string{"Links.Read " + suspendedKey, "Leases.Read ACME.reviewer"} {
+		t.Run("after "+first, func(t *testing.T) {
+			s := newPassScene(t)
+			suspendedAgent(s)
+			s.pass()
+			now := agent("ses_a")
+			now.Projects = []string{"ACME", "CORE"}
+			late := s.on(storetest.Around(s.world.Stores(), during(first, func() {
+				if got := s.claimsOn(s.world.Engine(), now, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+					t.Errorf("the agent's repeated claim hears %+v", got)
+				}
+			})))
+			if err := late.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if key := keyOf(s); !slices.Equal(key.Sees.Projects, now.Projects) {
+				t.Errorf("the key says that the agent sees %q, and its claim says %q", key.Sees.Projects, now.Projects)
+			}
+		})
+	}
+}
+
+// The store of marks gives no answer after the lease of one more role is written, so the claim cannot write the
+// role's key. If the owner may have frozen the agent, a claim that is held has to outlast a loss of the leases.
+func TestAClaimWithoutItsKeyIsNotHeld(t *testing.T) {
+	const second = "tester"
+	outage := func(s *passScene) *roleservice.Engine {
+		var written atomic.Bool
+		return s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+			if call.Name == "Marks.Read" && written.Load() {
+				return rolemailbox.ErrTryAgain
+			}
+			err := do()
+			if call.Name == "Leases.Write" {
+				written.Store(true)
+			}
+			return err
+		}))
+	}
+	t.Run("the owner has heard that nothing waits", func(t *testing.T) {
+		s := newPassScene(t)
+		s.quiet()
+		got := s.claimsOn(outage(s), agent("ses_a"), second, native.RoleClaimModeSoft).Result
+		if got != native.RoleClaimResultUnavailable {
+			t.Errorf("the claim hears %q, want unavailable", got)
+		} else if got = s.claimsOn(s.world.Engine(), agent("ses_a"), second, native.RoleClaimModeSoft).Result; got != native.RoleClaimResultHeld {
+			t.Fatalf("the claim repeated with an answer hears %q, want held", got)
+		}
+		s.world.Leases.Lose()
+		lost := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: s.world.Now()}
+		s.world.Serve(roleservice.Groups{Small: lost, Rest: lost})
+		s.world.Pass(time.Minute)
+		s.world.Seen("ses_b", "p")
+		if got := s.claimsOn(s.world.Engine(), agent("ses_b"), second, native.RoleClaimModeSoft); got.Result != native.RoleClaimResultRefused {
+			t.Errorf("after a loss of the leases the soft claim of another session hears %+v", got)
+		}
+	})
+	t.Run("the owner has heard nothing", func(t *testing.T) {
+		s := newPassScene(t)
+		suspendedAgent(s)
+		if got := s.claimsOn(outage(s), agent("ses_a"), second, native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+			t.Errorf("the claim hears %+v, want held", got)
+		}
+	})
 }
 
 // The copy of the leases can be behind. It still names ses_a, and the lease names ses_b.

@@ -127,8 +127,10 @@ A process that has started and then cannot reach a store answers each call and e
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
-The metadata of each says which one it is and that they are four (`topology.RoleMailStream`): a stream without it, or with another count, has a form that could lose a message.
-While one of them has no leader, the roles whose mail lies there hear `unavailable`, and every other role is served.
+Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
+The service does not start on a stream with other subjects, without that metadata or with another count: it could lose a message.
+While one of them has no leader, a send, a page and a receipt hear `unavailable` for the roles whose mail lies there.
+A claim and the question who holds the role need no mail, and every other role is served.
 A minute pass does its work for the others and is not whole.
 After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
 
@@ -269,7 +271,8 @@ This holds after a loss of the leases too, and for 5 minutes after the mark has 
 A new process of the same session gets the role at once, with a higher epoch, while the mark stands, and after it if nobody has seen the last process since the mark ended.
 So an owner starts a process only once the last one has ended.
 While nobody can read the mark, a new process hears `unavailable` as long as the last one counts as live.
-A role that the agent has handed back is free again once the mark has ended.
+While nobody can read it and its owner has the answer `none`, a claim of one more role hears `unavailable` too, since the role could get lost while the agent sleeps.
+A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
 
@@ -279,6 +282,7 @@ The service answers each mark that stands under `roles.<owner>.<session>` in the
 | `waits`, with a time | A message waits, the value of a mark that had `none` cannot be read or decoded any more, a group of roles leaves this service's side, or the mail was restored after the mark was set | It starts the agent |
 | No answer to this mark | The service cannot tell: a store does not answer, the leases were lost less than 5 minutes ago, or a role of the session names another owner or none | It leaves the agent awake, and looks again |
 
+An owner hears of no mail that waits at a role under another owner: such a role only keeps it from the answer `none`.
 `waits` stays until the mark ends, also once the message has ended.
 The bucket keeps older values of a key: the newest one counts.
 
@@ -361,7 +365,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
 | `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |

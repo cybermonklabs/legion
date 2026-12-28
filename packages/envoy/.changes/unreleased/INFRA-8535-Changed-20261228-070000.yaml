@@ -5,7 +5,8 @@ body: |-
   `topology.RoleMailStream` the name, the subjects and the metadata of each. A copy is stored on
   `notifications.envoy.mailbox.role.<n>.<project>.<role>.<copy id>`; what a client sees keeps the mailbox
   without the number. `envoy-role-service` creates none of them, and serves no role while one is missing,
-  or while the metadata of one names another number or another count.
+  or while the metadata of one names another number or another count, or while one takes any subject but
+  `notifications.envoy.mailbox.role.<n>.>`.
 
   Each stream has a hold barrier of its own, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which the
   held operator alone publishes. It may also purge each of the four, to take away the barrier of an earlier

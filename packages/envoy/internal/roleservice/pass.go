@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 	"golang.org/x/sync/errgroup"
@@ -133,9 +134,6 @@ func (e *Engine) passMail(ctx context.Context) error {
 			return err
 		})
 	})
-	if listErr != nil {
-		return errors.Join(fmt.Errorf("list the waiting mail: %w", listErr), err)
-	}
 	now := e.now()
 	var oldest, suspended, live time.Duration
 	age := func(first time.Time) time.Duration {
@@ -148,11 +146,16 @@ func (e *Engine) passMail(ctx context.Context) error {
 		unreadable += sight.unreadable
 		oldest, suspended, live = max(oldest, age(sight.first)), max(suspended, age(sight.suspended)), max(live, age(sight.live))
 	}
-	e.signals.unreadable.Set(float64(unreadable))
-	e.signals.oldest.Set(oldest.Seconds())
-	e.signals.suspended.Set(suspended.Seconds())
-	e.signals.live.Set(live.Seconds())
-	return err
+	set := (*metrics.FloatGauge).Set
+	if listErr != nil {
+		listErr = fmt.Errorf("list the waiting mail: %w", listErr)
+		set = (*metrics.FloatGauge).Raise
+	}
+	set(e.signals.unreadable, float64(unreadable))
+	set(e.signals.oldest, oldest.Seconds())
+	set(e.signals.suspended, suspended.Seconds())
+	set(e.signals.live, live.Seconds())
+	return errors.Join(listErr, err)
 }
 
 func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
@@ -178,7 +181,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	for _, c := range box.Copies {
 		sight.first = earliest(sight.first, c.First)
 	}
-	f, err := e.read(ctx, group, role, false)
+	f, err := e.read(ctx, group, role, keyIfWanted)
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
@@ -202,7 +205,7 @@ func (e *Engine) passGaps(ctx context.Context, held []rolelease.Lease) error {
 	return e.each(ctx, len(held), func(i int) error {
 		role := held[i].Role
 		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
-			f, err := e.read(ctx, group, role, false)
+			f, err := e.read(ctx, group, role, keyIfWanted)
 			if err != nil {
 				return err
 			}

@@ -46,7 +46,7 @@ func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {
 }
 
 func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role) error {
-	f, err := e.read(ctx, group, role, false)
+	f, err := e.read(ctx, group, role, keyIfWanted)
 	if err != nil {
 		return err
 	}

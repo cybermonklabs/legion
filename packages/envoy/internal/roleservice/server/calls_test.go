@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// inMemory is a service with its stores in memory, on a NATS server that needs none. The side serves every role.
 func inMemory(url string, side roleservice.Side) *Shifts {
 	dial := func() (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect(), nats.ReconnectBufSize(-1)) }
 	world := storetest.NewWorldOn(time.Now)
@@ -423,8 +422,6 @@ const (
 	freeReads       = 100
 )
 
-// heldPass is a service whose next shift reads freeReads of waitingMessages and no more until open is closed,
-// so its first pass ends only where it is cut.
 type heldPass struct {
 	*service
 	epoch uint64

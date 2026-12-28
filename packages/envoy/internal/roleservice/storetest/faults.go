@@ -19,7 +19,7 @@ type Call struct{ Name, Key string }
 // Writes says whether the call changes the store.
 func (c Call) Writes() bool {
 	_, does, _ := strings.Cut(c.Name, ".")
-	return slices.Contains([]string{"Write", "Delete", "Put", "End", "Store", "Push", "Take"}, does)
+	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take"}, does)
 }
 
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
@@ -112,6 +112,10 @@ func (m aroundMail) Parts(ctx context.Context) []rolemailbox.Part {
 
 func (m aroundMail) End(ctx context.Context, subject string, sequence uint64) error {
 	return m.hook(ctx, Call{"Mail.End", subject}, func() error { return m.Store.End(context.WithoutCancel(ctx), subject, sequence) })
+}
+
+func (m aroundMail) EndStray(ctx context.Context, part int, subject string, keep func(c rolemailbox.Copy) bool) error {
+	return m.hook(ctx, Call{"Mail.EndStray", subject}, func() error { return m.Store.EndStray(context.WithoutCancel(ctx), part, subject, keep) })
 }
 
 type aroundGroups struct {

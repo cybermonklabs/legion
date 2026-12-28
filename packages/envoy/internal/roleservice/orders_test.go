@@ -37,6 +37,9 @@ const (
 // Two engines share one world, which lets one store call go at a time, in the order of the seed. Each
 // seed ends with a holder that reads to the end, and with an owner that suspends its agent once more. The five
 // statements of the design are read from the calls and the answers alone.
+//
+// Every project stays public, so no order of its reads changes an answer, and they are no steps: as steps they would
+// move all seeds whenever a call asks once more.
 func TestTwoEnginesInEveryOrder(t *testing.T) {
 	if seed := *orderSeed; seed != 0 {
 		problem, order := playSeed(t, seed, nil)
@@ -59,9 +62,6 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 	}
 }
 
-// firstProblem plays a part of as many seeds as order-seeds says, from the one that it is given on. All
-// workers take from one count: go test starts them in any order, so a seed that belonged to one worker could
-// come last.
 func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed uint64, problem string, order []string) {
 	var found sync.Once
 	var over atomic.Bool
@@ -121,16 +121,15 @@ func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 	}
 }
 
-// rareOrders has a seed that finds each fault which few seeds find. The search for it starts there: from seed 1
-// these three take most of the minute that a test target has.
 var rareOrders = map[string]uint64{
 	"a pass that reads the leases before the marks":        17947,
 	"a send that judges by the mark from before its store": 7792,
-	"an answer without its revision":                       4805,
+	"an answer without its revision":                       10772,
 }
 
 // Each fault is planted between an engine and its stores. A set of seeds that did not find it would
-// prove nothing about the engine without it.
+// prove nothing about the engine without it. The search for a fault that few seeds find starts at the one that
+// rareOrders names, since from seed 1 it takes most of a test target's minute.
 func TestPlantedOrdersAreFound(t *testing.T) {
 	for what, plant := range map[string]planted{
 		"a receipt that checks no lease": func(r *orders, stores roleservice.Stores) roleservice.Stores {
@@ -464,7 +463,8 @@ type orders struct {
 	lost     string
 	lostAt   int
 	underWay *lossUnderWay
-	late     map[epochOf]bool
+	wrote    map[epochOf]int
+	late     map[epochOf]int
 }
 
 type epochOf struct {
@@ -498,7 +498,7 @@ func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order [
 }
 
 func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
-	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}, kept: map[rolelease.Role]int{}, unsure: map[rolelease.Role]bool{}, late: map[epochOf]bool{}}
+	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}, kept: map[rolelease.Role]int{}, unsure: map[rolelease.Role]bool{}, wrote: map[epochOf]int{}, late: map[epochOf]int{}}
 	r.groups.Small.Side, r.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	r.ctx, r.end = context.WithCancel(context.Background())
 	for i := range r.engines {
@@ -536,8 +536,6 @@ func (r *orders) fixWakeKey() {
 }
 
 func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
-	// Every project stays public in these orders, so no order of its reads changes an answer. A step for each
-	// would move all seeds whenever a call asks once more, and few of them find some of the planted faults.
 	if call.Name == "Projects.Public" {
 		return do()
 	}
@@ -653,16 +651,23 @@ func (r *orders) taken(by *act, role rolelease.Role, holder string) {
 	r.kept[role] = 0
 }
 
-// written notes whether an act that read the lease before the loss gave the role its epoch after it.
 func (r *orders) written(by *act, role rolelease.Role) {
-	of, late := epochOf{role, r.lease(role).Epoch}, by.readAt < r.lostAt && r.lostAt < r.step
-	r.late[of] = r.late[of] || late
-	for other := range r.late {
-		if late && other.role == role && other.epoch > of.epoch {
+	of := epochOf{role, r.lease(role).Epoch}
+	r.wrote[of] = r.step
+	if by.readAt >= r.lostAt || r.lostAt >= r.step {
+		return
+	}
+	r.late[of] = r.step
+	for other := range r.wrote {
+		if other.role == role && other.epoch > of.epoch {
 			r.underWay.lower.Add(1)
 			return
 		}
 	}
+}
+
+func (r *orders) passed(of epochOf, newer answeredEpoch) bool {
+	return newer.role == of.role && newer.epoch > of.epoch && r.wrote[epochOf{newer.role, newer.epoch}] > r.late[of]
 }
 
 func (r *orders) isKept() bool {
@@ -950,7 +955,7 @@ func (r *orders) claim(a *client, mode string) {
 				r.unsure[a.at] = false
 			}
 			for _, earlier := range r.epochs {
-				lower := got.HolderEpoch < earlier.epoch && !r.late[epochOf{a.at, got.HolderEpoch}]
+				lower := r.passed(epochOf{a.at, got.HolderEpoch}, earlier)
 				if earlier.role == a.at && earlier.at < started && (lower || got.HolderEpoch == earlier.epoch && earlier.session != a.by.Session) {
 					r.fail("%s got epoch %d after %s had %d", a.by.Session, got.HolderEpoch, earlier.session, earlier.epoch)
 				}
@@ -974,7 +979,7 @@ func (r *orders) claim(a *client, mode string) {
 
 func (r *orders) judge(a *client, what, result, good string, epoch uint64, started int) {
 	r.note("%s hears %s for its %s", a.by.Session, result, what)
-	if result == good && !r.late[epochOf{a.at, epoch}] && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.role == a.at && newer.epoch > epoch && newer.at < started }) {
+	if result == good && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.at < started && r.passed(epochOf{a.at, epoch}, newer) }) {
 		r.fail("%s has a %s under epoch %d after a newer one was answered", a.by.Session, what, epoch)
 	}
 	switch result {

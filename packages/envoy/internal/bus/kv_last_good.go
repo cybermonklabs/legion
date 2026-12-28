@@ -83,8 +83,6 @@ func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most i
 	return int(page.State.Subjects[subjectsPrefix(kv.Bucket())+key]), int(page.Config.MaxMsgsPerSubject), nil
 }
 
-// valueFromLeader reads the first value of key from a revision on, or its newest value for 0. replaces says that
-// a client surely wrote it over the revision that it names.
 func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64) (value KeptValue, replaces bool, err error) {
 	subject := subjectsPrefix(kv.Bucket()) + key
 	var ask any = struct {

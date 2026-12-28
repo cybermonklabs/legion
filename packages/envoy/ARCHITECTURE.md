@@ -507,6 +507,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays as long as its mark.
   A mark whose value cannot be read or decoded turns `none` into `waits`: its agent would else sleep on beside an old answer.
   `none` rests on four things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, and no leases were lost within one live window.
+  `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
   A send and a claim store their record first and judge the answer again after it.
@@ -514,6 +515,10 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A claim under a mark that stands is `held` only once the role has its key.
   The owner may have heard `none` for the session's other roles, and nobody would look at this one before the next pass.
+  With a mark that nobody can read the claim is `held` without the key only if the owner has no `none`, so an outage of the marks stops no other agent.
+
+- Whoever writes a suspended role's key reads it before the lease, and a claim or a release, which judge by it, read it after.
+  So a claim that comes between the two reads of a pass makes the pass's write fail, and an act does not miss a key that took a lost lease's place.
 
 - For one live window after a suspend mark has ended, a presence from before that end says nothing: the agent did not run then.
   The same holds for two minutes after a claim where the holder would look silent, since a session claims before its first heartbeat has landed.

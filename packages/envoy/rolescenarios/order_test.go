@@ -77,7 +77,6 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 
 	b := r.agent("ses_b")
 	left := a.reads()
-	// Without a record of the last 90 seconds nobody knows that the first holder is silent.
 	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.clock.Pass(301 * time.Second)
 	for i, c := range b.holds().reads() {

@@ -127,7 +127,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	defer end()
-	f, err := e.read(ctx, group, role, false)
+	f, err := e.read(ctx, group, role, keyIfWanted)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

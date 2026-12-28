@@ -95,8 +95,6 @@ func startPrograms(t *testing.T, side roles.GroupSide) *programs {
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	// The auth service grants a daemon no send to a role. So a rule of the hub's own configuration,
-	// for a user with that send and its replies alone, stands in for the auth service here.
 	daemonSeed, daemonKey := testnats.User(t)
 	daemonSends, daemonReplies := roleSubjects(t, native.RoleCallerDaemon, daemonIdentity, "")
 	cluster := testnats.StartClusterWithCallout(t, 3, keys,
@@ -498,7 +496,6 @@ func (p *programs) hold(t *testing.T, role string) *session {
 	return s
 }
 
-// silence ages the holder's stored registration, by which alone the listener judges its state.
 func (p *programs) silence(t *testing.T, holder *session, role string, age time.Duration, state string) {
 	t.Helper()
 	sessions, err := p.stream.KeyValue(bus.SessionBucket)
@@ -792,7 +789,6 @@ func (p *programs) bothRoutes(t *testing.T) {
 			require.Equal(t, http.StatusAccepted, status, "%s", body)
 			var answer listenerwire.PublishResponse
 			require.NoError(t, json.Unmarshal(body, &answer))
-			// The route names a stored message's source to its source session alone, and Dispatch has none.
 			if as != nil {
 				require.Equal(t, item.Source, answer.Source, "the route knows the session's own message: %s", body)
 			}
@@ -926,7 +922,6 @@ func (p *programs) daemonWithoutALiveHolder(t *testing.T) {
 				before := p.lastSequence(t)
 				answer := p.daemon.send(t, item)
 				for _, message := range p.storedAfter(t, before) {
-					// The listener asks for the role's pod to be woken on each refusal, in the same stream.
 					require.True(t, bus.IsLegionWakeSubject(message.Subject), "a refused send stored a message on %s, and its answer was %+v", message.Subject, answer)
 				}
 				require.Equal(t, want, answer)

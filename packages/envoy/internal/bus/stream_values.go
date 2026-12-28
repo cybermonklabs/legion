@@ -40,10 +40,9 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
 // nil. The zero StreamValue is a subject that holds nothing.
 type StreamValue struct {
-	Subject string
-	Seq     uint64
-	Marker  bool
-	// FromServer is that of SubjectRead.
+	Subject    string
+	Seq        uint64
+	Marker     bool
 	FromServer bool
 	Data       []byte
 }

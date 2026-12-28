@@ -61,11 +61,12 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 // none. That write expects the spoiled revision, so a read that asks again after a lost answer does nothing
 // twice. It puts back nothing that is older than this process has seen, and does not answer with it.
 //
-// What was seen is asked first: a write that came in between would make a right answer look old.
+// What was seen is asked first, and anew before each try: a write that came in between would make a right answer
+// look old, and what another call has learned since makes an old one look right.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
-	seen := b.seen.of(key)
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
+			seen := b.seen.of(key)
 			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
 			if err != nil {
 				return roleservice.Record{}, err
@@ -103,7 +104,6 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 	return record, err
 }
 
-// hidesNoOther says of the error of a read that the record under this one key cannot be known, now or ever.
 func hidesNoOther(err error) bool {
 	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
 }
@@ -139,8 +139,13 @@ func (b *Bucket) Keys(ctx context.Context, filter string) ([]string, error) {
 func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	_, err := b.kv.UpdateWithin(ctx, key, value, read)
-	return landed(err)
+	seen := b.seen.of(key)
+	revision, err := b.kv.UpdateWithin(ctx, key, value, read)
+	landed, err := landed(err)
+	if landed {
+		b.seen.saw(key, seen, roleservice.Record{Found: true, Value: value, Revision: revision})
+	}
+	return landed, err
 }
 
 func (b *Bucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {

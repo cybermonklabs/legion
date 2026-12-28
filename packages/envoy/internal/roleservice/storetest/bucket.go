@@ -97,8 +97,6 @@ func (b *Bucket) put(key string, value []byte) {
 	b.records[key] = roleservice.Record{Found: true, Value: value, Revision: b.last}
 }
 
-// touch gives the key a newer revision. For a key without a record it has the next write refused, as if
-// somebody had written the key and deleted it again meanwhile.
 func (b *Bucket) touch(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

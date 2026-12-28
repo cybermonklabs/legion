@@ -1,11 +1,13 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
-_ORDER_PARTS = [
-    "part_1",
-    "part_2",
-    "part_3",
-    "part_4",
-]
+_ORDER_PARTS = {
+    "part_1": "^TestTwoEnginesInEveryOrder$$/^part_1$$",
+    "part_2": "^TestTwoEnginesInEveryOrder$$/^part_2$$",
+    "part_3": "^TestTwoEnginesInEveryOrder$$/^part_3$$",
+    "part_4": "^TestTwoEnginesInEveryOrder$$/^part_4$$",
+    "planted": "^TestPlantedOrdersAreFound$$",
+    "loss": "^TestTheLeasesAreLostUnderWay$$",
+}
 
 go_library(
     name = "roleservice",
@@ -71,7 +73,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTwoEnginesInEveryOrder$$/^(part_1|part_2|part_3|part_4)$$",
+        "|".join(_ORDER_PARTS.values()),
     ],  # keep
     embed = [":roleservice"],
     shared_inner = True,  # keep
@@ -96,10 +98,10 @@ go_test(
         of = "roleservice_test",
         args = [
             "-test.run",
-            "^TestTwoEnginesInEveryOrder$$/^%s$$" % part,
+            pattern,
         ],
         deadline = 60,
         shared = True,
     )
-    for part in _ORDER_PARTS
+    for part, pattern in _ORDER_PARTS.items()
 ]

@@ -66,13 +66,16 @@ func (s *passScene) pass() {
 func (s *passScene) claims(role, session, mode string) uint64 {
 	s.Helper()
 	s.world.Seen(session, "p")
-	by := agent(session)
-	by.Context = strings.Repeat("c", 64)
-	answer := s.world.Engine().Claim(s.Context(), by, native.RoleClaimRequest{Role: role, Project: "ACME", ClientInstanceID: "p", Mode: mode})
+	answer := s.claimsOn(s.world.Engine(), agent(session), role, mode)
 	if answer.Result != native.RoleClaimResultHeld {
 		s.Fatalf("the claim of %s by %s = %+v", role, session, answer)
 	}
 	return answer.HolderEpoch
+}
+
+func (s *passScene) claimsOn(e *roleservice.Engine, by rolelease.Caller, role, mode string) native.RoleClaimAnswer {
+	by.Context = strings.Repeat("c", 64)
+	return e.Claim(s.Context(), by, native.RoleClaimRequest{Role: role, Project: "ACME", ClientInstanceID: "p", Mode: mode})
 }
 
 func (s *passScene) releases(role, session, mode string, epoch uint64) {
@@ -220,14 +223,22 @@ func TestAPartOfTheMailWithoutALeaderStopsItsOwnRolesAlone(t *testing.T) {
 	for _, role := range []string{"reviewer", "stopped"} {
 		s.stores(role, "old")
 	}
+	s.world.Pass(time.Hour)
 	s.pass()
 	whole := s.signal(wholePassSeries)
-	s.world.Pass(72 * time.Hour)
+	s.world.Pass(71 * time.Hour)
 	s.world.Mail.StopLeader(true, away)
 	if err := s.engine.Pass(t.Context()); err == nil {
 		t.Error("a pass that cannot list a part of the mail is whole")
 	}
 	s.wants(wholePassSeries, whole)
+	s.wants(oldestSeries, 3600)
+	s.stores("reviewer", "young")
+	s.world.Pass(2 * time.Hour)
+	if err := s.engine.Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot list a part of the mail is whole")
+	}
+	s.wants(oldestSeries, 7200)
 	send := func(role string) roleservice.SendAnswer {
 		got, err := s.engine.Send(t.Context(), sender, roleservice.SendRequest{
 			Role: role, Project: "ACME", ID: "new", Origin: "envoy.roles.v1.send.session.ses_sender.c", Mode: rolelease.ModeOrdinary,
@@ -238,8 +249,8 @@ func TestAPartOfTheMailWithoutALeaderStopsItsOwnRolesAlone(t *testing.T) {
 		}
 		return got
 	}
-	if got := send("reviewer"); got.Result != rolelease.SendStored || s.waiting("reviewer") != 1 || s.stored(senderNotice, "reviewer") != 1 {
-		t.Errorf("with another part away the send = %+v, %d copies wait and %d senders are told; want one stored, and the old one ended and told", got, s.waiting("reviewer"), s.stored(senderNotice, "reviewer"))
+	if got := send("reviewer"); got.Result != rolelease.SendStored || s.waiting("reviewer") != 2 || s.stored(senderNotice, "reviewer") != 1 {
+		t.Errorf("with another part away the send = %+v, %d copies wait and %d senders are told; want it stored beside the young one, and the old one ended and told", got, s.waiting("reviewer"), s.stored(senderNotice, "reviewer"))
 	}
 	if got := send("stopped"); got.EventID != "" {
 		t.Errorf("a send into the part that is away = %+v", got)

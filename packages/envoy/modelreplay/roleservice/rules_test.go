@@ -167,12 +167,10 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	in.Found, in.Recorded = x.Copy, recorded(x.Outcome)
 	d := rolelease.Send(in)
 	if x.Outcome == "refused" && x.Copy {
-		// The model refuses in the step in which it looks for the copy, so no order of its events leads here.
 		r.same("send: again after a refusal whose message lies there", false, d.Answer.Result == rolelease.SendRefused)
 		return
 	}
 	if x.Outcome == rolelease.SendStored {
-		// This outcome of the model stands for both answers of a message that was stored.
 		again := in
 		again.Recorded = &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendDelivered}, Mailbox: mailbox}
 		r.same("send: again after delivered", rolelease.SendDelivered, rolelease.Send(again).Answer.Result)
@@ -198,14 +196,15 @@ func (r *replay) answer(was, is step) {
 	if by.Mark != is.Picks.A.Mark || by.Kept || !by.Runs {
 		return
 	}
-	in := rolelease.AnswerInput{Mark: standing(by.Mark), Waits: rolelease.No, Served: true, Kept: true, Now: at(1)}
-	in.Mark.SetAt = at(0)
+	role := rolelease.MarkedRole{Owner: "owner", Kept: true, Waits: rolelease.No}
 	what := "answer: nothing waits"
 	for _, m := range was.Now.Mail {
 		if m.Copy {
-			in.Waits, in.Since, what = rolelease.Yes, at(0), "answer: mail waits"
+			role.Waits, role.Since, what = rolelease.Yes, at(0), "answer: mail waits"
 		}
 	}
+	in := rolelease.AnswerInput{Owner: role.Owner, Mark: standing(by.Mark), Roles: []rolelease.MarkedRole{role}, Whole: true, Served: true, Now: at(1)}
+	in.Mark.SetAt = at(0)
 	answer, tidy := rolelease.AnswerMark(in)
 	r.same(what, !is.Now.Suspended[is.Picks.A.Of].Runs, tidy == rolelease.Write && answer.State == native.AnswerStateNone)
 }

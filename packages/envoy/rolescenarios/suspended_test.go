@@ -421,9 +421,11 @@ func TestASuspendedAgentComesBack(t *testing.T) {
 			t.Errorf("a soft claim of another session takes the %s: %+v", a.role.Name, got)
 		}
 		b := next(a)
-		if got := b.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
+		got := b.triesToClaim(soft)
+		if got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
 			t.Fatalf("the new process of the %s hears %+v with %+v, want the role with an epoch above %d", a.role.Name, got, got.Holder, a.epoch)
 		}
+		b.epoch = got.HolderEpoch
 		if got := a.triesToRead(0); got.Result != native.RoleCatchupResultSuperseded {
 			t.Errorf("the old process of the %s reads and hears %+v", a.role.Name, got)
 		}
@@ -444,7 +446,7 @@ func TestASuspendedAgentComesBack(t *testing.T) {
 	}
 	r.resumes(under)
 	r.pass()
-	if got := woken.claim(soft); got.HolderEpoch != woken.epoch {
+	if got := woken.triesToClaim(soft); got.HolderEpoch != woken.epoch {
 		t.Errorf("after the mark the new process hears %+v, want its own epoch %d", got, woken.epoch)
 	}
 
@@ -548,8 +550,8 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 		if told == nil {
 			t.Fatal("the owner has no answer")
 		}
-		if apart := r.clock.Now().Sub(told.Since).Abs(); apart > 2*time.Second {
-			t.Errorf("mail waits since %v, which is %v from the send", told.Since, apart)
+		if stored := r.clock.of(a.lastMail().Time); !told.Since.Equal(stored) {
+			t.Errorf("mail waits since %v, and the message was stored at %v", told.Since, stored)
 		}
 
 		r.clock.Pass(time.Hour)
