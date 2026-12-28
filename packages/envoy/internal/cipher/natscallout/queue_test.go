@@ -449,10 +449,15 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
+	restartPatientCalloutServer(t, server, keys)
+	return server, url
+}
+
+func restartPatientCalloutServer(t *testing.T, server *testnats.Server, keys testnats.CalloutKeys) {
+	t.Helper()
 	timeout := patientTimeout(t)
 	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
 	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
-	return server, url
 }
 
 func patientTimeout(t *testing.T) time.Duration {

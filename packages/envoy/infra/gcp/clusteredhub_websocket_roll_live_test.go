@@ -472,6 +472,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	route := startRollRoute(t, backends)
 	var badDial atomic.Int64
 	measurements := newRollMeasurements()
+	ctx := testnats.Context(t)
 	for _, session := range sessions {
 		session := session
 		conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
@@ -513,14 +514,14 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 				measurements.recordReplyFailure()
 				return
 			}
-			if err := conn.FlushTimeout(5 * time.Second); err != nil {
+			if err := conn.FlushWithContext(ctx); err != nil {
 				measurements.recordReplyFailure()
 				return
 			}
 			measurements.recordDone(session.id, seq)
 		})
 		require.NoError(t, err)
-		require.NoError(t, conn.FlushTimeout(10*time.Second))
+		require.NoError(t, conn.FlushWithContext(ctx))
 	}
 	if !t.Run("register sessions", func(t *testing.T) {
 		for _, session := range sessions {
@@ -539,13 +540,6 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		session.runRegistration(t, listenerPort, streamID, measurements)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 2*testwait.CleanupShare()))
-	defer cancel()
-	end, _ := ctx.Deadline()
-	await := func(what string, condition func() bool) {
-		t.Helper()
-		require.True(t, testwait.Holds(time.Until(end), testwait.Poll, condition), "did not observe %s before the roll's cleanup reserve", what)
-	}
 	publishNumber := 0
 	publish := func(session *rollSession, phase string) uint64 {
 		t.Helper()
@@ -578,7 +572,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	}
 	awaitDelivered := func(phase string) {
 		t.Helper()
-		await("every acknowledged message to complete delivery "+phase, func() bool {
+		testwait.Eventually(t, "every acknowledged message to complete delivery "+phase, func() bool {
 			_, complete := measurements.allAcknowledgedDelivered()
 			return complete
 		})
@@ -589,7 +583,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	held := readHeld(control, controlSeq)
 	name, ok := bus.SessionConsumerName(control.id)
 	require.True(t, ok)
-	await("the durable to hold the control message unacknowledged", func() bool {
+	testwait.Eventually(t, "the durable to hold the control message unacknowledged", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
 		return err == nil && info.Delivered.Stream >= controlSeq && info.NumAckPending > 0 && info.AckFloor.Stream < controlSeq
 	})
@@ -597,7 +591,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	require.NoError(t, held.Respond([]byte("done")))
 	require.NoError(t, control.conn.FlushWithContext(ctx))
 	measurements.recordDone(control.id, controlSeq)
-	await("the durable to acknowledge after done", func() bool {
+	testwait.Eventually(t, "the durable to acknowledge after done", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
 		return err == nil && info.AckFloor.Stream >= controlSeq
 	})
@@ -629,7 +623,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		if t.Failed() {
 			return
 		}
-		await(fmt.Sprintf("the sessions on member %d to reconnect", i), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("the sessions on member %d to reconnect", i), func() bool {
 			for _, session := range victims {
 				if session.reconnects.Load() <= beforeReconnects[session.id] || !session.conn.IsConnected() {
 					return false
@@ -665,7 +659,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		publishRound(fmt.Sprintf("after restarting member %d", i))
 		awaitDelivered(fmt.Sprintf("after restarting member %d", i))
 		var first map[string]time.Time
-		await(fmt.Sprintf("every session to finish a frame after member %d restarted", i), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("every session to finish a frame after member %d restarted", i), func() bool {
 			var complete bool
 			first, complete = measurements.firstAfter(sessions, restartedAt)
 			return complete
@@ -685,7 +679,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		require.Positive(t, floor)
 		name, ok := bus.SessionConsumerName(session.id)
 		require.True(t, ok)
-		await(fmt.Sprintf("session %s's durable to acknowledge through %d", session.id, floor), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("session %s's durable to acknowledge through %d", session.id, floor), func() bool {
 			info, err := js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
 			return err == nil && info.AckFloor.Stream >= floor && info.NumAckPending == 0 && info.NumPending == 0
 		})

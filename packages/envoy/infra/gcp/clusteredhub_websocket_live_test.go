@@ -179,23 +179,44 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	certDir, _ := websocketTLS(t)
 	server := websocketServer(t, r.authConf, websocketConfig(t, r), certDir)
+	varz, err := server.Varz(nil)
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Second, varz.Websocket.HandshakeTimeout, "the rendered hub's websocket handshake_timeout")
+	logged := &serverErrors{}
+	server.SetLogger(logged, false, false)
 
 	address, err := url.Parse(server.WebsocketURL())
 	require.NoError(t, err)
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address.Host)
 	require.NoError(t, err)
 	defer conn.Close()
-	start := time.Now()
-	require.NoError(t, conn.SetReadDeadline(start.Add(4*time.Second)))
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		require.NoError(t, conn.SetReadDeadline(giveUp))
+	}
 	_, err = conn.Read(make([]byte, 1))
-	elapsed := time.Since(start)
-	t.Logf("idle TLS handshake ended after %s: %v", elapsed, err)
 	require.Error(t, err)
 	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-		t.Fatalf("server left an incomplete TLS handshake open for %s", elapsed)
+		t.Fatal("the server left an incomplete TLS handshake open until the test's give-up")
 	}
-	require.Less(t, elapsed, 4*time.Second)
+	from := "websocket: TLS handshake error from " + conn.LocalAddr().String() + ": "
+	testwait.Next(t, "the server's line that its handshake bound closed "+conn.LocalAddr().String(), &logged.Stream, func(line string) bool {
+		return strings.HasPrefix(line, from) && strings.HasSuffix(line, "i/o timeout")
+	})
 }
+
+type serverErrors struct {
+	testwait.Stream[string]
+}
+
+func (l *serverErrors) Errorf(format string, v ...any) {
+	l.Add(strings.TrimSuffix(fmt.Sprintf(format, v...), "\n"))
+}
+
+func (l *serverErrors) Noticef(string, ...any) {}
+func (l *serverErrors) Warnf(string, ...any)   {}
+func (l *serverErrors) Fatalf(string, ...any)  {}
+func (l *serverErrors) Debugf(string, ...any)  {}
+func (l *serverErrors) Tracef(string, ...any)  {}
 
 func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	t.Parallel()
