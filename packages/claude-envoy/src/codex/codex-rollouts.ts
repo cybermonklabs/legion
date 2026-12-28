@@ -122,12 +122,15 @@ export async function readRolloutHead(path: string): Promise<CodexRolloutHead | 
   }
 }
 
+export function isRolloutOf(file: string, threadId: string): boolean {
+  const stem = basename(file, ".jsonl")
+  return stem.endsWith(`-${threadId}`) || stem.includes(`-${threadId}_`)
+}
+
 export async function threadRollouts(home: string, threadId: string): Promise<readonly string[]> {
   if (!threadIdShape(threadId)) return []
-  const paths = await rolloutsNamed(
-    home,
-    `**/rollout-*-${threadId}*.jsonl`,
-    (stem) => stem.endsWith(`-${threadId}`) || stem.includes(`-${threadId}_`),
+  const paths = await rolloutsNamed(home, `**/rollout-*-${threadId}*.jsonl`, (stem) =>
+    isRolloutOf(stem, threadId),
   )
   const own: string[] = []
   for (const path of paths) {
@@ -137,15 +140,16 @@ export async function threadRollouts(home: string, threadId: string): Promise<re
   return own
 }
 
-export async function ancestorRollout(home: string, rolloutId: string): Promise<string> {
+export async function ancestorRollout(
+  home: string,
+  rolloutId: string,
+): Promise<string | undefined> {
   const [path, second] = await rolloutsNamed(
     home,
     `**/rollout-*${rolloutId}.jsonl`,
     (stem) =>
       stem.endsWith(`_${rolloutId}`) || (stem.endsWith(`-${rolloutId}`) && !stem.includes("_")),
   )
-  if (path === undefined)
-    throw new Error(`the Codex rollout ${rolloutId} behind this one is missing`)
   if (second !== undefined) throw new Error(`two Codex rollouts are named ${rolloutId}`)
   return path
 }

@@ -14,6 +14,7 @@ import {
   ancestorRollout,
   type CodexHistoryBase,
   type CodexRolloutHead,
+  isRolloutOf,
   jsonObject,
   openRollout,
   readExactly,
@@ -53,7 +54,7 @@ interface HeldRollout {
   readonly incarnation: string
   path: string
   placed: boolean
-  own: boolean
+  owner: string | undefined
   ancestor: HeldRollout | undefined
   content: ReadRollout | undefined
 }
@@ -111,6 +112,8 @@ function shownInputs(row: Readonly<Record<string, unknown>>): readonly Shown[] {
 export function createCodexRecordRows(options: {
   readonly binding: Binding
   readonly codexHome: string
+  readonly thread: string
+  readonly threads: () => readonly string[]
   readonly transcriptPath?: () => string | null
 }) {
   const binding = { ...options.binding }
@@ -201,7 +204,7 @@ export function createCodexRecordRows(options: {
       incarnation,
       path,
       placed: true,
-      own: false,
+      owner: undefined,
       ancestor: undefined,
       content: undefined,
     }
@@ -227,28 +230,35 @@ export function createCodexRecordRows(options: {
 
   async function placeOwn(): Promise<void> {
     for (const rollout of held.values()) rollout.placed = false
-    for (const path of await threadRollouts(options.codexHome, binding.sessionId)) {
-      const rollout = await place(await realpath(path))
-      rollout.own = true
+    for (const thread of options.threads()) {
+      for (const path of await threadRollouts(options.codexHome, thread)) {
+        const rollout = await place(await realpath(path))
+        rollout.owner = thread
+      }
     }
     const named = options.transcriptPath?.()
     if (named == null) return
     try {
       const rollout = await place(await realpath(named))
-      rollout.own = true
+      rollout.owner = options.thread
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) throw error
     }
   }
 
-  async function ancestorOf(rollout: HeldRollout, base: CodexHistoryBase): Promise<HeldRollout> {
+  async function ancestorOf(
+    rollout: HeldRollout,
+    base: CodexHistoryBase,
+    isRunning: boolean,
+  ): Promise<HeldRollout | undefined> {
+    const kept = isRunning ? rollout.ancestor : undefined
     try {
-      const path = await realpath(await ancestorRollout(options.codexHome, base.rolloutId))
-      const found = await place(path)
-      return rollout.ancestor ?? found
+      const path = await ancestorRollout(options.codexHome, base.rolloutId)
+      const found = path === undefined ? undefined : await place(await realpath(path))
+      return kept ?? found
     } catch (error) {
-      if (rollout.ancestor === undefined) throw error
-      return rollout.ancestor
+      if (kept === undefined) throw error
+      return kept
     }
   }
 
@@ -270,12 +280,19 @@ export function createCodexRecordRows(options: {
       through.set(rollout, Math.max(end, through.get(rollout) ?? 0))
       const next = content.head?.base
       if (next === undefined) return
-      const ancestor = await ancestorOf(rollout, next)
+      const [latest = rollout] = successors
+      const isRunning = latest.owner === options.thread
+      const ancestor = await ancestorOf(rollout, next, isRunning)
+      if (ancestor === undefined) {
+        if (!isRunning) return
+        throw new Error(`the Codex rollout ${next.rolloutId} behind this one is missing`)
+      }
       await include(ancestor, next, [...successors, rollout])
-      rollout.ancestor = ancestor
+      rollout.ancestor ??= ancestor
     }
     for (const rollout of [...held.values()]) {
-      if (rollout.own) await include(rollout, undefined, [])
+      if (rollout.owner === undefined) continue
+      if (rollout.placed || rollout.owner === options.thread) await include(rollout, undefined, [])
     }
     const shown = new Map<string, { readonly from: HeldRollout; readonly line: CodexRecordRow[] }>()
     for (const [rollout, end] of through) {
@@ -299,6 +316,23 @@ export function createCodexRecordRows(options: {
       }
     }
     return [...shown.values()].flatMap(({ line }) => line)
+  }
+
+  function isGoneWithItsThread({ location }: RowReference): boolean {
+    if (location.kind !== "bytes") return false
+    const name = basename(location.fileId)
+    return (
+      options.threads().some((thread) => thread !== options.thread && isRolloutOf(name, thread)) &&
+      !held.values().some(({ path, placed }) => placed && basename(path) === name)
+    )
+  }
+
+  async function rowsWith(recorded: readonly RowReference[]): Promise<readonly CodexRecordRow[]> {
+    const shown = await rows()
+    const keys = new Set(shown.map(({ key }) => key))
+    const lost = recorded.find((row) => !keys.has(rolloutRowKey(row)) && !isGoneWithItsThread(row))
+    if (lost === undefined) return shown
+    throw new Error(`the thread's Codex rollouts have lost the recorded row ${rolloutRowKey(lost)}`)
   }
 
   /** Saves the wanted rows. Gives the time of each row that the thread shows, or nothing where a wanted one changed. */
@@ -348,7 +382,7 @@ export function createCodexRecordRows(options: {
   }
 
   return {
-    rows: () => inTurn(rows),
+    rows: (recorded: readonly RowReference[]) => inTurn(() => rowsWith(recorded)),
     sync: (wanted: readonly RowReference[]) => inTurn(() => sync(wanted)),
     journal: async (): Promise<HostRead<JournalIdentity>> => ({
       kind: "found",

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
-import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -304,6 +304,7 @@ test("a queue run whose record waits when the session ends saves nothing and que
     steps,
   })
   const queued = codexTakes(directory, () => undefined, {
+    sessionOf: (thread) => thread,
     of: () => records,
     hold: () => undefined,
     signal: stopping.signal,
@@ -372,6 +373,7 @@ test("a queue run waits while another call of its session gets no answer from th
   await refused.promise
   const reached = Promise.withResolvers<void>()
   const queued = codexTakes(directory, refuseWarnings, {
+    sessionOf: (thread) => thread,
     of: () => records,
     hold: () => ({
       waiting: hold.waiting,
@@ -424,6 +426,79 @@ test("the inbox's taken rename is not take evidence", async () => {
   await putInbox(inbox, { content: "card", take: { sessionId: "recipient", messageId: "card" } })
   expect(await takeInbox(inbox, "hook")).toHaveLength(1)
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+})
+
+test("a person's queue run in a pod's thread is saved under the pod's session", async () => {
+  const directory = scratch()
+  const codex = await storingCodex(directory)
+  const sessionId = "019c0000-1234-7000-8000-000000000001"
+  const binding = { sessionId, journalId: sessionId }
+  const records = createCodexHostRecords({
+    binding,
+    thread: HOOK_THREAD,
+    codexHome: directory,
+    stateDirectory: directory,
+    steps: hostFileSteps(),
+  })
+  const target = `session:${sessionId}`
+  const person = {
+    resource: "message",
+    id: "message-1",
+    attempt: 1,
+    mode: "steer",
+    target,
+  } as const
+  try {
+    await codexTakes(directory, refuseWarnings, {
+      sessionOf: () => sessionId,
+      of: (session) => (session === sessionId ? records : undefined),
+      hold: () => undefined,
+      signal: new AbortController().signal,
+    }).queue(
+      codex.command,
+      HOOK_THREAD,
+      { content: "Ship it.", identity: { sessionId, source: "dispatch", person } },
+      null,
+    )
+    const read = await records.read(binding)
+    if (read.kind !== "found") throw new Error(`the run was not saved: ${JSON.stringify(read)}`)
+    expect([...read.value.personAttributions.values()]).toEqual([
+      expect.objectContaining({ ...person, recipient: sessionId, queueOutcome: "queued" }),
+    ])
+  } finally {
+    await records.close()
+  }
+})
+
+test("PostToolUse in a pod's thread leaves a take to the records of the pod's session", async () => {
+  const directory = scratch()
+  const sessionId = "019c0000-1234-7000-8000-000000000001"
+  await mkdir(join(directory, "codex-host-records"))
+  await writeFile(codexHostRecordsFile(directory, sessionId), "")
+  const inbox = codexInboxDirectory(directory, HOOK_THREAD)
+  await putInbox(inbox, { content: "Ship it.", dispatchMessageId: "message-1" })
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "../hooks/codex-tool-hook.ts")],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        PLUGIN_DATA: directory,
+        AGENT_SESSION_OMP_ID: sessionId,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          session_id: HOOK_THREAD,
+          transcript_path: join(directory, `rollout-2026-01-02T03-04-05-${HOOK_THREAD}.jsonl`),
+        }),
+      ),
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  )
+  expect(await new Response(child.stdout).text()).toContain("Ship it.")
+  expect(await child.exited).toBe(0)
+  expect(await readdir(join(directory, "turns")).catch(() => [])).toEqual([])
 })
 
 for (const [flush, person] of [

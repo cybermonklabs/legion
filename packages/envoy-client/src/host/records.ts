@@ -202,6 +202,8 @@ export type HostRecordPayloads = {
         }
       | undefined;
   };
+  /** A Codex thread that ran the session, where the session's id is not the thread's own. */
+  readonly "session-thread": { readonly thread: string };
 };
 export type HostRecordKind = keyof HostRecordPayloads;
 export type HostRecord<K extends HostRecordKind = HostRecordKind> = {
@@ -644,6 +646,13 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
         .passthrough(),
     })
     .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("session-thread"),
+      payload: z.object({ thread: text }).passthrough(),
+    })
+    .passthrough(),
 ]);
 const optionalEnvelope = z
   .object({
@@ -667,6 +676,7 @@ const kinds: Readonly<Record<string, true>> = {
   gap: true,
   "follow-change": true,
   "relay-position": true,
+  "session-thread": true,
 };
 
 export function sameBinding(left: Binding, right: Binding): boolean {

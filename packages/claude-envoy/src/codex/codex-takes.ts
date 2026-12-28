@@ -36,6 +36,7 @@ export interface CodexTakes {
 }
 
 export interface CodexTakeRecords {
+  readonly sessionOf: (thread: string) => string
   readonly of: (sessionId: string) => CodexHostRecords | undefined
   /** The session's own hold. A queue run can come before the session's records run, and waits by itself then. */
   readonly hold: (sessionId: string) => StoreHold | undefined
@@ -57,10 +58,10 @@ export function codexTakes(
   }
   const unopened = createStoreHold({ awaitRetry: outageWait })
   const ask = <Answer extends { readonly kind: string }>(
-    thread: string,
+    sessionId: string,
     question: () => Promise<Answer | Unavailable>,
   ): Promise<Answer> =>
-    (recorded?.hold(thread) ?? unopened).ask(question, (work) =>
+    (recorded?.hold(sessionId) ?? unopened).ask(question, (work) =>
       recorded === undefined ? work : untilAborted(work, recorded.signal),
     )
   const recordRun = async (
@@ -93,10 +94,11 @@ export function codexTakes(
       if (recorded === undefined && take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }
-      const records = recorded?.of(thread)
+      const sessionId = recorded?.sessionOf(thread) ?? thread
+      const records = recorded?.of(sessionId)
       const { identity } = item
       const run =
-        records !== undefined && identity?.person !== undefined && identity.sessionId === thread
+        records !== undefined && identity?.person !== undefined && identity.sessionId === sessionId
           ? await recordRun(records, identity, argument, clientId)
           : undefined
       try {
@@ -117,7 +119,7 @@ export function codexTakes(
         }
       } catch (error) {
         if (records !== undefined && run !== undefined && error instanceof CodexQueueRefusedError) {
-          await ask(thread, () => records.recordRunOutcome(run, "refused"))
+          await ask(sessionId, () => records.recordRunOutcome(run, "refused"))
         }
         throw error
       } finally {

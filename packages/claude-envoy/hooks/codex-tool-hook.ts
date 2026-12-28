@@ -1,4 +1,5 @@
 import { basename } from "node:path"
+import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -167,7 +168,8 @@ async function postToolUse(text: string): Promise<void> {
       }
     }
   }
-  if (hasCodexHostRecords(pluginData, sessionId)) return
+  const session = registeredCodexSession(process.env) ?? sessionId
+  if (hasCodexHostRecords(pluginData, session)) return
   await Promise.all(
     taken.map(async ({ item }) => {
       if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) return
@@ -175,7 +177,7 @@ async function postToolUse(text: string): Promise<void> {
         item.take ??
         (item.dispatchMessageId === undefined
           ? undefined
-          : { sessionId, messageId: item.dispatchMessageId })
+          : { sessionId: session, messageId: item.dispatchMessageId })
       if (take === undefined || hasCodexHostRecords(pluginData, take.sessionId)) return
       try {
         await recordTakenMessage(pluginData, take)

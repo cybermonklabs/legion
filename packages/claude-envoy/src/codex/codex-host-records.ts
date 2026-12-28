@@ -68,6 +68,8 @@ export interface CodexQueueRun {
 }
 
 export interface CodexHostRecords extends HostFileRecords {
+  /** Names the running thread in the record of a session whose id is not the thread's own. Gives every thread that ran it. */
+  nameThread(): Promise<HostRead<readonly string[]>>
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
   recordRun(
     identity: HandledIdentity,
@@ -91,6 +93,8 @@ export interface CodexHostRecords extends HostFileRecords {
 
 export interface CodexHostRecordsOptions {
   readonly binding: Binding
+  /** The thread that runs the session. Absent where the session's id is the thread's own. */
+  readonly thread?: string
   readonly codexHome: string
   readonly stateDirectory: string
   readonly transcriptPath?: () => string | null
@@ -208,18 +212,29 @@ function secretOf(view: RecordView): string | undefined {
   return undefined
 }
 
+function recordedThreads(view: RecordView): readonly string[] {
+  return view.records.flatMap(({ record }) =>
+    record?.kind === "session-thread" ? [record.payload.thread] : [],
+  )
+}
+
 export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexHostRecords {
   const binding = { ...options.binding }
   const now = options.now ?? Date.now
-  const rollouts = createCodexRecordRows(options)
-  const { context: readContext } = inboxDeliveries(
-    codexInboxDirectory(options.stateDirectory, binding.sessionId),
-  )
+  const thread = options.thread ?? binding.sessionId
+  let threads: readonly string[] = [thread]
+  const rollouts = createCodexRecordRows({ ...options, thread, threads: () => threads })
   const contexts = new Map<string, readonly CodexInboxItem[]>()
   const spills = resolve(options.stateDirectory, "codex-long-messages")
 
   function hookItems(text: string): readonly CodexInboxItem[] | undefined {
-    const items = contexts.get(text) ?? readContext(text)
+    const items =
+      contexts.get(text) ??
+      threads
+        .values()
+        .map((each) => codexInboxDirectory(options.stateDirectory, each))
+        .map((inbox) => inboxDeliveries(inbox).context(text))
+        .find((found) => found !== undefined)
     if (items !== undefined) contexts.set(text, items)
     return items
   }
@@ -290,19 +305,18 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     })
   }
 
-  async function shownRows(
-    view: RecordView | undefined,
-  ): Promise<HostRead<readonly CodexRecordRow[]>> {
-    const rows = await rollouts.rows()
-    if (rows.kind !== "found" || view === undefined) return rows
-    const shown = new Set(rows.value.map(({ key }) => key))
-    const lost = recordedRows(view)
-      .map(rolloutRowKey)
-      .find((key) => !shown.has(key))
-    return lost === undefined
-      ? rows
-      : unavailable(`the thread's Codex rollouts have lost the recorded row ${lost}`)
-  }
+  const shownRows = (view: RecordView | undefined): Promise<HostRead<readonly CodexRecordRow[]>> =>
+    rollouts.rows(view === undefined ? [] : recordedRows(view))
+
+  const threadRecord = (named: string): HostRecord => ({
+    format: 1,
+    required: false,
+    ...binding,
+    id: randomUUID(),
+    recordedAt: now(),
+    kind: "session-thread",
+    payload: { thread: named },
+  })
 
   function personRows(
     view: RecordView | undefined,
@@ -436,6 +450,24 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   return {
     ...records,
     close: rollouts.close,
+    recoverLegacyRecords: (batch) =>
+      records.recoverLegacyRecords(
+        thread === binding.sessionId ? batch : [...threads.map(threadRecord), ...batch],
+      ),
+    async nameThread() {
+      if (thread === binding.sessionId) return { kind: "found", value: threads }
+      const read = await records.read(binding)
+      if (read.kind === "unavailable") {
+        return read.lost === true ? { kind: "found", value: threads } : read
+      }
+      const named = read.kind === "found" ? recordedThreads(read.value) : []
+      if (!named.includes(thread)) {
+        const saved = await records.append(binding, [threadRecord(thread)])
+        if (saved.kind !== "committed") return saved
+      }
+      threads = [...new Set([...named, thread])]
+      return { kind: "found", value: threads }
+    },
     async prepareCard(identity, content) {
       if (identity.sessionId !== binding.sessionId) {
         return unavailable("the card's recipient is another session")

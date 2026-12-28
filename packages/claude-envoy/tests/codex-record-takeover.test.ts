@@ -186,6 +186,27 @@ test.each([
   },
 )
 
+test("a pod's session takes over a message that today's release queued to its thread", async () => {
+  const podSession = "019c0000-1234-7000-8000-000000000001"
+  const run = open(THREAD, { podSession })
+  const journal = run.rollout({ made: 1 })
+  const words = "The words of the pod's queue run."
+  const frames = { queued: run.person(ATTRIBUTED, words) }
+  mkdirSync(join(run.state, "turns"))
+  writeFileSync(
+    userTurnStateFile(run.state, podSession),
+    JSON.stringify({ handled: [`${ATTRIBUTED}#1`], commands: [], rows: [] }),
+  )
+  const queuedAt = Date.now() - 2_000
+  const take = { sessionId: podSession, messageId: ATTRIBUTED }
+  const item = { content: words, dispatchMessageId: ATTRIBUTED, take }
+  recordQueued(codexInboxDirectory(run.state, THREAD), words, item, queuedAt)
+  journal.append(...inputRows(words, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
+
+  await run.start(journal)
+  expect(await run.fates(frames)).toEqual({ queued: "done" })
+})
+
 test("Codex retains its takeover's follows and relay position when the old list is deleted", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })

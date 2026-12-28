@@ -847,17 +847,21 @@ async function serveCodex(): Promise<void> {
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
-      const record = await waitForRecord(recordFile, codexStarted, stopping.signal, endedNow)
-      if (record === undefined) return
-      legacy = startCodexThreadRuntime(record, options, {
-        recordFile,
-        endedNow,
-        started: codexStarted,
-      })
-      const abort = (): void => legacy?.stop()
-      stopping.signal.addEventListener("abort", abort, { once: true })
-      if (stopping.signal.aborted) abort()
-      await legacy.done
+      while (!stopped()) {
+        const record = await waitForRecord(recordFile, codexStarted, stopping.signal, endedNow)
+        if (record === undefined) return
+        const runtime = startCodexThreadRuntime(record, options, {
+          recordFile,
+          endedNow,
+          started: codexStarted,
+        })
+        legacy = runtime
+        const abort = (): void => runtime.stop()
+        stopping.signal.addEventListener("abort", abort, { once: true })
+        if (stopped()) abort()
+        await runtime.done
+        stopping.signal.removeEventListener("abort", abort)
+      }
     }
   } finally {
     void beginStop()
@@ -1430,6 +1434,8 @@ function startCodexThreadRuntime(
   const run = async (): Promise<void> => {
     const marker = process.env["LEGION_CODEX_THREAD_FILE"]
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
+    const sessionOf = (thread: string): string => podSession ?? thread
+    const boundSession = sessionOf(bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
     let ready = false
@@ -1440,22 +1446,26 @@ function startCodexThreadRuntime(
         legacy.started,
         legacy.endedNow,
         (next, ended) => {
-          if (next.session_id === record.session_id) {
-            if (ended !== recordEnded) {
-              recordEnded = ended
-              if (ended) delivery?.sessionEnded()
-              else
-                void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
-            }
+          const isMoved = next.session_id !== record.session_id
+          if (isMoved && podSession === undefined) {
+            record = next
+            recordEnded = ended
+            if (ready) moveTo(next)
             return
           }
-          record = next
-          recordEnded = ended
-          if (ready) moveTo(next)
+          if (isMoved && !ended) {
+            stop(async () => true)
+            return
+          }
+          if (ended !== recordEnded) {
+            recordEnded = ended
+            if (ended) delivery?.sessionEnded()
+            else void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
+          }
         },
         RECORD_POLL_MS,
       )
-    const id = new SessionIdentity(podSession ?? bound.session_id, bound.cwd)
+    const id = new SessionIdentity(boundSession, bound.cwd)
     const receiptWaitMs =
       process.env["LEGION_CODEX_THREAD_FILE"] !== undefined &&
       process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
@@ -1516,7 +1526,7 @@ function startCodexThreadRuntime(
     let recordRuntime: ClaudeRecordRuntime | undefined
     const openRecords: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
       const named = (): CodexSessionRecord | undefined =>
-        [record, bound].find(({ session_id }) => session_id === binding.sessionId)
+        [record, bound].find(({ session_id }) => sessionOf(session_id) === binding.sessionId)
       const target = named()
       if (target === undefined) {
         return { kind: "unavailable", reason: "Codex has not named this session's rollout yet" }
@@ -1525,6 +1535,7 @@ function startCodexThreadRuntime(
         recordStores.get(binding.sessionId) ??
         createCodexHostRecords({
           binding,
+          thread: target.session_id,
           codexHome: target.codex_home,
           stateDirectory,
           transcriptPath: () => named()?.transcript_path ?? null,
@@ -1541,7 +1552,7 @@ function startCodexThreadRuntime(
       const history = await store.listLegacyRows()
       if (history.kind === "unavailable") return history
       stores.set(binding.sessionId, store)
-      if (binding.sessionId === bound.session_id) recordsOpen.resolve()
+      if (binding.sessionId === boundSession) recordsOpen.resolve()
       return { kind: "found", value: { records: store, view: opened.value } }
     }
     const takes = codexTakes(
@@ -1549,6 +1560,7 @@ function startCodexThreadRuntime(
       warn,
       recording
         ? {
+            sessionOf,
             of: (sessionId) => stores.get(sessionId),
             hold: (sessionId) =>
               recordRuntime?.binding.sessionId === sessionId ? recordRuntime.hold : undefined,
@@ -1585,13 +1597,13 @@ function startCodexThreadRuntime(
       const identity =
         known ??
         (await stores
-          .get(bound.session_id)
+          .get(boundSession)
           ?.acceptedIdentity(handoff.messageId, handoff.eventId ?? undefined, attempt))
       return {
         content: handoff.content,
         dispatchMessageId: handoff.messageId,
         ...(attempt === undefined ? {} : { dispatchAttempt: attempt }),
-        take: { sessionId: bound.session_id, messageId: handoff.messageId },
+        take: { sessionId: boundSession, messageId: handoff.messageId },
         ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
         ...(identity === undefined ? {} : { identity }),
       }
@@ -1799,7 +1811,7 @@ function startCodexThreadRuntime(
         phaseRole === undefined
           ? undefined
           : async (directory) => {
-              if (recording && !stores.has(bound.session_id)) return []
+              if (recording && !stores.has(boundSession)) return []
               const recovered: { name: string; item: CodexInboxItem }[] = []
               for (const handoff of await readPreparedCodexHandoffs(await phaseRole(), directory)) {
                 const lane = await hookTakeState(directory, handoff.entry)
@@ -1897,7 +1909,7 @@ function startCodexThreadRuntime(
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
-      if (podSession === undefined) stream?.rebind(next.session_id)
+      stream?.rebind(next.session_id)
       follow(next.session_id, next.transcript_path)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
