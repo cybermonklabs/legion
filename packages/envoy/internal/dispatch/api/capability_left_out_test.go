@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type leftOutDrive struct {
@@ -21,8 +23,9 @@ type leftOutDrive struct {
 }
 
 func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "documents", "messages", "records")
 	t.Parallel()
-	rig, session := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
+	rig, session := newHiddenPairRig(t, fixture, "person-broker")
 	covered := map[string][]string{}
 	for _, drive := range leftOutDrives(t, rig) {
 		method, pattern, _ := strings.Cut(drive.route, " ")
@@ -133,9 +136,61 @@ var assumedArguments = map[string][]string{
 	"dispatch_send_to_agent":    {"body"},
 }
 
-func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires(t *testing.T) {
+func requiredArgumentTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires1,
+		TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires2,
+		TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires3,
+		TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires4,
+	}
+}
+
+func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires1(t *testing.T) {
+	families := requiredArgumentFamilies(t)
+	fixture := fillCapabilityMatrixAlone(t, families...)
 	t.Parallel()
-	rig, session := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
+	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
+}
+
+func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires2(t *testing.T) {
+	families := requiredArgumentFamilies(t)
+	fixture := fillCapabilityMatrixAlone(t, families...)
+	t.Parallel()
+	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
+}
+
+func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires3(t *testing.T) {
+	families := requiredArgumentFamilies(t)
+	fixture := fillCapabilityMatrixAlone(t, families...)
+	t.Parallel()
+	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
+}
+
+func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires4(t *testing.T) {
+	families := requiredArgumentFamilies(t)
+	fixture := fillCapabilityMatrixAlone(t, families...)
+	t.Parallel()
+	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
+}
+
+func requiredArgumentFamilies(t *testing.T) []string {
+	t.Helper()
+	tests := requiredArgumentTests()
+	lane := laneOf(t, tests)
+	var asked []string
+	for index, name := range slices.Sorted(maps.Keys(capabilityMatrixFamilies)) {
+		if index%len(tests) == lane {
+			asked = append(asked, name)
+		}
+	}
+	return asked
+}
+
+// Each test asks about the cases of its own families, and wants each required argument left out by
+// some case of all the families.
+func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture storetest.Filled, asked []string) {
+	t.Helper()
+	rig, session := newHiddenPairRig(t, fixture, "person-broker")
 	leftOut := map[string]map[string]bool{}
 	for _, action := range rig.check.served.goingV2.Actions() {
 		var inPath []string
@@ -158,14 +213,19 @@ func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires(t *testing.T) {
 	}
 	classes := []credentialClass{session, rig.class(t, "browser")}
 	for _, name := range slices.Sorted(maps.Keys(capabilityMatrixFamilies)) {
+		asks := slices.Contains(asked, name)
 		for _, each := range capabilityMatrixFamilies[name].cases {
 			if len(leftOut[each.tool]) == 0 {
 				continue
 			}
-			whole := matrixTargets(t, rig.check, each)
+			whole := each.targets
+			if asks {
+				whole = matrixTargets(t, rig.check, each)
+			}
 			for _, argument := range slices.Sorted(maps.Keys(leftOut[each.tool])) {
-				_, targeted := whole[argument]
-				if _, given := each.policy[argument]; !targeted && !given {
+				_, targeted := each.targets[argument]
+				_, looked := each.lookup[argument]
+				if _, given := each.policy[argument]; !targeted && !looked && !given {
 					continue
 				}
 				targets, policy := maps.Clone(whole), maps.Clone(each.policy)
@@ -176,6 +236,9 @@ func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires(t *testing.T) {
 						continue
 					}
 					leftOut[each.tool][argument] = true
+					if !asks {
+						continue
+					}
 					for _, step := range rig.ask(t, class, each.tool, targets, policy).answer.Steps {
 						if step.Verdict == "allowed" {
 							t.Errorf("%s on %s as %s is allowed without %s, which its tool requires: %+v", each.tool, each.state, class.name, argument, step)

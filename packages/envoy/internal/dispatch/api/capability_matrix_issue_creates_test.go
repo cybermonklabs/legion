@@ -19,20 +19,21 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	private: matrixIssueCreatesPrivate,
 	fill:    fillCapabilityMatrixIssueCreates,
 	cases:   capabilityMatrixIssueCreatesCases,
-	classesApart: []string{"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
-		"project-scoped-unseen", "project-scoped-restricted"},
+	tests:   []func(*testing.T){TestCapabilityMatrixIssueCreates1, TestCapabilityMatrixIssueCreates2},
 })
 
 var matrixRestrictedCreate = new(wantDenied("RESTRICTED_MEMBER"))
 
-func TestCapabilityMatrixIssueCreates(t *testing.T) {
+func TestCapabilityMatrixIssueCreates1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issue-creates")
 	t.Parallel()
 	runCapabilityMatrix(t, "issue-creates")
 }
 
-func TestCapabilityMatrixIssueCreatesByNarrowedCredentials(t *testing.T) {
+func TestCapabilityMatrixIssueCreates2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issue-creates")
 	t.Parallel()
-	runCapabilityMatrixClassesApart(t, "issue-creates")
+	runCapabilityMatrix(t, "issue-creates")
 }
 
 func fillCapabilityMatrixIssueCreates(t *testing.T, fill capabilityMatrixFill) error {
@@ -48,9 +49,6 @@ func fillCapabilityMatrixIssueCreates(t *testing.T, fill capabilityMatrixFill) e
 		return err
 	}
 	defer func() { _ = tx.Rollback(fill.ctx) }()
-	if err := listOnWritingPersonalToken(fill.ctx, tx, matrixIssueCreatesPrivate); err != nil {
-		return err
-	}
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssueCreatesPrivate, brokerTestPerson, by); err != nil {
 		return err

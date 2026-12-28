@@ -141,8 +141,8 @@ var pairsWhoseCallsDiffer = map[string]string{
 }
 
 func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "comments", "documents", "messages", "records")
 	t.Parallel()
-	fixture := capabilityMatrixFixture(t)
 	callers := []string{"browser-outsider", "person-broker", "writing-personal", "shared-agent", "project-scoped"}
 	for _, className := range callers {
 		t.Run(className, func(t *testing.T) {
@@ -343,6 +343,8 @@ func readHiddenTargetFixtures(t *testing.T, rig capabilityRig) hiddenTargetFixtu
 
 func requireHiddenPairFixtures(t *testing.T, rig capabilityRig, class credentialClass, targets hiddenTargetFixtures) {
 	t.Helper()
+	rig.requireRowsHeld(t, "the hidden targets", targets.projectDocumentID, targets.privateResultCheck.hiddenRow, targets.privateScreenshot.hiddenRow,
+		targets.privateSpecNode.hiddenRow, matrixAuthorLens)
 	owner := rig.class(t, "browser")
 	withCallerTx(t, rig.check, class, func(ctx context.Context, tx pgx.Tx, caller ruleCaller) {
 		for _, kind := range []projectPath{

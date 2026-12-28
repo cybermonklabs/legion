@@ -7,6 +7,7 @@ import (
 )
 
 func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()
 	const ownRepo = "acme/matrix-records"
 	for _, row := range []struct {
@@ -25,7 +26,7 @@ func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T)
 			var calls atomic.Int64
 			family := capabilityMatrixFamilies["records"]
 			family.options = func(t *testing.T) testServerOptions { return matrixRecordsServers(t, &calls) }
-			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "browser")
+			rig := newCapabilityMatrixRig(t, family, "browser")
 			issue := matrixRecord(matrixCarryResults)
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 				head, previous, credited := formerC, formerA, ""

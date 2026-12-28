@@ -280,6 +280,40 @@ type capabilityRig struct {
 	classes     []credentialClass
 }
 
+func (rig capabilityRig) rowID(t *testing.T, statement string) string {
+	t.Helper()
+	var id string
+	if err := rig.check.database.Pool.QueryRow(t.Context(), statement).Scan(&id); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return id
+}
+
+const absentRowsStatement = `select coalesce(array_agg(named.id), '{}') from unnest($1::text[]) as named (id)
+	where not exists (select from issues where key = named.id)
+		and not exists (select from projects where key = named.id)
+		and not exists (select from artifacts where id::text = named.id)
+		and not exists (select from asks where id::text = named.id)
+		and not exists (select from comments where id::text = named.id)
+		and not exists (select from messages where id::text = named.id)
+		and not exists (select from check_results where id::text = named.id)
+		and not exists (select from graph_nodes where id = named.id)`
+
+// requireRowsHeld fails a test of a row that its caller may not read where no such row is stored:
+// that row and a missing one get one answer, so the test would pass and compare nothing.
+func (rig capabilityRig) requireRowsHeld(t *testing.T, what string, ids ...string) {
+	t.Helper()
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		var absent []string
+		if err := twin.database.Pool.QueryRow(t.Context(), absentRowsStatement, ids).Scan(&absent); err != nil {
+			t.Fatalf("%s: read whether its rows are stored: %v", what, err)
+		}
+		if len(absent) != 0 {
+			t.Fatalf("%s: no row holds %v, so the case is of no stored row", what, absent)
+		}
+	}
+}
+
 func checkCaller(served *server, request *http.Request) (ruleCaller, error) {
 	actor, human, err := served.optionalActor(request)
 	if err != nil {

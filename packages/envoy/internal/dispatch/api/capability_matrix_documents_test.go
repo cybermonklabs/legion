@@ -74,32 +74,42 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	},
 	fill:  fillCapabilityMatrixDocuments,
 	cases: capabilityMatrixDocumentsCases,
-	apart: []string{"dispatch_request_approval", "dispatch_doc_edit"},
+	tests: []func(*testing.T){TestCapabilityMatrixDocuments1, TestCapabilityMatrixDocuments2, TestCapabilityMatrixDocuments3, TestCapabilityMatrixDocuments4},
 })
 
-func TestCapabilityMatrixDocuments(t *testing.T) {
+func TestCapabilityMatrixDocuments1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
 	runCapabilityMatrix(t, "documents")
 }
 
-func TestCapabilityMatrixDocumentApprovalRequests(t *testing.T) {
+func TestCapabilityMatrixDocuments2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
-	runCapabilityMatrixApart(t, "documents", "dispatch_request_approval")
+	runCapabilityMatrix(t, "documents")
 }
 
-func TestCapabilityMatrixDocumentEdits(t *testing.T) {
+func TestCapabilityMatrixDocuments3(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
-	runCapabilityMatrixApart(t, "documents", "dispatch_doc_edit")
+	runCapabilityMatrix(t, "documents")
+}
+
+func TestCapabilityMatrixDocuments4(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "documents")
+	t.Parallel()
+	runCapabilityMatrix(t, "documents")
 }
 
 func TestCapabilityApprovalRefusalWithholdsHiddenDefinition(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
 	for _, reader := range []struct {
 		class string
 		sees  bool
 	}{{"browser", true}, {"person-broker", false}, {"writing-personal", false}} {
 		t.Run(reader.class, func(t *testing.T) {
-			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["documents"], reader.class)
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["documents"], reader.class)
 			var artifactID string
 			if err := rig.check.database.Pool.QueryRow(t.Context(), matrixSpecOf(matrixDocumentIssue(matrixDocumentsHiddenDefinition))["artifact"]).Scan(&artifactID); err != nil {
 				t.Fatal(err)

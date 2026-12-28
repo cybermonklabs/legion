@@ -17,9 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *testing.T) {
-	t.Parallel()
-	issuer := newServiceTokenIssuer(t)
+type unreadableRowCallers struct {
+	every                                                            []unreadableRowCaller
+	browser, personalToken, namingPrivate, owner, ownerPersonalToken unreadableRowCaller
+	thirdPerson, fullMember, listingPod, sharedAgent, serviceAgent   unreadableRowCaller
+	approveOnly, unlistedApprove, personOnly                         unreadableRowCaller
+}
+
+func newUnreadableRowSeeds(t *testing.T, issuer *serviceTokenIssuer) (*privateProjectRig, *unreadableRowSeeds) {
+	t.Helper()
 	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL, oidc: issuer.verifier(t)}, serveDelegationForTest),
 		caller: newBrokerCaller(t)}
 	for _, project := range []string{brokerTestProject, privateTestProject, unreadableRowRestrictedProject} {
@@ -29,27 +35,12 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	seedMember(t, rig.database, rig.deps, unreadableRowRestricted, string(model.MemberRestricted), unreadableRowRestrictedProject)
 
 	seeds := &unreadableRowSeeds{t: t, rig: rig}
-	private, public := seeds.place(privateTestProject), seeds.place(brokerTestProject)
-	writes := seeds.routeWrites()
-	rows := seeds.rows(writes, private, public)
-	storedWrites, storedRows := seeds.stored(private)
-	reverseWrites, reverseRows := seeds.reverse(private, public)
-	approveWrites, approveRows := seeds.approve(private)
-	orderWrites, orderRows := seeds.order(private)
-	answeredWrites, answeredRows := seeds.answered(private)
-	keyedWrites, keyedRows, keys := seeds.keyed(private)
-	keyedApproveWrites, keyedApproveRows := seeds.keyedApprove(private)
-	sharedWrites, sharedRows := seeds.shared(public)
-	sharedHiddenWrites, sharedHiddenRows := seeds.sharedHidden(private)
-	file := seeds.fileOf(unreadableRowConversation)
-	noProjectWrites, noProjectRows := seeds.noProject(private, file)
-	controlWrites, controlRows := seeds.control(private, file)
-	seeds.sessions()
-	admittedWrites, admittedRows := seeds.admitted(private)
-	refusedPartyWrites, refusedPartyRows, refusedPartyControl, refusedPartyControlRow := seeds.refusedParty(private)
-	shortWrites := seeds.short(public, file)
-	rig.makePrivate(t)
+	return rig, seeds
+}
 
+func newUnreadableRowCallers(t *testing.T, rig *privateProjectRig, issuer *serviceTokenIssuer) unreadableRowCallers {
+	t.Helper()
+	var by unreadableRowCallers
 	personal := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
 	scoped := rig.namingTokenOf(unlistedPerson)
 	const delegatedToken = "the unlisted person's delegated token of the private project"
@@ -79,65 +70,76 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	rig.broker.Says(ownerBrokerToken, personScopedTokenAnswer(rig.caller.jkt))
 	ownerPersonal := mintPersonalToken(t, rig.handler, brokerTestPerson, "the owner's personal token", nil).Token
 	restrictedPersonal := mintListingToken(t, rig.handler, unreadableRowRestricted, "the restricted member's personal token", []string{unreadableRowRestrictedProject})
-	presenting := func(token string) func(*testing.T, string, string, any) *http.Request {
-		return func(t *testing.T, method, path string, body any) *http.Request {
-			return rig.caller.presenting(t, method, path, token, body)
-		}
+	by.browser = unreadableRowCaller{name: "the unlisted person at a browser", request: unreadableStateAtABrowser(unlistedPerson)}
+	by.personalToken = unreadableRowCaller{name: "the unlisted person's personal token", namesSession: true, request: unreadableStateBearer(personal)}
+	by.namingPrivate = unreadableRowCaller{name: "the unlisted person's broker token naming the private project", names: privateTestProject, request: unreadableStatePresenting(rig.caller, scoped)}
+	by.ownerPersonalToken = unreadableRowCaller{name: "the owner's personal token, which lists no project", namesSession: true, request: unreadableStateBearer(ownerPersonal)}
+	by.owner = unreadableRowCaller{name: "the owner at a browser", request: unreadableStateAtABrowser(brokerTestPerson)}
+	by.thirdPerson = unreadableRowCaller{name: "a third full member at a browser", request: unreadableStateAtABrowser(listedPerson)}
+	by.every = []unreadableRowCaller{
+		by.browser,
+		by.personalToken,
+		by.namingPrivate,
+		{name: "the unlisted person's delegated token of the private project", names: privateTestProject, delegated: true, request: unreadableStatePresenting(rig.caller, delegatedToken)},
+		{name: "the restricted member's broker token naming the public project", names: brokerTestProject, public: true, request: unreadableStatePresenting(rig.caller, restricted)},
+		{name: "the restricted member's broker token naming the private project, another than its rows' public one", names: privateTestProject, public: true, request: unreadableStatePresenting(rig.caller, restrictedPrivate)},
+		{name: "the restricted member at a browser", public: true, restricted: true, request: unreadableStateAtABrowser(unreadableRowRestricted)},
+		{name: "the restricted member's personal token", namesSession: true, public: true, restricted: true, request: unreadableStateBearer(restrictedPersonal)},
+		{name: boxToken, request: unreadableStatePresenting(rig.caller, boxToken)},
+		{name: podToken, personPod: true, request: unreadableStatePresenting(rig.caller, podToken)},
+		by.ownerPersonalToken,
+		{name: ownerBrokerToken, request: unreadableStatePresenting(rig.caller, ownerBrokerToken)},
 	}
-	bearer := func(token string) func(*testing.T, string, string, any) *http.Request {
-		return func(t *testing.T, method, path string, body any) *http.Request {
-			return brokerRequest(t, method, path, body, "Bearer "+token, "")
-		}
-	}
-	browser := unreadableRowCaller{name: "the unlisted person at a browser", request: func(t *testing.T, method, path string, body any) *http.Request {
-		return withPerson(brokerRequest(t, method, path, body, "", ""), unlistedPerson)
-	}}
-	personalToken := unreadableRowCaller{name: "the unlisted person's personal token", namesSession: true, request: bearer(personal)}
-	namingPrivate := unreadableRowCaller{name: "the unlisted person's broker token naming the private project", names: privateTestProject, request: presenting(scoped)}
-	ownerPersonalToken := unreadableRowCaller{name: "the owner's personal token, which lists no project", namesSession: true, request: bearer(ownerPersonal)}
-	owner := unreadableRowCaller{name: "the owner at a browser", request: func(t *testing.T, method, path string, body any) *http.Request {
-		return withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson)
-	}}
-	thirdPerson := unreadableRowCaller{name: "a third full member at a browser", request: func(t *testing.T, method, path string, body any) *http.Request {
-		return withPerson(brokerRequest(t, method, path, body, "", ""), listedPerson)
-	}}
-	callers := []unreadableRowCaller{
-		browser,
-		personalToken,
-		namingPrivate,
-		{name: "the unlisted person's delegated token of the private project", names: privateTestProject, delegated: true, request: presenting(delegatedToken)},
-		{name: "the restricted member's broker token naming the public project", names: brokerTestProject, public: true, request: presenting(restricted)},
-		{name: "the restricted member's broker token naming the private project, another than its rows' public one", names: privateTestProject, public: true, request: presenting(restrictedPrivate)},
-		{name: "the restricted member at a browser", public: true, restricted: true, request: func(t *testing.T, method, path string, body any) *http.Request {
-			return withPerson(brokerRequest(t, method, path, body, "", ""), unreadableRowRestricted)
-		}},
-		{name: "the restricted member's personal token", namesSession: true, public: true, restricted: true, request: bearer(restrictedPersonal)},
-		{name: boxToken, request: presenting(boxToken)},
-		{name: podToken, personPod: true, request: presenting(podToken)},
-		ownerPersonalToken,
-		{name: ownerBrokerToken, request: presenting(ownerBrokerToken)},
-	}
-	fullMember := unreadableRowCaller{name: "the unlisted person's broker token naming the public project, a full member's", names: brokerTestProject, request: presenting(full)}
-	listingPodCaller := unreadableRowCaller{name: listingPodToken, personPod: true, request: presenting(listingPodToken)}
+	by.fullMember = unreadableRowCaller{name: "the unlisted person's broker token naming the public project, a full member's", names: brokerTestProject, request: unreadableStatePresenting(rig.caller, full)}
+	by.listingPod = unreadableRowCaller{name: listingPodToken, personPod: true, request: unreadableStatePresenting(rig.caller, listingPodToken)}
 	const approveToken, unlistedApproveToken = "the owner's approve-only token", "the unlisted person's approve-only token"
 	rig.broker.Says(approveToken, approveOnlyAnswer(rig.caller.jkt))
-	approveOnly := unreadableRowCaller{name: approveToken, approveOnly: true, request: presenting(approveToken)}
+	by.approveOnly = unreadableRowCaller{name: approveToken, approveOnly: true, request: unreadableStatePresenting(rig.caller, approveToken)}
 	unlistedApprove := approveOnlyAnswer(rig.caller.jkt)
 	unlistedApprove.Person = unlistedPerson
 	rig.broker.Says(unlistedApproveToken, unlistedApprove)
+	by.unlistedApprove = unreadableRowCaller{name: unlistedApproveToken, approveOnly: true, request: unreadableStatePresenting(rig.caller, unlistedApproveToken)}
 	personOnly := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token without approve", []string{model.ScopePerson}).Token
-	sharedAgent := unreadableRowCaller{name: "the shared agent token, naming another session", namesSession: true, scopeless: true, request: bearer("agent-token")}
-	serviceAgent := unreadableRowCaller{name: "a service-account token of the bare issuer, naming another session", namesSession: true, scopeless: true,
-		request: bearer(issuer.mint(t, serviceTokenAudience))}
-	sessionToken := func(session string) unreadableRowCaller {
-		answer := personScopedTokenAnswer(rig.caller.jkt)
-		answer.Session = session
-		token := "the broker token of session " + session
-		rig.broker.Says(token, answer)
-		return unreadableRowCaller{name: token, request: presenting(token)}
-	}
-	controlCallers := []unreadableRowCaller{sessionToken(matrixRecipient), sessionToken(unreadableRowConversation), sessionToken(unreadableRowConversation)}
+	by.personOnly = unreadableRowCaller{name: "the unlisted person's personal token without approve", namesSession: true, request: unreadableStateBearer(personOnly)}
+	by.sharedAgent = unreadableRowCaller{name: "the shared agent token, naming another session", namesSession: true, scopeless: true, request: unreadableStateBearer("agent-token")}
+	by.serviceAgent = unreadableRowCaller{name: "a service-account token of the bare issuer, naming another session", namesSession: true, scopeless: true,
+		request: unreadableStateBearer(issuer.mint(t, serviceTokenAudience))}
+	return by
+}
 
+func unreadableRowTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds1,
+		TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds2,
+	}
+}
+
+func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds1(t *testing.T) {
+	t.Parallel()
+	requireUnreadableRowsAnswerAsMissing(t)
+}
+
+func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds2(t *testing.T) {
+	t.Parallel()
+	requireUnreadableRowsAnswerAsMissing(t)
+}
+
+func requireUnreadableRowsAnswerAsMissing(t *testing.T) {
+	t.Helper()
+	tests := unreadableRowTests()
+	lane := laneOf(t, tests)
+	issuer := newServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	private, public := seeds.place(privateTestProject), seeds.place(brokerTestProject)
+	var writes []unreadableRowWrite
+	for index, write := range seeds.routeWrites() {
+		if index%len(tests) == lane {
+			writes = append(writes, write)
+		}
+	}
+	rows := seeds.rows(writes, private, public)
+	rig.makePrivate(t)
+	by := newUnreadableRowCallers(t, rig, issuer)
 	sender := &unreadableRowSender{rig: rig, missing: uuid.NewString()}
 
 	for index, write := range writes {
@@ -146,7 +148,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			if err != nil {
 				t.Fatalf("encode the refused body: %v", err)
 			}
-			for _, caller := range callers {
+			for _, caller := range by.every {
 				row := rows[index].private
 				if caller.public {
 					row = rows[index].public
@@ -157,14 +159,14 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 				}
 				sender.checkPair(t, caller, write, row)
 			}
-			sender.notMissing(t, owner, write, rows[index].private)
-			reader := fullMember
+			sender.notMissing(t, by.owner, write, rows[index].private)
+			reader := by.fullMember
 			if write.personScope {
-				reader = owner
+				reader = by.owner
 			}
 			sender.notMissing(t, reader, write, rows[index].public)
 			if !write.podDecision {
-				sender.notMissing(t, listingPodCaller, write, rows[index].pod)
+				sender.notMissing(t, by.listingPod, write, rows[index].pod)
 			}
 		})
 	}
@@ -173,7 +175,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			continue
 		}
 		t.Run(write.route, func(t *testing.T) {
-			for _, caller := range []unreadableRowCaller{sharedAgent, serviceAgent} {
+			for _, caller := range []unreadableRowCaller{by.sharedAgent, by.serviceAgent} {
 				sender.pair(t, caller, write, "a valid request", write.body, rows[index].private)
 			}
 		})
@@ -187,11 +189,43 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			if err != nil {
 				t.Fatalf("encode the refused body: %v", err)
 			}
-			sender.pair(t, fullMember, write, "a valid request", write.body, rows[index].private)
-			sender.pair(t, fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, rows[index].private)
-			sender.checkPair(t, fullMember, write, rows[index].private)
+			sender.pair(t, by.fullMember, write, "a valid request", write.body, rows[index].private)
+			sender.pair(t, by.fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, rows[index].private)
+			sender.checkPair(t, by.fullMember, write, rows[index].private)
 		})
 	}
+}
+
+func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	private, public := seeds.place(privateTestProject), seeds.place(brokerTestProject)
+	seeds.routeWrites()
+	storedWrites, storedRows := seeds.stored(private)
+	reverseWrites, reverseRows := seeds.reverse(private, public)
+	approveWrites, approveRows := seeds.approve(private)
+	orderWrites, orderRows := seeds.order(private)
+	answeredWrites, answeredRows := seeds.answered(private)
+	keyedWrites, keyedRows, keys := seeds.keyed(private)
+	keyedApproveWrites, keyedApproveRows := seeds.keyedApprove(private)
+	sharedWrites, sharedRows := seeds.shared(public)
+	sharedHiddenWrites, sharedHiddenRows := seeds.sharedHidden(private)
+	file := seeds.fileOf(unreadableRowConversation)
+	noProjectWrites, noProjectRows := seeds.noProject(private, file)
+	controlWrites, controlRows := seeds.control(private, file)
+	seeds.sessions()
+	admittedWrites, admittedRows := seeds.admitted(private)
+	refusedPartyWrites, refusedPartyRows, refusedPartyControl, refusedPartyControlRow := seeds.refusedParty(private)
+	shortWrites := seeds.short(public, file)
+	rig.makePrivate(t)
+	by := newUnreadableRowCallers(t, rig, issuer)
+	browser, personalToken, namingPrivate, owner := by.browser, by.personalToken, by.namingPrivate, by.owner
+	sharedAgent, approveOnly := by.sharedAgent, by.approveOnly
+	controlCallers := []unreadableRowCaller{rig.unreadableRowSession(matrixRecipient), rig.unreadableRowSession(unreadableRowConversation),
+		rig.unreadableRowSession(unreadableRowConversation)}
+	sender := &unreadableRowSender{rig: rig, missing: uuid.NewString()}
+
 	const absentPrefix = "0bad1d00"
 	for _, each := range shortWrites {
 		write, rows := each.write, each.rows
@@ -247,10 +281,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	}
 	for index, write := range answeredWrites {
 		t.Run(write.route, func(t *testing.T) {
-			for _, caller := range []unreadableRowCaller{
-				{name: unlistedApproveToken, approveOnly: true, request: presenting(unlistedApproveToken)},
-				{name: "the unlisted person's personal token without approve", namesSession: true, request: bearer(personOnly)},
-			} {
+			for _, caller := range []unreadableRowCaller{by.unlistedApprove, by.personOnly} {
 				sender.pair(t, caller, write, "a request of no Idempotency-Key", write.body, answeredRows[index])
 			}
 		})
@@ -264,8 +295,8 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 		})
 	}
 
-	recordingProject := unreadableRowCaller{name: "the unlisted person's broker token naming the recording project",
-		names: privateTestProject, request: presenting(scoped)}
+	recordingProject := namingPrivate
+	recordingProject.name = "the unlisted person's broker token naming the recording project"
 	for index, write := range reverseWrites {
 		t.Run(write.route, func(t *testing.T) {
 			status := http.StatusOK
@@ -316,13 +347,13 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	}
 
 	for index, write := range approveWrites {
-		t.Run(write.route+", by "+approveToken, func(t *testing.T) {
+		t.Run(write.route+", by "+approveOnly.name, func(t *testing.T) {
 			sender.pair(t, approveOnly, write, "a request of no Idempotency-Key", write.body, approveRows[index])
 			sender.notMissing(t, owner, write, approveRows[index])
 		})
 	}
 	for index, write := range keyedApproveWrites {
-		t.Run(write.route+", by "+approveToken, func(t *testing.T) {
+		t.Run(write.route+", by "+approveOnly.name, func(t *testing.T) {
 			row := keyedApproveRows[index]
 			status, code, message := write.missingAnswer(approveOnly)
 			sender.answers(t, approveOnly, write, "a request under an Idempotency-Key", row,
@@ -334,7 +365,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 
 	for index, write := range noProjectWrites {
 		t.Run(write.route, func(t *testing.T) {
-			for _, caller := range []unreadableRowCaller{browser, personalToken, owner, ownerPersonalToken} {
+			for _, caller := range []unreadableRowCaller{browser, personalToken, owner, by.ownerPersonalToken} {
 				hidden := sender.pair(t, caller, write, "a valid request", write.body, noProjectRows[index])
 				if strings.Contains(hidden.Body.String(), brokerTestPerson) {
 					t.Errorf("%s: the row %s's answer names its author %s: %s", caller.name, noProjectRows[index].id, brokerTestPerson, strings.TrimSpace(hidden.Body.String()))
@@ -350,7 +381,7 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	}
 	for index, write := range admittedWrites {
 		t.Run(write.route, func(t *testing.T) {
-			sender.notMissing(t, thirdPerson, write, admittedRows[index])
+			sender.notMissing(t, by.thirdPerson, write, admittedRows[index])
 		})
 	}
 	for index, write := range refusedPartyWrites {
@@ -369,6 +400,14 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 	t.Run(refusedPartyControl.route, func(t *testing.T) {
 		sender.notMissing(t, owner, refusedPartyControl, refusedPartyControlRow)
 	})
+}
+
+func (rig *privateProjectRig) unreadableRowSession(session string) unreadableRowCaller {
+	answer := personScopedTokenAnswer(rig.caller.jkt)
+	answer.Session = session
+	token := "the broker token of session " + session
+	rig.broker.Says(token, answer)
+	return unreadableRowCaller{name: token, request: unreadableStatePresenting(rig.caller, token)}
 }
 
 func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {

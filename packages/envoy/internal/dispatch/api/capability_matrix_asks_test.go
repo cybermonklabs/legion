@@ -92,14 +92,40 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	public:  matrixAsks,
 	fill:    fillCapabilityMatrixAsks,
 	cases:   capabilityMatrixAsksCases,
+	tests:   []func(*testing.T){TestCapabilityMatrixAsks1, TestCapabilityMatrixAsks2, TestCapabilityMatrixAsks3, TestCapabilityMatrixAsks4},
+	unreadableTests: []func(*testing.T){
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1,
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2,
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3,
+	},
 })
 
-func TestCapabilityMatrixAsks(t *testing.T) {
+func TestCapabilityMatrixAsks1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	runCapabilityMatrix(t, "asks")
+}
+
+func TestCapabilityMatrixAsks2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	runCapabilityMatrix(t, "asks")
+}
+
+func TestCapabilityMatrixAsks3(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	runCapabilityMatrix(t, "asks")
+}
+
+func TestCapabilityMatrixAsks4(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
 	runCapabilityMatrix(t, "asks")
 }
 
 func TestCapabilityAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
 	family := capabilityMatrixFamilies["asks"]
 	for _, writer := range []struct {
@@ -110,7 +136,7 @@ func TestCapabilityAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
 		{"person-broker", model.Actor{Kind: "user", ID: brokerTestPerson}},
 	} {
 		t.Run(writer.class, func(t *testing.T) {
-			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, writer.class)
+			rig := newCapabilityMatrixRig(t, family, writer.class)
 			askID := func(question string) string {
 				t.Helper()
 				var id string
@@ -159,7 +185,7 @@ func TestCapabilityAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
 		})
 	}
 	t.Run("a-hidden-v1-ask-is-read-before-person-promotion", func(t *testing.T) {
-		rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "person-broker")
+		rig := newCapabilityMatrixRig(t, family, "person-broker")
 		var id string
 		if err := rig.call.database.Pool.QueryRow(t.Context(), `select id::text from asks where question = $1`, matrixAskOnPrivate).Scan(&id); err != nil {
 			t.Fatal(err)
@@ -309,6 +335,7 @@ var (
 )
 
 func TestCapabilityFollowerSessionIsJudgedAsItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
 	for _, each := range []struct {
 		session string
@@ -316,7 +343,7 @@ func TestCapabilityFollowerSessionIsJudgedAsItsCall(t *testing.T) {
 	}{{"ses_matrix.dotted", matrixFollowDottedSession}, {" ", matrixUnfollowBlankSession}} {
 		t.Run(each.state.state, func(t *testing.T) {
 			t.Parallel()
-			matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["asks"], "person-broker")
+			matrix := newCapabilityMatrixRig(t, capabilityMatrixFamilies["asks"], "person-broker")
 			caller := newBrokerCaller(t)
 			answer := personScopedTokenAnswer(caller.jkt)
 			answer.Session = each.session

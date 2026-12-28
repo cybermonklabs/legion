@@ -2,13 +2,16 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,21 +22,34 @@ import (
 )
 
 type capabilityMatrixFamily struct {
-	name         string
-	private      string
-	public       string
-	options      func(t *testing.T) testServerOptions
-	fill         func(t *testing.T, fill capabilityMatrixFill) error
-	cases        []capabilityMatrixCase
-	apart        []string
-	classesApart []string
+	name    string
+	private string
+	public  string
+	options func(t *testing.T) testServerOptions
+	fill    func(t *testing.T, fill capabilityMatrixFill) error
+	cases   []capabilityMatrixCase
+	// tests share the family's cells, each a tool as one class, and unreadableTests share its states
+	// whose row a caller may not read. Each test runs its lane alone, so that none lasts long.
+	tests, unreadableTests []func(*testing.T)
 }
 
-var capabilityMatrixFamilies = map[string]capabilityMatrixFamily{}
+var (
+	capabilityMatrixFamilies = map[string]capabilityMatrixFamily{}
+	capabilityMatrixTests    = map[string]bool{}
+)
 
 func registerCapabilityMatrixFamily(family capabilityMatrixFamily) bool {
 	if _, held := capabilityMatrixFamilies[family.name]; held {
 		panic("the capability matrix registers the family " + family.name + " twice")
+	}
+	if len(family.tests) == 0 {
+		panic("the capability matrix family " + family.name + " lists no test, so none of its cells would run")
+	}
+	for _, test := range slices.Concat(family.tests, family.unreadableTests) {
+		if capabilityMatrixTests[testName(test)] {
+			panic(testName(test) + " is listed twice, and the cells of its place in the capability matrix family " + family.name + " would not run")
+		}
+		capabilityMatrixTests[testName(test)] = true
 	}
 	capabilityMatrixFamilies[family.name] = family
 	return true
@@ -60,21 +76,58 @@ func (fill capabilityMatrixFill) exec(what, sql string, args ...any) error {
 	return nil
 }
 
-func capabilityMatrixFixture(t *testing.T) storetest.Filled {
+func (fill capabilityMatrixFill) listOnWritingPersonalToken(projects ...string) error {
+	hash := sha256.Sum256([]byte(writingPersonalToken))
+	listed, err := fill.database.Pool.Exec(fill.ctx, `update agent_tokens set projects = $1 where token_hash = $2`, projects, hash[:])
+	if err != nil {
+		return fmt.Errorf("list %v on the writing personal token: %w", projects, err)
+	}
+	if listed.RowsAffected() != 1 {
+		return fmt.Errorf("list %v on the writing personal token: %d tokens listed them, want 1", projects, listed.RowsAffected())
+	}
+	return nil
+}
+
+// capabilityMatrixFixture holds the rows of the named families alone, since the first test of a
+// key pays for its fill. The key names the families because one template serves each key.
+func capabilityMatrixFixture(t *testing.T, families ...string) storetest.Filled {
 	t.Helper()
 	base := capabilityFixture(t)
-	names := slices.Sorted(maps.Keys(capabilityMatrixFamilies))
+	names := slices.Sorted(slices.Values(families))
 	return storetest.Filled{Key: "api capability matrix (" + strings.Join(names, ", ") + ")", From: &base, Fill: func(ctx context.Context, database *store.Store) error {
+		fill := capabilityMatrixFill{ctx: ctx, database: database}
+		// The token lists the same projects whichever families the fixture holds, so that its rows in
+		// each family are of a token that lists projects.
+		if err := fill.listOnWritingPersonalToken(matrixIssueCreatesPrivate, matrixIssuesPrivate); err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			return nil
+		}
 		handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{store: database})
 		defer stop()
-		fill := capabilityMatrixFill{ctx: ctx, database: database, handler: handler, deps: deps}
+		fill.handler, fill.deps = handler, deps
 		for _, name := range names {
-			if err := capabilityMatrixFamilies[name].fill(t, fill); err != nil {
+			if err := registeredCapabilityMatrixFamily(t, name).fill(t, fill); err != nil {
 				return fmt.Errorf("fill the %s family's states: %w", name, err)
 			}
 		}
 		return nil
 	}}
+}
+
+var filledCapabilityMatrices sync.Map
+
+// fillCapabilityMatrixAlone fills the fixture of the named families for the tests that share it,
+// where no test did. Call it before t.Parallel(), while no other test of the shard runs: beside
+// seven of them a fill gets so little CPU that it takes a third of the cap of the first test's case.
+func fillCapabilityMatrixAlone(t *testing.T, families ...string) storetest.Filled {
+	t.Helper()
+	fixture := capabilityMatrixFixture(t, families...)
+	if _, filled := filledCapabilityMatrices.LoadOrStore(fixture.Key, true); !filled {
+		storetest.OpenFilled(t, fixture)
+	}
+	return fixture
 }
 
 var capabilityMatrixClasses = []string{
@@ -259,64 +312,23 @@ func (want matrixWant) String() string {
 
 func runCapabilityMatrix(t *testing.T, family string) {
 	matrix := registeredCapabilityMatrixFamily(t, family)
-	for _, tool := range matrix.apart {
-		if !slices.ContainsFunc(matrix.cases, func(each capabilityMatrixCase) bool { return each.tool == tool }) {
-			t.Errorf("the %s family runs %s in a test of its own, and none of its cases is of that tool", family, tool)
-		}
-	}
-	for _, class := range matrix.classesApart {
-		if !slices.Contains(capabilityMatrixClasses, class) {
-			t.Errorf("the %s family runs the class %s in a test of its own, and the matrix has no such class", family, class)
-		}
-	}
-	runCapabilityMatrixTools(t, matrix, func(tool string) bool { return !slices.Contains(matrix.apart, tool) },
-		func(class string) bool { return !slices.Contains(matrix.classesApart, class) })
-}
-
-func runCapabilityMatrixApart(t *testing.T, family, tool string) {
-	matrix := registeredCapabilityMatrixFamily(t, family)
-	if !slices.Contains(matrix.apart, tool) {
-		t.Fatalf("the %s family's own test runs %s, which it does not set apart", family, tool)
-	}
-	runCapabilityMatrixTools(t, matrix, func(each string) bool { return each == tool }, func(string) bool { return true })
-}
-
-func runCapabilityMatrixClassesApart(t *testing.T, family string) {
-	matrix := registeredCapabilityMatrixFamily(t, family)
-	if len(matrix.classesApart) == 0 {
-		t.Fatalf("the %s family sets no credential class apart", family)
-	}
-	runCapabilityMatrixTools(t, matrix, func(tool string) bool { return !slices.Contains(matrix.apart, tool) },
-		func(class string) bool { return slices.Contains(matrix.classesApart, class) })
-}
-
-func registeredCapabilityMatrixFamily(t *testing.T, family string) capabilityMatrixFamily {
-	t.Helper()
-	matrix, registered := capabilityMatrixFamilies[family]
-	if !registered {
-		t.Fatalf("no capability matrix family %s is registered", family)
-	}
-	return matrix
-}
-
-func runCapabilityMatrixTools(t *testing.T, matrix capabilityMatrixFamily, runs func(tool string) bool, holds func(class string) bool) {
-	fill := capabilityMatrixFixture(t)
+	lane := laneOf(t, matrix.tests)
 	var tools []string
 	for _, each := range matrix.cases {
-		if runs(each.tool) && !slices.Contains(tools, each.tool) {
+		if !slices.Contains(tools, each.tool) {
 			tools = append(tools, each.tool)
 		}
 	}
-	for _, tool := range tools {
+	for row, tool := range tools {
 		t.Run(tool, func(t *testing.T) {
 			t.Parallel()
-			for _, name := range capabilityMatrixClasses {
-				if !holds(name) {
+			for column, name := range capabilityMatrixClasses {
+				if (row*len(capabilityMatrixClasses)+column)%len(matrix.tests) != lane {
 					continue
 				}
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
-					rig := newCapabilityMatrixRig(t, fill, matrix, name)
+					rig := newCapabilityMatrixRig(t, matrix, name)
 					for _, each := range matrix.cases {
 						if each.tool == tool {
 							rig.run(t, each)
@@ -328,12 +340,41 @@ func runCapabilityMatrixTools(t *testing.T, matrix capabilityMatrixFamily, runs 
 	}
 }
 
+// laneOf is the running test's place in tests, which share their cases: each runs the cases whose
+// index leaves its place as the remainder of len(tests).
+func laneOf(t *testing.T, tests []func(*testing.T)) int {
+	t.Helper()
+	lane := -1
+	for index, test := range tests {
+		if testName(test) != t.Name() {
+			continue
+		}
+		if lane >= 0 {
+			t.Fatalf("%s is listed twice among the tests that share its cases, and those of its second place would not run", t.Name())
+		}
+		lane = index
+	}
+	if lane < 0 {
+		t.Fatalf("%s is not listed among the tests that share its cases", t.Name())
+	}
+	return lane
+}
+
+func registeredCapabilityMatrixFamily(t *testing.T, family string) capabilityMatrixFamily {
+	t.Helper()
+	matrix, registered := capabilityMatrixFamilies[family]
+	if !registered {
+		t.Fatalf("no capability matrix family %s is registered", family)
+	}
+	return matrix
+}
+
 type capabilityMatrixRig struct {
 	capabilityRig
 	class credentialClass
 }
 
-func newCapabilityMatrixRig(t *testing.T, fill storetest.Filled, family capabilityMatrixFamily, name string) capabilityMatrixRig {
+func newCapabilityMatrixRig(t *testing.T, family capabilityMatrixFamily, name string) capabilityMatrixRig {
 	t.Helper()
 	var options testServerOptions
 	if family.options != nil {
@@ -342,7 +383,7 @@ func newCapabilityMatrixRig(t *testing.T, fill storetest.Filled, family capabili
 	options.tracer = capabilityTracer{}
 	issuer := newServiceTokenIssuer(t)
 	options.oidc = issuer.verifier(t)
-	check, call := capabilityTwins(t, fill, options)
+	check, call := capabilityTwins(t, capabilityMatrixFixture(t, family.name), options)
 	cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
 	private := family.private
 	if private == "" {
@@ -381,11 +422,29 @@ func matrixTargets(t *testing.T, check *brokerTokenRig, each capabilityMatrixCas
 	return targets
 }
 
+var matrixRowName = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\bMX[A-Z]*(?:-[0-9]+)?\b`)
+
+// matrixRowsNamed are the rows that a case names and that must be stored. A project create names the
+// key it takes, and a case of a missing row says so in its state.
+func matrixRowsNamed(t *testing.T, each capabilityMatrixCase, targets map[string]string) []string {
+	t.Helper()
+	if each.tool == "dispatch_project" || strings.Contains(each.state, "missing") {
+		return nil
+	}
+	encoded, err := json.Marshal([]any{targets, each.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := matrixRowName.FindAllString(string(encoded), -1)
+	return slices.DeleteFunc(named, func(id string) bool { return id == capabilityMissingID })
+}
+
 func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	t.Helper()
 	what := each.tool + " on " + each.state + " as " + rig.class.name
 	want := matrixWantOf(each, rig.class)
 	targets := matrixTargets(t, rig.check, each)
+	rig.requireRowsHeld(t, what, matrixRowsNamed(t, each, targets)...)
 	body := capabilityRequest(rig.class, each.tool, targets, each.policy)
 	var response *httptest.ResponseRecorder
 	if each.traced || each.route == "POST /api/v2/issues/{key}/result-carries" {

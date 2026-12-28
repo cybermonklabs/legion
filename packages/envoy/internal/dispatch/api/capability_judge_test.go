@@ -207,8 +207,9 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 }
 
 func TestAStatusChangeDryRunIsJudgedByTheCloseChecksAsItsWriteAnswersThem(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "person-broker")
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "person-broker")
 	for _, row := range []issuePatchRow{
 		{name: "a dry run whose repository moves the basis of its checks", issue: matrixUnruledIssue(matrixUnruledBasisMoves),
 			body:    map[string]any{"status": "done", "dry_run": true, "repo": matrixElsewhereRepo},
@@ -248,7 +249,7 @@ func newUnsettledMatrixRig(t *testing.T) capabilityMatrixRig {
 		options.settle, options.browserPeers = pastTheRun, true
 		return options
 	}
-	return newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "person-broker")
+	return newCapabilityMatrixRig(t, family, "person-broker")
 }
 
 func (row unsettledCloseRow) run(t *testing.T, rig capabilityMatrixRig) {
@@ -286,6 +287,7 @@ func (row unsettledCloseRow) run(t *testing.T, rig capabilityMatrixRig) {
 const unsettledEdit = "An edit no version holds yet.\n"
 
 func TestAnUpdateThatClosesAtOrPastTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	const changed, moves = "ISSUE_CHANGED", "ISSUE_CLOSE_BASIS_CHANGED"
 	rig := newUnsettledMatrixRig(t)
@@ -314,6 +316,7 @@ func TestAnUpdateThatClosesAtOrPastTheCurrentSequenceIsJudgedAtCall(t *testing.T
 }
 
 func TestAStatusChangeToDoneAtTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	const changed, conflict = "ISSUE_CHANGED", "PARENT_STATUS_CONFLICT"
 	rig := newUnsettledMatrixRig(t)
@@ -336,6 +339,7 @@ func TestAStatusChangeToDoneAtTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
 }
 
 func TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	const firstAsk = `:::ask{#first-ask urgency="low" multiple="false"}` + "\nWhich key do we rotate first?\n:::\n"
 	for _, body := range []map[string]any{{"status": "done"}, {"status": "done", "include_children": true}} {
@@ -362,8 +366,9 @@ func TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen(t *testing.T)
 }
 
 func TestACloseThatNamesAParentIsRefusedForTheParentByItsJudgeAndItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "person-broker")
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "person-broker")
 	for _, each := range []struct {
 		name, issue string
 		parent      any
@@ -451,8 +456,9 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) capabilit
 }
 
 func TestACommentDocumentPathInputIsDeclared(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
-	matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["comments"], "person-broker")
+	matrix := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "person-broker")
 	rig, writer := matrix.capabilityRig, matrix.class
 	var document string
 	if err := rig.check.database.Pool.QueryRow(t.Context(), matrixProjectDocumentID).Scan(&document); err != nil {

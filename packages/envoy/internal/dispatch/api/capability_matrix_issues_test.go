@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -141,27 +138,37 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	},
 	fill:  fillCapabilityMatrixIssues,
 	cases: capabilityMatrixIssuesCases,
-	apart: []string{"dispatch_issue_update", "dispatch_claim"},
+	tests: []func(*testing.T){TestCapabilityMatrixIssues1, TestCapabilityMatrixIssues2, TestCapabilityMatrixIssues3, TestCapabilityMatrixIssues4},
 })
 
-func TestCapabilityMatrixIssues(t *testing.T) {
+func TestCapabilityMatrixIssues1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	runCapabilityMatrix(t, "issues")
 }
 
-func TestCapabilityMatrixIssueUpdates(t *testing.T) {
+func TestCapabilityMatrixIssues2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	runCapabilityMatrixApart(t, "issues", "dispatch_issue_update")
+	runCapabilityMatrix(t, "issues")
 }
 
-func TestCapabilityMatrixIssueClaims(t *testing.T) {
+func TestCapabilityMatrixIssues3(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	runCapabilityMatrixApart(t, "issues", "dispatch_claim")
+	runCapabilityMatrix(t, "issues")
+}
+
+func TestCapabilityMatrixIssues4(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
+	t.Parallel()
+	runCapabilityMatrix(t, "issues")
 }
 
 func TestACloseWhoseCheckCannotBeReadIsAnsweredUnreadableByItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "browser")
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "browser")
 	closes := 0
 	for _, each := range capabilityMatrixIssuesCases {
 		if matrixWantOf(each, rig.class).status != http.StatusServiceUnavailable {
@@ -193,8 +200,8 @@ func (d *capabilityCloseLiveDocument) Text(ctx context.Context, artifact string)
 }
 
 func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	fixture := capabilityMatrixFixture(t)
 	issue := matrixUnruledIssue(matrixUnruledChecksStatusChange)
 	for _, row := range []struct {
 		name              string
@@ -248,7 +255,7 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["issues"], "browser")
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "browser")
 			var documents []*capabilityCloseLiveDocument
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 				var verification, planArtifact string
@@ -336,8 +343,8 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 }
 
 func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	fixture := capabilityMatrixFixture(t)
 	parent, child := matrixIssue(matrixPrivateChildParent), matrixIssuesPrivate+"-1"
 	for _, row := range []struct {
 		name          string
@@ -366,7 +373,7 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 					return serving
 				}
 			}
-			rig := newCapabilityMatrixRig(t, fixture, family, "project-scoped-unseen")
+			rig := newCapabilityMatrixRig(t, family, "project-scoped-unseen")
 			browser := rig.capabilityRig.class(t, "browser")
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 				if row.managed {
@@ -436,8 +443,8 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 }
 
 func TestCapabilityApprovedEmptyChecksContinueToLaterRules(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
-	fixture := capabilityMatrixFixture(t)
 	for _, row := range []struct {
 		name, issue string
 		children    bool
@@ -451,7 +458,7 @@ func TestCapabilityApprovedEmptyChecksContinueToLaterRules(t *testing.T) {
 		{name: "status-change-with-no-later-refusal", issue: matrixIssue(matrixDeepBottom), children: true, want: wantAllowed(), status: http.StatusOK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["issues"], "browser")
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "browser")
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 				uploaded := twin.serve(rig.class.request(t, http.MethodPost, "/api/v1/issues/"+row.issue+"/artifacts",
 					map[string]any{"name": "verification.md", "content": "# Verification\n\nNo automated checks apply.\n"}))
@@ -494,11 +501,12 @@ var matrixRestrictedAssignee = capabilityMatrixCase{tool: "dispatch_issue_update
 	want: matrixIssuesWant(wantAllowed(), nil), restricted: new(wantDenied("ASSIGNEE_NOT_ALLOWED"))}
 
 func TestCapabilityRestrictedMemberAssignsOnlyThePeopleOfItsProject(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	for _, class := range []string{"project-scoped", "project-scoped-restricted"} {
 		t.Run(class, func(t *testing.T) {
 			t.Parallel()
-			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], class)
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], class)
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 				seedMember(t, twin.database, twin.deps, matrixRestrictedPerson, string(model.MemberRestricted), matrixIssues)
 				seedMember(t, twin.database, twin.deps, matrixOutsideAssignee, "full", "")
@@ -695,9 +703,6 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("link %s: %w", matrixIssue(number), err)
 		}
 	}
-	if err := listOnWritingPersonalToken(fill.ctx, tx, matrixIssuesPrivate); err != nil {
-		return err
-	}
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, brokerTestPerson, by); err != nil {
 		return err
@@ -706,18 +711,6 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 		return err
 	}
 	return tx.Commit(fill.ctx)
-}
-
-func listOnWritingPersonalToken(ctx context.Context, tx pgx.Tx, project string) error {
-	hash := sha256.Sum256([]byte(writingPersonalToken))
-	listed, err := tx.Exec(ctx, `update agent_tokens set projects = array_append(projects, $1) where token_hash = $2`, project, hash[:])
-	if err != nil {
-		return fmt.Errorf("list %s on the writing personal token: %w", project, err)
-	}
-	if listed.RowsAffected() != 1 {
-		return fmt.Errorf("list %s on the writing personal token: %d tokens listed it, want 1", project, listed.RowsAffected())
-	}
-	return nil
 }
 
 func matrixPrivateReaders(want matrixWant) map[string]matrixWant {

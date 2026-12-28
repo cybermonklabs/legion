@@ -65,30 +65,43 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	},
 	fill:  fillCapabilityMatrixMessages,
 	cases: capabilityMatrixMessagesCases,
+	tests: []func(*testing.T){TestCapabilityMatrixMessages1, TestCapabilityMatrixMessages2},
+	unreadableTests: []func(*testing.T){
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages,
+	},
 })
 
-func TestCapabilityMatrixMessages(t *testing.T) {
+func TestCapabilityMatrixMessages1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
 	t.Parallel()
 	runCapabilityMatrix(t, "messages")
-	t.Run("listener", func(t *testing.T) {
-		t.Parallel()
-		var calls atomic.Int64
-		family := capabilityMatrixFamilies["messages"]
-		family.options = func(t *testing.T) testServerOptions {
-			return testServerOptions{envoyURL: matrixMessagesListener(t, &calls).URL}
-		}
-		rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "browser")
-		for _, class := range rig.classes {
-			for _, each := range capabilityMatrixMessagesCases {
-				if answered := rig.send(t, class, capabilityRequest(class, each.tool, each.targets, each.policy), nil); answered.response.Code != http.StatusOK {
-					t.Errorf("%s on %s as %s: the check answered %d %s, want 200", each.tool, each.state, class.name, answered.response.Code, answered.response.Body)
-				}
+}
+
+func TestCapabilityMatrixMessages2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	runCapabilityMatrix(t, "messages")
+}
+
+func TestTheChecksOfMessagesCallNoListener(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	var calls atomic.Int64
+	family := capabilityMatrixFamilies["messages"]
+	family.options = func(t *testing.T) testServerOptions {
+		return testServerOptions{envoyURL: matrixMessagesListener(t, &calls).URL}
+	}
+	rig := newCapabilityMatrixRig(t, family, "browser")
+	for _, class := range rig.classes {
+		for _, each := range capabilityMatrixMessagesCases {
+			if answered := rig.send(t, class, capabilityRequest(class, each.tool, each.targets, each.policy), nil); answered.response.Code != http.StatusOK {
+				t.Errorf("%s on %s as %s: the check answered %d %s, want 200", each.tool, each.state, class.name, answered.response.Code, answered.response.Body)
 			}
 		}
-		if made := calls.Load(); made != 0 {
-			t.Errorf("the family's checks made %d calls of the Envoy listener, want none", made)
-		}
-	})
+	}
+	if made := calls.Load(); made != 0 {
+		t.Errorf("the family's checks made %d calls of the Envoy listener, want none", made)
+	}
 }
 
 func matrixMessagesListener(t *testing.T, calls *atomic.Int64) *httptest.Server {

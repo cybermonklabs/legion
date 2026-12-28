@@ -86,52 +86,76 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	public:  matrixComments,
 	fill:    fillCapabilityMatrixComments,
 	cases:   capabilityMatrixCommentsCases,
+	tests:   []func(*testing.T){TestCapabilityMatrixComments1, TestCapabilityMatrixComments2, TestCapabilityMatrixComments3},
+	unreadableTests: []func(*testing.T){
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1,
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2,
+		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments3,
+	},
 })
 
-func TestCapabilityMatrixComments(t *testing.T) {
+func TestCapabilityMatrixComments1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
 	runCapabilityMatrix(t, "comments")
-	t.Run("a-session-mention-asks-no-listener", func(t *testing.T) {
-		listener, heard := newMentionListener(t)
-		lookups := func() int {
-			heard.mu.Lock()
-			defer heard.mu.Unlock()
-			return heard.lookupsAnswered
-		}
-		issuer := newServiceTokenIssuer(t)
-		check, call := capabilityTwins(t, capabilityMatrixFixture(t), testServerOptions{oidc: issuer.verifier(t), envoyURL: listener.URL})
-		cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
-		rig := capabilityRig{check: check, call: call, classes: credentialClasses(t, issuer, cut, check, call)}
-		writer := rig.class(t, "person-broker")
-		targets := map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}
-		policy := map[string]any{"body": "[planner](dispatch://agent/s1) please look."}
-		step := oneStep(t, "a comment that mentions a session", rig.ask(t, writer, "dispatch_comment", targets, policy).answer)
-		if answered := lookups(); answered != 0 {
-			t.Errorf("the check of a comment that mentions a session made %d listener lookups, want none", answered)
-		}
-		if step.Verdict != "allowed" {
-			t.Errorf("a comment that mentions a session answered %+v, want allowed", step)
-		}
-		written := rig.makeCall(t, writer, "dispatch_comment", callArguments(targets, policy), nil)
-		requirePairedWithCall(t, "a comment that mentions a session", step, written)
-		var comment struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal([]byte(written.body), &comment); err != nil || comment.ID == "" {
-			t.Fatalf("read the created comment's id from %s: %v", written.body, err)
-		}
-		awaitIntentsSettled(t, call.database, comment.ID)
-		if lookups() == 0 {
-			t.Error("the relay of the comment's mention made no listener lookup")
-		}
-	})
+}
+
+func TestCapabilityMatrixComments2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	runCapabilityMatrix(t, "comments")
+}
+
+func TestCapabilityMatrixComments3(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	runCapabilityMatrix(t, "comments")
+}
+
+func TestTheCheckOfACommentThatMentionsASessionAsksNoListener(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	listener, heard := newMentionListener(t)
+	lookups := func() int {
+		heard.mu.Lock()
+		defer heard.mu.Unlock()
+		return heard.lookupsAnswered
+	}
+	issuer := newServiceTokenIssuer(t)
+	check, call := capabilityTwins(t, fixture, testServerOptions{oidc: issuer.verifier(t), envoyURL: listener.URL})
+	cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
+	rig := capabilityRig{check: check, call: call, classes: credentialClasses(t, issuer, cut, check, call)}
+	writer := rig.class(t, "person-broker")
+	targets := map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}
+	policy := map[string]any{"body": "[planner](dispatch://agent/s1) please look."}
+	step := oneStep(t, "a comment that mentions a session", rig.ask(t, writer, "dispatch_comment", targets, policy).answer)
+	if answered := lookups(); answered != 0 {
+		t.Errorf("the check of a comment that mentions a session made %d listener lookups, want none", answered)
+	}
+	if step.Verdict != "allowed" {
+		t.Errorf("a comment that mentions a session answered %+v, want allowed", step)
+	}
+	written := rig.makeCall(t, writer, "dispatch_comment", callArguments(targets, policy), nil)
+	requirePairedWithCall(t, "a comment that mentions a session", step, written)
+	var comment struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(written.body), &comment); err != nil || comment.ID == "" {
+		t.Fatalf("read the created comment's id from %s: %v", written.body, err)
+	}
+	awaitIntentsSettled(t, call.database, comment.ID)
+	if lookups() == 0 {
+		t.Error("the relay of the comment's mention made no listener lookup")
+	}
 }
 
 func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
-	matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["comments"], "project-scoped")
+	matrix := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "project-scoped")
 	rig, scoped := matrix.capabilityRig, matrix.class
 	replies := []string{capabilityPrivateComment, capabilityMissingID}
+	rig.requireRowsHeld(t, "a reply to a private comment", capabilityPrivateComment)
 	body := map[string]any{"body": "A reply the client writes only into its call."}
 
 	t.Run("on an issue the caller writes", func(t *testing.T) {

@@ -58,76 +58,78 @@ func (sent commandRequest) serve(t *testing.T, twin *brokerTokenRig, class crede
 	return result
 }
 
-func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
-	t.Parallel()
-	rig, person := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
-	scoped, browser, reader := rig.class(t, "project-scoped"), rig.class(t, "browser"), rig.class(t, "read-only-broker")
-	read := func(sql string) string {
-		t.Helper()
-		var id string
-		if err := rig.check.database.Pool.QueryRow(t.Context(), sql).Scan(&id); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-		return id
+// commandForm is a command whose argument is written in one of the forms its tool takes, and the
+// request the command sends for it.
+type commandForm struct {
+	name, command string
+	class         credentialClass
+	targets       map[string]string
+	policy        map[string]any
+	want          matrixWant
+	gaps          []string
+	// path is the step's where it is not that of the command's call.
+	path string
+	sent commandRequest
+}
+
+func requireCommandFormsJudged(t *testing.T, rig capabilityRig, forms []commandForm) {
+	t.Helper()
+	for _, row := range forms {
+		t.Run(row.name, func(t *testing.T) {
+			answer := rig.ask(t, row.class, row.command, row.targets, row.policy).answer
+			step := oneStep(t, row.name, answer)
+			var gaps []string
+			for _, gap := range answer.Gaps {
+				gaps = append(gaps, gap.Reason+" "+gap.Input)
+			}
+			want := make([]string, len(row.gaps))
+			for index, input := range row.gaps {
+				want[index] = "INPUT_NOT_DECLARED " + input
+			}
+			if strings.Join(gaps, ", ") != strings.Join(want, ", ") {
+				t.Errorf("the check names the gaps %v, want %v", gaps, want)
+			}
+			call := row.sent.serve(t, rig.call, row.class)
+			if step.Verdict != row.want.verdict || step.Reason != row.want.reason || step.Code != row.want.code || step.Input != row.want.input {
+				t.Fatalf("the check answered %+v, want %s; the command's call answered %d %s", step, row.want, call.status, call.body)
+			}
+			if path := cmp.Or(row.path, call.path); step.Path != "" && step.Path != path {
+				t.Errorf("the step names %s, want %s", step.Path, path)
+			}
+			requireStepAsCall(t, row.name, step, call, row.want)
+		})
 	}
+}
+
+func wantInputNotResolved(input string) matrixWant {
+	return matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: input, status: http.StatusCreated}
+}
+
+func (want matrixWant) created() matrixWant {
+	want.status = http.StatusCreated
+	return want
+}
+
+func pictureOf(issue string) string {
+	return "![shot.png](dispatch://" + issue + "/artifact/shot-png@v1)"
+}
+
+func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "comments", "issues")
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	scoped, browser := rig.class(t, "project-scoped"), rig.class(t, "browser")
 	commented, anchors := matrixCommentsIssue(matrixCommentedIssue), matrixCommentsIssue(matrixAnchorIssue)
-	posted, uploaded := matrixMessagedKey(matrixMessagedIssue), matrixUpload(matrixUploadOverAFile)
-	ask, anchored := read(matrixAskID), read(matrixAnchoredID)
-	issueDocument, edited := read(matrixIssueDocumentID), read(matrixDocument(matrixEdited)["artifact"])
-	message, escaped := matrixMessageID(matrixRootMessage), strings.Replace(matrixPersonsComment, "-", "%2D", 1)
+	ask, anchored, issueDocument := rig.rowID(t, matrixAskID), rig.rowID(t, matrixAnchoredID), rig.rowID(t, matrixIssueDocumentID)
+	escaped := strings.Replace(matrixPersonsComment, "-", "%2D", 1)
 	linked := matrixIssue(matrixLinkedElsewhere)
 	const link = "https://github.com/acme/matrix/issues/701"
-	notResolved := func(input string) matrixWant {
-		return matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: input, status: http.StatusCreated}
-	}
-	picture := func(issue string) string { return "![shot.png](dispatch://" + issue + "/artifact/shot-png@v1)" }
 	atTheBound := func(text string) string { return text + strings.Repeat("w", maxAskInputUnits-len(text)) }
-	created := func(want matrixWant) matrixWant {
-		want.status = http.StatusCreated
-		return want
-	}
-	for _, row := range []struct {
-		name, command string
-		class         credentialClass
-		targets       map[string]string
-		policy        map[string]any
-		want          matrixWant
-		gaps          []string
-		// path is the step's where it is not that of the command's call.
-		path string
-		sent commandRequest
-	}{
+	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "an empty parent, repository and due date clear", command: "dispatch_issue_update", class: person,
 			targets: map[string]string{"issue": capabilityOwnP0}, policy: map[string]any{"parent": "", "repo": "", "due_date": ""},
 			want: wantAllowed(),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityOwnP0, body: map[string]any{"parent": nil, "repo": nil, "due_date": nil}}},
-
-		{name: "a file over a file", command: "dispatch_artifact", class: person,
-			targets: map[string]string{"issue": uploaded}, policy: map[string]any{"name": matrixUploadedFile, "path": "./" + matrixUploadedFile, "force": true},
-			want: created(wantRuleAtCall("ARTIFACT_KIND_MISMATCH")), gaps: []string{"force"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + uploaded + "/artifacts",
-				file: &commandFile{fields: map[string]string{"name": matrixUploadedFile}, contentType: "text/plain", content: "The next version of the file.\n"}}},
-		{name: "a file under a new name", command: "dispatch_artifact", class: person,
-			targets: map[string]string{"project": matrixUploads}, policy: map[string]any{"name": "matrix-new-file.txt", "path": "matrix-new-file.txt", "summary": "A first version."},
-			want: created(wantRuleAtCall("REQUEST_TOO_LARGE")),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/projects/" + matrixUploads + "/artifacts",
-				file: &commandFile{fields: map[string]string{"name": "matrix-new-file.txt", "summary": "A first version."}, contentType: "text/plain", content: "A new file.\n"}}},
-		{name: "a file of an issue's plan", command: "dispatch_artifact", class: person,
-			targets: map[string]string{"issue": matrixUpload(matrixUploadRoleName)}, policy: map[string]any{"name": "plan.md", "path": "plan.md"},
-			want: created(wantRuleAtCall("ARTIFACT_ROLE_NAME")),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadRoleName) + "/artifacts",
-				file: &commandFile{fields: map[string]string{"name": "plan.md"}, contentType: "text/markdown", content: "# Plan\n\nThe first step.\n"}}},
-		{name: "a file on a closed issue", command: "dispatch_artifact", class: person,
-			targets: map[string]string{"issue": matrixUpload(matrixUploadClosed)}, policy: map[string]any{"name": "late.txt", "path": "late.txt"},
-			want: wantDenied("ISSUE_CLOSED"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadClosed) + "/artifacts",
-				file: &commandFile{fields: map[string]string{"name": "late.txt"}, contentType: "text/plain", content: "Too late.\n"}}},
-		{name: "a file under a deleted document's name", command: "dispatch_artifact", class: person,
-			targets: map[string]string{"issue": matrixUpload(matrixUploadDeleted)}, policy: map[string]any{"name": matrixDeletedDocument, "path": matrixDeletedDocument},
-			want: wantDenied("ARTIFACT_DELETED"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadDeleted) + "/artifacts",
-				file: &commandFile{fields: map[string]string{"name": matrixDeletedDocument}, contentType: "text/markdown", content: "# Back\n"}}},
-
 		{name: "a comment by its link", command: "dispatch_edit_comment", class: scoped,
 			targets: map[string]string{"comment": "dispatch://" + commented + "/comment/" + matrixBrokerSessionComment}, policy: map[string]any{"body": "Reworded by its link."},
 			want: wantAllowed(),
@@ -161,10 +163,9 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			targets: map[string]string{"issue": "acme/matrix#9"}, policy: map[string]any{"title": "Renamed by its GitHub reference"},
 			want: wantAllowed(),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + linked, body: map[string]any{"title": "Renamed by its GitHub reference"}}},
-
 		{name: "a reply to a passage of a comment", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": anchors}, policy: map[string]any{"body": "On that passage.", "reply_to": "dispatch://" + anchors + "/comment/" + anchored + "#b-b1"},
-			want: created(wantRuleAtCall("REQUEST_TOO_LARGE")),
+			want: wantRuleAtCall("REQUEST_TOO_LARGE").created(),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
 				body: map[string]any{"body": "On that passage.", "reply_to": anchored, "reply_to_block": "b1"}}},
 		{name: "a reply to a passage by a link that escapes its id", command: "dispatch_comment", class: person,
@@ -185,7 +186,7 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 				body: map[string]any{"body": "On that part.", "ask_id": ask, "reply_to_block": "b1"}}},
 		{name: "a reply to an ask by a short id", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "By a short id.", "reply_to_ask": ask[:8]},
-			want: notResolved("reply_to_ask"),
+			want: wantInputNotResolved("reply_to_ask"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
 				body: map[string]any{"body": "By a short id.", "ask_id": ask}}},
 		{name: "a reply that mentions a session, to an ask whose id is in quotes", command: "dispatch_comment", class: person,
@@ -194,33 +195,14 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want:    wantDenied("ASK_ID_INPUT"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
 				body: map[string]any{"body": "By an id in quotes.", "ask_id": `"` + ask + `"`, "mentions": []any{map[string]any{"target": "session:" + matrixRecipient}}}}},
-		{name: "a message in reply to a link", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By its link.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
-			want: wantAllowed(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "By its link.", "in_reply_to": message}}},
-		{name: "a message in reply to an id in another spelling", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By a URN.", "in_reply_to": "urn:uuid:" + strings.ToUpper(message)},
-			want: wantAllowed(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "By a URN.", "in_reply_to": message}}},
-		{name: "a message in reply to a passage whose id a full stop ends", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b1."},
-			want: wantDenied("INVALID_MESSAGE"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b1."}}},
-		{name: "a message of a picture alone", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": " ", "images": []any{"shot.png"}},
-			want: notResolved("images"), gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages", body: map[string]any{"body": picture(posted)}}},
 		{name: "a comment of a picture alone", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "", "images": []any{"shot.png"}},
-			want: notResolved("images"), gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments", body: map[string]any{"body": picture(commented)}}},
+			want: wantInputNotResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments", body: map[string]any{"body": pictureOf(commented)}}},
 		{name: "an ask of a picture alone", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "images": []any{"shot.png"}},
-			want: notResolved("images"), gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": picture(commented)}}},
+			want: wantInputNotResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": pictureOf(commented)}}},
 		{name: "an ask of a reference alone", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "ref": "dispatch://" + anchors},
 			want: wantAllowed(), gaps: []string{"ref"},
@@ -236,67 +218,37 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 		{name: "an ask that the line of a picture takes past the bound", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Which picture? "), "images": []any{"shot.png"}},
 			want: matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "images", status: http.StatusBadRequest}, gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which picture? ") + "\n\n" + picture(commented)}}},
-		{name: "a message in reply to a link that names no issue of its own", command: "dispatch_message", class: person,
-			policy: map[string]any{"body": "On the session's issue.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
-			want:   notResolved("issue"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "On the session's issue.", "in_reply_to": message}}},
-		{name: "a message in reply to a passage the message lacks", command: "dispatch_message", class: person,
-			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b9"},
-			want: wantDenied("INVALID_MESSAGE"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
-				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b9"}}},
-
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which picture? ") + "\n\n" + pictureOf(commented)}}},
 		{name: "a quote of a document by its file name", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": anchors}, policy: map[string]any{"body": "On the heading.", "artifact": matrixAnchorDocumentName, "quote": "Matrix anchors"},
-			want: created(wantRuleAtCall("TARGET_NOT_FOUND")),
+			want: wantRuleAtCall("TARGET_NOT_FOUND").created(),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
 				body: map[string]any{"body": "On the heading.", "anchor": map[string]any{"artifact": issueDocument, "quote": "Matrix anchors"}}}},
 		{name: "an ask about a quote of a document by its file name", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": anchors},
 			policy:  map[string]any{"question": "Does the heading hold?", "anchor": map[string]any{"artifact": matrixAnchorDocumentName, "quote": "Matrix anchors"}},
-			want:    created(wantRuleAtCall("TARGET_NOT_FOUND")),
+			want:    wantRuleAtCall("TARGET_NOT_FOUND").created(),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/asks",
 				body: map[string]any{"question": "Does the heading hold?", "anchor": map[string]any{"artifact": issueDocument, "quote": "Matrix anchors"}}}},
 		{name: "a comment on a project document by its file name", command: "dispatch_comment", class: scoped,
 			targets: map[string]string{"project": matrixComments, "artifact": matrixProjectDocumentName}, policy: map[string]any{"body": "On the document."},
 			want: wantAllowed(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + read(matrixProjectDocumentID) + "/comments", body: map[string]any{"body": "On the document."}}},
-		{name: "a document edit by a name with no owner", command: "dispatch_doc_edit", class: scoped,
-			targets: map[string]string{"artifact": matrixEdited}, policy: map[string]any{"ops": matrixEditOps},
-			want: matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "artifact", status: http.StatusOK},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
-		{name: "a document edit by a name with no owner, by a reader", command: "dispatch_doc_edit", class: reader,
-			targets: map[string]string{"artifact": matrixEdited}, policy: map[string]any{"ops": matrixEditOps},
-			want: wantDenied("READ_ONLY_TOKEN"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
-		{name: "a document edit whose document is in ref", command: "dispatch_doc_edit", class: person,
-			targets: map[string]string{"issue": matrixDocumentIssue(matrixDocumentsOpen)},
-			policy:  map[string]any{"ops": matrixEditOps, "ref": "dispatch://" + matrixDocumentIssue(matrixDocumentsOpen) + "/artifact/edited-md"},
-			want:    matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "ref", status: http.StatusOK},
-			sent:    commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + rig.rowID(t, matrixProjectDocumentID) + "/comments", body: map[string]any{"body": "On the document."}}},
 		{name: "a comment whose owner is in ref", command: "dispatch_comment", class: person,
 			targets: map[string]string{"artifact": issueDocument},
 			policy:  map[string]any{"body": "By ref.", "quote": "Matrix anchors", "ref": "dispatch://" + anchors + "/artifact/matrix-anchors"},
-			want:    notResolved("ref"),
+			want:    wantInputNotResolved("ref"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
 				body: map[string]any{"body": "By ref.", "anchor": map[string]any{"artifact": issueDocument, "quote": "Matrix anchors"}}}},
 		{name: "a comment on the project document that ref names", command: "dispatch_comment", class: person,
 			policy: map[string]any{"body": "By ref alone.", "ref": "dispatch://" + matrixComments + "/artifact/matrix-notes"},
-			want:   notResolved("ref"),
-			sent:   commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + read(matrixProjectDocumentID) + "/comments", body: map[string]any{"body": "By ref alone."}}},
+			want:   wantInputNotResolved("ref"),
+			sent:   commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + rig.rowID(t, matrixProjectDocumentID) + "/comments", body: map[string]any{"body": "By ref alone."}}},
 		{name: "a comment on an issue's document that names no issue", command: "dispatch_comment", class: person,
 			targets: map[string]string{"artifact": issueDocument}, policy: map[string]any{"body": "By the session's issue.", "quote": "Matrix anchors"},
-			want: notResolved("issue"), path: "/api/v2/artifacts/" + issueDocument + "/comments",
+			want: wantInputNotResolved("issue"), path: "/api/v2/artifacts/" + issueDocument + "/comments",
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
 				body: map[string]any{"body": "By the session's issue.", "anchor": map[string]any{"artifact": issueDocument, "quote": "Matrix anchors"}}}},
-		{name: "an upload that names no owner", command: "dispatch_artifact", class: person,
-			policy: map[string]any{"name": "matrix-unowned.md", "content": "# Unowned\n"},
-			want:   notResolved("issue"),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadEmpty) + "/artifacts",
-				body: map[string]any{"name": "matrix-unowned.md", "content": "# Unowned\n"}}},
-
 		{name: "a comment's mentions", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "To a session.", "mentions": []any{"session:" + matrixRecipient}},
 			want: wantAllowed(),
@@ -320,37 +272,112 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			targets: map[string]string{"issue": capabilityControlled}, policy: map[string]any{"external_links": []any{}},
 			want: wantAllowed(),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityControlled, body: map[string]any{"external_links": []any{}}}},
+	})
+}
+
+func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAMessage(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	posted, message := matrixMessagedKey(matrixMessagedIssue), matrixMessageID(matrixRootMessage)
+	requireCommandFormsJudged(t, rig, []commandForm{
+		{name: "a message in reply to a link", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By its link.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
+			want: wantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "By its link.", "in_reply_to": message}}},
+		{name: "a message in reply to an id in another spelling", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "By a URN.", "in_reply_to": "urn:uuid:" + strings.ToUpper(message)},
+			want: wantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "By a URN.", "in_reply_to": message}}},
+		{name: "a message in reply to a passage whose id a full stop ends", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b1."},
+			want: wantDenied("INVALID_MESSAGE"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b1."}}},
+		{name: "a message of a picture alone", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": " ", "images": []any{"shot.png"}},
+			want: wantInputNotResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages", body: map[string]any{"body": pictureOf(posted)}}},
+		{name: "a message in reply to a link that names no issue of its own", command: "dispatch_message", class: person,
+			policy: map[string]any{"body": "On the session's issue.", "in_reply_to": "dispatch://" + posted + "/message/" + message},
+			want:   wantInputNotResolved("issue"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "On the session's issue.", "in_reply_to": message}}},
+		{name: "a message in reply to a passage the message lacks", command: "dispatch_message", class: person,
+			targets: map[string]string{"issue": posted}, policy: map[string]any{"body": "On no passage.", "in_reply_to": "dispatch://" + posted + "/message/" + message + "#b-b9"},
+			want: wantDenied("INVALID_MESSAGE"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + posted + "/messages",
+				body: map[string]any{"body": "On no passage.", "in_reply_to": message, "in_reply_to_block": "b9"}}},
+	})
+}
+
+func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnUpload(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "uploads")
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	uploaded := matrixUpload(matrixUploadOverAFile)
+	requireCommandFormsJudged(t, rig, []commandForm{
+		{name: "a file over a file", command: "dispatch_artifact", class: person,
+			targets: map[string]string{"issue": uploaded}, policy: map[string]any{"name": matrixUploadedFile, "path": "./" + matrixUploadedFile, "force": true},
+			want: wantRuleAtCall("ARTIFACT_KIND_MISMATCH").created(), gaps: []string{"force"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + uploaded + "/artifacts",
+				file: &commandFile{fields: map[string]string{"name": matrixUploadedFile}, contentType: "text/plain", content: "The next version of the file.\n"}}},
+		{name: "a file under a new name", command: "dispatch_artifact", class: person,
+			targets: map[string]string{"project": matrixUploads}, policy: map[string]any{"name": "matrix-new-file.txt", "path": "matrix-new-file.txt", "summary": "A first version."},
+			want: wantRuleAtCall("REQUEST_TOO_LARGE").created(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/projects/" + matrixUploads + "/artifacts",
+				file: &commandFile{fields: map[string]string{"name": "matrix-new-file.txt", "summary": "A first version."}, contentType: "text/plain", content: "A new file.\n"}}},
+		{name: "a file of an issue's plan", command: "dispatch_artifact", class: person,
+			targets: map[string]string{"issue": matrixUpload(matrixUploadRoleName)}, policy: map[string]any{"name": "plan.md", "path": "plan.md"},
+			want: wantRuleAtCall("ARTIFACT_ROLE_NAME").created(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadRoleName) + "/artifacts",
+				file: &commandFile{fields: map[string]string{"name": "plan.md"}, contentType: "text/markdown", content: "# Plan\n\nThe first step.\n"}}},
+		{name: "a file on a closed issue", command: "dispatch_artifact", class: person,
+			targets: map[string]string{"issue": matrixUpload(matrixUploadClosed)}, policy: map[string]any{"name": "late.txt", "path": "late.txt"},
+			want: wantDenied("ISSUE_CLOSED"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadClosed) + "/artifacts",
+				file: &commandFile{fields: map[string]string{"name": "late.txt"}, contentType: "text/plain", content: "Too late.\n"}}},
+		{name: "a file under a deleted document's name", command: "dispatch_artifact", class: person,
+			targets: map[string]string{"issue": matrixUpload(matrixUploadDeleted)}, policy: map[string]any{"name": matrixDeletedDocument, "path": matrixDeletedDocument},
+			want: wantDenied("ARTIFACT_DELETED"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadDeleted) + "/artifacts",
+				file: &commandFile{fields: map[string]string{"name": matrixDeletedDocument}, contentType: "text/markdown", content: "# Back\n"}}},
+		{name: "an upload that names no owner", command: "dispatch_artifact", class: person,
+			policy: map[string]any{"name": "matrix-unowned.md", "content": "# Unowned\n"},
+			want:   wantInputNotResolved("issue"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadEmpty) + "/artifacts",
+				body: map[string]any{"name": "matrix-unowned.md", "content": "# Unowned\n"}}},
+	})
+}
+
+func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnEditOrAResult(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "documents", "records")
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	scoped, reader, edited := rig.class(t, "project-scoped"), rig.class(t, "read-only-broker"), rig.rowID(t, matrixDocument(matrixEdited)["artifact"])
+	requireCommandFormsJudged(t, rig, []commandForm{
+		{name: "a document edit by a name with no owner", command: "dispatch_doc_edit", class: scoped,
+			targets: map[string]string{"artifact": matrixEdited}, policy: map[string]any{"ops": matrixEditOps},
+			want: matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "artifact", status: http.StatusOK},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
+		{name: "a document edit by a name with no owner, by a reader", command: "dispatch_doc_edit", class: reader,
+			targets: map[string]string{"artifact": matrixEdited}, policy: map[string]any{"ops": matrixEditOps},
+			want: wantDenied("READ_ONLY_TOKEN"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
+		{name: "a document edit whose document is in ref", command: "dispatch_doc_edit", class: person,
+			targets: map[string]string{"issue": matrixDocumentIssue(matrixDocumentsOpen)},
+			policy:  map[string]any{"ops": matrixEditOps, "ref": "dispatch://" + matrixDocumentIssue(matrixDocumentsOpen) + "/artifact/edited-md"},
+			want:    matrixWant{verdict: "at-call", reason: "INPUT_NOT_RESOLVED", input: "ref", status: http.StatusOK},
+			sent:    commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + edited + "/edits", body: map[string]any{"ops": matrixEditOps}}},
 		{name: "a result's role", command: "dispatch_result", class: person,
 			targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
 			policy:  map[string]any{"check": matrixUnlinkedCheck, "commit": headCommit, "verdict": "fail", "role": "No Role Of This Shape"},
 			want:    wantAllowed(), gaps: []string{"role"},
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUnlinked(matrixUnlinkedChecks) + "/results",
 				body: map[string]any{"check": matrixUnlinkedCheck, "commit": headCommit, "verdict": "fail"}}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			answer := rig.ask(t, row.class, row.command, row.targets, row.policy).answer
-			step := oneStep(t, row.name, answer)
-			var gaps []string
-			for _, gap := range answer.Gaps {
-				gaps = append(gaps, gap.Reason+" "+gap.Input)
-			}
-			want := make([]string, len(row.gaps))
-			for index, input := range row.gaps {
-				want[index] = "INPUT_NOT_DECLARED " + input
-			}
-			if strings.Join(gaps, ", ") != strings.Join(want, ", ") {
-				t.Errorf("the check names the gaps %v, want %v", gaps, want)
-			}
-			call := row.sent.serve(t, rig.call, row.class)
-			if step.Verdict != row.want.verdict || step.Reason != row.want.reason || step.Code != row.want.code || step.Input != row.want.input {
-				t.Fatalf("the check answered %+v, want %s; the command's call answered %d %s", step, row.want, call.status, call.body)
-			}
-			if path := cmp.Or(row.path, call.path); step.Path != "" && step.Path != path {
-				t.Errorf("the step names %s, want %s", step.Path, path)
-			}
-			requireStepAsCall(t, row.name, step, call, row.want)
-		})
-	}
+	})
 }
 
 // documentForms are the ways a call names one document, its id first.
@@ -364,13 +391,11 @@ type documentForms struct {
 }
 
 func TestADocumentIsNamedByItsIDInOneSpellingAlone(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
-	rig, person := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
 	browser, open := rig.class(t, "browser"), matrixDocumentIssue(matrixDocumentsOpen)
-	var edited string
-	if err := rig.check.database.Pool.QueryRow(t.Context(), matrixDocument(matrixEdited)["artifact"]).Scan(&edited); err != nil {
-		t.Fatalf("read the document's id: %v", err)
-	}
+	edited := rig.rowID(t, matrixDocument(matrixEdited)["artifact"])
 	edit := func(document string) capabilityStepForTest {
 		t.Helper()
 		return oneStep(t, "an edit of "+document, rig.ask(t, person, "dispatch_doc_edit",
@@ -554,40 +579,13 @@ func TestAFileUploadIsJudgedAsEachKindThatIsStored(t *testing.T) {
 	}
 }
 
-func TestADocumentByItsNameGetsTheVerdictOfItsID(t *testing.T) {
-	t.Parallel()
-	rig, person := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
-	read := func(sql string) string {
-		t.Helper()
-		var id string
-		if err := rig.check.database.Pool.QueryRow(t.Context(), sql).Scan(&id); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-		return id
-	}
-	open, closed := matrixDocumentIssue(matrixDocumentsOpen), matrixDocumentIssue(matrixDocumentsClosed)
-	broken, deletedOn := matrixDocumentIssue(matrixDocumentsBrokenSpec), matrixUpload(matrixUploadDeleted)
-	named := func(slug, file string) map[string]string { return map[string]string{"slug": slug, "file name": file} }
-	for _, forms := range []documentForms{
-		{name: "an edit of a closed issue's document", command: "dispatch_doc_edit", owner: map[string]string{"issue": closed},
-			id: read(matrixDocumentOf(closed, matrixClosedDocument)["artifact"]), named: named("closed-md", matrixClosedDocument), policy: map[string]any{"ops": matrixEditOps}},
-		{name: "an edit of a closed issue's spec", command: "dispatch_doc_edit", owner: map[string]string{"issue": closed},
-			id: read(matrixSpecOf(closed)["artifact"]), named: map[string]string{"slug": "spec", "default": ""}, policy: map[string]any{"ops": matrixEditOps}},
-		{name: "a comment on a project's document", command: "dispatch_comment", owner: map[string]string{"project": matrixComments},
-			id: read(matrixProjectDocumentID), named: named("matrix-notes", matrixProjectDocumentName), policy: map[string]any{"body": "By any name."}},
-		{name: "an ask about a project's document", command: "dispatch_ask", owner: map[string]string{"project": matrixAsks},
-			id: read(matrixAskedArtifact(matrixAskedDocument)["artifact"]), named: named("matrix-asked-md", matrixAskedDocument), policy: map[string]any{"question": "By which name?"}},
-		{name: "an approval request of an issue's document", command: "dispatch_request_approval", owner: map[string]string{"issue": open},
-			id: read(matrixDocument(matrixEdited)["artifact"]), named: named("edited-md", matrixEdited)},
-		{name: "an approval request of a spec that breaks the form", command: "dispatch_request_approval", owner: map[string]string{"issue": broken},
-			id: read(matrixSpecOf(broken)["artifact"]), named: map[string]string{"slug": "spec", "default": ""}},
-		{name: "a plan's review", command: "dispatch_plan_approve", owner: map[string]string{"issue": open},
-			id: read(matrixDocument(matrixPlan)["artifact"]), named: map[string]string{"slug": "plan-md", "file name": matrixPlan, "default": ""}, policy: map[string]any{"version": 1}},
-		{name: "a deletion of an issue's document", command: "dispatch_artifact_delete", owner: map[string]string{"issue": open},
-			id: read(matrixDocument(matrixUntouched)["artifact"]), named: named("untouched-md", matrixUntouched)},
-		{name: "a restore of an issue's document", command: "dispatch_artifact_restore", owner: map[string]string{"issue": deletedOn},
-			id: read(matrixDocumentOf(deletedOn, matrixDeletedDocument)["artifact"]), named: named("deleted-notes-md", matrixDeletedDocument)},
-	} {
+func documentNames(slug, file string) map[string]string {
+	return map[string]string{"slug": slug, "file name": file}
+}
+
+func requireDocumentJudgedByAnyName(t *testing.T, rig capabilityRig, person credentialClass, documents []documentForms) {
+	t.Helper()
+	for _, forms := range documents {
 		t.Run(forms.name, func(t *testing.T) {
 			targets := func(document string) map[string]string {
 				named := map[string]string{}
@@ -618,9 +616,48 @@ func TestADocumentByItsNameGetsTheVerdictOfItsID(t *testing.T) {
 	}
 }
 
-func TestALimitedTokenLearnsNothingOfANamedDocument(t *testing.T) {
+func TestADocumentByItsNameGetsTheVerdictOfItsID(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
-	rig, _ := newHiddenPairRig(t, capabilityMatrixFixture(t), "person-broker")
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	open, closed := matrixDocumentIssue(matrixDocumentsOpen), matrixDocumentIssue(matrixDocumentsClosed)
+	broken := matrixDocumentIssue(matrixDocumentsBrokenSpec)
+	requireDocumentJudgedByAnyName(t, rig, person, []documentForms{
+		{name: "an edit of a closed issue's document", command: "dispatch_doc_edit", owner: map[string]string{"issue": closed},
+			id: rig.rowID(t, matrixDocumentOf(closed, matrixClosedDocument)["artifact"]), named: documentNames("closed-md", matrixClosedDocument), policy: map[string]any{"ops": matrixEditOps}},
+		{name: "an edit of a closed issue's spec", command: "dispatch_doc_edit", owner: map[string]string{"issue": closed},
+			id: rig.rowID(t, matrixSpecOf(closed)["artifact"]), named: map[string]string{"slug": "spec", "default": ""}, policy: map[string]any{"ops": matrixEditOps}},
+		{name: "an approval request of an issue's document", command: "dispatch_request_approval", owner: map[string]string{"issue": open},
+			id: rig.rowID(t, matrixDocument(matrixEdited)["artifact"]), named: documentNames("edited-md", matrixEdited)},
+		{name: "an approval request of a spec that breaks the form", command: "dispatch_request_approval", owner: map[string]string{"issue": broken},
+			id: rig.rowID(t, matrixSpecOf(broken)["artifact"]), named: map[string]string{"slug": "spec", "default": ""}},
+		{name: "a plan's review", command: "dispatch_plan_approve", owner: map[string]string{"issue": open},
+			id: rig.rowID(t, matrixDocument(matrixPlan)["artifact"]), named: map[string]string{"slug": "plan-md", "file name": matrixPlan, "default": ""}, policy: map[string]any{"version": 1}},
+		{name: "a deletion of an issue's document", command: "dispatch_artifact_delete", owner: map[string]string{"issue": open},
+			id: rig.rowID(t, matrixDocument(matrixUntouched)["artifact"]), named: documentNames("untouched-md", matrixUntouched)},
+	})
+}
+
+func TestADocumentByItsNameGetsTheVerdictOfItsIDInAThreadOrARestore(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "uploads")
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	deletedOn := matrixUpload(matrixUploadDeleted)
+	requireDocumentJudgedByAnyName(t, rig, person, []documentForms{
+		{name: "a comment on a project's document", command: "dispatch_comment", owner: map[string]string{"project": matrixComments},
+			id: rig.rowID(t, matrixProjectDocumentID), named: documentNames("matrix-notes", matrixProjectDocumentName), policy: map[string]any{"body": "By any name."}},
+		{name: "an ask about a project's document", command: "dispatch_ask", owner: map[string]string{"project": matrixAsks},
+			id: rig.rowID(t, matrixAskedArtifact(matrixAskedDocument)["artifact"]), named: documentNames("matrix-asked-md", matrixAskedDocument), policy: map[string]any{"question": "By which name?"}},
+		{name: "a restore of an issue's document", command: "dispatch_artifact_restore", owner: map[string]string{"issue": deletedOn},
+			id: rig.rowID(t, matrixDocumentOf(deletedOn, matrixDeletedDocument)["artifact"]), named: documentNames("deleted-notes-md", matrixDeletedDocument)},
+	})
+}
+
+func TestALimitedTokenLearnsNothingOfANamedDocument(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "documents")
+	t.Parallel()
+	rig, _ := newHiddenPairRig(t, fixture, "person-broker")
+	rig.rowID(t, matrixDocument(matrixEdited)["artifact"])
 	classes := []credentialClass{deployCapabilityCaller(t, rig), rig.class(t, "results-only"), rig.class(t, "read-only-broker"), rig.class(t, "read-only-personal")}
 	for _, class := range classes {
 		answers := map[string]string{}

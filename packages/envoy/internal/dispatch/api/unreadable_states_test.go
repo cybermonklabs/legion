@@ -58,6 +58,11 @@ func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 			t.Errorf("the matrix holds no case of %s on a route that answers a hidden row as a missing one", tool)
 		}
 	}
+	for name := range byFamily {
+		if len(capabilityMatrixFamilies[name].unreadableTests) == 0 {
+			t.Errorf("the %s family holds cases on a route that answers a hidden row as a missing one, and names no test of them", name)
+		}
+	}
 	return byFamily
 }
 
@@ -180,6 +185,7 @@ func buildUnreadableState(t *testing.T, rig *brokerTokenRig, routes map[string]a
 		built.row = row
 		built.calls = append(built.calls, call)
 	}
+	capabilityRig{check: rig, call: rig}.requireRowsHeld(t, state.name(), built.row)
 	route := built.calls[0].route
 	if targets[built.calls[0].argument] != built.row {
 		return built, fmt.Errorf("its row %s is no target its check names", built.row)
@@ -277,7 +283,7 @@ func unreadableStateOtherCallers(t *testing.T, rig *brokerTokenRig, issuer *serv
 	restricted := mintListingToken(t, rig.handler, unreadableRowRestricted, "the restricted member's token", []string{listed, unreadableStateNoOpProject})
 	return []unreadableStateCaller{
 		{name: ownerBroker, session: brokerTestSession, answersUnreadable: true, request: unreadableStatePresenting(caller, ownerBroker)},
-		{name: "the owner's personal token, which lists no project", actor: unreadableStateActing, answersUnreadable: true, request: unreadableStateBearer(writingPersonalToken)},
+		{name: "the owner's personal token, which lists other projects", actor: unreadableStateActing, answersUnreadable: true, request: unreadableStateBearer(writingPersonalToken)},
 		{name: ownerNaming, session: brokerTestSession, answersAsItsCall: true, readsProject: brokerTestProject, request: unreadableStatePresenting(caller, ownerNaming)},
 		{name: ownerPod, session: brokerTestSession, request: unreadableStatePresenting(caller, ownerPod)},
 		{name: ownerBox, session: brokerTestSession, request: unreadableStatePresenting(caller, ownerBox)},
@@ -649,87 +655,141 @@ func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableSt
 	return kept
 }
 
-func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfItsRoute(t *testing.T) {
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
-	byFamily := unreadableStateCases(t)
-	fill := capabilityMatrixFixture(t)
-	for _, name := range slices.Sorted(maps.Keys(byFamily)) {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			family := capabilityMatrixFamilies[name]
-			issuer := newServiceTokenIssuer(t)
-			rig := newUnreadableStateRig(t, fill, family, issuer)
-			routes := map[string]apiRoute{}
-			for _, route := range rig.served.routes() {
-				routes[route.Method+" "+route.Pattern] = route
+	requireUnreadableStatesAnswerAsMissing(t, "asks")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "asks")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "asks")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "comments")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "comments")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments3(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "comments")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "messages")
+}
+
+func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "records")
+	t.Parallel()
+	requireUnreadableStatesAnswerAsMissing(t, "records")
+}
+
+// One test holds every state of a row, since a keyed request is repeated once the later states have
+// changed the row, a comment that is deleted by then among them. The no-op states follow the last row.
+func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
+	t.Helper()
+	matrix := registeredCapabilityMatrixFamily(t, family)
+	lane := laneOf(t, matrix.unreadableTests)
+	fill := capabilityMatrixFixture(t, family)
+	issuer := newServiceTokenIssuer(t)
+	rig := newUnreadableStateRig(t, fill, matrix, issuer)
+	routes := map[string]apiRoute{}
+	for _, route := range rig.served.routes() {
+		routes[route.Method+" "+route.Pattern] = route
+	}
+	var built []unreadableStateBuilt
+	var rows, public []string
+	for _, state := range unreadableStateCases(t)[family] {
+		each, err := buildUnreadableState(t, rig, routes, state)
+		if err != nil {
+			t.Errorf("%s: %v, so the test cannot build it", state.name(), err)
+			continue
+		}
+		if !slices.Contains(rows, each.row) {
+			rows = append(rows, each.row)
+		}
+		if slices.Index(rows, each.row)%len(matrix.unreadableTests) != lane {
+			continue
+		}
+		built = append(built, each)
+		for _, project := range each.public {
+			if !slices.Contains(public, project) {
+				public = append(public, project)
 			}
-			var built []unreadableStateBuilt
-			var public []string
-			for _, state := range byFamily[name] {
-				each, err := buildUnreadableState(t, rig, routes, state)
-				if err != nil {
-					t.Errorf("%s: %v, so the test cannot build it", state.name(), err)
-					continue
-				}
-				built = append(built, each)
-				for _, project := range each.public {
-					if !slices.Contains(public, project) {
-						public = append(public, project)
-					}
-				}
+		}
+	}
+	callers := unreadableStateCallers(t, rig)
+	others := unreadableStateOtherCallers(t, rig, issuer)
+	naming := newBrokerCaller(t)
+	var setters []unreadableStateSetter
+	if len(rows)%len(matrix.unreadableTests) == lane {
+		setters = unreadableStateSetNoOps(t, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
+	}
+	hidden := slices.Clone(public)
+	for _, setter := range setters {
+		for _, project := range setter.state.public {
+			if !slices.Contains(hidden, project) {
+				hidden = append(hidden, project)
 			}
-			callers := unreadableStateCallers(t, rig)
-			others := unreadableStateOtherCallers(t, rig, issuer)
-			naming := newBrokerCaller(t)
-			setters := unreadableStateSetNoOps(t, rig, routes, family, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
-			hidden := slices.Clone(public)
-			for _, setter := range setters {
-				for _, project := range setter.state.public {
-					if !slices.Contains(hidden, project) {
-						hidden = append(hidden, project)
-					}
-				}
+		}
+	}
+	replay := newUnreadableStateRig(t, fill, matrix, issuer)
+	kept := unreadableStateKeep(t, replay, built)
+	unreadableStateHide(t, rig, hidden)
+	accessWrite(t, rig.database, "take "+unreadableRowRestricted+" off "+unreadableStateNoOpProject+"'s access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, unreadableStateNoOpProject, access.PrincipalPerson, unreadableRowRestricted,
+			model.Actor{Kind: "user", ID: brokerTestPerson})
+		return err
+	})
+	unreadableStateHide(t, replay, public)
+	byProject := map[string][]unreadableStateCaller{}
+	for _, state := range built {
+		if len(state.projects) > 0 && byProject[state.projects[0]] == nil {
+			byProject[state.projects[0]] = unreadableStateNamingCallers(rig, naming, state.projects[0])
+		}
+	}
+	for index, state := range built {
+		t.Run(state.name(), func(t *testing.T) {
+			every := slices.Concat(callers, others)
+			if len(state.projects) == 0 {
+				every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return !caller.readsOnlyItsConversations })
+			} else {
+				every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return caller.readsProject == state.projects[0] })
+				every = append(every, byProject[state.projects[0]]...)
 			}
-			replay := newUnreadableStateRig(t, fill, family, issuer)
-			kept := unreadableStateKeep(t, replay, built)
-			unreadableStateHide(t, rig, hidden)
-			accessWrite(t, rig.database, "take "+unreadableRowRestricted+" off "+unreadableStateNoOpProject+"'s access list", func(tx pgx.Tx) error {
-				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, unreadableStateNoOpProject, access.PrincipalPerson, unreadableRowRestricted,
-					model.Actor{Kind: "user", ID: brokerTestPerson})
-				return err
-			})
-			unreadableStateHide(t, replay, public)
-			byProject := map[string][]unreadableStateCaller{}
-			for _, state := range built {
-				if len(state.projects) > 0 && byProject[state.projects[0]] == nil {
-					byProject[state.projects[0]] = unreadableStateNamingCallers(rig, naming, state.projects[0])
-				}
+			unreadableStatePairs(t, rig, state, every)
+			unreadableStateChecks(t, rig, state, every)
+			for _, request := range kept[index] {
+				unreadableStateHolds(t, state.describe(request.caller, request.call, true)+", repeated under the key it was kept under while the caller read the project, against an id no row holds repeated under its own kept key",
+					state.row, state.missing,
+					request.caller.send(t, replay, request.call.row, state.each.added, request.key),
+					request.caller.send(t, replay, request.call.missing, state.each.added, request.missingKey))
 			}
-			for index, state := range built {
-				t.Run(state.name(), func(t *testing.T) {
-					every := slices.Concat(callers, others)
-					if len(state.projects) == 0 {
-						every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return !caller.readsOnlyItsConversations })
-					} else {
-						every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return caller.readsProject == state.projects[0] })
-						every = append(every, byProject[state.projects[0]]...)
-					}
-					unreadableStatePairs(t, rig, state, every)
-					unreadableStateChecks(t, rig, state, every)
-					for _, request := range kept[index] {
-						unreadableStateHolds(t, state.describe(request.caller, request.call, true)+", repeated under the key it was kept under while the caller read the project, against an id no row holds repeated under its own kept key",
-							state.row, state.missing,
-							request.caller.send(t, replay, request.call.row, state.each.added, request.key),
-							request.caller.send(t, replay, request.call.missing, state.each.added, request.missingKey))
-					}
-				})
-			}
-			for _, setter := range setters {
-				t.Run(setter.state.name()+" by "+setter.caller.name, func(t *testing.T) {
-					unreadableStatePairs(t, rig, setter.state, []unreadableStateCaller{setter.caller})
-					unreadableStateChecks(t, rig, setter.state, []unreadableStateCaller{setter.caller})
-				})
-			}
+		})
+	}
+	for _, setter := range setters {
+		t.Run(setter.state.name()+" by "+setter.caller.name, func(t *testing.T) {
+			unreadableStatePairs(t, rig, setter.state, []unreadableStateCaller{setter.caller})
+			unreadableStateChecks(t, rig, setter.state, []unreadableStateCaller{setter.caller})
 		})
 	}
 }

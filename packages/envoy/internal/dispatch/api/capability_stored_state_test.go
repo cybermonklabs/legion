@@ -119,7 +119,7 @@ func leaveNoPrivateProject(t *testing.T, rig capabilityRig) {
 func judgeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool) {
 	t.Helper()
 	family := registeredCapabilityMatrixFamily(t, name)
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "writing-personal")
+	rig := newCapabilityMatrixRig(t, family, "writing-personal")
 	leaveNoPeopleRow(t, rig.capabilityRig)
 	leaveNoPrivateProject(t, rig.capabilityRig)
 	for _, each := range family.cases {
@@ -139,46 +139,55 @@ func judgeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool
 func everyTool(string) bool { return true }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnAsks(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "asks", everyTool)
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnComments(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "comments", everyTool)
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnDocuments(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "documents")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "documents", everyTool)
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueCreates(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issue-creates")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "issue-creates", everyTool)
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssues(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool != "dispatch_issue_update" })
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueUpdates(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool == "dispatch_issue_update" })
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnMessages(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "messages", everyTool)
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnRecords(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "records", everyTool)
 }
 
 func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnUploads(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "uploads")
 	t.Parallel()
 	judgeWithNoPeopleRow(t, "uploads", everyTool)
 }

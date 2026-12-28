@@ -663,6 +663,11 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "issues")
+	t.Parallel()
 	for _, row := range []unsettledCloseRow{
 		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-current-sequence", issue: matrixIssue(matrixRenamed),
 			body: map[string]any{"status": "done"}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusOK}},
@@ -682,6 +687,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: "PARENT_STATUS_CONFLICT", reason: "RULE_AT_CALL", status: http.StatusOK}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newUnsettledMatrixRig(t)
 			prepareCapabilityCloseTrace(t, rig, row)
 			if row.issue == matrixIssue(matrixCascadeParent) {
@@ -733,6 +739,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				name += "-settled"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				rig := newUnsettledMatrixRig(t)
 				row := unsettledCloseRow{issuePatchRow: issuePatchRow{name: name, issue: matrixIssue(matrixRenamed), body: map[string]any{"status": "done"}}}
 				if statusChange {
@@ -779,8 +786,13 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction(t *testing.T) {
+	t.Parallel()
 	for _, noOp := range unreadableStateNoOps {
 		t.Run("readable-no-op/"+noOp.tool, func(t *testing.T) {
+			t.Parallel()
 			familyName := map[string]string{"dispatch_resolve_comment": "comments", "dispatch_resolve_ask": "asks", "dispatch_result": "records"}[noOp.tool]
 			family := capabilityMatrixFamilies[familyName]
 			var options testServerOptions
