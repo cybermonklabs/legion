@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button } from "@legion/design/ui/compact";
 import { type ReactNode, useEffect, useState } from "react";
 import { borderDefault, card, dangerText } from "../../theme/shell-classes";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";

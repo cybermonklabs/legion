@@ -31,7 +31,6 @@ import {
   expectDesignAudits,
 } from "./design-audits";
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
-import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 import { stubbed } from "./stub/stub-test";
 
@@ -244,7 +243,6 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
   await expect(table).toBeVisible();
   const rows = table.getByRole("row").filter({ hasText: /Target [a-z_]+/u });
   await expect(rows).toHaveCount(SHOWN.length);
-  const observed = new Map<Shown, string>();
   const read = new Set<Shown>();
   for (const row of await rows.all()) {
     const status = /Target ([a-z_]+)/u.exec(await row.innerText())?.[1] as Shown | undefined;
@@ -257,7 +255,16 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
     expect
       .soft(await mark.getAttribute("data-testid"), `${where}: ${status}'s row`)
       .toBe(`status-icon-rings-${status}`);
-    observed.set(status, (await row.innerText()).match(/CORE-\d+/u)?.[0] ?? "");
+    if (process.env.STATUS_MEDIA) {
+      await mark.evaluate(node => node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }));
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => mark.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit?.closest('[data-list-part="status"]') === node.closest('[data-list-part="status"]');
+      }), { message: `Covered status: ${status} at ${where}` }).toBe(true);
+      await page.screenshot({ animations: "disabled", path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png` });
+    }
     const colour = await drawnColour(mark, "color");
     expect
       .soft(toneOf(colour), `${where}: ${status}'s row icon is ${TONES[status]} (${said(colour)})`)
@@ -265,19 +272,6 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
     read.add(status);
   }
   expect([...read].sort(), `${where}: the list draws each status once`).toEqual([...SHOWN].sort());
-  if (process.env.STATUS_MEDIA) {
-    const restore = await showStatusColumns(page);
-    try {
-      for (const [status, key] of observed) {
-        const row = table.getByRole("row").filter({ has: page.getByText(key, { exact: true }) });
-        const mark = row.locator(`[data-list-part="status"] svg[data-status-glyph="${status}"]`);
-        await revealStatusMark(mark);
-        await page.screenshot({ animations: "disabled", path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png` });
-      }
-    } finally {
-      await restore();
-    }
-  }
 }
 
 async function ringsWithMouse(page: Page, scene: Scene): Promise<void> {

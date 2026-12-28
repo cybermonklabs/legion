@@ -1,3 +1,6 @@
+import { type ActionValue, EmptyState, type EmptyValue, PlaceActions } from "@legion/design/compositions";
+import { Link, Priority, type PriorityValue, Status, type StatusValue } from "@legion/design/forms";
+import { Count } from "@legion/design/ui/compact";
 import {
   type Cell,
   type Column,
@@ -36,11 +39,13 @@ import {
   type FrameWindow,
   HAND_OFF_CONTAINER_ATTRIBUTE,
   ListFrame,
+  ListGroupRow,
   useFrameWindow,
   WINDOW_OVERSCAN,
   WindowRows,
 } from "./list/ListFrame";
 import { Pager, type PagerOptions } from "./Pager";
+import { hasActions } from "./place-actions";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
@@ -297,18 +302,32 @@ export interface RowNoun extends Noun {
   readonly line: Noun;
 }
 
-export interface DataTableProps<Row> {
+export interface GroupHeadingValue {
+  readonly label: string;
+  readonly words: string;
+  readonly count?: number;
+  readonly status?: StatusValue;
+  readonly priority?: PriorityValue;
+  readonly stateCounts?: readonly { status: StatusValue; count: number }[];
+  readonly link?: { href: string; label: string };
+  readonly actions?: readonly ActionValue[];
+}
+
+type DrawRow<Row> = (props: LineProps & { readonly row: TableRow<Row> }) => ReactNode;
+type DrawGroup<Row> = (props: LineProps & { readonly entry: DisplayRow<Row> }) => ReactNode;
+type DescribeGroup<Row> = (entry: DisplayRow<Row>) => GroupHeadingValue;
+
+export type DataTableProps<Row> = {
   readonly model: DataTableModel<Row>;
   readonly label: string;
   readonly scrollTestId: string;
-  readonly empty: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 t-typed-props retains the existing empty content until the table hosts use EmptyValue.
+  readonly empty: ReactNode | EmptyValue;
   readonly openFilter: string | undefined;
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
   readonly filterCounted?: boolean | ((column: string, value: string) => boolean);
   readonly filterUnloaded?: ReadonlyMap<string, readonly string[]>;
-  readonly renderRow: (props: LineProps & { readonly row: TableRow<Row> }) => ReactNode;
-  readonly renderGroup: (props: LineProps & { readonly entry: DisplayRow<Row> }) => ReactNode;
   readonly noun: RowNoun;
   readonly pager?: PagerOptions;
   readonly size?: ControlSize;
@@ -320,6 +339,53 @@ export interface DataTableProps<Row> {
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
   readonly waits?: string;
+} & (
+  | { readonly children: DrawRow<Row>; readonly renderRow?: never }
+  | { readonly children?: never; readonly renderRow: DrawRow<Row> }
+) & (
+  | { readonly group: DescribeGroup<Row>; readonly renderGroup?: never }
+  | { readonly group?: never; readonly renderGroup: DrawGroup<Row> }
+);
+
+function DataTableGroupRow<Row>({
+  columns,
+  entry,
+  heading,
+  index,
+  measure,
+  width,
+}: LineProps & {
+  columns: number;
+  entry: DisplayRow<Row>;
+  heading: GroupHeadingValue;
+  width: number;
+}) {
+  return (
+    <ListGroupRow
+      columns={columns}
+      continued={entry.continued === true}
+      expanded={entry.row.getIsExpanded()}
+      form="table"
+      index={index}
+      label={heading.label}
+      measure={measure}
+      onToggle={entry.row.getToggleExpandedHandler()}
+      title={heading.words}
+      width={width}
+    >
+      {heading.count === undefined ? null : <Count value={heading.count} />}
+      {heading.status ? <Status value={heading.status} /> : null}
+      {heading.priority ? <Priority value={heading.priority} /> : null}
+      {heading.stateCounts?.map(({ status, count }) => (
+        <span className="inline-flex items-center gap-1" key={`${status.domain}:${status.state}`}>
+          <Status value={status} />
+          <Count value={count} />
+        </span>
+      ))}
+      {heading.link ? <Link href={heading.link.href}>{heading.link.label}</Link> : null}
+      {heading.actions ? <PlaceActions actions={heading.actions} /> : null}
+    </ListGroupRow>
+  );
 }
 
 function TableHeaderCell<TData>({
@@ -453,12 +519,14 @@ function headingAtPlace(
 }
 
 export function DataTable<Row>({
+  children,
   empty,
   fillColumn,
   filterCounted,
   filterCounts,
   filterUnloaded,
   fitRows = false,
+  group,
   label,
   leaving,
   model,
@@ -598,16 +666,31 @@ export function DataTable<Row>({
                 {(index, measure) => {
                   const entry = displayRows[index];
                   if (entry === undefined) return null;
-                  return entry.row.getIsGrouped()
-                    ? renderGroup({ entry, index, measure })
-                    : renderRow({ index, measure, row: entry.row });
+                  if (!entry.row.getIsGrouped()) {
+                    return (children ?? renderRow)({ index, measure, row: entry.row });
+                  }
+                  if (renderGroup) return renderGroup({ entry, index, measure });
+                  return (
+                    <DataTableGroupRow
+                      columns={table.getVisibleLeafColumns().length + (trailingWidth > 0 ? 1 : 0)}
+                      entry={entry}
+                      heading={group(entry)}
+                      index={index}
+                      measure={measure}
+                      width={Math.max(180, layout.boxWidth - 20)}
+                    />
+                  );
                 }}
               </WindowRows>
             </tbody>
           </table>
         </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
-          <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          typeof empty === "object" && empty !== null && "message" in empty && "label" in empty ? (
+            <EmptyState {...empty} />
+          ) : (
+            <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          )
         ) : null}
       </ListFrame>
 
@@ -629,7 +712,8 @@ export interface DataTableCellsProps<Row> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
   readonly highlight?: string;
-  readonly trailing?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 t-typed-props keeps existing trailing cells while callers move to ActionValue.
+  readonly trailing?: ReactNode | readonly ActionValue[];
 }
 
 export function DataTableCells<Row>({
@@ -656,7 +740,9 @@ export function DataTableCells<Row>({
         );
       })}
       {trailing === undefined ? null : (
-        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
+        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>
+          {hasActions(trailing) ? <PlaceActions actions={trailing} /> : trailing}
+        </td>
       )}
     </>
   );

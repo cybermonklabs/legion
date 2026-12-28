@@ -1,4 +1,4 @@
-import { Listbox } from "@legion/design/ui";
+import { Listbox } from "@legion/design/ui/listbox";
 import {
   type KeyboardEvent,
   type ReactNode,

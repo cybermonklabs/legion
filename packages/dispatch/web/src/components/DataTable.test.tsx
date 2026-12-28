@@ -115,6 +115,7 @@ function Deploys({
   filterCounted,
   focusTarget,
   groupSlot,
+  typedPress,
   grouping: initialGrouping = [],
   groupOrder,
   highlighted,
@@ -137,6 +138,7 @@ function Deploys({
   filterCounted?: DataTableProps<Deploy>["filterCounted"];
   focusTarget?: string;
   groupSlot?: ReactNode;
+  typedPress?: (name: string) => void;
   grouping?: GroupingState;
   groupOrder?: (columnId: string, a: string, b: string) => number;
   highlighted?: string;
@@ -185,6 +187,42 @@ function Deploys({
     state,
     viewKey: JSON.stringify(state),
   });
+  if (typedPress) {
+    return (
+      <DataTable
+        empty={{
+          action: { kind: "button", label: "Restore", onPress: () => typedPress("restore") },
+          label: "Empty deployments",
+          message: "No deploys match.",
+        }}
+        filterCounts={NO_COUNTS}
+        group={({ row }) => ({
+          actions: [{ kind: "button", label: "Inspect", onPress: () => typedPress(row.id) }],
+          count: row.getLeafRows().length,
+          label: `Toggle ${row.groupingValue}`,
+          link: { href: "/regions", label: "Regions" },
+          stateCounts: [{ count: 1, status: { domain: "issue", state: "testing" } }],
+          words: String(row.groupingValue),
+        })}
+        label="Deployments"
+        model={model}
+        noun={noun}
+        onOpenFilterChange={setOpenFilter}
+        openFilter={openFilter}
+        scrollTestId="typed-scroll"
+        trailingWidth={80}
+      >
+        {({ row, index, measure }) => (
+          <tr data-deploy-row={row.id} data-index={index} ref={measure}>
+            <DataTableCells
+              row={row}
+              trailing={[{ kind: "button", label: `Roll back ${row.id}`, onPress: () => typedPress(row.id) }]}
+            />
+          </tr>
+        )}
+      </DataTable>
+    );
+  }
   return (
     <section aria-label={layoutKey}>
       {focusTarget === undefined ? null : (
@@ -246,6 +284,37 @@ function Deploys({
     </section>
   );
 }
+
+type TypedRows<T extends DataTableProps<Deploy>> = T;
+type WithoutRow = Omit<DataTableProps<Deploy>, "children" | "renderRow" | "group"> & {
+  renderGroup: () => null;
+};
+// @ts-expect-error A table requires a row renderer.
+export type MissingRow = TypedRows<WithoutRow>;
+// @ts-expect-error A table cannot draw the same row twice.
+export type DuplicateRow = TypedRows<WithoutRow & { children: () => null; renderRow: () => null }>;
+
+test("typed group and cell actions operate on the row that owns them", async () => {
+  const user = userEvent.setup();
+  const presses: string[] = [];
+  const actOn = (name: string) => presses.push(name);
+  const view = draw(<Deploys grouping={["region"]} typedPress={actOn} />);
+  const table = await screen.findByRole("table", { name: "Deployments" });
+  const eu = await within(table).findByRole("button", { name: "Toggle eu" });
+  const group = eu.closest("tr");
+  if (!group) throw new Error("no deployment group row");
+  expect(within(group).getByRole("link", { name: "Regions" })).toHaveAttribute("href", "/regions");
+  expect(within(group).getByRole("img", { name: "Testing" })).toBeVisible();
+  await user.click(within(group).getByRole("button", { name: "Inspect" }));
+  if (eu.getAttribute("aria-expanded") !== "true") await user.click(eu);
+  await user.click(await within(table).findByRole("button", { name: "Roll back d3" }));
+  expect(presses).toEqual(["region:eu", "d3"]);
+  view.rerender(<Deploys grouping={["region"]} rows={[]} typedPress={actOn} />);
+  const empty = await screen.findByRole("region", { name: "Empty deployments" });
+  expect(empty).toHaveTextContent("No deploys match.");
+  await user.click(within(empty).getByRole("button", { name: "Restore" }));
+  expect(presses.at(-1)).toBe("restore");
+});
 
 function Scope(): ReactNode {
   useKeymapScope("agents");

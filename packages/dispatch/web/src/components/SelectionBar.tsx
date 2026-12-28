@@ -1,4 +1,11 @@
 import {
+  type ActionValue,
+  type ButtonActionValue,
+  type NoticeValue,
+  PlaceActions,
+  PlaceStatusMessage,
+} from "@legion/design/compositions";
+import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
@@ -12,6 +19,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { hasActions } from "./place-actions";
 
 import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
@@ -62,12 +70,15 @@ export interface SelectionBarProps {
   readonly barRef?: RefObject<HTMLElement | null>;
   readonly children: ReactNode;
   readonly count: number;
-  readonly countAction?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 t-typed-props keeps the existing count element until its selection hosts use ButtonActionValue.
+  readonly countAction?: ReactNode | ButtonActionValue;
   readonly label: string;
   readonly marked: () => readonly Element[];
-  readonly notice?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 t-typed-props keeps existing notices alongside NoticeValue during host migration.
+  readonly notice?: ReactNode | NoticeValue;
   readonly phone?: {
-    readonly leading?: ReactNode;
+    // biome-ignore lint/plugin/free-element-prop: INFRA-8370 t-typed-props keeps the Inbox's existing leading slot until it supplies ActionValue.
+    readonly leading?: ReactNode | readonly ActionValue[];
     readonly overflowAction?: { readonly label: string; readonly run: () => void };
     readonly overflowActions?: readonly PhoneOverflowAction[];
     readonly overflowRef?: RefObject<SelectionOverflow | null>;
@@ -76,7 +87,8 @@ export interface SelectionBarProps {
   readonly roomProperty?: string;
   readonly rows?: () => readonly Element[];
   readonly size?: ControlSize;
-  readonly state?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 t-typed-props keeps existing selection state content alongside typed pending words.
+  readonly state?: ReactNode | { readonly words: string; readonly pending?: boolean };
 }
 
 export interface MarkedList {
@@ -811,7 +823,18 @@ function DrawnBar({
       overflowPress.current = id === undefined ? null : { id, press: pressOfWrite(), trigger };
     }
   };
-  const selectionText = state ?? `${count} selected`;
+  const selectionText =
+    typeof state === "object" && state !== null && "words" in state ? (
+      <span aria-busy={state.pending} role="status">{state.words}</span>
+    ) : (
+      state ?? `${count} selected`
+    );
+  const noticeContent =
+    typeof notice === "object" && notice !== null && "words" in notice ? (
+      <PlaceStatusMessage message={{ ...notice, word: notice.words }} />
+    ) : (
+      notice
+    );
   return (
     <div
       aria-label={label}
@@ -842,7 +865,11 @@ function DrawnBar({
           ) : (
             <span className="flex flex-wrap items-center gap-2">
               <span className="mr-1 font-semibold">{selectionText}</span>
-              {countAction}
+              {typeof countAction === "object" && countAction !== null && "kind" in countAction ? (
+                <PlaceActions actions={[countAction]} />
+              ) : (
+                countAction
+              )}
             </span>
           )}
           {children}
@@ -850,7 +877,7 @@ function DrawnBar({
       ) : (
         <>
           {}
-          {phone.leading}
+          {hasActions(phone.leading) ? <PlaceActions actions={phone.leading} /> : phone.leading}
           <span
             className="min-w-0 flex-1 truncate font-semibold"
             title={typeof state === "string" ? state : undefined}
@@ -873,7 +900,7 @@ function DrawnBar({
                 <div className="contents" ref={overflowContent}>
                   {hasPhoneNotice ? (
                     <p className={dangerText} role="alert">
-                      {notice}
+                      {noticeContent}
                     </p>
                   ) : null}
                   {overflowActions?.map(({ id, draw }) => (
@@ -899,7 +926,7 @@ function DrawnBar({
       )}
       {notice === undefined || hasPhoneNotice ? null : (
         <p className={dangerText} role="alert">
-          {notice}
+          {noticeContent}
         </p>
       )}
     </div>

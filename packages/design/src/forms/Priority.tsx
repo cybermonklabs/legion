@@ -1,4 +1,4 @@
-import { Tooltip } from "../ui/Tooltip";
+import { DeferredTooltip as Tooltip } from "../ui/DeferredTooltip";
 import type { PriorityLevel, PriorityValue, UrgencyLevel } from "./types";
 
 const URGENCY: Readonly<Record<UrgencyLevel, { word: string; tone: string }>> = {

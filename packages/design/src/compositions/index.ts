@@ -25,6 +25,7 @@ export type {
   StatusMessageValue,
   StatusTone,
 } from "./places";
+export { PlaceActions, PlaceStatusMessage } from "./places";
 export {
   type CompactRowProps,
   type GeneralRowProps,

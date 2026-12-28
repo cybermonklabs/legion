@@ -1,4 +1,3 @@
-import { revealStatusMark, showStatusColumns } from "@legion/dispatch-e2e/filters";
 import type { Locator, Page } from "@playwright/test";
 
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
@@ -146,7 +145,7 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
   const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
     {
       alt: at.viewport === "phone"
-        ? "The phone's project table with Key and Status selected in Columns."
+        ? "The phone's project table scrolled to its Status column and the first issue rows."
         : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
       id: id("issues-list"),
       ready: issuesTableReady,
@@ -156,8 +155,8 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
           .locator('[data-list-part="status"] svg[data-status-glyph]').first();
         await expect(row).toBeVisible();
         if (at.viewport === "phone") {
-          await showStatusColumns(page);
-          await revealStatusMark(row);
+          await row.evaluate(node => node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }));
+          await expect(row).toBeInViewport({ ratio: 1 });
         }
       },
     },

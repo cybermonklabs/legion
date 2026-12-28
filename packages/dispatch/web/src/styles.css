@@ -120,9 +120,9 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  button,
+  button:not(:where([data-design-focus])),
   a:not(.prose a):not(.dispatch-inline-link),
-  input:not([type="checkbox"]):not([type="radio"]):not(:where(.bar-control > .bar-search-input)),
+  input:not([type="checkbox"]):not([type="radio"]):not(:where(.bar-control > .bar-search-input, [data-design-focus])),
   select,
   textarea {
     min-width: 44px;
@@ -156,8 +156,8 @@ html[data-issue-page-drawn] {
     padding-block: 6px;
   }
 
-  label:has(input[type="checkbox"]),
-  label:has(input[type="radio"]) {
+  label:not(:has([data-design-focus])):has(input[type="checkbox"]),
+  label:not(:has([data-design-focus])):has(input[type="radio"]) {
     min-height: 44px;
   }
 }
@@ -176,6 +176,11 @@ html[data-issue-page-drawn] {
   :root {
     --copy-box: 44px;
   }
+}
+
+aside[aria-label="Navigation"]:has([data-slot="nav-surface"]) {
+  background-color: var(--color-surface);
+  color: var(--color-text);
 }
 
 @media (any-pointer: coarse) {

@@ -34,6 +34,50 @@ function tickedRows(): Element[] {
   );
 }
 
+test("typed actions act on the selection, its notice and the phone bar", async () => {
+  const user = userEvent.setup();
+  const presses: string[] = [];
+  const action = (label: string) => ({
+    kind: "button" as const,
+    label,
+    onPress: () => presses.push(label),
+  });
+  const view = render(
+    <SelectionBar
+      count={2}
+      countAction={action("Select all")}
+      label="Selected rows"
+      marked={tickedRows}
+      notice={{ action: action("Try again"), tone: "danger", words: "Could not archive." }}
+    >
+      <span>Archive</span>
+    </SelectionBar>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Select all" }));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Could not archive.");
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    view.rerender(
+      <SelectionBar
+        count={0}
+        label="Selected rows"
+        marked={tickedRows}
+        phone={{ leading: [action("Cancel")] }}
+        state={{ pending: true, words: "Archiving…" }}
+      >
+        <span>Archive</span>
+      </SelectionBar>
+    );
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Archiving…");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(presses).toEqual(["Select all", "Try again", "Cancel"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("nothing is drawn while no row is selected", () => {
   const view = render(
     <SelectionBar count={0} label="Selected rows" marked={tickedRows}>

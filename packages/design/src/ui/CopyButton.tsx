@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { IconButton } from "./IconButton";
-import { Tooltip } from "./Tooltip";
+import { DeferredTooltip as Tooltip } from "./DeferredTooltip";
 
 export interface CopyButtonProps {
   readonly label: string;

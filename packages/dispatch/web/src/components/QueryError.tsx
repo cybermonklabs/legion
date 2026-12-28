@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
@@ -41,16 +42,16 @@ export function QueryError({
       {}
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
-        <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+        <Button
           {...heldPress(retrying, () => {
             retryPress.current = pressOfWrite();
             onRetry();
           })}
-          type="button"
+          pending={retrying}
+          variant="ghost"
         >
           {retryLabel}
-        </button>
+        </Button>
       )}
     </div>
   );

@@ -17,13 +17,15 @@ const Popup = lazy(() =>
 const OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 150;
 
-/** A tooltip on a plain, focusable span. Keep the trigger mounted while its popup loads. */
+/** Keep the focusable trigger mounted while the popup loads. */
 export function DeferredTooltip({
   children,
   label,
+  shortcut,
 }: {
   readonly children: ReactElement<ComponentPropsWithRef<"span">>;
   readonly label: string;
+  readonly shortcut?: string;
 }) {
   const enabled = useTooltipsOn();
   const id = useId();
@@ -59,14 +61,23 @@ export function DeferredTooltip({
     <>
       {cloneElement(children, {
         "aria-describedby": open ? [describedBy, id].filter(Boolean).join(" ") : describedBy,
-        onBlur: dismiss,
-        onClick: dismiss,
+        onBlur: (event) => {
+          dismiss();
+          children.props.onBlur?.(event);
+        },
+        onClick: (event) => {
+          dismiss();
+          children.props.onClick?.(event);
+        },
         onFocus: (event) => {
+          children.props.onFocus?.(event);
           if (!event.currentTarget.matches(":focus-visible")) return;
           focused.current = true;
           enter(event.currentTarget, 0);
         },
         onKeyDown: (event) => {
+          children.props.onKeyDown?.(event);
+          if (event.defaultPrevented) return;
           if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
           // The first Escape belongs to the tooltip, before the Inbox's list shortcut.
           event.preventDefault();
@@ -74,11 +85,15 @@ export function DeferredTooltip({
           dismiss();
         },
         onPointerEnter: (event) => {
+          children.props.onPointerEnter?.(event);
           if (event.pointerType === "mouse" || event.pointerType === "pen") {
             enter(event.currentTarget, OPEN_DELAY_MS);
           }
         },
-        onPointerLeave: leave,
+        onPointerLeave: (event) => {
+          leave();
+          children.props.onPointerLeave?.(event);
+        },
       })}
       {anchor === undefined ? null : (
         <Suspense fallback={null}>
@@ -86,6 +101,7 @@ export function DeferredTooltip({
             anchor={anchor}
             id={id}
             label={label}
+            shortcut={shortcut}
             onDismiss={dismiss}
             onPointerEnter={() => window.clearTimeout(timer.current)}
             onPointerLeave={leave}

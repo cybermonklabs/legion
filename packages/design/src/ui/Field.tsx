@@ -126,6 +126,7 @@ export function Input({ type = "text", ref, ...props }: InputProps) {
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
         className={`relative ${CONTROL_FACE} ${CONTROL_LOOK}`}
+        data-design-focus=""
         id={id}
         ref={(node) => {
           input.current = node;
