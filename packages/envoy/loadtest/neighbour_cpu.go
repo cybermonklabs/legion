@@ -45,6 +45,7 @@ type neighbourCPUFile struct {
 	CPUSecondsPerSecond neighbourMinutes       `json:"cpu_s_per_s"`
 	VCPUs               int                    `json:"vcpus"`
 	SentShare           neighbourMinutes       `json:"sent_share"`
+	SentBytes           *neighbourMinutes      `json:"sent_bytes_per_s,omitempty"`
 	MeasuredCPU         neighbourMinutes       `json:"measured_cpu_s_per_s"`
 	ShareSource         string                 `json:"share_source"`
 	Load                neighbourCPUGroup      `json:"load"`
@@ -185,7 +186,8 @@ times the instance's CPU) and block accesses by source beside the targets neighb
 from the profile (cpu_s_per_s, disk_per_s and buffer_cache_per_s beside cpu_target_s_per_s,
 disk_target_per_s and buffer_cache_target_per_s), every group's CPU together
 (measured_cpu_s_per_s), each source's share of every neighbour database's work at the multiple
-(sources: source, work_share, databases), and the calibration's verdict: the CPU of every neighbour
+(sources: source, work_share, databases), the bytes that the instance sent a second (sent_bytes_per_s,
+network/sent_bytes_count), posted and not judged, and the calibration's verdict: the CPU of every neighbour
 database together (load) at least its target and at most 10% above it over the measured window (cpu_hour_of_target), in the minute its
 target is at its p95 (the nearest rank of the selected target minutes; cpu_p95_minute, its start in the
 measured window cpu_p95_minute_at and in the replayed hour cpu_p95_replayed_at, cpu_p95_of_target)
@@ -407,6 +409,18 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	for _, p := range cores {
 		if _, ok := index(p.At); ok {
 			f.VCPUs = max(f.VCPUs, int(math.Round(p.Value)))
+		}
+	}
+	sent, err := readCloudSQLSeriesBy(ctx, shortClient, api, tokens, project, cloudsqlSentBytesMetric, cloudsqlAlignSum, databaseID, cloudsqlSentBytesLabel, ws, we)
+	if err != nil {
+		return f, err
+	}
+	for _, p := range sumCloudSQLSeries(sent) {
+		if m, ok := index(p.At); ok {
+			if f.SentBytes == nil {
+				f.SentBytes = &neighbourMinutes{}
+			}
+			f.SentBytes[m] += p.Value / cloudsqlAlignment.Seconds()
 		}
 	}
 	statement := map[string]*neighbourMinutes{}

@@ -16,6 +16,10 @@ const (
 
 const neighbourTrialMinutes = 10
 
+// neighbourTrialRunIn is how many of the trial's minutes run before the first that is judged: the warm-up
+// runs at the hour's mean load, and a CPU minute of Cloud Monitoring can hold seconds of the one before.
+const neighbourTrialRunIn = 2
+
 const neighbourTrialRunNote = "a trial: part of the hour on a profile whose reads no trial set is judged against no target and proves nothing"
 
 // neighbourTrialWindow is the part of the hour that a trial runs. It holds the hour's highest minute,
@@ -34,7 +38,9 @@ func neighbourTrialWindowOf(target neighbourMinutes) neighbourTrialWindow {
 		judged = highest
 	}
 	best, least := neighbourTrialWindow{Minutes: neighbourTrialMinutes}, math.Inf(1)
-	for start := max(0, max(judged, highest)-neighbourTrialMinutes+1); start <= min(judged, highest, 60-neighbourTrialMinutes); start++ {
+	earliest := max(0, max(judged, highest)-neighbourTrialMinutes+1)
+	latest := min(max(earliest, min(judged, highest)-neighbourTrialRunIn), 60-neighbourTrialMinutes)
+	for start := min(earliest, latest); start <= latest; start++ {
 		var sum float64
 		for _, v := range target[start : start+neighbourTrialMinutes] {
 			sum += v

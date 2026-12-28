@@ -25,7 +25,8 @@ type neighbourSpeedMinute struct {
 	Seconds float64   `json:"seconds"`
 }
 
-// neighbourLoadReadings is what the load does to the server beside its statements.
+// neighbourLoadReadings is what the load does to the server beside its statements. A failed reading is
+// noted and leaves its minute without that count: the load and the later readings go on.
 type neighbourLoadReadings struct {
 	mu       sync.Mutex
 	sessions [60][]float64
@@ -42,12 +43,26 @@ func (l *neighbourLoadReadings) failed(err error) {
 }
 
 func (l *neighbourLoadReadings) take(ctx context.Context, opt neighbourDriveOptions, warm *spanEnd) {
-	conn, err := pgx.Connect(ctx, opt.dsn)
-	if err != nil {
-		l.failed(err)
-		return
+	var conn *pgx.Conn
+	hangUp := func() {
+		if conn != nil {
+			_ = conn.Close(context.WithoutCancel(ctx))
+			conn = nil
+		}
 	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	defer hangUp()
+	count := func() (sending float64, err error) {
+		if conn == nil {
+			if conn, err = pgx.Connect(ctx, opt.dsn); err != nil {
+				conn = nil
+				return 0, err
+			}
+		}
+		if err = conn.QueryRow(ctx, "select count(*) from pg_stat_activity where wait_event = 'ClientWrite'").Scan(&sending); err != nil {
+			hangUp()
+		}
+		return sending, err
+	}
 	start, ok := warm.wait(ctx)
 	var speeds sync.WaitGroup
 	defer speeds.Wait()
@@ -69,20 +84,24 @@ func (l *neighbourLoadReadings) take(ctx context.Context, opt neighbourDriveOpti
 				l.speed = append(l.speed, timed...)
 			})
 		}
-		var sending float64
-		if err := conn.QueryRow(ctx, "select count(*) from pg_stat_activity where wait_event = 'ClientWrite'").Scan(&sending); err != nil {
+		sending, err := count()
+		if err != nil {
 			l.failed(err)
-			return
+			continue
 		}
 		l.sessions[m] = append(l.sessions[m], sending)
 	}
 }
 
-func (l *neighbourLoadReadings) sending() []float64 {
-	means := make([]float64, 60)
+func (l *neighbourLoadReadings) sending() []*float64 {
+	means := make([]*float64, 60)
 	for m, counts := range l.sessions {
+		var sum float64
 		for _, n := range counts {
-			means[m] += n / float64(len(counts))
+			sum += n
+		}
+		if len(counts) > 0 {
+			means[m] = new(sum / float64(len(counts)))
 		}
 	}
 	return means

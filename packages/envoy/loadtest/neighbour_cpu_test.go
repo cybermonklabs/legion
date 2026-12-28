@@ -67,6 +67,8 @@ func neighbourCPUTestFake(insights bool, vcpus float64) http.HandlerFunc {
 				points = append(points, cloudsqlPoint{At: neighbourCPUTestWindow.Add(time.Duration(m+1) * time.Minute), Value: v})
 			}
 			fmt.Fprint(w, cloudsqlSeriesAnswer(metric, false, "", points...))
+		case cloudsqlSentBytesMetric:
+			fmt.Fprint(w, cloudsqlSeriesAnswer(metric, false, "", cloudsqlPoint{At: neighbourCPUTestWindow.Add(8 * time.Minute), Value: 60 * 2e9}))
 		case insightsMetricPrefix + "aggregate/execution_time":
 			if !insights {
 				fmt.Fprint(w, `{}`)
@@ -409,7 +411,7 @@ func TestALoadThatMeetsItsLimitsCanStillNeedARuling(t *testing.T) {
 		minute float64
 		want   []string
 	}{
-		{"each at its edge", 1.25, 0.75, 3, 0.9, nil},
+		{"each just within its edge", 1.249, 0.751, 3, 0.901, nil},
 		{"broker, small as it is, a third short", 0.66, 1, 1, 1, []string{"broker's CPU over the hour is 0.660"}},
 		{"a large database over a quarter above", 1, 1.26, 1, 1, []string{"legion_large's CPU over the hour is 1.260"}},
 		{"a minute 11% short", 1, 1, 1, 0.89, []string{"minutes 12 (0.890)"}},
@@ -548,7 +550,8 @@ func TestNeighbourCPUReadsNoWindowThatMonitoringHoldsInPart(t *testing.T) {
 // TestALoadThatWasNotSentIsNoPass: the CPU of an hour whose load was not sent whole shows nothing of
 // the load, so a minute under the floor is a miss however near its target the CPU is.
 func TestALoadThatWasNotSentIsNoPass(t *testing.T) {
-	run := neighbourFile{Hour: storedTestHour, Multiple: 10, WindowStart: neighbourCPUTestWindow, WindowEnd: neighbourCPUTestWindow.Add(time.Hour)}
+	run := neighbourFile{Hour: storedTestHour, Multiple: 10, WindowStart: neighbourCPUTestWindow, WindowEnd: neighbourCPUTestWindow.Add(time.Hour),
+		Databases: []neighbourDatabaseRun{{Name: "broker", TestDatabase: "loadtest_neighbour_broker"}}}
 	for m := range 60 {
 		run.ScheduleMinutes = append(run.ScheduleMinutes, neighbourScheduleMinute{Minute: m, SentShare: 1})
 	}
@@ -558,6 +561,11 @@ func TestALoadThatWasNotSentIsNoPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unjudged, err := readNeighbourCPU(context.Background(), srv.URL, tokens, cloudsqlTestProject, "example-scratch-calibration", run, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Groups = []neighbourGroup{{Name: neighbourGroupBroker, Databases: []string{"broker"}, CPUTarget: unjudged.Databases[0].CPU}}
 	for share, misses := range map[float64]int{1: 0, 0.96: 0, 0.94: 1} {
 		run.ScheduleMinutes[21].SentShare = share
 		f, err := readNeighbourCPU(context.Background(), srv.URL, tokens, cloudsqlTestProject, "example-scratch-calibration", run, nil)
@@ -652,6 +660,7 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		{"the trial that set the reads", md, "| trial-cpu.json (sha256 ) | first | minutes 3 to 4 | 21.00 | 10.50 | 2.000 |"},
 		{"what legion_infra's reads cost and how often they run", md, "| legion_infra | 0.0% | 1.70 | 2.10 | 2.00 to 2.00 |"},
 		{"the statement that no trial ran", md, "broker's b2"},
+		{"the bytes of each minute", md, "by minute from minute 0: 0.0 0.0 0.0 0.0 0.0 0.0 0.0 16.0 0.0"},
 		{"the ruling on a limit passed", md, "the work is above its limit, which dispatch://EX-1/comment/7 allows"},
 		{"the mix's source and why", section, "its own statements hold 0.737 of its work"},
 		{"its own statements' cover of its work", section, "73.7%"},

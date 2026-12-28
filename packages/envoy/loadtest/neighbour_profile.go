@@ -223,8 +223,8 @@ forecast with the multiple of production's calls alone (ten_times_calls) and wit
 each database what its reads cost over what the multiple of production's reads cost there (reads_cost),
 their calls (reads_calls) and its CPU beside its own target (cpu_of_target).
 With -ran PROFILE, the profile that the newest trial ran, -out is that profile, byte for byte, where the
-trials forecast its reads from the target to `+fmt.Sprintf("%.0f%%", 100*neighbourCPUTolerance)+` above it over the hour, in its p95 minute and in its highest:
-then the hour runs them. Otherwise -out is a profile with reads set again, which a trial runs first.
+trials forecast its reads from the target to `+fmt.Sprintf("%.0f%%", 100*neighbourCPUTolerance)+` above it over the hour, in its p95 minute and in its highest,
+or where a ruling on forecast allows each of the three that misses: then the hour runs them. Otherwise -out is a profile with reads set again, which a trial runs first.
 INFRA-7170's architect rules where the new reads' forecast is outside those limits (forecast), where
 the newest trial's reads miss a second time (second-miss), where the work of all together is above `+fmt.Sprint(neighbourWorkMost)+` times
 the multiple of production's (work), where databases that run another's statements hold over `+fmt.Sprintf("%.0f%%", 100*neighbourBorrowedMost)+` of the

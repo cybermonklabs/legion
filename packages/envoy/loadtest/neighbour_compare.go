@@ -162,8 +162,9 @@ type neighbourFile struct {
 	ServerStatements          bool                      `json:"server_statements"`
 	ServerNote                string                    `json:"server_note,omitempty"`
 	// SendingSessions is the mean number of sessions that wait for their client to take their rows
-	// (ClientWrite), and ServerSpeed the fixed computation timed before the load and under it.
-	SendingSessions []float64              `json:"sending_sessions,omitempty"`
+	// (ClientWrite), null in a minute with no count, and ServerSpeed the fixed computation timed before the
+	// load and under it.
+	SendingSessions []*float64             `json:"sending_sessions,omitempty"`
 	ServerSpeed     []neighbourSpeedMinute `json:"server_speed,omitempty"`
 	LoadNote        string                 `json:"load_note,omitempty"`
 	Groups          []neighbourGroup       `json:"groups"`

@@ -33,7 +33,7 @@ Beside a neighbour load both windows open on the first full clock minute after i
 `neighbour-cpu` refuses a run whose window opens within a minute.
 `cluster.sh instance` runs one verb of the deployment's scratch-instance tool in a Job of `run-job`, for example to delete an instance a failed run left.
 `cluster.sh calibrate --tier TIER --profile-wait D` calibrates the neighbour load alone on a scratch instance of its own: a tier of production's series (32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD-SSD that holds the profile's relations with 30% free.
-Behind the target guard on its `postgres`, it seeds the neighbour databases as `prepare` does and drives a trial: the whole load on the profile as given, for the warm-up and the ten minutes that the profile names (`trial_window`; `neighbour-trial.json`).
+Behind the target guard on its `postgres`, it seeds the neighbour databases as `prepare` does and drives a trial: the whole load on the profile as given, for the warm-up and the ten minutes that the profile names (`trial_window`; `neighbour-trial.json`), which hold the hour's judged minutes.
 It then waits at `/work/steps/calibrate/paused` until the issue pod copies in `/work/steps/calibrate/profile.json`, which `neighbour-profile -trials … -ran …` makes from that trial's `neighbour-cpu` file.
 Where that is the profile that the trial ran, it drives the hour on it (`neighbour.json`), ships it with `calibrate.json`, and deletes the instance unless `--keep-instance`.
 Where it is another profile, which must name the trial, it drives the trial again on that one and waits again.
@@ -110,12 +110,13 @@ Query Insights does count the reads inside an explain, so a database's work and 
 The `warmup_` fields give a statement's calls and time in the warm-up, for one that runs in no measured minute.
 The load of a minute is the time that the server's statements take in it, each call at its statement's mean time in the newest trial that ran it, the planning of a read inside an explain included.
 A server takes longer over a read the busier it is, so what a second of load costs is a line through the minutes of the newest trial (`cpu_rise`), kept flat above the highest of them.
-The trial's ten minutes hold the hour's highest minute and its p95 minute, and of such parts they are the one whose mean target is nearest the hour's, so that the line reaches down to the usual load.
+The trial's ten minutes hold the hour's highest minute and its p95 minute, start two minutes before the first of them where the hour allows it, and of such parts they are the one whose mean target is nearest the hour's, so that the line reaches down to the usual load.
 A trial takes the minutes from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes; under 5 such minutes refuse it, and so does one that sent under 95% of its calls.
 The hour runs the trial's own reads where the CPU measured in the trial forecasts the hour, its p95 minute and its highest minute each from the target to 10% above it.
 Else the reads are set again from that trial, which runs once more on them, and a second miss stops the calibration.
 The calibration also stops before its hour where a database's reads cost under 0.65 times what ten times production's reads cost there; where those of one with a tenth or more of the neighbours' work cost over 2.5 times that; where the work of all together is over 1.3 times ten times production's; and where a call of a database is forecast to touch over 25% more or fewer blocks than production's.
 `-setting-ruling LIMIT=VALUE,REFERENCE` records INFRA-7170's architect's ruling on one of them: how far that limit may be passed, and where the ruling is written.
+A ruling on `forecast` counts for each of the three figures by itself, and where it allows all that miss, `-ran` answers the profile that the trial ran, so the hour starts.
 A limit passed further still stops the calibration.
 The setting also holds the forecast with ten times production's calls alone and with ten times its work, each statement that no trial ran, which keeps ten times production's calls, and each trial's own figures.
 `loadgen server-speed` times one fixed computation on the server, over no table: on an idle instance it compares two instances' processors, and under a load it shows what the load costs one connection.

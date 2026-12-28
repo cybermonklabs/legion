@@ -95,7 +95,8 @@ holds pg_stat_statements, it reads it at each measured minute's edge for the ser
 time. `+neighbourFileName+` holds start_minute and minutes, the selected span with arrays still indexed
 by hour minute; the warm-up (warmup: start, end, ended_by file or bound, min_s and max_s); how
 trials set the profile's reads (setting, none where the profile holds none); in each minute the mean
-number of the instance's sessions that wait for their client to take their rows (sending_sessions); the
+number of the instance's sessions that wait for their client to take their rows (sending_sessions, null
+where no count was read); the
 fixed computation of server-speed, timed three times before the load and once in minutes 45, 46 and 49
 where they run (server_speed); why such a reading failed (load_note); for each
 selected minute the calls held and those sent, failed and dropped; schedule_lowest_minute_share (the
@@ -267,10 +268,11 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 			d.test, db.Source, len(d.statements), len(d.run.NotRun), d.run.NotRunShare, len(d.run.WritesNotRun))
 	}
 
+	var load neighbourLoadReadings
 	var idle []neighbourSpeedMinute
 	if len(opt.speedMinutes) > 0 {
 		if idle, err = timeServerSpeed(ctx, opt.dsn, neighbourIdleSpeeds); err != nil {
-			return neighbourFile{}, fmt.Errorf("time the fixed computation before the load: %w", err)
+			load.failed(fmt.Errorf("time the fixed computation before the load: %w", err))
 		}
 	}
 	begin := time.Now()
@@ -284,7 +286,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	var serverNote string
 	if opt.readings == nil {
 		serverNote = "no pg_stat_statements reader"
-	} else if atStart, err = opt.readings(ctx, admin); err != nil {
+	} else if atStart, err = opt.readServer(ctx, admin); err != nil {
 		serverNote = err.Error()
 	}
 	opt.logger.Printf("driving %d databases, the warm-up from %s", len(driven), begin.UTC().Format(time.RFC3339Nano))
@@ -296,7 +298,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 					serverNote = "the drive stopped before the measured window's end"
 					return
 				}
-				r, err := opt.readings(context.WithoutCancel(ctx), admin)
+				r, err := opt.readServer(context.WithoutCancel(ctx), admin)
 				if err != nil {
 					serverNote = err.Error()
 					return
@@ -305,7 +307,6 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 			}
 		})
 	}
-	var load neighbourLoadReadings
 	sideWG.Go(func() { load.take(sideCtx, opt, warm) })
 	runNeighbourSchedule(ctx, opt, driven, warm, begin.Add(opt.duration))
 	stopSide()
@@ -340,6 +341,21 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	}
 	file.ScheduleMinutes, file.ScheduleLowestMinuteShare, file.ScheduleSentShare = scheduleMinutes(file.Databases, opt.startMinute, opt.minutes)
 	return file, nil
+}
+
+// readServer reads the counters once more on a connection of its own where the first read fails: a
+// minute without them leaves the whole window without the server's figures.
+func (opt neighbourDriveOptions) readServer(ctx context.Context, conn *pgx.Conn) (neighbourReadings, error) {
+	r, err := opt.readings(ctx, conn)
+	if err == nil {
+		return r, nil
+	}
+	again, connErr := pgx.Connect(ctx, opt.dsn)
+	if connErr != nil {
+		return r, errors.Join(err, connErr)
+	}
+	defer func() { _ = again.Close(ctx) }()
+	return opt.readings(ctx, again)
 }
 
 func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neighbourDatabase, writeBase int64) (*neighbourDriven, error) {

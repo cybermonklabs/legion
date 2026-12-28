@@ -271,7 +271,7 @@ func TestTheReadsOfATrialStandWhereItForecastsTheHour(t *testing.T) {
 	profile := func(rulings []string, args ...string) (neighbourProfile, string, error) {
 		return runNeighbourTestProfile(t, dir, storedTestHour, append(rulings, args...)...)
 	}
-	others := setTestRulings(neighbourLimitAgain)
+	others := setTestRulings(neighbourLimitAgain, neighbourLimitForecast)
 	set, setPath, err := profile(others, "-trials", first)
 	if err != nil {
 		t.Fatalf("neighbour-profile -trials: %v", err)
@@ -322,7 +322,15 @@ func TestTheReadsOfATrialStandWhereItForecastsTheHour(t *testing.T) {
 	if _, _, err := readNeighbourProfile(out); err == nil {
 		t.Error("the stop's file reads as a profile")
 	}
-	ruled, _, err := profile(setTestRulings(), args...)
+	_, stands, err = profile(setTestRulings(), args...)
+	if err != nil {
+		t.Fatalf("a second miss whose forecast is ruled on: %v", err)
+	}
+	want, _ = os.ReadFile(againPath)
+	if got, _ := os.ReadFile(stands); !bytes.Equal(got, want) {
+		t.Error("a forecast that a ruling allows does not answer the profile that the trial ran, so another trial would run")
+	}
+	ruled, _, err := profile(setTestRulings(neighbourLimitForecast), args...)
 	if err != nil {
 		t.Fatalf("a second miss with a ruling: %v", err)
 	}
@@ -436,14 +444,15 @@ func TestALoadCostsWhatTheTrialsMinutesSay(t *testing.T) {
 }
 
 // TestATrialRunsTenMinutesWithTheHighest: and with the p95 minute, the fourth highest of the hour, where
-// ten minutes hold both; as many of them as can be are quiet ones, as most of the hour is.
+// ten minutes hold both, after two minutes of its own load; as many of them as can be are quiet ones, as
+// most of the hour is.
 func TestATrialRunsTenMinutesWithTheHighest(t *testing.T) {
 	for _, c := range []struct {
 		what  string
 		loads map[int]float64
 		start int
 	}{
-		{"the judged minutes close together and the quiet ones after them", map[int]float64{40: 3, 41: 3, 42: 3, 43: 3, 44: 3.8, 45: 3.4, 46: 4, 47: 3.9}, 45},
+		{"the judged minutes close together and the quiet ones after them", map[int]float64{40: 3, 41: 3, 42: 3, 43: 3, 44: 3.8, 45: 3.4, 46: 4, 47: 3.9}, 43},
 		{"the p95 minute far from the highest", map[int]float64{5: 3.4, 6: 3.4, 7: 3.4, 40: 3, 41: 3, 46: 4}, 42},
 		{"the highest minute the last of the hour", map[int]float64{59: 4, 58: 3.9, 57: 3.8}, 50},
 	} {

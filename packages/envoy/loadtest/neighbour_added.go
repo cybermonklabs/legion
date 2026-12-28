@@ -226,3 +226,8 @@ func (s neighbourStatementRun) touched() (calls, blocks float64) {
 	plain := s.ServerCalls.sum()
 	return plain + s.AddedCalls.sum(), plain*s.ServerMeanBlocks + s.AddedBlocks.sum()
 }
+
+func (s neighbourStatementRun) touchedMean() float64 {
+	calls, blocks := s.touched()
+	return ratio(blocks, calls)
+}

@@ -170,22 +170,22 @@ func (f neighbourForecast) String() string {
 		f.Hour, f.P95, f.P95Minute, f.Peak, f.PeakMinute, f.LowestMinute, f.Lowest)
 }
 
-func (f neighbourForecast) within() bool {
-	worst := f.worst()
-	return worst >= 1 && worst <= 1+neighbourCPUTolerance
-}
+func (f neighbourForecast) within() bool { return len(f.beyond(neighbourLimitForecast, "")) == 0 }
 
-// worst is the figure of the hour, its p95 minute and its highest that lies furthest from the middle of
-// the limits.
-func (f neighbourForecast) worst() float64 {
-	return slices.MaxFunc([]float64{f.Hour, f.P95, f.Peak}, func(a, b float64) int {
-		return cmp.Compare(math.Abs(a-neighbourSetAim), math.Abs(b-neighbourSetAim))
-	})
-}
-
-func (f neighbourForecast) beyond(limit, text string) neighbourBeyond {
-	worst := f.worst()
-	return neighbourBeyond{Limit: limit, Value: worst, Below: worst < 1, Text: text}
+// beyond is each figure that the hour is judged by and that misses, so that a ruling on one lets no
+// worse other one pass.
+func (f neighbourForecast) beyond(limit, text string) []neighbourBeyond {
+	var out []neighbourBeyond
+	for _, c := range []struct {
+		what string
+		of   float64
+	}{{"the hour", f.Hour}, {fmt.Sprintf("the p95 minute (%d)", f.P95Minute), f.P95}, {fmt.Sprintf("the highest minute (%d)", f.PeakMinute), f.Peak}} {
+		if c.of < 1 || c.of > 1+neighbourCPUTolerance {
+			out = append(out, neighbourBeyond{Limit: limit, Value: c.of, Below: c.of < 1,
+				Text: fmt.Sprintf("%s %.3f of the CPU target in %s, not from it to %.0f%% above it", text, c.of, c.what, 100*neighbourCPUTolerance)})
+		}
+	}
+	return out
 }
 
 func neighbourForecastOf(cpu, target neighbourMinutes) neighbourForecast {
@@ -862,8 +862,8 @@ func neighbourSetCPU(p neighbourProfile, model neighbourLoadModel, set neighbour
 func (s neighbourSetting) beyond(borrowed float64) []neighbourBeyond {
 	var out []neighbourBeyond
 	add := func(b neighbourBeyond) { out = append(out, b.under(s.Rulings)) }
-	if !s.Forecast.within() {
-		add(s.Forecast.beyond(neighbourLimitForecast, fmt.Sprintf("the reads reach %s, not from the target to %.0f%% above it", s.Forecast, 100*neighbourCPUTolerance)))
+	for _, b := range s.Forecast.beyond(neighbourLimitForecast, "the reads reach") {
+		add(b)
 	}
 	if s.WorkOfProduction > neighbourWorkMost {
 		add(neighbourBeyond{Limit: neighbourLimitWork, Value: s.WorkOfProduction, Text: fmt.Sprintf("the work of all together is %.2f times ten times production's, above %g", s.WorkOfProduction, neighbourWorkMost)})
@@ -923,9 +923,9 @@ type neighbourTrialsInput struct {
 	rulings    []neighbourRuling
 }
 
-// takeNeighbourTrials sets p's reads from the trials. Where the newest one's own reads are forecast to
-// meet the CPU limits of the hour, no reads are set again: p takes the setting of the reads that ran, and
-// where those pass no other limit without a ruling, the answer is the profile that this trial ran.
+// takeNeighbourTrials sets p's reads from the trials. Where the newest one's own reads pass no limit
+// without a ruling, the answer is the profile that this trial ran, and p takes its setting. Where they
+// meet the CPU limits of the hour and pass another limit, no reads are set again either.
 func takeNeighbourTrials(in neighbourTrialsInput, p *neighbourProfile) (stands []byte, err error) {
 	var trials []neighbourTrial
 	for _, path := range in.paths {
@@ -963,16 +963,18 @@ func takeNeighbourTrials(in neighbourTrialsInput, p *neighbourProfile) (stands [
 	own := *set
 	own.judge(ran, base, model, newest.Readings)
 	set.RanForecast, own.RanForecast = &own.Forecast, &own.Forecast
-	if own.Forecast.within() {
+	if len(own.unruled()) == 0 {
 		p.Setting = &own
-		if len(own.unruled()) > 0 {
-			return nil, nil
-		}
 		return os.ReadFile(in.ran)
 	}
+	if own.Forecast.within() {
+		p.Setting = &own
+		return nil, nil
+	}
 	if ran.Setting.RanForecast != nil {
-		again := own.Forecast.beyond(neighbourLimitAgain, fmt.Sprintf("the forecast misses again: the trial's own reads would reach %s", own.Forecast))
-		set.Beyond = append(set.Beyond, again.under(set.Rulings))
+		for _, again := range own.Forecast.beyond(neighbourLimitAgain, "the forecast misses again: the trial's own reads would reach") {
+			set.Beyond = append(set.Beyond, again.under(set.Rulings))
+		}
 	}
 	return nil, nil
 }

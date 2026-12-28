@@ -245,9 +245,14 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 			sent, scheduled, errors = sent+s.Sent[m], scheduled+s.Scheduled[m], errors+s.Errors[m]
 			asked, written = asked+s.Tuples[m], written+s.TuplesWritten[m]
 		}
-		if scheduled == 0 || sent != scheduled || errors != 0 || asked == 0 || written != asked {
-			t.Errorf("legion_infra's %s sent %d of %d scheduled with %d failed (%s), writing %d of the %d tuples it asked for; want every call, no failure and every tuple written",
-				hash, sent, scheduled, errors, s.FirstError, written, asked)
+		// An UPDATE that waited for another one of the same rows finds their new versions and writes none of them.
+		least := asked
+		if strings.HasPrefix(hash, "UPDATE") {
+			least = int64(math.Ceil(neighbourWriteFloor * float64(asked)))
+		}
+		if scheduled == 0 || sent != scheduled || errors != 0 || asked == 0 || written < least || written > asked {
+			t.Errorf("legion_infra's %s sent %d of %d scheduled with %d failed (%s), writing %d of the %d tuples it asked for; want every call, no failure and at least %d tuples written",
+				hash, sent, scheduled, errors, s.FirstError, written, asked, least)
 		}
 		if *s.ProductionTuples != profileWriteShare(t, profile.Databases[0], hash) {
 			t.Errorf("legion_infra's %s schedules tuples %v, want its share of its operation's", hash, s.ProductionTuples)

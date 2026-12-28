@@ -117,8 +117,8 @@ func TestTheNeighbourDriveReadsWhatTheLoadDoesToTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for m, n := range f.SendingSessions {
-		if inside := m >= 44 && m < 47; inside && n < 1 || !inside && n != 0 {
-			t.Errorf("minute %d has %g sessions that wait for their client, want the stalled one in minutes 44 to 46 alone (%s)", m, n, f.LoadNote)
+		if inside := m >= 44 && m < 47; inside && (n == nil || *n < 1) || !inside && n != nil {
+			t.Errorf("minute %d has %v sessions that wait for their client, want the stalled one in minutes 44 to 46 alone (%s)", m, n, f.LoadNote)
 		}
 	}
 	var minutes []int
