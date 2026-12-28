@@ -156,11 +156,39 @@ func (r *ciRig) start() (*CIIntake, func()) {
 
 func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*CIIntake, func()) {
 	r.t.Helper()
+	client := r.connectIntake()
+	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), registry, met)
+	return intake, r.run(intake, client)
+}
+
+func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
+	r.t.Helper()
+	for _, lane := range dedicatedCILanes {
+		if lane.durable != durable {
+			continue
+		}
+		client := r.connectIntake()
+		intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
+		met := metrics.New()
+		intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, func() map[string]int { return nil })
+		intake.windowFailures = ciIntakeWindowFailures(met)
+		return intake, r.run(intake, client)
+	}
+	r.t.Fatalf("no dedicated CI lane binds %s", durable)
+	return nil, nil
+}
+
+func (r *ciRig) connectIntake() *bus.Client {
+	r.t.Helper()
 	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
-	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), registry, met)
+	return client
+}
+
+func (r *ciRig) run(intake *CIIntake, client *bus.Client) func() {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -173,7 +201,7 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 		client.Close()
 	})
 	r.t.Cleanup(stop)
-	return intake, stop
+	return stop
 }
 
 func ciEnvelope(kind, delivery, body string) contracts.Envelope {
@@ -263,6 +291,37 @@ func (r *ciRig) awaitAckFloor(seq uint64) {
 		return fmt.Sprintf("floor %d, ack pending %d, pending %d", info.AckFloor.Stream, info.NumAckPending, info.NumPending),
 			info.AckFloor.Stream >= seq && info.NumAckPending == 0
 	})
+}
+
+func (r *ciRig) awaitLane(lane *CIIntake, seq uint64, created time.Time) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("%s to acknowledge and record %d", lane.durable, seq), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(lane.stream, lane.durable)
+		if err != nil {
+			r.t.Fatalf("read %s: %v", lane.durable, err)
+		}
+		if !info.Created.Equal(created) {
+			r.t.Fatalf("%s reads created at %s, want the durable created at %s", lane.durable, info.Created, created)
+		}
+		position, err := readCIPosition(context.Background(), r.pool, lane.positionKey, false)
+		if err != nil {
+			r.t.Fatalf("read the position %s: %v", lane.positionKey, err)
+		}
+		done := info.AckFloor.Stream >= seq && info.NumAckPending == 0 && position.lastAppliedSeq >= seq
+		if done && position.consumerCreated != created.UnixMicro() {
+			r.t.Fatalf("the position %s names the durable created at %d µs, want %d", lane.positionKey, position.consumerCreated, created.UnixMicro())
+		}
+		return fmt.Sprintf("floor %d, ack pending %d, recorded %d", info.AckFloor.Stream, info.NumAckPending, position.lastAppliedSeq), done
+	})
+}
+
+func (r *ciRig) requireHeldBy(lane *CIIntake) {
+	r.t.Helper()
+	var holder string
+	if err := r.pool.QueryRow(context.Background(), `select holder::text from duty_holds where name = $1 and expires_at > now()`,
+		intakeHoldName(lane.positionKey)).Scan(&holder); err != nil || holder != lane.holder.String() {
+		r.t.Fatalf("the hold of %s names %q (%v), want %s", lane.durable, holder, err, lane.holder)
+	}
 }
 
 func (r *ciRig) awaitFetches(n int64) {
