@@ -252,17 +252,19 @@ func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
 
 	listener.answer(session, answersStored)
 	dueIntent(t, rig.database, intent.ID)
-	awaitFiring(t, timers, "the delivery to settle", func() bool {
-		return intentByID(t, rig.database, intent.ID).State != model.IntentPending
+	awaitFiring(t, timers, "the gauge to fall to 0 with the delivery settled and its own event published", func() bool {
+		unsent.readAt(ctx, rig.database.Pool, fake.Now())
+		age, sampled := unsent.value()
+		return sampled && age == 0
 	})
-	unsent.readAt(ctx, rig.database.Pool, fake.Now())
-	requireOldestUnsent(t, unsent, 0, true, "the delivery settled")
 }
 
 // A read is as old as its start, whatever moment its tick was due. Each read here waits 20 s for a
 // lock on events, four times the tick's interval, so the second starts 15 s after its tick was due.
 // It ends 20 s after its start, inside the 30 s for which the gauge serves a read. A lock queued
-// behind each waiting read holds the next one back.
+// behind each waiting read holds the next one back. The reads share one connection that has read
+// once before, since the first statement on a new connection waits for the lock twice: to be
+// prepared, then to run.
 func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -284,11 +286,16 @@ func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin a holder of events: %v", err)
 		}
-		answered := make(chan error, 1)
+		answered, returned := make(chan error, 1), make(chan struct{})
 		go func() {
+			defer close(returned)
 			_, err := locker.Exec(ctx, `lock table events in access exclusive mode`)
 			answered <- err
 		}()
+		t.Cleanup(func() {
+			<-returned
+			_ = locker.Rollback(context.Background())
+		})
 		return answered, func() {
 			t.Helper()
 			if err := locker.Commit(ctx); err != nil {
@@ -300,13 +307,15 @@ func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
 
 	began := time.Now()
 	fake := clocktest.New(began)
+	one := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0 })
+	newOldestUnsent(fake).readAt(ctx, one.Pool, began)
 	unsent := newOldestUnsent(fake)
 	taken, release := queueLock()
 	if err := testwait.Receive(t, "the first lock on events", taken); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
 	var reader sync.WaitGroup
-	reader.Go(func() { unsent.readEvery(ctx, database.Pool) })
+	reader.Go(func() { unsent.readEvery(ctx, one.Pool) })
 	defer reader.Wait()
 	defer cancel()
 	for read := range 2 {
