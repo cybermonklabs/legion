@@ -2722,11 +2722,16 @@ func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bo
 	return first || delivered <= 1 || giveBackFailed
 }
 
+var scratchRepeats = map[*relayRun]*pace.Repeat{}
+
 func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMessage, err error) (named bool, nakErr error) {
 	delay, repeat := relayNakDelayFor(m.nakDelay, msg.Delivered), false
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		m.missingCopiesMu.Lock()
-		repeat = m.missingCopies.Due(m.clk().Now(), delay)
+		if scratchRepeats[run] == nil {
+			scratchRepeats[run] = &pace.Repeat{}
+		}
+		repeat = scratchRepeats[run].Due(m.clk().Now(), delay)
 		m.missingCopiesMu.Unlock()
 	}
 	nakErr = msg.NakWithDelay(delay)
