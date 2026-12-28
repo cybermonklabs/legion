@@ -154,3 +154,31 @@ func TestTheImportsReadsCarryTheStatusGitHubRefusedThemWith(t *testing.T) {
 		}
 	}
 }
+
+// A token mint GitHub fails with a 5xx carries that status as a *StatusError, so a caller that
+// tries a 5xx again (the architecture import's push retry) tries the mint again. The error's text
+// stays the one StatusText words.
+func TestATokenMintGitHubFailedWithA5xxCarriesItsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /app/installations/7":
+					fmt.Fprint(w, `{"id":7,"app_slug":"dispatch-test","permissions":{"contents":"read"}}`)
+				case "POST /app/installations/7/access_tokens":
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"message":"refused"}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			_, err := client.Token(context.Background(), 7)
+			got, typed := errors.AsType[*StatusError](err)
+			if !typed || got.Status != status || !strings.Contains(err.Error(), fmt.Sprintf("status %d: ", status)) {
+				t.Fatalf("a mint GitHub answered %d: err=%v; want a *StatusError of %d worded as StatusText", status, err, status)
+			}
+		})
+	}
+}

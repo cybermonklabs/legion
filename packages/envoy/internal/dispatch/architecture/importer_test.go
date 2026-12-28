@@ -88,8 +88,11 @@ type fakeSource struct {
 	treeShaFollowsCommit bool
 	holdArchBlobs        bool
 	holdInstallations    bool
+	mintStatus           int
+	mintFailures         int
 
 	mu                sync.Mutex
+	mints             int
 	installationReads int
 	headReads         int
 	treeReads         int
@@ -215,6 +218,12 @@ func (f *fakeSource) lookups() (installations, heads int) {
 	return f.installationReads, f.headReads
 }
 
+func (f *fakeSource) mintCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mints
+}
+
 func (f *fakeSource) repositoryReadCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -250,6 +259,14 @@ func (f *fakeSource) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		f.mints++
+		failed := f.mintStatus != 0 && f.mints <= f.mintFailures
+		f.mu.Unlock()
+		if failed {
+			writeStatus(w, f.mintStatus)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			"token": "ghs_fake_source", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
