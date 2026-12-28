@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/search_word_counts.go
++++ b/packages/envoy/internal/dispatch/store/search_word_counts.go
+@@ -30,7 +30,7 @@
+ // 288.6 ms at p95 over 6,722 batches, 1.15 times the target. At 150 ms the same overrun lands
+ // near 175 ms, inside 250 ms, the bound a hold of the lock has at p95, at the cost of more
+ // batches, each paying the fixed costs above.
+-const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
++const SearchWordCountsFillBatchTarget = time.Hour
+ 
+ const searchWordCountsWalkProgressEvery = 30 * time.Second
+ 
