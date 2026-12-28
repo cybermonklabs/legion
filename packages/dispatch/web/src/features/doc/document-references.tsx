@@ -283,16 +283,36 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
   const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      if (!isPlainClick(event.nativeEvent)) return;
-      const selection = window.getSelection();
-      if (selection !== null && !selection.isCollapsed) {
+      if (event.button !== 0) {
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
       if (anchor === null || !opensInThisTab(anchor)) return;
+      const picture = anchor.querySelector("img, [data-dispatch-doc-picture]") !== null;
       const target = dispatchHrefOf(anchor);
       const route = target === null ? undefined : parseNodeReference(target);
+      if (!isPlainClick(event.nativeEvent)) {
+        if (picture && route !== undefined && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          if (needsSpecSlug(route)) {
+            void fetchReferenceHref(queryClient, route).then((href) => {
+              if (href !== undefined) window.open(href, "_blank", "noopener,noreferrer");
+            });
+          } else {
+            const href = referenceHref(route);
+            if (href !== undefined) window.open(href, "_blank", "noopener,noreferrer");
+          }
+        }
+        return;
+      }
+      const selection = window.getSelection();
+      if (!picture && selection !== null && !selection.isCollapsed) {
+        return;
+      }
       if (route === undefined) {
+        if (picture) {
+          event.preventDefault();
+        }
         return;
       }
       event.preventDefault();

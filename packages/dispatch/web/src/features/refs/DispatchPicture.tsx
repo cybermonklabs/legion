@@ -5,12 +5,18 @@ import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
-import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
+import {
+  type DispatchReferenceRoute,
+  parseNodeReference,
+  referencedArtifact,
+  shortForm,
+} from "./routes";
 
 export interface PictureAnchor {
   readonly anchor: HTMLElement;
   readonly caption: string;
   readonly key: string;
+  readonly linked: boolean;
   readonly route: DispatchReferenceRoute;
 }
 
@@ -29,6 +35,7 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
       anchor,
       caption: anchor.getAttribute("data-picture-caption") ?? "",
       key: `picture:${reference}:${index}`,
+      linked: anchor.parentElement?.closest("a") != null,
       route,
     });
     index += 1;
@@ -38,17 +45,19 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
 
 function BlockPicture({
   caption,
+  linked,
   onError,
   src,
 }: {
   caption: string;
+  linked: boolean;
   onError: () => void;
   src: string;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const element = picture.current;
-    if (element === null) return;
+    if (element === null || linked) return;
     let lightbox: HTMLDialogElement | undefined;
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;
@@ -61,7 +70,7 @@ function BlockPicture({
       element.removeEventListener("click", open);
       lightbox?.close();
     };
-  }, [caption, src]);
+  }, [caption, linked, src]);
   return (
     <img
       alt={caption}
@@ -76,10 +85,12 @@ function BlockPicture({
 
 export function DispatchPicture({
   caption,
+  linked = false,
   route,
   variant,
 }: {
   caption: string;
+  linked?: boolean;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
@@ -97,6 +108,9 @@ export function DispatchPicture({
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
+    if (linked) {
+      return <span>{shortForm(route)}</span>;
+    }
     return <RefLink address reads="name" route={route} text={caption} />;
   }
   return variant === "inline" ? (
@@ -111,6 +125,11 @@ export function DispatchPicture({
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture
+      caption={caption}
+      linked={linked}
+      onError={() => setFailedSrc(src)}
+      src={src}
+    />
   );
 }
