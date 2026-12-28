@@ -657,6 +657,8 @@
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     person's passkey links through replacement or withdrawal of the last invitation
+//     (LockPasskeyLinks), each passkey account write through commit (lockPasskeyAccountTx), a
 //     session's first use, which waits for each open row that names the session (lockFirstUse); and
 //     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).

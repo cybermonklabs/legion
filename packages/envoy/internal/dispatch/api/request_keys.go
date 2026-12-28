@@ -275,6 +275,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		if mounted.CheckRequestKeyOnly && r.Context().Value(goingRunRefusedKey{}) == nil {
+			handler(w, r)
+			return
+		}
 		if prepared == nil {
 			var ready bool
 			r, prepared, ready = s.prepareKeyedBody(w, r, &mounted, wildcards, route, key, nil)

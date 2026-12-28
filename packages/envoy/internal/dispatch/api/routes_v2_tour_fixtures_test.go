@@ -119,6 +119,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
+		passkeyLinksAvailable:    true,
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,

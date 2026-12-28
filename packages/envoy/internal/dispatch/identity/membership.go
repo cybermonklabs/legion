@@ -29,6 +29,7 @@ type Membership struct {
 	Sessions auth.SessionStore
 	SignIn   Refresher
 	Rule     SignInRule
+	Passkeys PasskeyConfirmer
 
 	Clock clock.Timeouts
 	Cache *Cache
@@ -51,8 +52,10 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	if found {
+		if left := m.timeLeft(membership); left > 0 {
+			return left, nil
+		}
 	}
 	refresh := func() (any, error) {
 		c := m.Clock
@@ -86,7 +89,7 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 		return err
 	}
 	switch {
-	case found && m.fresh(membership):
+	case found && m.timeLeft(membership) > 0:
 		return nil
 	case !found || membership.RefreshToken == "":
 		return ErrNoIdentity
@@ -100,11 +103,20 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if err != nil {
 		return 0, err
 	}
-	if !found || membership.RefreshToken == "" {
+	if !found {
 		return 0, ErrNoIdentity
 	}
-	if m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	if left := m.timeLeft(membership); left > 0 {
+		return left, nil
+	}
+	if membership.RefreshToken == "" {
+		if !membership.PasskeyConfirmed || m.Passkeys == nil {
+			return 0, ErrNoIdentity
+		}
+		if err := m.Passkeys.Confirm(ctx, email); err != nil {
+			return 0, err
+		}
+		return MembershipMaxAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
 		return 0, m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
@@ -140,6 +152,12 @@ func (m *Membership) end(ctx context.Context, email, subject, reason string) err
 	return err
 }
 
-func (m *Membership) fresh(membership auth.PersonMembership) bool {
-	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
+func (m *Membership) timeLeft(membership auth.PersonMembership) time.Duration {
+	if membership.RefreshToken == "" && membership.PasskeyConfirmed && m.Passkeys != nil {
+		return MembershipMaxAge - membership.PasskeyConfirmedAge
+	}
+	if membership.Confirmed {
+		return MembershipMaxAge - membership.ConfirmedAge
+	}
+	return 0
 }

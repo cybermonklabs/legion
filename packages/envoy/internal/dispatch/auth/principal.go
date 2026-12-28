@@ -31,7 +31,7 @@ const (
 )
 
 func IssuePrincipalSession(email string, generation int64, run string, keys SigningKeys, secure bool) (session, principal string) {
-	value := sessionCookieValue(email, generation, keys)
+	value := sessionCookieValue(sessionFormat, email, generation, keys)
 	payload := principalPayload(run, value)
 	return sessionCookieHeader(value, secure), cookieHeader(PrincipalCookieName, principalFormat+"."+run+"."+keys.SignFor(principalPurpose, payload), SessionMaxAgeSeconds, secure)
 }

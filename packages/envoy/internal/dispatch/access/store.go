@@ -284,6 +284,11 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
+	if previous != "" {
+		if err := withdrawUnlistedLinks(ctx, tx, previous); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+	}
 	return access, event, nil
 }
 
@@ -590,6 +595,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var project bool
+	var removedMembers []string
 	if err := tx.QueryRow(ctx, `
 		with target as (
 			select key from projects where key = $1
@@ -598,8 +604,11 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 			where project_key = $1 and principal_kind = $2 and principal = $3 and exists (select 1 from target)
 			returning 1
 		)
-		select exists (select 1 from target)
-	`, key, kind, name).Scan(&project); err != nil {
+		select exists (select 1 from target),
+			case when not exists (select 1 from removed) then '{}'::text[]
+				when $2 = 'person' then array[$3::text]
+				else `+groupMemberEmailsSQL("$3")+` end
+	`, key, kind, name).Scan(&project, &removedMembers); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
 	if !project {
@@ -609,11 +618,18 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if kind == PrincipalGroup {
 		change = model.AccessGroupRemoved
 	}
+	if err := withdrawUnlistedLinks(ctx, tx, removedMembers...); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, change, name, by)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
+}
+
+func groupMemberEmailsSQL(nameExpr string) string {
+	return `array(select person from access_group_members where group_name = ` + nameExpr + `)`
 }
 
 // TieSession records a broker-proven addressing tie. It does not grant access to the session's
@@ -809,15 +825,23 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	`, name, ownerLogin).Scan(&created); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
 	}
-	if _, err := tx.Exec(ctx, `
+	var removedMembers []string
+	if err := tx.QueryRow(ctx, `
 		with gone as (
 			delete from access_group_members where group_name = $1 and person <> all($2)
+			returning person
+		), kept as (
+			insert into access_group_members (group_name, person)
+			select $1, person from unnest($2::text[]) as person
+			on conflict do nothing
 		)
-		insert into access_group_members (group_name, person)
-		select $1, person from unnest($2::text[]) as person
-		on conflict do nothing
-	`, name, people); err != nil {
+		select case when exists (select 1 from project_access where principal_kind = 'group' and principal = $1)
+			then array(select person from gone) else '{}'::text[] end
+	`, name, people).Scan(&removedMembers); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
+	}
+	if err := withdrawUnlistedLinks(ctx, tx, removedMembers...); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
 	}
 	group, err := ReadGroup(ctx, tx, name)
 	if err != nil {
@@ -875,6 +899,10 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
+	var removedMembers []string
+	if err := tx.QueryRow(ctx, `select `+groupMemberEmailsSQL("$1"), name).Scan(&removedMembers); err != nil {
+		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
+	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)
 	if err != nil {
 		return nil, fmt.Errorf("delete group %s: %w", name, err)
@@ -899,6 +927,11 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that listed group %s: %w", name, err)
+	}
+	if len(projects) > 0 {
+		if err := withdrawUnlistedLinks(ctx, tx, removedMembers...); err != nil {
+			return nil, err
+		}
 	}
 	// Each project's visibility as the lock leaves it, which its project.access_changed carries.
 	visibilities := make(map[string]string, len(projects))

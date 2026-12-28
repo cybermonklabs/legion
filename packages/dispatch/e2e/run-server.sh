@@ -286,6 +286,9 @@ if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
   parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
+admins="${DISPATCH_E2E_ADMINS:-}"
+passkey_links_available="${DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE:-}"
+
 served_origins_env=()
 for name in DISPATCH_SERVED_ORIGINS DISPATCH_FORMER_ORIGINS; do
   if [ -n "${!name+set}" ]; then
@@ -386,6 +389,7 @@ exec "${listen[@]}" env \
   "${model_env[@]}" \
   "${signin_env[@]}" \
   "${rum_env[@]}" \
+  DISPATCH_ADMINS="$admins" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
@@ -406,6 +410,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
+  DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE="$passkey_links_available" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \

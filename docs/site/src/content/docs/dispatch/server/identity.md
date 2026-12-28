@@ -133,6 +133,17 @@ title: Identity
 
 The people Dispatch has seen, either way, are the assignee picker's options and the only names an issue may be assigned to.
 
+Passkey enrollment starts at `/enroll#<token>`; enrollment and sign-in use the four `/auth/passkey/*` endpoints.
+The first enrollment makes the member restricted; an administrator may mark them full afterward.
+An owner must transfer their projects or access groups before first enrollment.
+Creating an enrollment link remains held with `409 RESTRICTED_MEMBER_UNAVAILABLE`.
+An invitation can come from project ownership, a direct listing or membership in a listed group.
+Removing the last invitation cancels unused links in the same transaction, including when someone leaves a group or the group leaves the project.
+Listing the address again requires a new link. An uninterrupted listing on another project keeps the link valid.
+Every process checks the session generation in the database on each passkey request, so the next request after deletion is refused.
+When the per-address request table is full, new addresses receive `429 PASSKEY_RATE_LIMITED` until idle entries expire.
+Deleting a person's passkeys ends all of their browser sessions when they had passkeys or a passkey confirmation, but does not revoke unused enrollment links.
+
 `DISPATCH_INSECURE_COOKIE=1` omits the `Secure` attribute for local plain-HTTP testing.
 Do not use it on an HTTPS deployment.
 

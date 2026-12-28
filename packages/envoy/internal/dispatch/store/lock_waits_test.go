@@ -25,12 +25,13 @@ const (
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
 // (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the snippet
-// cache's publication lock and a pending GitHub link's row lock wait for their holder past the
-// role's default statement_timeout and give their transaction back the bound in force before
-// (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large document
-// among them - holds its lock through its whole transaction, as a search items batch, a BM25
-// counts fill batch, a snippet publication and a link completion hold theirs. The role's default
-// is lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs
+// cache's publication lock, a pending GitHub link's row lock and the locks on a person's passkey
+// links and account wait past the role's default statement_timeout. Each wait restores the
+// previous bound (lockOwnersAt, ExecLockWait). An owner write such as a block-index pass over a
+// large document holds its lock through the transaction. So do search item batches, BM25 counts
+// fill batches, snippet publications, link completions, passkey link replacements and passkey
+// enrollments. The test sets the role's default to lockWaitRoleDefault. Each row holds the lock
+// in one transaction, runs
 // the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
 // queued behind it. The wait answers nil, and its transaction reads the role's default again. A
 // shared wait waits behind an exclusive hold.
@@ -82,6 +83,16 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
 	}
+	passkeyLink := func(token byte) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := MakeLinkTx(ctx, tx, [32]byte{token}, "waiter@example.test", "admin@example.test")
+			return err
+		}
+	}
+	passkeyAccount := func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := lockPasskeyAccountTx(ctx, tx, "waiter@example.test")
+		return err
+	}
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
@@ -103,6 +114,8 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
 		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
+		{name: "a person's passkey links (MakeLinkTx)", hold: passkeyLink(1), wait: passkeyLink(2)},
+		{name: "a person's passkey account (lockPasskeyAccountTx)", hold: passkeyAccount, wait: passkeyAccount},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder, waiter := beginLockWaitPair(t, slow.Pool, row.hold, lockWaitConnection(t, slow.Pool), row.wait)

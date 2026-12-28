@@ -16,8 +16,8 @@
 // One home. The rule is written once in SQL (accessrule.PersonSeesProjectSQL and
 // VisibleProjectsSQL) and once in Go over a person already
 // resolved (CredentialCovers, Credential.Sees), and a test holds the two equal over every
-// combination. The outside sign-in's question, whether some project names an email directly, is
-// listed.go's, the same rule's direct arm read from the other side. Every SQL fragment this
+// combination. Listed checks direct listings and ownership. PasskeyInvited also counts membership
+// in a listed group, even before the person first signs in. Every SQL fragment this
 // package hands a statement, accessrule.PersonSeesProjectSQL among them, starts with Marker and its own
 // name, so a statement that binds one says so wherever its text is read.
 package access

@@ -517,7 +517,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.background().SettleDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.background().SettleDeliveries, nil)
 	}()
 	first := start.Add(MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)

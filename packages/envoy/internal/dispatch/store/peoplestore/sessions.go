@@ -26,26 +26,7 @@ func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64
 	if s == nil || s.pool == nil {
 		return 0, errors.New("ensure session: Postgres pool required")
 	}
-	var generation int64
-	err := s.pool.QueryRow(ctx, `
-		insert into user_sessions (login) values ($1)
-		on conflict (login) do nothing
-		returning generation
-	`, login).Scan(&generation)
-	if err == nil {
-		return generation, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("ensure a login's session: %w", err)
-	}
-	generation, found, err := s.CurrentSessionGeneration(ctx, login)
-	if err != nil {
-		return 0, err
-	}
-	if !found {
-		return 0, errors.New("ensure a login's session: session row disappeared")
-	}
-	return generation, nil
+	return store.EnsureSessionIn(ctx, s.pool, login)
 }
 
 func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
@@ -71,16 +52,11 @@ func (s *PgSessionStore) CurrentSessionGenerationOn(ctx context.Context, q RowQu
 	return generation, true, nil
 }
 
-const revokeSessionsSQL = `
-	insert into user_sessions (login, generation) values ($1, 1)
-	on conflict (login) do update set generation = user_sessions.generation + 1
-`
-
 func (s *PgSessionStore) RevokeSessions(ctx context.Context, login string) error {
 	if s == nil || s.pool == nil {
 		return errors.New("revoke sessions: Postgres pool required")
 	}
-	if _, err := s.pool.Exec(ctx, revokeSessionsSQL, login); err != nil {
+	if err := store.RevokeBrowserSessionsIn(ctx, s.pool, login); err != nil {
 		return fmt.Errorf("revoke a login's sessions: %w", err)
 	}
 	return nil

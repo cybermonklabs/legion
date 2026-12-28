@@ -287,7 +287,8 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 }
 
 func refuseSignIn(w http.ResponseWriter, err error) {
-	if errors.Is(err, identity.ErrSignInUnavailable) {
+	code, _ := identity.Refusal(err)
+	if code.V1Status() == http.StatusServiceUnavailable {
 		identity.WriteError(w, err)
 		return
 	}

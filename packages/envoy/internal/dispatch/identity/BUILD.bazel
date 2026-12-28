@@ -9,6 +9,8 @@ go_library(
         "iap.go",
         "identity.go",
         "membership.go",
+        "passkey.go",
+        "passkey_confirmation.go",
         "person.go",
         "principal.go",
     ],
@@ -16,11 +18,16 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "@com_github_go_webauthn_webauthn//protocol",
+        "@com_github_go_webauthn_webauthn//webauthn",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -30,16 +37,23 @@ go_test(
     srcs = [
         "bootlog_test.go",
         "cache_test.go",
+        "chromium_passkey_test.go",
         "group_rule_fold_test.go",
         "iap_test.go",
         "identity_test.go",
         "marked_log_helpers_test.go",
         "membership_database_test.go",
         "membership_test.go",
+        "passkey_confirmation_test.go",
+        "passkey_test.go",
         "person_test.go",
         "principal_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/identity/identity_test.tsv",
+    data = [
+        "//packages/contracts:fixtures/chromium-passkey-create.json",  # keep
+        "//packages/contracts:fixtures/chromium-passkey-get.json",  # keep
+    ],
     embed = [":identity"],
     services = ["postgres"],
     deps = [
@@ -53,6 +67,9 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+        "@com_github_go_webauthn_webauthn//protocol",
+        "@com_github_go_webauthn_webauthn//webauthn",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
