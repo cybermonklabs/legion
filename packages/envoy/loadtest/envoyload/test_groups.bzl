@@ -183,6 +183,14 @@ GROUPS = [
     [
         "TestEveryNATSRequestWithNoAnswerEndsAtItsOwnLimit",
     ],
+    [
+        "TestTheJudgeCommandGivesItsVerdictByItsExitCode",
+    ],
+    [
+        "TestAStepFollowsARevocation",
+        "TestEachTimeOfR3MovesWithTheThingItNames",
+        "TestProfileWebhookRuntimeSlackRetryOfARefusedOriginalKeepsItsRefusal",
+    ],
 ]
 
 POSTGRES_GROUPS = [

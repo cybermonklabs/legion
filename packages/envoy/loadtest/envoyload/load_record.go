@@ -382,3 +382,13 @@ func (w *loadWorkload) sampleHeld(ctx context.Context, e *EventContext, sessions
 	reads.add(heldSample{at: at, sessions: live, roles: held})
 	return nil
 }
+
+func countOf[T any](list []T, is func(T) bool) int {
+	n := 0
+	for _, one := range list {
+		if is(one) {
+			n++
+		}
+	}
+	return n
+}

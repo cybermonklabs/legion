@@ -810,16 +810,6 @@ func (in *JudgeInput) followIssues(v *judgeView) []string {
 	return issues
 }
 
-func countOf[T any](list []T, is func(T) bool) int {
-	n := 0
-	for _, one := range list {
-		if is(one) {
-			n++
-		}
-	}
-	return n
-}
-
 type readTranscripts struct {
 	issues     issueList
 	streams    map[string]bool
