@@ -1005,7 +1005,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, nil
 	}
 	if index, ok := indexBuildOf(migration); ok {
-		return s.applyMarkedBuild(ctx, locking, conn, migrations, step, markedBuild{migration: migration, index: index, declare: !s.retires(index.Name())})
+		return s.applyMarkedBuild(ctx, locking, conn, migrations, step, markedBuild{migration: migration, index: index, declare: true})
 	}
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return false, err
