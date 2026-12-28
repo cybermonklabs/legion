@@ -20,10 +20,12 @@ _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
 _DISPATCH_STORE = [
+    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
     "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
     "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
     "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
     "TestAnIssueSubscriptionConcealsPrivateRelationships",
     "TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled",
@@ -32,6 +34,7 @@ _DISPATCH_STORE = [
     "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
     "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
+    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
 
@@ -1155,6 +1158,13 @@ go_test(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
@@ -1398,14 +1408,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    ["testdata/dispatch-kept-copies.json"],
-    visibility = [
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )

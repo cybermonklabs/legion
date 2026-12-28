@@ -9,9 +9,8 @@
 // its data and in ENVOY_TEST_BINARIES as the command envoy-listener, and the server runs that
 // build.
 //
-// A test of such a client that runs no listener writes and reads what a listener would through
-// Buckets, the session and role buckets, and DirectSends, the store of direct Sends. Their API
-// names only listenerwire types and plain values.
+// A test whose own handler stands in for the listener's send route keeps direct Sends in
+// DirectSends, the store that route uses. The API names only listenerwire types and plain values.
 package listenerservertest
 
 import (
