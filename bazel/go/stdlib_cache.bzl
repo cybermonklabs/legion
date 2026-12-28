@@ -3,9 +3,8 @@
 go_stdlib_cache builds the packages it names without cgo. go_cgo_stdlib_cache builds, with cgo
 through zig cc as the cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test
 binary imports, and keeps the Zig runtime libraries its links build. go_cgo_stdlib_cache's outputs
-are reproducible:
-the same key gives the same bytes in any exec root or output base, so a rebuild elsewhere does not
-change the keys of the tests that read them.
+are reproducible: the same key gives the same bytes in any exec root or output base, so a rebuild
+elsewhere does not change the keys of the tests that read them.
 """
 
 def _script(mnemonic, setup, body):
