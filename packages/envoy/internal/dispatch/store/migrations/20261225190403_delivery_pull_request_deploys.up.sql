@@ -1,4 +1,4 @@
--- The deploy that shipped a pull request, which 20261225190405_delivery_relationships keeps equal to pull_request_deploys.
+-- The deploy that shipped a pull request, as pull_request_deploys holds it.
 set local lock_timeout = '3s';
 alter table public.delivery_pull_requests
   add column deploy_id bigint,

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -219,6 +223,66 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	readerSQL(t, tx, "grant select (token_hash) on agent_tokens to dispatch_reader")
 	if got := readableCredentials(readColumnCensus(t, tx)); !slices.Equal(got, []string{"agent_tokens.token_hash"}) {
 		t.Errorf("control: census found readable credentials %v, want agent_tokens.token_hash alone", got)
+	}
+}
+
+// readWhole gives the tables of which dispatch_reader may read every column, which select * needs.
+func readWhole(t *testing.T, q readerQuerier) map[string]bool {
+	t.Helper()
+	whole := map[string]bool{}
+	for name, readable := range readColumnCensus(t, q) {
+		table, _, _ := strings.Cut(name, ".")
+		earlier, seen := whole[table]
+		whole[table] = readable && (earlier || !seen)
+	}
+	maps.DeleteFunc(whole, func(_ string, every bool) bool { return !every })
+	return whole
+}
+
+func tablesLost(before, after map[string]bool) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(before)), func(table string) bool { return after[table] })
+}
+
+// TestAKeyColumnComesWithTheReadRolesRight: a column whose grant stands in a later file takes its whole table away from
+// dispatch_reader's select * in between, and for good where a release stops there. The control is a file without its grant.
+func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
+	t.Parallel()
+	list, err := os.ReadFile("testdata/lock_form_migrations.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := readBusyTables(string(list))
+	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Name < slices.Min(named) })
+	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
+	controlled := false
+	before := readWhole(t, st.Pool)
+	for _, migration := range migrations {
+		if ungranted, _, grants := strings.Cut(migration.SQL, "do $$"); grants && !controlled && slices.Contains(named, migration.Name) {
+			controlled = true
+			tx := readerTx(t, st)
+			readerSQL(t, tx, ungranted)
+			if len(tablesLost(before, readWhole(t, tx))) == 0 {
+				t.Errorf("control: %s without its grant takes no table from dispatch_reader", migration.Name)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		statements := []string{migration.SQL}
+		if migration.NonTransactional {
+			statements = pgmigrate.Statements(migration.SQL)
+		}
+		for _, statement := range statements {
+			execFixture(t, t.Context(), st, "apply "+migration.Name, statement)
+		}
+		after := readWhole(t, st.Pool)
+		if lost := tablesLost(before, after); len(lost) != 0 && slices.Contains(named, migration.Name) {
+			t.Errorf("after %s dispatch_reader can no longer select * from %v, which it could before", migration.Name, lost)
+		}
+		before = after
+	}
+	if !controlled {
+		t.Error("no migration of testdata/lock_form_migrations.txt holds a grant, so the control did not run")
 	}
 }
 

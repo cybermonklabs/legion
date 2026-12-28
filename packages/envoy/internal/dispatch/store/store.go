@@ -306,8 +306,7 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310,
-		20261225233024:
+		20261222175303, 20261222175305, 20261222175310:
 		return true
 	}
 	return false
