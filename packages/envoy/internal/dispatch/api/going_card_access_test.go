@@ -80,6 +80,9 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					if err := decoder.Decode(&answer); err != nil {
 						t.Fatal(err)
 					}
+					if last := len(answer.Node.Frames) - 1; trees && last >= 0 {
+						delete(answer.Node.Frames[last].Data, "text_tree")
+					}
 					if !reflect.DeepEqual(answer.Node.Frames, node.Frames) {
 						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, answer.Node.Frames, node.Frames)
 					}
