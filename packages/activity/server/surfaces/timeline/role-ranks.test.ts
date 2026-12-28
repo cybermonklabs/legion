@@ -120,6 +120,13 @@ test.each(windows)(
         return response.json();
       };
       const ranked = await getRoles();
+      const plantedRank = model.db.run(
+        "UPDATE timeline_role_ranks SET work_ms = ? WHERE from_at = ? AND to_at = ? AND experiment_id = ? AND role = 'jade'",
+        [8 * hour, to - hours * hour, to, experiment]
+      );
+      expect(plantedRank.changes).toBe(1);
+      const withPlantedRank = rolesSchema.parse(await getRoles());
+      expect(withPlantedRank.roles.rows[0]?.role).toBe("jade");
       const stamp = model.db.run(
         "UPDATE timeline_role_rank_windows SET generation_id = ? WHERE from_at = ? AND to_at = ? AND generation_id = ?",
         ["fixture-stale-generation", to - hours * hour, to, generation.id]
