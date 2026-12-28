@@ -153,11 +153,9 @@ func (f *shortReadFixture) addBigRoom(t *testing.T, database *store.Store, index
 	f.openRoom(t, artifactID)
 	before := doc.StateVector()
 	last := fmt.Sprintf("The end of big document %d.", index)
-	doc.Transact(func(txn *crdt.Transaction) {
-		for range paragraphs {
-			typeParagraph(doc, strings.Repeat("words ", paragraphBytes/len("words "))+last)(txn)
-		}
-	})
+	for range paragraphs {
+		doc.Transact(typeParagraph(doc, strings.Repeat("words ", paragraphBytes/len("words "))+last))
+	}
 	appendUpdates(t, f.writer, artifactID, crdt.EncodeStateAsUpdateV1(doc, before))
 	if !roomBehind(t, f.reader, artifactID) {
 		t.Fatal("a big room stands at the head, so nothing here is tested")
