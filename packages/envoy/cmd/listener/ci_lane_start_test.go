@@ -217,6 +217,10 @@ func temporarilyUnavailable(string) (*natsgo.Msg, error) {
 	return errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable")()
 }
 
+func peerOffline(string) (*natsgo.Msg, error) {
+	return errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement, peer offline")()
+}
+
 type madeLine struct {
 	count int
 	lost  bool
@@ -270,6 +274,11 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 			name:    "a member that sees no meta leader answers, and the leader made the durable",
 			script:  map[string][]answerFunc{ciDurableCreate: {after(temporarilyUnavailable)}},
 			creates: 1, stream: madeLine{1, false}, durable: madeLine{1, true},
+		},
+		{
+			name:    "a member that finds a peer offline answers, and the hub made the stream",
+			script:  map[string][]answerFunc{ciStreamCreate: {after(peerOffline)}},
+			creates: 1, stream: madeLine{1, true}, durable: madeLine{1, false},
 		},
 		{
 			name:    "two creates of the durable lose their answers, and the hub made the second",
