@@ -34,6 +34,12 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	overBase := flag.Bool("over-base", false, "apply the migrations that the -base-name flags name (telemetry.MigrateBase)")
+	var base []string
+	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
+		base = append(base, name)
+		return nil
+	})
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives the fixture backup")
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
@@ -108,9 +114,12 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
-		if *before > 0 {
+		switch {
+		case *overBase:
+			_, err = telemetry.MigrateBase(ctx, schema, base)
+		case *before > 0:
 			_, err = telemetry.MigrateBefore(ctx, schema, *before)
-		} else {
+		default:
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
 		if err != nil {
