@@ -713,13 +713,13 @@ func (m GitHubApp) base() string {
 	return cmp.Or(strings.TrimSuffix(m.Base, "/"), githubAPIBase)
 }
 
-// gitHubCall is mintCall to GitHub's API that also writes, for each attempt GitHub refuses for a
-// rate limit, the github_quota_refusal line Dispatch and the daemon write, under budget. No
-// githubrate counter observes the broker's own calls, and the refusal log metric reads that line
-// from every process.
+// gitHubCall is mintCall to GitHub's API that also writes, for each attempt GitHub answers 403 or
+// 429, the lines Dispatch writes for it (githubrate.LogRefusal), under budget and the mint's App.
+// No githubrate counter observes the broker's own calls, and the refusal log metric reads those
+// lines from every process.
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte, whole bool) {
-		githubrate.LogRefusal(m.logger(), budget, request.URL.Path, status, header, body, whole, m.now())
+		githubrate.LogRefusal(m.logger(), budget, mint.app, request.URL.Path, status, header, body, whole, m.now())
 	})
 }
 
@@ -747,7 +747,7 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 	}
 	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
 	whole := readErr == nil && len(body) <= mintResponseLimit
-	githubrate.LogRefusal(m.logger(), installationBudget(installationID), request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
+	githubrate.LogRefusal(m.logger(), installationBudget(installationID), "", request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 

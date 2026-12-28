@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -206,9 +207,10 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	rate := githubRateOf(answer.Header)
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
-		refusal := &refusalBody{ReadCloser: io.NopCloser(read), status: answer.StatusCode, header: answer.Header}
-		_, _ = io.Copy(io.Discard, refusal)
-		rate.class = refusal.class()
+		body, reading := githubrate.ReadAnswer(answer.StatusCode, answer.Header, io.NopCloser(read), false)
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+		rate.class, rate.gap = reading.Class()
 		return answer.StatusCode, "", rate, nil
 	}
 	var repository struct {

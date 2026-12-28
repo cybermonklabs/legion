@@ -1,6 +1,7 @@
 package quotametrics
 
 import (
+	"cmp"
 	"net/http"
 	"strconv"
 
@@ -26,6 +27,12 @@ func Handler(quota *githubrate.QuotaObserver) http.Handler {
 	})
 }
 
+// Register serves quota's windows, refusals and inspection gaps on registry. Each source's
+// refusal count of every class and its gap count are served at 0 from its first observed answer:
+// a reader of increase() takes a counter's first sample as its baseline, so a refusal after a
+// scrape read that 0 counts, though one before it still starts its series above 0. A series names
+// the installation (app-<id> for an App's JSON Web Token, githubrate.UnknownInstallation for a
+// credential the process cannot name) and, where known, the App (app).
 func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 	const prefix = "github_api_rate_limit_"
 	const (
@@ -38,6 +45,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 		latest
 		refusal
 		refusals
+		gaps
 		overflow
 	)
 	families := []metrics.GaugeFamily{
@@ -50,6 +58,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 		latest:    {Name: prefix + "latest_response_timestamp_seconds", Help: "Unix time of the latest usable response for the same reset, even if it was below the peak"},
 		refusal:   {Name: prefix + "last_refusal_timestamp_seconds", Help: "Unix time of the latest actual upstream rate-limit refusal by class"},
 		refusals:  {Name: prefix + "refusals_total", Help: "Actual upstream rate-limit refusals by class since the process started", Counter: true},
+		gaps:      {Name: prefix + "inspection_gaps_total", Help: "Answers since the process started whose body the refusal rule needed and could not read whole, so their refusal class is the headers' alone", Counter: true},
 		overflow:  {Name: prefix + "window_overflow", Help: "1 when an observed reset did not fit the retained window slots and coverage is incomplete"},
 	}
 	registry.NewGaugeGroupFunc(families, func() [][]metrics.GaugeSample {
@@ -63,7 +72,8 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			backing = backing[n:]
 		}
 		samples[refusal] = make([]metrics.GaugeSample, 0, len(snapshot.Refusals))
-		samples[refusals] = make([]metrics.GaugeSample, 0, 2*len(snapshot.Sources))
+		samples[refusals] = make([]metrics.GaugeSample, 0, 3*len(snapshot.Sources))
+		samples[gaps] = make([]metrics.GaugeSample, 0, len(snapshot.Sources))
 		samples[overflow] = make([]metrics.GaugeSample, 0, len(snapshot.Overflow))
 		for i, window := range snapshot.Windows {
 			labels := quotaLabels(window.QuotaSource, [2]string{"window_slot", strconv.Itoa(window.Slot)})
@@ -82,15 +92,17 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: labels, Value: event.Count})
 			counted[refusalSeries{event.QuotaSource, event.Class}] = true
 		}
-		// A counter's first sample is its baseline to a reader of increase(), so each source's
-		// count is served at 0 from its first observed answer: a refusal after a scrape read that 0
-		// then counts, though one before it still starts the series above 0.
+		gapped := make(map[githubrate.QuotaSource]int64, len(snapshot.Gaps))
+		for _, gap := range snapshot.Gaps {
+			gapped[gap.QuotaSource] = gap.Count
+		}
 		for _, source := range snapshot.Sources {
-			for _, kind := range [...]githubrate.LimitKind{githubrate.PrimaryLimit, githubrate.SecondaryLimit} {
+			for _, kind := range [...]githubrate.LimitKind{githubrate.PrimaryLimit, githubrate.SecondaryLimit, githubrate.UnclassifiedLimit} {
 				if class := kind.RefusalClass(); !counted[refusalSeries{source, class}] {
 					samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{"class", class})})
 				}
 			}
+			samples[gaps] = append(samples[gaps], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: gapped[source]})
 		}
 		for _, source := range snapshot.Overflow {
 			samples[overflow] = append(samples[overflow], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: 1})
@@ -105,9 +117,10 @@ type refusalSeries struct {
 }
 
 func quotaLabels(source githubrate.QuotaSource, extra [2]string) [][2]string {
-	labels := make([][2]string, 0, 4)
-	if source.Installation != "" {
-		labels = append(labels, [2]string{"installation", source.Installation})
+	labels := make([][2]string, 0, 5)
+	labels = append(labels, [2]string{"installation", cmp.Or(source.Installation, githubrate.UnknownInstallation)})
+	if source.App != "" {
+		labels = append(labels, [2]string{"app", source.App})
 	}
 	labels = append(labels, [2]string{"resource", source.Resource}, [2]string{"source", "response"})
 	if extra[0] != "" {

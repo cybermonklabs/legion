@@ -338,40 +338,57 @@ func TestABoundAppCallLineNamesItsAccountInstallationAndGraphQLRoute(t *testing.
 	}
 }
 
-// TestTheCallLineNamesTheClassOfARateLimitRefusal: a call GitHub refuses for a rate limit names
-// the limit as class, primary or secondary for a 403 or a 429 and graphql for a query's 200
-// whose errors name one, which neither the status nor ratelimit_remaining tells: a secondary 403
-// reads as a permission's and a query's RATE_LIMITED is a 200. Every other answer names no class,
-// and the command reads every answer's body as GitHub sent it. The named revert:
-// proxy-call-line-names-no-refusal-class.
+// TestTheCallLineNamesTheClassOfARateLimitRefusal: a call GitHub refuses for a rate limit names the
+// limit as class by the refusal rule githubrate keeps (githubrate.ReadAnswer): primary for no
+// request remaining, else secondary for Retry-After, else the limit the body's documented message
+// names, else unclassified, for a 403, a 429 and a query's 200 whose errors name a limit alike. A
+// permission's 403 is no refusal whatever its headers say. Where the rule needed the body and could
+// not read it whole, here past its 64 KiB inspection limit, the line says inspection_gap and names
+// the class the headers give. Every other answer names neither, and the command reads every
+// answer's body as GitHub sent it. The named reverts: proxy-call-line-names-no-refusal-class,
+// proxy-call-line-names-no-inspection-gap.
 func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
 	const rateLimited = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7001."}]}`
 	const query = `{"query":"query { viewer { login } }"}`
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	const permission = `{"message":"Resource not accessible by integration"}`
 	var zipped bytes.Buffer
 	writer := gzip.NewWriter(&zipped)
 	_, _ = writer.Write([]byte(rateLimited))
 	_ = writer.Close()
-	long := `{"data":{"viewer":{"login":"` + strings.Repeat("a", 3*refusalPeek) + `"}}}`
+	const inspected = 64 << 10
+	long := `{"data":{"viewer":{"login":"` + strings.Repeat("a", 2*inspected) + `"}}}`
+	longRefused := `{"data":{"viewer":{"login":"` + strings.Repeat("a", 2*inspected) + `"}},"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7001."}]}`
+	padded := `{"message":"You have exceeded a secondary rate limit.","documentation_url":"` + strings.Repeat("a", inspected) + `"}`
+	left := http.Header{"X-Ratelimit-Remaining": {"4000"}, "X-Ratelimit-Used": {"1000"}}
+	spent := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"}}
 	for _, row := range []struct {
 		name, method, path, sent string
 		status                   int
 		header                   http.Header
 		body, class              string
+		gap                      bool
 	}{
-		{"a 403 naming the secondary limit", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
-			http.Header{"X-Ratelimit-Remaining": {"4000"}, "X-Ratelimit-Used": {"1000"}},
-			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, "secondary"},
-		{"a 403 with no request remaining", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
-			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"}},
-			`{"message":"API rate limit exceeded for installation ID 7001."}`, "primary"},
-		{"a 429", http.MethodGet, "/repos/acme/a", "", http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}}, `{"message":"slow down"}`, "secondary"},
-		{"a 403 for a permission", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
-			http.Header{"X-Ratelimit-Remaining": {"4000"}, "X-Ratelimit-Used": {"1000"}}, `{"message":"Resource not accessible by integration"}`, ""},
-		{"a query GitHub answers 200 RATE_LIMITED with no exhausted header", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, rateLimited, "graphql"},
-		{"a query's gzipped 200 RATE_LIMITED", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), "graphql"},
-		{"a query GitHub answers", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, ""},
-		{"a query's answer longer than the peek", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, long, ""},
-		{"a REST read's 200 holding the word", http.MethodGet, "/repos/acme/a", "", http.StatusOK, http.Header{}, rateLimited, ""},
+		{"a 403 naming the secondary limit", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden, left, secondary, "secondary", false},
+		{"a 403 with no request remaining", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden, spent,
+			`{"message":"API rate limit exceeded for installation ID 7001."}`, "primary", false},
+		{"a headerless 403 naming the installation's limit", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden, http.Header{},
+			`{"message":"API rate limit exceeded for installation ID 7001."}`, "primary", false},
+		{"a 429 with Retry-After", http.MethodGet, "/repos/acme/a", "", http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}}, `{"message":"slow down"}`, "secondary", false},
+		{"a 429 naming no limit", http.MethodGet, "/repos/acme/a", "", http.StatusTooManyRequests, http.Header{}, `{"message":"slow down"}`, "unclassified", false},
+		{"a 403 for a permission", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden, left, permission, "", false},
+		{"a 403 for a permission with no request remaining", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden, spent, permission, "", false},
+		{"a 403 whose secondary message is past the inspection limit", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden, http.Header{}, padded, "unclassified", true},
+		{"a 403 with Retry-After whose message is past the inspection limit", http.MethodGet, "/repos/acme/a", "", http.StatusForbidden,
+			http.Header{"Retry-After": {"60"}}, padded, "secondary", true},
+		{"a query GitHub answers 200 RATE_LIMITED with no exhausted header", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, rateLimited, "primary", false},
+		{"a query's 200 RATE_LIMITED naming the secondary limit", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{},
+			`{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`, "secondary", false},
+		{"a query's gzipped 200 RATE_LIMITED", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), "primary", false},
+		{"a query's 200 RATE_LIMITED after a long data part", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, longRefused, "primary", false},
+		{"a query GitHub answers", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, "", false},
+		{"a query's long answer", http.MethodPost, "/graphql", query, http.StatusOK, http.Header{}, long, "", false},
+		{"a REST read's 200 holding the word", http.MethodGet, "/repos/acme/a", "", http.StatusOK, http.Header{}, rateLimited, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
@@ -388,6 +405,41 @@ func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
 			if got, named := line.fields["class"]; row.class == "" && named || row.class != "" && got != row.class {
 				t.Errorf("the call line's class = %#v (named %t); want %q (line %v)", got, named, row.class, line.fields)
 			}
+			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
+				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
+			}
 		})
+	}
+}
+
+// TestAGitTransport429NamesItsOwnClass: a 429 github.com gives git's own transport names class
+// git_transport on its call line, since it names no budget of the API's, and the call git sends
+// again, which github.com answers, names none. The named revert: proxy-git-429-names-no-class.
+func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
+	r := newRuledRig(t, githubRules(), Options{GitHubAPIHost: boundHost})
+	r.useGitHubAppGrant()
+	git := r.serveGitHost()
+	var refused atomic.Bool
+	git.AnswerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+		if refused.CompareAndSwap(false, true) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, "too many requests\n")
+			return true
+		}
+		return false
+	})
+	for i, want := range []int{http.StatusTooManyRequests, http.StatusOK} {
+		answer, body := r.get(r.client(workerPlaceholder), "https://"+gitHost+"/zed/widget.git/info/refs", "Authorization", gitBasic(workerPlaceholder))
+		if answer.StatusCode != want {
+			t.Fatalf("call %d answered %d %q; want %d", i+1, answer.StatusCode, body, want)
+		}
+	}
+	lines := r.logs.callsAtLeast(t, 2)
+	if got := lines[0].fields["class"]; lines[0].fields["upstream_status"] != int64(http.StatusTooManyRequests) || got != "git_transport" {
+		t.Errorf("the refused git call's line names upstream_status %#v and class %#v; want 429 and git_transport (line %v)", lines[0].fields["upstream_status"], got, lines[0].fields)
+	}
+	if got, named := lines[1].fields["class"]; named {
+		t.Errorf("the answered git call's line names class %#v; want none (line %v)", got, lines[1].fields)
 	}
 }
