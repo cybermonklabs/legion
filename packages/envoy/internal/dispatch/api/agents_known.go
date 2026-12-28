@@ -30,8 +30,10 @@ var knownSessionsStatement = `
 		order by entry->>'session_id'
 	)
 	select asked.id, case when ` + knownSessionsEveryRow + ` then listed.title
+		when asked.id = $2::jsonb->>'session' then coalesce(stored.title, listed.title)
 		when stored.present then stored.title
-		when ` + access.SessionContentClause("asked.id", "$2") + ` then listed.title end
+		when ` + access.SessionContentClause("asked.id", "$2") + `
+			or not exists (select from public.agent_sessions kept where kept.id = asked.id) then listed.title end
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	cross join lateral (select 'session:' || asked.id as target offset 0) addressed
 	left join listed on listed.id = asked.id
@@ -95,6 +97,10 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		return nil, err
 	}
 
+	untitled, err := untitledAgents(ctx, s.deps.Store.Pool, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
@@ -105,6 +111,9 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		var session knownSession
 		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
 			return nil, err
+		}
+		if untitled(session.SessionID) {
+			session.Title = nil
 		}
 		sessions = append(sessions, session)
 	}

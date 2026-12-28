@@ -5,31 +5,33 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // TestAnAgentStandsByTheProjectThatDispatchStoresForIt: the function says of each asked agent whether its stored project
-// is hidden from the reader, and nothing of an agent without a stored project or a row. The table alone shows an outsider
-// neither a hidden agent nor one without a row, so it cannot tell them apart. In the same way a hidden project is told
-// from a name that no project has.
+// is hidden from the reader. An agent without a row has no title where any project is hidden, and the function says nothing
+// of one whose uses hide nothing. The table alone shows an outsider neither a hidden agent nor one without a row, so it
+// cannot tell them apart. In the same way a hidden project is told from a name that no project has.
 func TestAnAgentStandsByTheProjectThatDispatchStoresForIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ('agent-of-seeda', 'SEEDA', true, 'dave'), ('agent-of-seedb', 'SEEDB', true, 'dave'), ('agent-nowhere', null, false, 'dave')`)
+	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person, used_without_list_by)
+		values ('agent-of-seeda', 'SEEDA', true, 'dave', null), ('agent-of-seedb', 'SEEDB', true, 'dave', null), ('agent-nowhere', null, false, 'dave', '{}')`)
 	for _, reader := range []struct {
 		name             string
 		viewer           Viewer
 		agents, projects []string
 		table            []string
 	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true},
+		{"a full member who sees every project", Viewer{Sees: readNames(t, database.Pool, `select key from projects`), Person: "dave", Open: true},
 			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentPlaced}, nil, []string{"agent-nowhere", "agent-of-seeda", "agent-of-seedb"}},
 		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "erin", Open: true},
-			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden}, []string{"SEEDB"}, []string{"agent-nowhere", "agent-of-seeda"}},
+			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden, "agent-without-a-row " + AgentUntitled}, []string{"SEEDB"}, []string{"agent-nowhere", "agent-of-seeda"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "erin"},
-			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden}, []string{"SEEDB"}, []string{"agent-of-seeda"}},
+			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden, "agent-without-a-row " + AgentUntitled}, []string{"SEEDB"}, []string{"agent-of-seeda"}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
@@ -84,4 +86,36 @@ func TestOnlyARequestAndTheOwnerRunTheAgentStandingFunctions(t *testing.T) {
 func TestAgentStandingMigrationMatchesItsGenerator(t *testing.T) {
 	matchContentMigration(t, "migrations/20261227233000_agent_standings.up.sql", RowSecurityAgentStandingsSQL())
 	matchContentMigration(t, "migrations/20261227233000_agent_standings.down.sql", RowSecurityAgentStandingsDownSQL())
+}
+
+// TestThePeopleOfHiddenProjectsAreThoseTheRuleAdmits holds the set form of the rule equal to the rule itself.
+func TestThePeopleOfHiddenProjectsAreThoseTheRuleAdmits(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into people (email, member_kind) values ('owner', 'restricted'), ('named', 'restricted'), ('grouped', 'full'), ('full', 'full'), ('limited', 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`)
+	changeRow(t, database, `update projects set owner = 'owner' where key = 'SEEDB'`)
+	changeRow(t, database, `insert into access_groups (name, owner) values ('group', 'owner')`)
+	changeRow(t, database, `insert into access_group_members (group_name, person) values ('group', 'grouped')`)
+	changeRow(t, database, `insert into project_access (project_key, principal_kind, principal, added_by) values
+		('SEEDB', 'group', 'group', '{"kind":"user","id":"owner"}'), ('SEEDB', 'person', 'named', '{"kind":"user","id":"owner"}')`)
+	for visibility, want := range map[string][]string{"private": {"grouped", "named", "owner"}, "public": {"full", "grouped", "named", "owner"}} {
+		changeRow(t, database, `update projects set visibility = '`+visibility+`' where key = 'SEEDB'`)
+		for form, statement := range map[string]string{
+			"the set": `select person from (` + accessrule.PeopleSeeingProjectsSQLIn("public.", "asked") + `) seeing where person in (select email from people)`,
+			"the rule": `select m.email from people m where m.email in ('owner', 'named', 'grouped', 'full', 'limited') and exists (select from asked p where ` +
+				accessrule.PersonSeesProjectSQL("m.email", "m.member_kind", "p") + `)`,
+		} {
+			rows, err := database.Pool.Query(t.Context(), `with asked as (select key, owner, visibility from public.projects where key = 'SEEDB')
+				select person from (`+statement+`) seen(person) where person in ('owner', 'named', 'grouped', 'full', 'limited') order by person`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s of a %s project admits %q, %v; want %q", form, visibility, got, err, want)
+			}
+		}
+	}
 }

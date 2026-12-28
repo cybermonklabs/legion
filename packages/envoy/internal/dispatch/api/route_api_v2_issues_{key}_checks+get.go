@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+		OwnerRules: []store.OwnerRule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
@@ -18,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
-			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
-			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
+			"its words last changed in and their digest, and results, the results recorded against it from any issue the caller may see, " +
+			"newest first by when the recording transaction began. pass_stands also counts the results recorded from issues the caller may not see, and it names none of those. Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
 			"for the check's issue on a branch the check applies to, with merged true " +
 			"on a merged pull request's final head: the open and merged " +

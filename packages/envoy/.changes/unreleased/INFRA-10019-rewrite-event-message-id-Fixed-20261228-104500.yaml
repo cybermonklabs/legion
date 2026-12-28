@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The event of a rewrite that read the agent's answer no longer names the message with that answer to a person who cannot see the message. The event then has no `question_message`, as for a rewrite that sent no message.
+time: 2026-12-28T10:45:00Z
+custom:
+  Issue: INFRA-10019
