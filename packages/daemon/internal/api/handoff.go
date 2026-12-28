@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -76,6 +77,9 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		s.logRequestFailure(r, err, "api: retain a legacy report", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not retain the original completion")
 	case !scoped:
+		if s.forwardTaskLaunchCompletion(w, r, grant, worker, req) {
+			return
+		}
 		// The positional reader only explains refusals for reports with no
 		// retained launch. It must not decide a report bound by the import.
 		problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
@@ -95,6 +99,47 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		}
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	}
+}
+
+// forwardTaskLaunchCompletion sends to Dispatch the completion of an agent whose plugin is below the
+// dispatch-run-reports entry. Such a plugin gets no report binding and completes through this route
+// (contract_20261224210131_dispatch-run-reports.go:4), and R20 keeps earlier plugins working through
+// rollout. It answers when a live task launch binds the claim's process, and reports false otherwise.
+func (s *server) forwardTaskLaunchCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) bool {
+	if worker.PluginContract >= DaemonAPIDispatchRunReports() {
+		return false
+	}
+	launch, found, err := store.LiveTaskLaunchOfClaim(r.Context(), s.pool, grant.Claim, worker.Session, worker.Generation)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the task launch of a completing claim", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the task launch of this claim")
+		return true
+	}
+	if !found {
+		return false
+	}
+	client, ok := s.dispatch.(dispatch.RunReports)
+	if !ok {
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot take the report of this task launch")
+		return true
+	}
+	if _, err := client.SubmitRunReport(r.Context(), launch.Issue, launch.Attempt, report.Submission{
+		Launch: launch.Launch, BindingID: launch.BindingID, Session: worker.Session, Facts: req.reportFacts(),
+	}); err != nil {
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) && refusal.Status >= http.StatusBadRequest && refusal.Status < http.StatusInternalServerError {
+			s.writeFailure(w, r, http.StatusConflict, refusal.Code, refusal.Message)
+			return true
+		}
+		s.logRequestFailure(r, err, "api: send the report of a task launch to Dispatch", "issue", launch.Issue, "attempt", launch.Attempt)
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not take the report of this task launch; nothing was recorded")
+		return true
+	}
+	if s.handoffCompleted != nil {
+		s.handoffCompleted(grant.Issue, "")
+	}
+	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+	return true
 }
 
 // answerArchivedReplay answers a report whose own launch has an archived
