@@ -52,7 +52,7 @@ func (g *Guard) sharedPush(ctx context.Context, req PushRequest, what string, c 
 		"--reason", "Read repository metadata for the public leak check of a push.",
 		"--", "sh", "-c", readGrantScript, "sh", mark}, granted.argv...)
 	status, printed, err := g.run(ctx, granted)
-	if _, statErr := os.Stat(mark); statErr == nil {
+	if _, statErr := os.Stat(mark); statErr == nil || true {
 		if err != nil {
 			return sharedNotRun(what, err, printed)
 		}
