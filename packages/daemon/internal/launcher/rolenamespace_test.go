@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -121,11 +122,14 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	return dir
 }
 
-func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
+func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
 	t.Helper()
+	if err := os.MkdirAll(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	launch := roleInitByTestBinary(t)
 	withLauncher(t, func(cfg *Config) {
-		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleInitLaunch = home, homeMounts, fixed, launch
+		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir, cfg.roleInitLaunch = home, homeMounts, fixed, temp, launch
 	})
 }
 
@@ -225,6 +229,9 @@ func TestRoleInitHelper(t *testing.T) {
 			fmt.Println(readRoleLeftovers(cfg.MicroVM))
 		}
 		fmt.Fprintln(os.Stderr, "role-init:", err)
+		if errors.Is(err, ErrRoleLeft) {
+			os.Exit(RoleLeftExit)
+		}
 		os.Exit(RoleInitSetupFailedExit)
 	}
 	exitHelper(t)

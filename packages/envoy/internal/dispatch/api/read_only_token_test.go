@@ -401,9 +401,15 @@ func registerRefusal(t *testing.T) (refusal string) {
 
 func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
-	kept := routeRegistry
+	keptRegistry, keptIndex := routeRegistry, declaredRoutesByName
 	routeRegistry = routes
-	testcleanup.Add(t, func() { routeRegistry = kept })
+	declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+		return indexRouteDeclarations(routes)
+	})
+	testcleanup.Add(t, func() {
+		routeRegistry = keptRegistry
+		declaredRoutesByName = keptIndex
+	})
 }
 
 type routeChange struct {
@@ -595,10 +601,17 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 			} else if refusal := gateRefusalOf(response); response.Code != http.StatusUnauthorized || refusal.Code != bearer.code {
 				t.Errorf("%s: status=%d body=%s, want 401 %s", name, response.Code, response.Body.String(), bearer.code)
 			}
+			lookups := 0
 			for _, statement := range marked.take() {
 				if writes, readable := writesOf(statement); len(writes) > 0 || !readable {
 					t.Errorf("%s: the request wrote %v: %s", name, writes, statement)
 				}
+				if agentTokenLookup.MatchString(statement) {
+					lookups++
+				}
+			}
+			if lookups != 1 {
+				t.Errorf("%s: the request looked the token up %d times, want once", name, lookups)
 			}
 		}
 	}

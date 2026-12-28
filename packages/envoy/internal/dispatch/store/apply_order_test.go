@@ -74,8 +74,12 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 }
 
 type applyOrderResult struct {
-	pairs      []applyOrderPair
-	varying    runVaryingColumns
+	pairs   []applyOrderPair
+	varying runVaryingColumns
+	// replay replays one pair as the comparison does after a whole-set difference in rows, not in
+	// the schemas (replayApplyOrderPair with schemaMismatch false), with the whole set's
+	// run-varying columns and tables; nil where the comparison found no pair.
+	replay     func(context.Context, applyOrderPair) (applyOrderEvidence, error)
 	difference string
 }
 
@@ -168,17 +172,26 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	}
 	differences = append(differences, appliedChecksumMismatches(t, ctx, fresh, "the fresh order's clone", freshFiles)...)
 
-	result.varying = runVaryingOf(t, ctx, deployed[0], deployed[1])
+	wholeTables, err := comparedTableNames(ctx, deployed[0].Pool)
+	if err != nil {
+		t.Fatalf("list the tables to read run-varying columns from: %v", err)
+	}
+	if result.varying, err = runVaryingOf(ctx, deployed[0], deployed[1], wholeTables); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range slices.Sorted(maps.Keys(result.varying)) {
 		for _, column := range slices.Sorted(maps.Keys(result.varying[table])) {
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
+	result.replay = func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
+		return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, wholeTables, false)
+	}
 	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference.summary != "" {
 		t.Logf("apply order: whole-set difference: %s", difference.summary)
 		schemaMismatch := difference.schemas != [2]string{}
 		report := divergentPair(t, ctx, pairs, difference, func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
-			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, schemaMismatch)
+			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, wholeTables, schemaMismatch)
 		})
 		differences = append(differences, report)
 	}
@@ -313,21 +326,18 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 	return store.migrate(ctx, subset)
 }
 
-func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
-	t.Helper()
-	tables, err := comparedTableNames(ctx, first.Pool)
-	if err != nil {
-		t.Fatalf("list the tables to read run-varying columns from: %v", err)
-	}
-	multisets := func(store *Store, table string) map[string]string {
+// runVaryingOf names, among tables, the columns whose values differ between first and second, two
+// databases one order built from one seeded database (runVaryingColumns).
+func runVaryingOf(ctx context.Context, first, second *Store, tables []string) (runVaryingColumns, error) {
+	multisets := func(store *Store, table string) (map[string]string, error) {
 		rows, err := comparedRows(ctx, store.Pool, table, nil)
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		read, err := store.Pool.Query(ctx, `select e.key, md5(string_agg(e.value::text, E'\n' order by e.value::text collate "C"))
 			from (`+rows+`) r cross join lateral jsonb_each(to_jsonb(r)) e group by e.key`)
 		if err != nil {
-			t.Fatalf("read the values of each column of %s: %v", table, err)
+			return nil, fmt.Errorf("read the values of each column of %s: %w", table, err)
 		}
 		values := map[string]string{}
 		var column, digest string
@@ -335,16 +345,23 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 			values[column] = digest
 			return nil
 		}); err != nil {
-			t.Fatalf("read the values of each column of %s: %v", table, err)
+			return nil, fmt.Errorf("read the values of each column of %s: %w", table, err)
 		}
-		return values
+		return values, nil
 	}
 	varying := runVaryingColumns{}
 	for _, table := range tables {
 		if table == versionTable {
 			continue
 		}
-		one, other := multisets(first, table), multisets(second, table)
+		one, err := multisets(first, table)
+		if err != nil {
+			return nil, err
+		}
+		other, err := multisets(second, table)
+		if err != nil {
+			return nil, err
+		}
 		columns := maps.Clone(one)
 		maps.Copy(columns, other)
 		for column := range columns {
@@ -359,13 +376,16 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 			}
 		}
 	}
-	return varying
+	return varying, nil
 }
 
 type applyOrderEvidence struct {
 	summary string
 	schemas [2]string
 	tables  map[string][2]rowDigest
+	// learned is, of a replay, the run-varying columns of the tables its databases hold and the
+	// whole set's do not, read from a second database in the deployed order (replayApplyOrderPair).
+	learned runVaryingColumns
 }
 
 func applyOrderSchemaDifference(ctx context.Context, deployed, fresh *Store) (applyOrderEvidence, error) {
@@ -468,22 +488,32 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
 }
 
-func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, schemaMismatch bool) (applyOrderEvidence, error) {
+// replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
+// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
+// it compares their schemas alone, and where those differ it applies the remaining migrations to
+// both and compares the schemas again. Otherwise it compares them as the whole set's databases are
+// compared, each column of varying, the whole set's run-varying columns, read on whether it is
+// null. A table the whole set's databases do not hold, as one a later migration drops, has no
+// column in varying, though a migration can fill it with now() as it fills one the whole set
+// holds: where the replay's deployed-order database holds such a table, a third copy, migrated in
+// the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
+// deployed clone names those of the tables it holds. A column of a table the whole set holds is
+// still read as the whole set reads it: a clock column a later migration drops or rewrites is
+// read by value.
+func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
 	below := func(version int) bool { return version < merged && version != added }
 	throughAdded := func(version int) bool { return below(version) || version == added }
 	throughMerged := func(version int) bool { return below(version) || version == merged }
 	throughBoth := func(version int) bool { return throughMerged(version) || version == added }
-	var copies [2]struct {
+	type replayCopy struct {
 		name  string
 		store *Store
 	}
+	var copies []replayCopy
 	defer func() {
 		for _, copy := range copies {
-			if copy.name == "" {
-				continue
-			}
 			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
 				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
 				t.Cleanup(func() {
@@ -494,24 +524,32 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 			}
 		}
 	}()
-	for i := range copies {
+	open := func() (*Store, error) {
 		name, err := testdb.NewDatabaseName("dispatch_test")
 		if err != nil {
-			return applyOrderEvidence{}, err
+			return nil, err
 		}
-		copies[i].name = name
+		copies = append(copies, replayCopy{name: name})
 		if err := execOnReplayAdmin(ctx, admin, name,
 			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
 			testdb.WithoutJIT(name)); err != nil {
-			return applyOrderEvidence{}, fmt.Errorf("create replay database: %w", err)
+			return nil, fmt.Errorf("create replay database: %w", err)
 		}
 		store, err := Open(ctx, testdb.DatabaseURL(admin, name))
 		if err != nil {
-			return applyOrderEvidence{}, fmt.Errorf("open replay database: %w", err)
+			return nil, fmt.Errorf("open replay database: %w", err)
 		}
-		copies[i].store = withTestDeadline(t, store)
+		copies[len(copies)-1].store = withTestDeadline(t, store)
+		return copies[len(copies)-1].store, nil
 	}
-	deployed, fresh := copies[0].store, copies[1].store
+	deployed, err := open()
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	fresh, err := open()
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
 	for _, step := range []struct {
 		store *Store
 		keep  func(int) bool
@@ -543,7 +581,36 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	return readApplyOrderDifference(ctx, deployed, fresh, held)
+	tables, err := comparedTableNames(ctx, deployed.Pool)
+	if err != nil {
+		return applyOrderEvidence{}, fmt.Errorf("list the replay's tables: %w", err)
+	}
+	unheld := slices.DeleteFunc(tables, func(table string) bool { return slices.Contains(wholeTables, table) })
+	var learned runVaryingColumns
+	if len(unheld) > 0 {
+		again, err := open()
+		if err != nil {
+			return applyOrderEvidence{}, err
+		}
+		for _, keep := range []func(int) bool{below, throughMerged, throughBoth} {
+			if err := migrateSubset(t, ctx, again, head, keep); err != nil {
+				return applyOrderEvidence{}, err
+			}
+		}
+		if learned, err = runVaryingOf(ctx, deployed, again, unheld); err != nil {
+			return applyOrderEvidence{}, err
+		}
+		for _, table := range slices.Sorted(maps.Keys(learned)) {
+			for _, column := range slices.Sorted(maps.Keys(learned[table])) {
+				t.Logf("apply order: replay of %s and %s: run-varying column %s.%s, of a table the whole set does not hold, compared on whether each value is null",
+					pair.added.Name, pair.base.Name, table, column)
+			}
+		}
+		maps.Copy(held, learned)
+	}
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, held)
+	evidence.learned = learned
+	return evidence, err
 }
 
 const lockReplayCopySQL = "select pg_advisory_lock(hashtextextended('apply order replay:' || $1, 0))"
@@ -2451,6 +2518,10 @@ func TestTheApplyOrderTestKeepsFindingOrderWithinALens(t *testing.T) {
 }
 
 // TestTheApplyOrderTestReportsTheWholeSetDifference checks that a replay cannot replace unrelated evidence.
+// receipt copies t's n at 0006 and 0007 drops it, so the replay of 0002 and 0006 alone sees it
+// differ, 2 in the deployed order and 3 in the fresh one. That is an order difference, which the
+// replay reads by value; a clock value there it would read on whether it is null
+// (replayApplyOrderPair), and see no difference.
 func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -2473,8 +2544,8 @@ func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 			base := map[string]string{
 				"0001_t.up.sql":      "create table t (n integer not null)",
 				"0005_double.up.sql": "update t set n = 2 * n",
-				"0006_receipt.up.sql": `create table receipt (id bigint not null);
-					insert into receipt values (txid_current())`,
+				"0006_receipt.up.sql": `create table receipt (n integer not null);
+					insert into receipt select n from t`,
 				"0007_drop_receipt.up.sql": "drop table receipt",
 			}
 			wantDeployed, wantFresh := 3, 4
@@ -2491,6 +2562,68 @@ func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 				fmt.Sprintf("t: row 1 of its rows in the order of their text is (%d) in the deployed order and (%d) in the fresh order", wantDeployed, wantFresh))
 			if strings.Contains(result.difference, "the rows of receipt differ") {
 				t.Errorf("a replay-only difference replaced the whole-set evidence: %s", result.difference)
+			}
+		})
+	}
+}
+
+// A table a later migration drops has no column among the whole set's run-varying ones, so a
+// replay that still holds it reads its clock column by value unless the replay names that column
+// itself. Here the base's 0003 doubles t and records it in f, a row in the shape of
+// search_items_bm25_fill with completed_at = now() (20261213152844), and 0004 drops f
+// (20261217064910); the head adds n + 1 at 0002. The whole set differs on t alone, 3 in the
+// deployed order and 4 in the fresh one, and the replay of 0002 and 0003 reproduces it, with
+// f.completed_at, and only it, read on whether it is null. The control copies t's n into f, a real
+// order difference in another column of f: the replay reports f's row by that column, and no
+// pair reproduces the whole set's difference.
+func TestTheApplyOrderTestReplayReadsAClockColumnOfATableTheSetDrops(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, fillN, wantEvidence, wantReplay string
+	}{
+		{
+			name:         "a clock column alone",
+			fillN:        "null",
+			wantEvidence: "the pair 0002_increment.up.sql and 0003_fill.up.sql reproduces the whole-set difference",
+		},
+		{
+			name:         "control: an order difference in another column",
+			fillN:        "(select n from t)",
+			wantEvidence: "no pair reproduced the whole orders' difference",
+			wantReplay:   "f: row 1 of its rows in the order of their text is (t,2,t,f) in the deployed order and (t,4,t,f) in the fresh order",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_t.up.sql": "create table t (n integer not null)",
+				"0003_fill.up.sql": `update t set n = 2 * n;
+					create table f (singleton boolean primary key default true check (singleton), n integer,
+						done boolean not null, completed_at timestamptz);
+					insert into f (n, done, completed_at) values (` + test.fillN + `, true, now())`,
+				"0004_drop_fill.up.sql": "drop table f",
+			}
+			result := compareApplyOrders(t, t.Context(), craftedSet(base),
+				craftedSet(base, map[string]string{"0002_increment.up.sql": "update t set n = n + 1"}),
+				seedStatements("insert into t (n) values (1)"), nil)
+			requirePairs(t, result, [2]string{"0002_increment.up.sql", "0004_drop_fill.up.sql"},
+				[2]string{"0002_increment.up.sql", "0003_fill.up.sql"})
+			requireDifferenceNames(t, result, test.wantEvidence,
+				"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+
+			replay, err := result.replay(t.Context(), result.pairs[1])
+			if err != nil {
+				t.Fatalf("replay 0002 and 0003: %v", err)
+			}
+			if want := (runVaryingColumns{"f": {"completed_at": true}}); !maps.EqualFunc(replay.learned, want, maps.Equal) {
+				t.Errorf("the replay of 0002 and 0003 reads %v on whether each value is null, want %v", replay.learned, want)
+			}
+			if test.wantReplay == "" {
+				if _, differs := replay.tables["f"]; differs {
+					t.Errorf("the replay of 0002 and 0003 reports f, whose orders differ only in completed_at's clock: %s", replay.summary)
+				}
+			} else if !strings.Contains(replay.summary, test.wantReplay) {
+				t.Errorf("the replay of 0002 and 0003 reports:\n%s\nwant it to name %q", replay.summary, test.wantReplay)
 			}
 		})
 	}
@@ -2720,9 +2853,16 @@ func TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping(t *testing.T) {
 // Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
 // ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
 // baseline in the head alone would be one more added migration, paired with every file above it.
+// The test then replays the pair of that migration and 20261213152844_search_items_bm25_counts,
+// as a comparison that found a whole-set difference would: the file writes
+// search_items_bm25_fill.completed_at with now() where search_items is empty, as it is in each
+// replay database, and 20261217064910 drops the table, so the whole set's run-varying columns do
+// not name it. The replay names that column, and no other of the table, and finds both orders
+// equal.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
+	const fill = "20261213152844_search_items_bm25_counts.up.sql"
 	set := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
 	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
 	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
@@ -2735,6 +2875,21 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	requirePairs(t, result, want...)
 	if result.difference != "" {
 		t.Error(result.difference)
+	}
+
+	at := slices.IndexFunc(result.pairs, func(pair applyOrderPair) bool { return pair.base.Name == fill })
+	if at < 0 {
+		t.Fatalf("no pair of %s and %s", added, fill)
+	}
+	replay, err := result.replay(t.Context(), result.pairs[at])
+	if err != nil {
+		t.Fatalf("replay %s and %s: %v", added, fill, err)
+	}
+	if got, want := replay.learned["search_items_bm25_fill"], map[string]bool{"completed_at": true}; !maps.Equal(got, want) {
+		t.Errorf("the replay of %s and %s reads the columns %v of search_items_bm25_fill on whether each value is null, want %v", added, fill, got, want)
+	}
+	if replay.summary != "" {
+		t.Errorf("the replay of %s and %s differs: %s", added, fill, replay.summary)
 	}
 }
 

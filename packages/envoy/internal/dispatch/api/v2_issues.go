@@ -202,13 +202,22 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
 	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
 	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
-	"the reader may see below the first one it may not stays. limit 1 to %d "+
-	"(default %d) and "+
-	"offset; total counting every readable issue the filters match (null under changed_after). This route does "+
-	"not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 QUERY_KEY_UNKNOWN, and "+
-	"a read-only token that carries a cut with 403 "+contracts.DispatchAsOfTokenNotServed+".",
+	"the reader may see below the first one it may not stays. include=steps adds steps and step_count to "+
+	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%d answers them, the first "+
+	"%d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
+	"that route's total does. Where step_count is more than steps holds, read the rest from that route a page "+
+	"of %d at a time: offset=%d&limit=%d, then offset=%d&limit=%d, and so on until step_count runs are read (a "+
+	"page read without limit holds %d). The runs of the page's issues are read together. include=steps beside "+
+	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
+	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
+	"GET /api/v2/issues/{key}/steps reads an issue's steps.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
-	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
+	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit, maxListLimit, maxListLimit, 2*maxListLimit,
+	maxListLimit, defaultListLimit)
+
+const issueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
+	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
+	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
@@ -244,6 +253,7 @@ type issueFiltersV2 struct {
 	Ancestor     *string    `query:"ancestor"`
 	Key          []string   `query:"key"`
 	ChangedAfter *int64     `query:"changed_after" min:"0"`
+	Include      []string   `query:"include,comma" enum:"steps" renders:"steps"`
 }
 
 type issueListV2Query struct {
@@ -565,6 +575,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
+	steps := slices.Contains(filters.Include, "steps")
+	if filters.ChangedAfter != nil && steps {
+		writeError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
+		return
+	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
 	if err != nil {
@@ -668,6 +683,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 			return
 		}
+		read.steps = steps
 		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
@@ -683,8 +699,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
-	stored := plainPage && (namesAdvances || namesPriority) &&
-		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 	walkCounted := index && (q != "" || filters.Roots)
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
@@ -695,7 +710,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
-		listed: claimRoster,
+		listed: claimRoster, steps: steps,
 	}
 	if read.texts.board {
 		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
@@ -1196,17 +1211,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
 	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	return read[key].Tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
@@ -1218,15 +1228,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs := 0
-	for _, task := range tasks {
-		runs += len(task.Steps)
-	}
-	records := make([]model.StepRecord, 0, runs)
-	for _, task := range tasks {
-		records = append(records, task.Steps...)
-	}
-	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(stepRecordsOf(tasks), query.pageQuery))
 }
 
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {

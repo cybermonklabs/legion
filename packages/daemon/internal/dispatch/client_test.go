@@ -422,7 +422,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	const fallback = "Dispatch does not serve the issue row read; reading the issue's whole detail"
 	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
-	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
+	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", "referenced_by_count=none"}
 	warned := func(from, to madeRead, status string) loggedLine {
 		return issueFallbackWarning(fallback, from, to, status)
 	}
