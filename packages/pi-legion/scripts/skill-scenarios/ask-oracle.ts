@@ -8,17 +8,34 @@ import { PARSER_BUILD } from "./test-limit";
 
 export type AskOracleForm = keyof typeof ASK_GLUE.forms;
 
-const SET_ASK_STATE: Readonly<Record<AskOracleForm, string>> = {
-  attributes: "setAskServerAttributes(node, ask, copied, false)",
-  nodes: "keptAskState(ask, copied)(node)",
-  schemaNodes: "keptAskState(pmdoc.CurrentSchemaContext(), ask, copied)(node)",
+const SCHEMA = "pmdoc.CurrentSchemaContext()";
+
+const ORACLE_CALLS: Readonly<
+  Record<AskOracleForm, { setState: string; servedTree?: string; blocksSchema: string }>
+> = {
+  attributes: { setState: "setAskServerAttributes(node, ask, copied, false)", blocksSchema: "" },
+  nodes: {
+    setState: "keptAskState(ask, copied)(node)",
+    servedTree: "servedAskTree(tree, false)",
+    blocksSchema: "",
+  },
+  schemaNodes: {
+    setState: `keptAskState(${SCHEMA}, ask, copied)(node)`,
+    servedTree: "servedAskTree(tree, false)",
+    blocksSchema: "",
+  },
+  schemaTrees: {
+    setState: `keptAskState(${SCHEMA}, ask, copied)(node)`,
+    servedTree: `servedAskTree(${SCHEMA}, tree, false)`,
+    blocksSchema: `${SCHEMA}, `,
+  },
 };
 
 export const ASK_ORACLE_ARGS = ["-trimpath", "-buildvcs=false", "./cmd/ask-oracle"] as const;
 
 /** The Go files the ask oracle adds to the module, each by its path from the module. */
 export function askOracleSources(form: AskOracleForm): Readonly<Record<string, string>> {
-  const nodes = form !== "attributes";
+  const { setState, servedTree, blocksSchema } = ORACLE_CALLS[form];
   return {
     "internal/dispatch/docs/skill_scenarios_ask_oracle.go": `package docs
 import (
@@ -29,21 +46,21 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   tree, err := pmdoc.ParseRendering(markdown)
   if err != nil { return nil, err }
   pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-    if node.Type == "ask" && ${nodes ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
-      ${SET_ASK_STATE[form]}
+    if node.Type == "ask" && ${servedTree === undefined ? "node.Attrs[pmdoc.BlockIDAttr]" : "node.ID()"} == id {
+      ${setState}
     }
     return true
   })
-  markdown, blocks, err := documentBlocks(tree)
+  markdown, blocks, err := documentBlocks(${blocksSchema}tree)
   if err != nil { return nil, err }
   result := map[string]any{"markdown": markdown, "blocks": blocks}
   ${
-    nodes
-      ? `served, _ := servedAskTree(tree, false)
-  markdown, blocks, err = documentBlocks(served)
+    servedTree === undefined
+      ? ""
+      : `served, _ := ${servedTree}
+  markdown, blocks, err = documentBlocks(${blocksSchema}served)
   if err != nil { return nil, err }
   result["read"] = map[string]any{"markdown": markdown, "blocks": blocks}`
-      : ""
   }
   return result, nil
 }

@@ -58,12 +58,12 @@ func SkillScenariosServedBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock
 	if !changed {
 		return "", nil, false, nil
 	}
-	markdown, blocks, err := documentBlocks(served)
+	markdown, blocks, err := skillScenariosDocumentBlocks(served)
 	return markdown, blocks, true, err
 }
 
 func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
-	return documentBlocks(tree)
+	return skillScenariosDocumentBlocks(tree)
 }
 
 func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
@@ -79,11 +79,11 @@ func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 	if err != nil {
 		return nil, "", err
 	}
-	target, _, err := parseWrittenReplacing(live, markdown)
+	target, err := skillScenariosParseReplacement(live, markdown)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := refuseChangedAsks(live, target, skillScenariosReplaceAskCheck, newAskMarkdown()); err != nil {
+	if err := skillScenariosRefuseChangedAsks(live, target, skillScenariosReplaceAskCheck); err != nil {
 		return nil, "", &ErrInvalidAskBlock{Reason: err}
 	}
 	canonical, err := skillScenariosReplaceRender(target)
@@ -129,7 +129,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
-	start := newBatchTree(live)
+	start := skillScenariosBatchTree(live)
 	if precondition != nil {
 		if err := skillScenariosPrecondition(*precondition, tokens); err != nil {
 			return EditOutcome{}, nil, skillScenariosPreconditionRefusal(start, ops, err)

@@ -247,6 +247,9 @@ const ASK_DECLARATIONS = /^func (?:setAskServerAttributes|keptAskState|servedAsk
 const SERVED_ASK_TREE =
   /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/;
 
+const SCHEMA_KEPT_ASK_STATE =
+  /^func keptAskState\(\w+ pmdoc\.SchemaContext, \w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/;
+
 export const ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_asks.go",
@@ -272,10 +275,14 @@ export const ASK_GLUE = {
     },
     schemaNodes: {
       source: "dispatch-blocks-docs-with-schema-node-asks.go",
+      declares: { keptAskState: SCHEMA_KEPT_ASK_STATE, servedAskTree: SERVED_ASK_TREE },
+    },
+    schemaTrees: {
+      source: "dispatch-blocks-docs-with-schema-ask-trees.go",
       declares: {
-        keptAskState:
-          /^func keptAskState\(\w+ pmdoc\.SchemaContext, \w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
-        servedAskTree: SERVED_ASK_TREE,
+        keptAskState: SCHEMA_KEPT_ASK_STATE,
+        servedAskTree:
+          /^func servedAskTree\(\w+ pmdoc\.SchemaContext, \w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
     },
   },
@@ -307,6 +314,8 @@ export function askGlueForm(
 
 const VALIDATE_WRITTEN_ASK_BLOCKS = /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error/;
 
+const ASK_REFUSAL_INSTEAD = /^func askRefusalInstead\(\w+ string, \w+ error\) error/;
+
 export const WRITTEN_ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_written_asks.go",
@@ -321,12 +330,20 @@ export const WRITTEN_ASK_GLUE = {
       declares: {
         readWrittenAskBlockStrictly: /^func readWrittenAskBlockStrictly\(\w+ \*pmdoc\.Node\) error/,
         validateWrittenAskBlocks: VALIDATE_WRITTEN_ASK_BLOCKS,
-        askRefusalInstead: /^func askRefusalInstead\(\w+ string, \w+ error\) error/,
+        askRefusalInstead: ASK_REFUSAL_INSTEAD,
       },
     },
     blocks: {
       source: "dispatch-blocks-docs-with-written-ask-blocks.go",
       declares: { validateWrittenAskBlocks: VALIDATE_WRITTEN_ASK_BLOCKS },
+    },
+    schemaReads: {
+      source: "dispatch-blocks-docs-with-schema-written-ask-reads.go",
+      declares: {
+        validateWrittenAskBlocks:
+          /^func validateWrittenAskBlocks\(\w+ pmdoc\.SchemaContext, \w+ \*pmdoc\.Node\) error/,
+        askRefusalInstead: ASK_REFUSAL_INSTEAD,
+      },
     },
     contentErrors: { source: "dispatch-blocks-docs-with-ask-content-errors.go", declares: {} },
   },
@@ -407,8 +424,7 @@ export const READ_BACK_GLUE = {
 } as const satisfies Glue;
 
 function ofSparseDocuments(declared: Declared): Declared {
-  return (files) =>
-    declared(files).filter(({ code }) => /\*pmdoc\.SparseDocument\b/.test(code));
+  return (files) => declared(files).filter(({ code }) => /\*pmdoc\.SparseDocument\b/.test(code));
 }
 
 export const EDITED_TREE_GLUE = {
@@ -430,8 +446,45 @@ export const EDITED_TREE_GLUE = {
           /^func validateEditedAskBlocks\(\w+, \w+ \*pmdoc\.SparseDocument\) error/,
       },
     },
+    schemaSparse: {
+      source: "dispatch-blocks-docs-with-schema-sparse-edits.go",
+      declares: {
+        "editBatch.tree": /^tree\s+\*pmdoc\.SparseDocument\b/,
+        "batchTree.doc": /^doc\s+\*pmdoc\.SparseDocument\b/,
+        validateEditedAskBlocks:
+          /^func validateEditedAskBlocks\(\w+ pmdoc\.SchemaContext, \w+, \w+ \*pmdoc\.SparseDocument\) error/,
+      },
+    },
   },
   refusal: namedRefusal("edited-tree glue"),
+} as const satisfies Glue;
+
+function ofSchemaContexts(declared: Declared): Declared {
+  return (files) => declared(files).filter(({ code }) => /\bpmdoc\.SchemaContext\b/.test(code));
+}
+
+export const SCHEMA_ARGUMENT_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_schema_arguments.go",
+  declarations: {
+    documentBlocks: ofSchemaContexts(declaredFunction("documentBlocks")),
+    treeOfUnshared: ofSchemaContexts(declaredFunction("treeOfUnshared")),
+    refuseChangedAsks: ofSchemaContexts(declaredFunction("refuseChangedAsks")),
+  },
+  forms: {
+    installed: { source: "dispatch-blocks-docs-with-installed-schema.go", declares: {} },
+    passed: {
+      source: "dispatch-blocks-docs-with-schema-arguments.go",
+      declares: {
+        documentBlocks:
+          /^func documentBlocks\(\w+ pmdoc\.SchemaContext, \w+ \*pmdoc\.Node\) \(string, \[\]model\.ArtifactBlock, error\)/,
+        treeOfUnshared: /^func treeOfUnshared\(\w+ \*crdt\.Doc, \w+ pmdoc\.SchemaContext\)/,
+        refuseChangedAsks:
+          /^func refuseChangedAsks\(\w+ pmdoc\.SchemaContext, \w+, \w+ \*pmdoc\.Node, \w+ func\(\*pmdoc\.Node\) error, \w+ func\(\*pmdoc\.Node\) \(string, error\)\) error/,
+      },
+    },
+  },
+  refusal: namedRefusal("schema-argument glue"),
 } as const satisfies Glue;
 
 export const SCHEMA_GLUE = {
@@ -650,6 +703,7 @@ type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
 type EditedTreeGlue = SourceOf<typeof EDITED_TREE_GLUE>;
+type SchemaArgumentGlue = SourceOf<typeof SCHEMA_ARGUMENT_GLUE>;
 type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
@@ -691,6 +745,14 @@ export function editedTreeGlue(
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): EditedTreeGlue {
   return formSource(EDITED_TREE_GLUE, module, commit, docs);
+}
+
+export function schemaArgumentGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): SchemaArgumentGlue {
+  return formSource(SCHEMA_ARGUMENT_GLUE, module, commit, docs);
 }
 
 export function schemaGlue(
@@ -781,6 +843,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   LAYOUT_GLUE,
   READ_BACK_GLUE,
   EDITED_TREE_GLUE,
+  SCHEMA_ARGUMENT_GLUE,
   SCHEMA_GLUE,
   INPUT_GLUE,
   JSON_BODY_GLUE,
@@ -804,6 +867,7 @@ export type ParserBuildForms = {
   layoutGlue: LayoutGlue;
   readBackGlue: ReadBackGlue;
   editedTreeGlue: EditedTreeGlue;
+  schemaArgumentGlue: SchemaArgumentGlue;
   schemaGlue: SchemaGlue;
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
@@ -842,6 +906,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       layoutGlue: layoutGlue(module, commit, code.docs),
       readBackGlue: readBackGlue(module, commit, code.docs),
       editedTreeGlue: editedTreeGlue(module, commit, code.docs),
+      schemaArgumentGlue: schemaArgumentGlue(module, commit, code.docs),
       schemaGlue: schemaGlue(module, commit, code.pmdoc),
       inputGlue: inputGlue(module, commit, code.api),
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
@@ -874,6 +939,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(LAYOUT_GLUE.placed, forms.layoutGlue),
     placed(READ_BACK_GLUE.placed, forms.readBackGlue),
     placed(EDITED_TREE_GLUE.placed, forms.editedTreeGlue),
+    placed(SCHEMA_ARGUMENT_GLUE.placed, forms.schemaArgumentGlue),
     placed(SCHEMA_GLUE.placed, forms.schemaGlue),
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),

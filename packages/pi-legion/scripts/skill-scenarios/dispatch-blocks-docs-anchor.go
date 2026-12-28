@@ -26,7 +26,7 @@ func SkillScenariosAnchor(live *pmdoc.Node, mark MarkSpec, quote string, occurre
 	if err != nil {
 		return Anchored{}, joinedSchemaError(err, func() error { return nil })
 	}
-	tree, err := treeOfUnshared(fork)
+	tree, err := skillScenariosUnsharedTree(fork)
 	if err != nil {
 		return Anchored{}, joinedSchemaError(err, func() error { return nil })
 	}
