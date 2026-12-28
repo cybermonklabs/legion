@@ -48,7 +48,7 @@ func TestASeedsRenderingIsItsTreesOwn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seed, _, err := seedRendering(string(raw))
+		seed, err := seedRendering(parseWrittenReplacing(nil, string(raw)))
 		if err != nil {
 			continue
 		}

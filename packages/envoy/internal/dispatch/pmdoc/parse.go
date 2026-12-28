@@ -155,8 +155,14 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 }
 
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
-	return doc, err
+	doc, err := parseForWrite(markdown, live, NewWriteBudget())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := writtenReadBack(doc, markdown); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
@@ -164,15 +170,31 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc, markdown)
-}
-
-func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseReplacement(markdown)
+	read, err := writtenReadBack(doc, markdown)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc, markdown)
+	if read.Tree == doc {
+		read.Tree = readAgain(doc)
+	}
+	return doc, read, nil
+}
+
+// ParseWrittenToRender is ParseWritten of a new document for a caller that keeps no tree of what the text reads back as.
+func ParseWrittenToRender(markdown string) (*Node, WrittenRendering, error) {
+	doc, err := parseForWrite(markdown, nil, NewWriteBudget())
+	if err != nil {
+		return nil, WrittenRendering{}, err
+	}
+	return withWrittenRendering(doc, markdown)
+}
+
+func ParseWrittenAsReplacement(markdown string) (*Node, WrittenRendering, error) {
+	doc, err := parseReplacement(markdown)
+	if err != nil {
+		return nil, WrittenRendering{}, err
+	}
+	return withWrittenRendering(doc, markdown)
 }
 
 func parseReplacement(markdown string) (*Node, error) {
@@ -184,12 +206,17 @@ func parseReplacement(markdown string) (*Node, error) {
 	return doc, nil
 }
 
-func withWrittenReadBack(doc *Node, markdown string) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := writtenMisread(doc, func(rendering string) bool { return parsesAlike(markdown, rendering) })
-	if err := refuseMisread(misread, refused, err); err != nil {
-		return nil, WrittenReadBack{}, err
+func withWrittenRendering(doc *Node, markdown string) (*Node, WrittenRendering, error) {
+	read, err := writtenReadBack(doc, markdown)
+	if err != nil {
+		return nil, WrittenRendering{}, err
 	}
-	return doc, read, nil
+	return doc, read.WrittenRendering, nil
+}
+
+func writtenReadBack(doc *Node, markdown string) (WrittenReadBack, error) {
+	read, misread, refused, err := writtenMisread(doc, func(rendering string) bool { return parsesAlike(markdown, rendering) })
+	return read, refuseMisread(misread, refused, err)
 }
 
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {

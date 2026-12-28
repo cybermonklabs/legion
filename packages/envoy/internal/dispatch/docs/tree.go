@@ -235,17 +235,23 @@ func (w writtenText) render() (string, []pmdoc.BlockOffset, error) {
 
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (writtenText, error) {
 	parsed, read, err := pmdoc.ParseWritten(markdown, live)
-	return writtenInput(markdown, parsed, read, err)
+	return writtenInput(markdown, parsed, read, err, pmdoc.AsUploaded)
 }
 
-func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (writtenText, error) {
+func parseWrittenToRender(markdown string, parse func(markdown string) (*pmdoc.Node, pmdoc.WrittenRendering, error)) (writtenText, error) {
+	parsed, rendering, err := parse(markdown)
+	return writtenInput(markdown, parsed, pmdoc.WrittenReadBack{WrittenRendering: rendering}, err, pmdoc.AsUploadedToRead)
+}
+
+func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error,
+	uploadForm func(*pmdoc.Node) (uploaded *pmdoc.Node, unchanged bool)) (writtenText, error) {
 	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
 		return writtenText{}, ask
 	}
 	if parseErr != nil {
 		return writtenText{}, invalidMarkdown(parseErr)
 	}
-	tree, unchanged := pmdoc.AsUploaded(parsed)
+	tree, unchanged := uploadForm(parsed)
 	return writtenText{tree: tree, read: read, unchanged: unchanged}, nil
 }
 

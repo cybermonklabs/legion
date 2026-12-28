@@ -31,16 +31,23 @@ const (
 )
 
 var writes = []struct {
-	name string
-	read func(markdown string) (*Node, WrittenReadBack, error)
-	tree func(markdown string) (*Node, error)
+	name  string
+	read  func(markdown string) (*Node, WrittenReadBack, error)
+	tree  func(markdown string) (*Node, error)
+	keeps bool
 }{
-	{
-		"a new document",
-		func(markdown string) (*Node, WrittenReadBack, error) { return ParseWritten(markdown, nil) },
-		func(markdown string) (*Node, error) { return parseForWrite(markdown, nil, NewWriteBudget()) },
-	},
-	{"a replacement", ParseWrittenAsReplacement, parseReplacement},
+	{"a new document", func(markdown string) (*Node, WrittenReadBack, error) { return ParseWritten(markdown, nil) }, parseNew, true},
+	{"the check of a new document", onlyRendered(ParseWrittenToRender), parseNew, false},
+	{"the check of a replacement", onlyRendered(ParseWrittenAsReplacement), parseReplacement, false},
+}
+
+func parseNew(markdown string) (*Node, error) { return parseForWrite(markdown, nil, NewWriteBudget()) }
+
+func onlyRendered(read func(markdown string) (*Node, WrittenRendering, error)) func(markdown string) (*Node, WrittenReadBack, error) {
+	return func(markdown string) (*Node, WrittenReadBack, error) {
+		doc, rendering, err := read(markdown)
+		return doc, WrittenReadBack{WrittenRendering: rendering}, err
+	}
 }
 
 //nolint:paralleltest // it counts the readings that the package's one reader of renderings makes.
@@ -123,7 +130,10 @@ func TestAWriteThatReadsItsTextOnceAnswersAsTwoReadingsDo(t *testing.T) {
 				if SameRendering(read.Markdown, form.markdown) {
 					equal++
 				}
-				if !namingIDs(read.Tree, doc, form.markdown).EqualWithBlockIDs(namingIDs(want.Tree, wantDoc, form.markdown)) {
+				if got, want := withoutMintedIDs(fmt.Sprint(read.Offsets), form.markdown), withoutMintedIDs(fmt.Sprint(want.Offsets), form.markdown); got != want {
+					t.Errorf("%s of %s has its blocks at %s, and two readings have them at %s", write.name, form.name, got, want)
+				}
+				if write.keeps && !namingIDs(read.Tree, doc, form.markdown).EqualWithBlockIDs(namingIDs(want.Tree, wantDoc, form.markdown)) {
 					t.Errorf("%s of %s reads back as another tree than two readings give, or with ids from elsewhere", write.name, form.name)
 				}
 			}
@@ -151,6 +161,44 @@ func TestTheReadBackOfATextReadOnceIsATreeOfItsOwn(t *testing.T) {
 	first[0] = "changed"
 	if again[0] != "dispatch://DSP-1/spec#b-r1" {
 		t.Errorf("a change of the first tree's list gives the read-back tree the list %q", again)
+	}
+}
+
+func TestAnUploadSharesNoNodeWithWhatItIsMadeFrom(t *testing.T) {
+	t.Parallel()
+	texts := append(corpusMarkdown(t), namedMarkdown{name: "an ask as Dispatch writes it", markdown: askInItsStoredForm})
+	asStored := 0
+	for _, one := range texts {
+		doc, read, err := ParseWritten(one.markdown, nil)
+		if err != nil {
+			continue
+		}
+		uploaded, unchanged := AsUploaded(doc)
+		held := map[*Node]string{}
+		for name, tree := range map[string]*Node{"text": doc, "read-back": read.Tree, "upload": uploaded} {
+			Walk(tree, func(node *Node) bool {
+				if other, shared := held[node]; shared {
+					t.Errorf("%s: the %s's tree and the %s's share a %s", one.name, name, other, node.Type)
+				}
+				held[node] = name
+				return true
+			})
+		}
+		toRead, alsoUnchanged := AsUploadedToRead(doc)
+		if alsoUnchanged != unchanged || unchanged != (toRead == doc) {
+			t.Errorf("%s: an upload leaves the tree as it is: %t, and the form to read says %t and is the tree itself: %t", one.name, unchanged, alsoUnchanged, toRead == doc)
+		}
+		if unchanged {
+			asStored++
+		}
+		if stored, err := Render(uploaded); err != nil {
+			t.Errorf("%s: render the upload: %v", one.name, err)
+		} else if checked, err := Render(toRead); err != nil || checked != stored {
+			t.Errorf("%s: the form to read renders to %q (%v), and the upload to %q", one.name, checked, err, stored)
+		}
+	}
+	if asStored == 0 || asStored == len(texts) {
+		t.Fatalf("%d of %d texts are stored as they stand, too one-sided to hold both forms", asStored, len(texts))
 	}
 }
 

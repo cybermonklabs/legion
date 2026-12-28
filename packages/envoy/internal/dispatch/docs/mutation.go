@@ -582,38 +582,36 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 }
 
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown)
+	seeded, err := seedRendering(parseWrittenToRender(markdown, pmdoc.ParseWrittenToRender))
 	return seeded.markdown, err
 }
 
-func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	written, err := parseWrittenReplacing(nil, markdown)
+func seedRendering(written writtenText, err error) (renderedTree, error) {
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, err
 	}
 	if err := validateWrittenAskBlocks(written.tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, &ErrInvalidAskBlock{Reason: err}
 	}
 	canonical, offsets, err := written.render()
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, err
 	}
 	if err := weighRendering("", canonical); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, err
 	}
 	checks := checkBlockNodes(written.tree)
 	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, err
 	}
 	if err := refuseCheckBranches(checks, nil); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, err
 	}
-	return renderedTree{tree: written.tree, markdown: canonical, offsets: offsets}, written.read, nil
+	return renderedTree{tree: written.tree, markdown: canonical, offsets: offsets}, nil
 }
 
 func ReplacementRendering(markdown string) (string, error) {
-	parsed, read, err := pmdoc.ParseWrittenAsReplacement(markdown)
-	written, err := writtenInput(markdown, parsed, read, err)
+	written, err := parseWrittenToRender(markdown, pmdoc.ParseWrittenAsReplacement)
 	if err != nil {
 		return "", err
 	}
@@ -626,7 +624,8 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if !joined {
 		return Stored{}, errUnjoined
 	}
-	seeded, read, err := seedRendering(markdown)
+	written, err := parseWrittenReplacing(nil, markdown)
+	seeded, err := seedRendering(written, err)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -652,7 +651,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
 	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	ledgerFrom(ctx).wroteReadBack(artifactID, written.read)
 	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
 }

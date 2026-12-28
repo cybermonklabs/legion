@@ -23,12 +23,18 @@ var shapeOnly = skip{all: true, text: true}
 
 func (s skip) has(name string) bool { return s.all || s.names[name] }
 
-// WrittenReadBack is the check of a text that a write gives: Markdown is what its tree renders to,
-// Offsets where each block of that tree stands there, and Tree what Markdown reads back as.
-type WrittenReadBack struct {
+// WrittenRendering is what the tree of a text that a write gives renders to, and Offsets where each
+// block of that tree stands there.
+type WrittenRendering struct {
 	Markdown string
-	Tree     *Node
 	Offsets  []BlockOffset
+}
+
+// WrittenReadBack is the check of a text that a write gives: the rendering of its tree, and Tree
+// what that reads back as, which shares nothing with the text's own tree.
+type WrittenReadBack struct {
+	WrittenRendering
+	Tree *Node
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -92,7 +98,7 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+	return WrittenReadBack{WrittenRendering{Markdown: markdown}, back}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
@@ -155,7 +161,7 @@ func writtenMisread(doc *Node, givesDoc func(rendering string) bool) (read Writt
 	rendering := r.b.String()
 	var reading storedReading
 	if givesDoc(rendering) {
-		reading = judgedReading(doc, WrittenReadBack{Markdown: rendering, Tree: readAgain(doc)})
+		reading = judgedReading(doc, WrittenReadBack{WrittenRendering{Markdown: rendering}, doc})
 	} else if reading, refused, err = storedMisread(doc, rendering); refused != nil || err != nil {
 		return WrittenReadBack{}, misread{}, refused, err
 	}
@@ -575,9 +581,46 @@ func orNone(value any) any {
 }
 
 func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
-	if ignore.all {
+	if ignore.all || attributesListAlike(want, got) {
 		return "", nil, nil, false
 	}
+	return listedAttributeDifference(want, got, ignore)
+}
+
+func attributesListAlike(want, got *Node) bool {
+	switch {
+	case want.Type != got.Type || leavesOutAlignment(want):
+		return false
+	case want == got:
+		return true
+	case len(want.Attrs.Block)+len(want.Attrs.carried)+len(got.Attrs.Block)+len(got.Attrs.carried) != 0:
+		return false
+	}
+	return slices.EqualFunc(
+		want.Attrs.appendCoreEntries(nil, want.Type, tokenAttrsOnly, false),
+		got.Attrs.appendCoreEntries(nil, got.Type, tokenAttrsOnly, false),
+		sameAttrEntry,
+	)
+}
+
+func sameAttrEntry(a, b attrEntry) bool {
+	return a.name == b.name && a.kind == b.kind && a.text == b.text && sameAttrNumber(a.number, b.number) && sameRawAttrValue(a.value, b.value)
+}
+
+func leavesOutAlignment(node *Node) bool {
+	if node.Type != "table_header" && node.Type != "table_cell" {
+		return false
+	}
+	cell, isCell := node.Attrs.Core.(TableCellAttrs)
+	alignment, held := cell.Alignment.Get()
+	return !isCell || held && !writesAlignment(alignment) || len(node.Attrs.Block)+len(node.Attrs.carried) != 0
+}
+
+func writesAlignment(alignment string) bool {
+	return alignment == "left" || alignment == "center" || alignment == "right"
+}
+
+func listedAttributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
 	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
 	keys := make([]string, 0, len(wanted))
 	for key := range wanted {
@@ -607,9 +650,7 @@ func differsBeside(want, got *Node, ignore skip, name string) bool {
 func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
-		switch attrs["alignment"] {
-		case "left", "center", "right":
-		default:
+		if alignment, _ := attrs["alignment"].(string); !writesAlignment(alignment) {
 			delete(attrs, "alignment")
 		}
 	}

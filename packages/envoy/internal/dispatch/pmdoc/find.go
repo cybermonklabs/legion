@@ -1575,3 +1575,23 @@ func AsUploaded(doc *Node) (uploaded *Node, unchanged bool) {
 	stripped := StripServerOwnedAttrs(uploaded)
 	return uploaded, written == doc && !stripped
 }
+
+// AsUploadedToRead is AsUploaded for a caller that changes neither tree: where unchanged, it is doc itself.
+func AsUploadedToRead(doc *Node) (uploaded *Node, unchanged bool) {
+	if writtenTree(doc, false, false) == doc && !holdsServerOwnedAttrs(doc) {
+		return doc, true
+	}
+	return AsUploaded(doc)
+}
+
+func holdsServerOwnedAttrs(doc *Node) bool {
+	holds := false
+	Walk(doc, func(node *Node) bool {
+		server := typedAttributesOf(node.Type)
+		for name := range node.Attrs.Block {
+			holds = holds || server.Get(name).Server
+		}
+		return !holds
+	})
+	return holds
+}
