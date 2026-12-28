@@ -3342,7 +3342,7 @@ A version whose event the bus refused carries no body here: the outbox sent a st
 
 ### events.artifact_version_rows
 
-The rows `events.artifact_versions` reads, filled by its materialized view from each insert into `events.dispatch_events` of an `artifact.version` of a document, and once by migration `20261224204900_artifact_versions` from the rows stored before it. Its version column is `body_stored`, so of two rows of one event a merge and `FINAL` keep the one that carries the body, whichever arrived last; `events.dispatch_events`, which has no version column, keeps the copy it took last, a stand-in where one came after the whole event. Read it through `events.artifact_versions`.
+The rows `events.artifact_versions` reads, filled by its materialized view from each insert into `events.dispatch_events` of an `artifact.version` of a document, and once by migration `20261228212400_artifact_versions` from the rows stored before it. Its version column is `body_stored`, so of two rows of one event a merge and `FINAL` keep the one that carries the body, whichever arrived last; `events.dispatch_events`, which has no version column, keeps the copy it took last, a stand-in where one came after the whole event. Read it through `events.artifact_versions`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
