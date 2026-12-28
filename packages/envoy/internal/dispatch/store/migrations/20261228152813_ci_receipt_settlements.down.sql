@@ -18,4 +18,17 @@ where d.raw_seq > d.answered_through
             and c.repo = d.repo and c.head_sha = d.head_sha and l.op = 'activate'
             and (l.stream_epoch, l.stream_seq) >= (d.stream_epoch, d.raw_seq));
 
+-- Dropping the view dropped the read role's grants on it; give back the ones it held before the up
+-- (20261224052013).
+do $$
+begin
+    if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        return;
+    end if;
+    grant select (answered_through, attempt, claimed_through, context, delivery_guid, head_sha, kind, object_id,
+        raw_seq, raw_stream, received_at, receipt_seq, recovery_checked, repo, repository_id, stream_epoch)
+        on public.ci_receipt_uncovered to dispatch_reader;
+end
+$$;
+
 drop table ci_receipt_settlements;
