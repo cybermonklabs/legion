@@ -118,7 +118,7 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 
 func everySearchItemReadableSQL() string {
 	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", `  select not (select public.dispatch_privacy_active())
-     and not exists (select from public.people p where p.member_kind = 'restricted')`)
+     and not exists (select from public.people p where p.member_kind is distinct from 'full')`)
 }
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and those that count

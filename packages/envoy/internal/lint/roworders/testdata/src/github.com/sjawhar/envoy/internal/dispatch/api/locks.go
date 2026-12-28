@@ -1,7 +1,7 @@
 // Package api holds locks of several rows, in the order of their table and in another one.
 package api
 
-const inTheirOrder = `order by e.kind, e.id for no key update of e`
+const inTheirOrder = `order by e.kind, e.id for no key update of e` // allowed: a part that names no table
 
 func lockRows(exec func(string, ...any)) {
 	exec("select id from messages where id = any($1) order by created_at, id for no key update")                       // allowed: the table's order

@@ -80,12 +80,38 @@ func rolloutEnv(application string) map[string]string {
 	}
 }
 
+// rolloutBuilds takes a build of any release, also of one that asks for no role. It starts no server, so a test can write
+// rows of its own before startRollout.
+func rolloutBuilds(t *testing.T, older previousBuild) *twoBuilds {
+	t.Helper()
+	builds := twoBuildsOn(t, older, twoBuildCurrentBeside(t, older), previousOnlyDatabase(t, older))
+	requireEarlierBuildAlone(t, builds.database, older.commit)
+	return builds
+}
+
+// requireMigrations refuses a step whose numbers name no migration, or one that does something else. A test that waits for
+// such a number would pass without having seen anything.
+func (step rolloutStep) requireMigrations(t *testing.T) {
+	t.Helper()
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, holds := range map[int]string{step.replaces: "function public.dispatch_role_for_build(", step.waits: "pg_sleep(", step.closes: step.table} {
+		if !slices.ContainsFunc(set, func(migration pgmigrate.Migration) bool {
+			return migration.Version == version && strings.Contains(migration.SQL, holds)
+		}) {
+			t.Fatalf("the step names migration %d for its %q, and no migration of this tree has that number and that text", version, holds)
+		}
+	}
+}
+
 // newRolloutBuilds skips beside a build that is not of the release right before this one, since the step that the test is
 // about then does nothing: such a build works as the tables' owner anyway, or has the step already.
 func newRolloutBuilds(t *testing.T, older previousBuild, step rolloutStep) *twoBuilds {
 	t.Helper()
-	builds := twoBuildsOn(t, older, twoBuildCurrentBeside(t, older), previousOnlyDatabase(t, older))
-	requireEarlierBuildAlone(t, builds.database, older.commit)
+	step.requireMigrations(t)
+	builds := rolloutBuilds(t, older)
 	needs := fmt.Sprintf("the release before has to be the one whose servers ask public.dispatch_role_for_build for their role by the step %v and whose schema lacks migration %d", step.older, step.replaces)
 	if migrateRead[bool](t, builds.database, `select exists (select from schema_migrations where version = $1)`, step.replaces) {
 		t.Skipf("%s; the %s has that migration already", needs, builds.previousName())
@@ -413,6 +439,8 @@ type rollout struct {
 	side           *rolloutSide
 	more           []rolloutRequest
 	rounds, logged int
+	served         time.Duration
+	told           map[string]bool
 }
 
 // startRollout starts the build before on its own schema. The requests in more join each round; {round} in them is the
@@ -422,11 +450,16 @@ func startRollout(t *testing.T, builds *twoBuilds, step rolloutStep, more ...rol
 	side := newRolloutSide(t, builds)
 	side.send(t, rolloutRequest{method: http.MethodPost, path: "/api/v1/issues", status: http.StatusCreated, keep: map[string]string{"issue": "key"},
 		body: `{"project":"` + rolloutProject + `","title":"The issue of round 0","spec":"The lighthouse stands.","force":true}`})
-	return &rollout{step: step, side: side, more: more}
+	return &rollout{step: step, side: side, more: more, told: map[string]bool{}}
 }
 
+// apply applies versions and nothing else, so none where none is named: MigrateVersions reads a nil list as every
+// migration.
 func (r *rollout) apply(t *testing.T, versions ...int) {
 	t.Helper()
+	if len(versions) == 0 {
+		return
+	}
 	if _, err := r.side.builds.database.MigrateVersions(testwait.Context(t), nil, versions); err != nil {
 		t.Fatalf("apply the migrations %v beside the %s: %v", versions, r.side.builds.previousName(), err)
 	}
@@ -448,11 +481,31 @@ func (r *rollout) pending(t *testing.T) []pgmigrate.Migration {
 	})
 }
 
+// unread is the log of the build before since the last look at it.
+func (r *rollout) unread() string {
+	log := r.side.process.Output.String()
+	return log[min(r.logged, len(log)):]
+}
+
+// refusals answers one line for each refused statement in the unread log. A test that sends requests of its own between two
+// rounds calls it after them, or the next round names their faults as its own.
+func (r *rollout) refusals(when string) []string {
+	log := r.unread()
+	r.logged += len(log)
+	var faults []string
+	for _, line := range refusedStatements(log) {
+		faults = append(faults, fmt.Sprintf("%s, the log of the %s names a refused statement: %s", when, r.side.builds.previousName(), line))
+	}
+	return faults
+}
+
 // round signs a new person in to the build before and has them write, read, change and search. It answers one line for each
 // answer that is no success, for a search that leaves no record, and for each refused statement in the build's log.
 func (r *rollout) round(t *testing.T, when string) []string {
 	t.Helper()
 	side, name := r.side, r.side.builds.previousName()
+	began := time.Now()
+	defer func() { r.served += time.Since(began) }()
 	r.rounds++
 	side.ids["round"] = strconv.Itoa(r.rounds)
 	const issue = "/api/v1/issues/{issue}"
@@ -472,46 +525,33 @@ func (r *rollout) round(t *testing.T, when string) []string {
 			faults = append(faults, fmt.Sprintf("%s, the %s answers %s with %s, want %d", when, name, request.route(), answer, request.status))
 		}
 	}
-	news := func() string {
-		log := side.process.Output.String()
-		return log[min(r.logged, len(log)):]
-	}
 	if search := side.ids["search"]; search != "" {
 		if stored := testwait.Until(t, "the record of a search, or its refusal in the log", func() (bool, bool) {
 			stored := migrateRead[bool](t, side.builds.database, `select exists (select from search_records where id = $1::uuid)`, search)
-			return stored, stored || len(refusedStatements(news())) > 0
+			return stored, stored || len(refusedStatements(r.unread())) > 0
 		}); !stored {
 			faults = append(faults, fmt.Sprintf("%s, a search through the %s leaves no record", when, name))
 		}
 	}
-	log := news()
-	r.logged += len(log)
-	for _, line := range refusedStatements(log) {
-		faults = append(faults, fmt.Sprintf("%s, the log of the %s names a refused statement: %s", when, name, line))
-	}
-	return faults
+	return append(faults, r.refusals(when)...)
 }
 
 // requireRounds has the build before serve a round after each of migrations. It reports each kind of fault once, at the
-// first migration that shows it.
+// first migration that shows it, also over several calls.
 func (r *rollout) requireRounds(t *testing.T, migrations []pgmigrate.Migration) {
 	t.Helper()
-	told := map[string]bool{}
-	var served time.Duration
 	for _, migration := range migrations {
 		r.apply(t, migration.Version)
-		when, began := "after "+migration.Name, time.Now()
-		faults := r.round(t, when)
-		served += time.Since(began)
-		for _, fault := range faults {
+		when := "after " + migration.Name
+		for _, fault := range r.round(t, when) {
 			kind := orderTime.ReplaceAllString(orderID.ReplaceAllString(strings.ReplaceAll(fault, when, ""), "<id>"), "<time>")
-			if !told[kind] {
-				told[kind] = true
+			if !r.told[kind] {
+				r.told[kind] = true
 				t.Errorf("%s (a later migration with the same fault is not named)", fault)
 			}
 		}
 	}
-	t.Logf("the %s served a round after each of %d migrations, %v a round", r.side.builds.previousName(), len(migrations), served/time.Duration(max(1, len(migrations))))
+	t.Logf("the %s has served %d rounds, %v a round", r.side.builds.previousName(), r.rounds, r.served/time.Duration(max(1, r.rounds)))
 }
 
 const heldOpen = "Held open while the function is replaced."

@@ -173,6 +173,11 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legio
 		switch field := item.Field; {
 		case field == legion.FieldAdmission:
 			filterLegionAdmission(admissions[index], seenKeys)
+			if admissions[index] != nil {
+				// The daemon counted these by the priorities of that time, which nothing here keeps, so no reader who may not see
+				// every project gets the number: one that is left out only beside a hidden holder would tell of it.
+				admissions[index].P0Holders = nil
+			}
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true
 		case field == legion.FieldWaitingOn:
 			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {

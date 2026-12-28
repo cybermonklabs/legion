@@ -200,14 +200,14 @@ func (s *Store) noteRowSecuritySeen(ctx context.Context, since time.Time) error 
 func (s *Store) TurnRowSecurityOff(ctx context.Context) (hidden []string, err error) {
 	err = s.changeRowSecurity(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `select
-			array(select 'the project ' || key || ' is private' from public.projects where visibility = 'private' order by key collate "C")
+			array(select 'the project ' || key || ' is private' from public.projects where visibility is distinct from 'public' order by key collate "C")
 			|| array(select 'the project ' || newest.project_key || ' is being made private' from (
 					select distinct on (project_key) project_key, state from public.project_privacy_preparations
 					order by project_key, revision desc) newest
-				where newest.state in ('preparing', 'committed')
-					and not exists (select from public.projects p where p.key = newest.project_key and p.visibility = 'private')
+				where newest.state is distinct from 'cancelled'
+					and not exists (select from public.projects p where p.key = newest.project_key and p.visibility is distinct from 'public')
 				order by newest.project_key collate "C")
-			|| array(select 'the person ' || email || ' is limited' from public.people where member_kind = 'restricted' order by email collate "C")`,
+			|| array(select 'the person ' || email || ' is limited' from public.people where member_kind is distinct from 'full' order by email collate "C")`,
 		).Scan(&hidden); err != nil {
 			return fmt.Errorf("read what is hidden from somebody: %w", err)
 		}

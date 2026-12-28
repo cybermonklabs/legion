@@ -227,6 +227,8 @@ func (projection DispatchEventProjection) redactDetails(payload map[string]json.
 			return false, nil
 		}
 		delete(payload, "issue")
+		// A retraction's reason is typed on the issue that holds the result.
+		delete(payload, "reason")
 		return true, nil
 	}
 	if projection == dispatchPlanRecorded {

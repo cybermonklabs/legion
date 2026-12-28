@@ -355,7 +355,13 @@ Servers of the release before write rows between two files of a release.
 A row that gets no keys at all is what the key fill looks for, but it skips a row that has keys of an earlier rule.
 So a table whose stamp cannot have its last form yet gets no stamp until then.
 
-`dispatch_privacy_active()` answers whether privacy is active: a project is private, or some project's newest row of `project_privacy_preparations` is `preparing` or `committed`.
+A full member reads each row that has no project, whoever owns it.
+So a copy of an item's words, whose item is not found, does not fall to an owner: `EveryProjectWhen` marks it, and no request reads it once anything is private.
+A table whose rows cannot miss their item, or may keep their owner without it, says why in `Unfound`; `refuseUnstatedSource` refuses an entry that says neither.
+
+`dispatch_privacy_active()` answers whether privacy is active: a project is not `public`, or some project's newest row of `project_privacy_preparations` is not `cancelled`.
+It names the values that hide nothing, so a value that a later migration allows counts as hidden until somebody decides otherwise.
+A migration that allows a new visibility also decides whether `sync_route_roster_session_projects()` records a session that reached such a project: it records only projects that are `private`.
 The grant read (`access.VisibleProjectsSQL`) calls it too, so from the start of a preparation every new request hides rows and reads a stored event's values as the owner, before any project turns private.
 Both functions read `projects` as their owner: a policy on `projects` can call them, and such a policy cannot hide from `dispatch_app` the private project that `dispatch_privacy_active()` looks for.
 

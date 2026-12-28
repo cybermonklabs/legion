@@ -240,7 +240,7 @@ func TestTheKeptCountsFactsReadNoRowInTheUsualCase(t *testing.T) {
 		}
 		return scans, rows
 	}
-	indexes := []string{"projects_private"}
+	indexes := []string{"projects_not_public"}
 	tables := []string{"graph_nodes", "comments", "asks"}
 	type read struct{ scans, rows int64 }
 	before := map[string]read{}

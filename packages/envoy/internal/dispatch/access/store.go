@@ -457,7 +457,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select key, c from projects, unnest(slack_channels) c
-			where visibility = 'private' and key <> $1 and c = any($2)
+			where visibility is distinct from 'public' and key <> $1 and c = any($2)
 			order by c, key limit 1
 		`, key, channels).Scan(&other, &channel)
 	})
@@ -475,7 +475,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 // private, never nil, since a reader takes anything but an array for the answer being down.
 func PrivateProjects(ctx context.Context, q store.Queryer) ([]model.PrivateProjectChannels, error) {
 	rows, err := q.Query(ctx, `
-		select key, slack_channels, slack_channels_changed_at from projects where visibility = 'private' order by key
+		select key, slack_channels, slack_channels_changed_at from projects where visibility is distinct from 'public' order by key
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list the private projects: %w", err)

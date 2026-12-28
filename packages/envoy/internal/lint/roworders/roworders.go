@@ -14,7 +14,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "roworders",
-	Doc:      "reports a statement of a non-test file that locks rows of a table in an order that roworders.Orders does not give for the table",
+	Doc:      "reports a statement of a non-test file of internal/dispatch that locks rows of a table in an order that roworders.Orders does not give for the table",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -26,7 +26,9 @@ var Analyzer = &analysis.Analyzer{
 var Orders = map[string][]string{
 	"agent_sessions":               {"id"},
 	"architecture_sources":         {"id"},
+	"ask_followers":                {"ask_id, session_id"},
 	"asks":                         {"id"},
+	"block_refs":                   {"artifact_id, block_id, to_kind, to_id, kind"},
 	"ci_check_runs":                {"check_run_id"},
 	"ci_check_suites":              {"check_suite_id"},
 	"ci_commit_statuses":           {"lower(repo), head_sha, context"},
@@ -34,7 +36,9 @@ var Orders = map[string][]string{
 	"ci_workflow_runs":             {"run_id, run_attempt"},
 	"delivery_pull_requests":       {`repo collate "c", number`},
 	"document_block_versions":      {"artifact_id"},
+	"document_blocks":              {"artifact_id, block_id"},
 	"embeddings":                   {"kind, id"},
+	"events":                       {"id"},
 	"going_runs":                   {"id"},
 	"graph_nodes":                  {"kind, id", "id"},
 	"merge_window_base_moves_owed": {"base_ref"},
@@ -42,20 +46,26 @@ var Orders = map[string][]string{
 	"podview_metric_cache":         {"session_id"},
 	"pull_request_heads":           {`repo collate "c", number`, `repo collate "c"`},
 	"pull_request_link_reads":      {"number"},
+	"pull_request_window_facts":    {"number"},
+	"refs":                         {"to_kind, to_id"},
 	"user_agent_reply_read":        {"reply_id"},
 	"user_agent_thread_dismissed":  {"message_id"},
 	"user_threads":                 {"thread_id"},
 }
 
-// The generator's own statements take the order from the registry.
-const generated = "internal/dispatch/store/row_security_"
+const (
+	dispatch = "internal/dispatch/"
+	// The generator's own statements take the order from the registry.
+	generated = dispatch + "store/row_security_"
+)
 
 var (
 	rowLock   = regexp.MustCompile(`\bfor (?:no key )?update(?: of (\w+))?( skip locked| nowait)?`)
 	oneRow    = regexp.MustCompile(` limit 1$`)
 	limited   = regexp.MustCompile(` limit \S+$`)
 	qualifier = regexp.MustCompile(`\b[a-z_]\w*\.`)
-	relation  = regexp.MustCompile(`\b(?:from|join) (?:only )?(?:"?public"?\.)?"?(\w+)"?(?: as)?(?: (\w+))?`)
+	relation  = regexp.MustCompile(`\b(?:from|join) (?:only )?(?:"?public"?\.)?"?(\w+)"?`)
+	renamed   = regexp.MustCompile(`^(?: as)? (\w+)`)
 )
 
 type lock struct{ table, order string }
@@ -88,22 +98,26 @@ func locksOf(statement string) []lock {
 	return found
 }
 
+// tableOf reads which table the lock takes. It answers none for a part of a statement that names only the table's alias:
+// the statement that holds the part is read whole.
 func tableOf(before, alias string) string {
-	relations := relation.FindAllStringSubmatch(before, -1)
+	relations := relation.FindAllStringSubmatchIndex(before, -1)
 	slices.Reverse(relations)
-	for _, each := range relations {
-		if alias == "" || each[2] == alias || each[1] == alias {
-			return each[1]
+	for _, at := range relations {
+		table := before[at[2]:at[3]]
+		as := renamed.FindStringSubmatch(before[at[1]:])
+		if alias == "" || table == alias || as != nil && as[1] == alias {
+			return table
 		}
 	}
-	return alias
+	return ""
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	for _, file := range folded.Files {
 		site, ok := report.SiteOf(pass, file.Syntax.Package)
-		if file.Test || !ok || strings.HasPrefix(site.Path, generated) {
+		if file.Test || !ok || !strings.HasPrefix(site.Path, dispatch) || strings.HasPrefix(site.Path, generated) {
 			continue
 		}
 		seen := map[string]bool{}
