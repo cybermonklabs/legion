@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -89,6 +90,13 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 		return ""
 	}
 	return " and " + strings.Join(predicates, " and ")
+}
+
+// historyViewer binds the viewer of a person's history reads: the visibility argument resolved,
+// in the read's own snapshot, from the request's credential bound at parameter
+// (access.ResolveArgumentSQL); inboxViewer reads it.
+func historyViewer(parameter string) string {
+	return `ask_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`
 }
 
 func historyRoot(issue string) string {

@@ -76,7 +76,7 @@ var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
 var (
-	myAnswersVisibility = `ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$5") + ` as arg)`
+	myAnswersVisibility = historyViewer("$5")
 	myAnswersAskVisible = access.ItemOwnerClause("a.issue_key", "a.artifact_id", inboxViewer)
 )
 

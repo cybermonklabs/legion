@@ -294,6 +294,7 @@ var sightHeldUntilPrivate = map[string]string{
 	"GET /api/v1/me/answers":    "readMyAnswers holds each row to the projects its caller's credential sees (access.ItemOwnerClause)",
 	"GET /api/v2/me/answers":    "readMyAnswers holds each row to the projects its caller's credential sees (access.ItemOwnerClause)",
 	"GET /api/v1/me/agreements": "readMyAgreements holds each mark to the projects its caller's credential sees (access.ItemOwnerClause)",
+	"GET /api/v1/me/reviews":    "readMyReviews holds each review to the projects its caller's credential sees",
 }
 
 func sightWalkClass(route apiRoute) sightClass {

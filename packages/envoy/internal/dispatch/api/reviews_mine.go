@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -48,15 +49,22 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+var myReviewsVisible = access.DocumentClause("ar", inboxViewer)
+
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
 	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
 		return response, err
 	}
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		return response, err
+	}
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, credential}
 	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+ with `+historyViewer("$4")+`
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
@@ -76,7 +84,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
    (review.ask_id is null and review.kind = 'person'
      and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)
    or (review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1)
- ) `+where+`
+ ) and `+myReviewsVisible+` `+where+`
  order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc
  limit $2 offset $3`, args...)
 	if err != nil {
