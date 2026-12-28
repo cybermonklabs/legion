@@ -835,7 +835,7 @@ notices and wakes. It names each stream, holds one consumer, the watch on the le
 `envoy_fanout`, which holds the key of the wakes. Of `envoy_role_groups` it writes the two groups'
 records alone, to put back a spoiled value. It deletes a key of the leases, the succession or the groups
 with a purge of that key's values, which leaves no marker, so it may purge those three streams and the
-mailboxes'. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
+mailboxes', any key of them, since that right names no key. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
 user sits in `ROLE`.
 
 List at most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's

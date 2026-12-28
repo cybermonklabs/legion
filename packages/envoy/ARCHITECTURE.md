@@ -473,7 +473,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
-  Its text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
