@@ -22,6 +22,7 @@ Its `between` step runs once the terminal shows the old conversation, so after C
 Each registered start checks the serving mode, SHA-256 of the running engine, NATS identity `session/<thread>` and listener `broker_token: true`.
 It compares the engine's bytes and not its path, because Codex can run its shared server from a copy.
 The host builds a private environment that forces broker trades and contains no inherited caller credentials or shared bearer fallback.
+`reachDispatchBy` gives the host a [route of its own](host-records-dispatch-gate.md) to Dispatch from its next start on.
 
 `control` and `clearControl` manage the opt-in production seam file.
 `queue` runs the pinned CLI apart from the plugin and retains its exit code, signal and streams.

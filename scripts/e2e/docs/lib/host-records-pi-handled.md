@@ -12,7 +12,7 @@ It lets the busy reply end only once the plugin has looked for each of them, and
 `twoRoutes` requires one event delivered through topic and direct routes to show once in either order, including while handling is pending.
 
 `manyRecords` adds 20,001 synthetic completion records as load to a stopped journal; the oldest and subsequent messages under test are real.
-`laterAttempts` ages saved record times by 71 and then 73 hours without moving the process clock.
+`laterAttempts` ages the message's journal lines and its records by 71 and then 73 hours without moving the process clock.
 `modelWaitsForLine` locks the isolated SQL session row and requires no saved message or provider exposure while progress continues.
 `streamRestored` uses JetStream's own snapshot/restore and requires suppression to survive reused stream sequences.
 The enclosing runner checks provider-before-save violations and owns cleanup.
