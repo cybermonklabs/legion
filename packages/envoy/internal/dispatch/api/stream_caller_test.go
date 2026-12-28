@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -21,12 +22,14 @@ import (
 
 type endableSignIn struct {
 	identity.Identity
-	asked atomic.Int64
-	ended atomic.Bool
+	asked  atomic.Int64
+	ended  atomic.Bool
+	asking func()
 }
 
 func (e *endableSignIn) Login(r *http.Request) (string, error) {
 	e.asked.Add(1)
+	e.asking()
 	if e.ended.Load() {
 		return "", identity.ErrNoIdentity
 	}
@@ -35,15 +38,21 @@ func (e *endableSignIn) Login(r *http.Request) (string, error) {
 
 type startedSink struct {
 	*goingStreamSink
-	started chan struct{}
-	wrote   func()
+	started   chan struct{}
+	wrote     func()
+	unflushed bytes.Buffer
 }
 
 func (s *startedSink) WriteHeader(int) { close(s.started) }
 
 func (s *startedSink) Write(p []byte) (int, error) {
 	defer s.wrote()
-	return s.goingStreamSink.Write(p)
+	return s.unflushed.Write(p)
+}
+
+func (s *startedSink) Flush() {
+	_, _ = s.unflushed.WriteTo(s.goingStreamSink)
+	s.goingStreamSink.Flush()
 }
 
 // An event stream asks for its caller's sign-in again and again, also while its run says nothing,
@@ -51,13 +60,16 @@ func (s *startedSink) Write(p []byte) (int, error) {
 // read outlasted the sign-in is not sent, nor is one that follows, in the same read, the frame
 // during whose write the sign-in ended: a client holds that write for as long as it reads nothing.
 // Neither is an answer's withdrawal, where the sign-in ended during the write of the run's ending,
-// nor a quiet command run's keepalive.
+// nor a quiet command run's keepalive. Each frame leaves the server right after its question, so no
+// question comes while one is written and not flushed: it would wait for the answer, and go out
+// after the sign-in ended, once the stream returned.
 //
 // Controls: a stream that asks nothing is open until its run ends; the command run's stream that
 // asks before its frames alone never asks while its run says nothing, and one that asks at each
 // read of its run besides asks every 15 seconds, later than a sign-in may last; one that asks before
 // its read alone sends the frame; one that asks once for all the frames of a read sends them all;
-// and one that asks no more once it holds a withdrawal, or before a keepalive, sends that.
+// one that asks no more once it holds a withdrawal, or before a keepalive, sends that; and a command
+// run's that flushes once for all the frames of a read holds the first while it asks for the second.
 func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	t.Parallel()
 	type stream struct {
@@ -107,13 +119,18 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	}
 	endable := func(s stream) *endableSignIn {
-		signIn := &endableSignIn{Identity: s.served.deps.Identity}
+		signIn := &endableSignIn{Identity: s.served.deps.Identity, asking: func() {}}
 		s.served.deps.Identity = signIn
 		return signIn
 	}
-	open := func(t *testing.T, s stream, wrote func()) (*startedSink, <-chan struct{}) {
+	open := func(t *testing.T, s stream, signIn *endableSignIn, wrote func()) (*startedSink, <-chan struct{}) {
 		t.Helper()
-		sink := &startedSink{&goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 1)}, make(chan struct{}), wrote}
+		sink := &startedSink{goingStreamSink: &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 1)}, started: make(chan struct{}), wrote: wrote}
+		signIn.asking = func() {
+			if held := sink.unflushed.String(); held != "" {
+				t.Errorf("the stream asks for its caller while it holds %q, written and not flushed", held)
+			}
+		}
 		request := httptest.NewRequest(http.MethodGet, s.path, nil)
 		request.Header.Set(identity.UserHeader, "alice")
 		served := make(chan struct{})
@@ -164,7 +181,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			var reads atomic.Int64
 			s := row.start(t, &reads)
 			signIn := endable(s)
-			sink, served := open(t, s, func() {})
+			sink, served := open(t, s, signIn, func() {})
 			admitted := signIn.asked.Load()
 			waitUntil(t, "three checks of the stream's caller, besides one for each read of a command run", func() bool {
 				return signIn.asked.Load()-admitted-reads.Load() >= 3
@@ -193,7 +210,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		var read atomic.Bool
 		held.when = func(context.Context, *pgx.Conn) bool { return read.Swap(true) }
 		signIn := endable(s)
-		sink, served := open(t, s, func() {})
+		sink, served := open(t, s, signIn, func() {})
 		admitted := signIn.asked.Load()
 		waitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.armed.Store(true)
@@ -233,7 +250,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			t.Parallel()
 			s := row.start(t)
 			signIn := endable(s)
-			sink, served := open(t, s, func() { signIn.ended.Store(true) })
+			sink, served := open(t, s, signIn, func() { signIn.ended.Store(true) })
 			testwait.Receive(t, "the stream to end", served)
 			if sent := sink.text(); strings.Count(sent, "event: ") != 1 || !strings.Contains(sent, "The ferry") {
 				t.Errorf("the stream sent %q, want the first of its two frames alone", sent)
@@ -257,7 +274,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		signIn := endable(s)
 		ending.when = func(context.Context, *pgx.Conn) bool { signIn.ended.Store(true); return false }
 
-		sink, served := open(t, s, func() {})
+		sink, served := open(t, s, signIn, func() {})
 		testwait.Receive(t, "the stream to end", served)
 		if !signIn.ended.Load() {
 			t.Fatal("the stream ended without writing its run's ending, so the row does not show what it sends after")
@@ -275,7 +292,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		say(t, s, id, "The ferry")
 		signIn := endable(s)
 		due := waits.Now().Add(goingRunStreamIdle)
-		sink, served := open(t, s, func() { waits.Advance(write) })
+		sink, served := open(t, s, signIn, func() { waits.Advance(write) })
 		waits.AwaitArmedAt(t, "the keepalive, counted from the end of the frame's write,", due.Add(write))
 		waits.Set(due.Add(-write))
 		waits.AwaitArmedCountAt(t, "the last checks before the keepalive", due, 2)

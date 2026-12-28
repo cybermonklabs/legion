@@ -384,7 +384,7 @@ type Deps struct {
 	// between two reads of the record for the frames its run stored since the last
 	// (streamGoingAnswer), and what a command run's stream measures its checks and its keepalive
 	// on (streamGoingRunEvents). Nil is clock.Real(), as a deployment leaves it; only a test sets
-	// another, a clocktest fake it moves to each poll a stream has armed. It is not Clock, so a
+	// another, a clocktest fake it moves past the waits a stream has armed. It is not Clock, so a
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.
 	GoingStreamPollClock clock.Clock

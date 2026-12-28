@@ -356,8 +356,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	stream := http.NewResponseController(w)
-	if err := stream.Flush(); err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		return
 	}
 	waits := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
@@ -375,18 +374,12 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		for _, frame := range frames {
-			if s.callerStillResolves(r) != nil {
-				return false
-			}
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
+			if !s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Name, frame.Data) {
 				return false
 			}
 			after = frame.Sequence
 		}
 		if len(frames) > 0 {
-			if err := stream.Flush(); err != nil {
-				return false
-			}
 			idle.Reset(goingRunStreamIdle)
 		}
 		if len(frames) == goingrun.FrameBatch {
@@ -410,10 +403,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 				callerCheck.Took()
 				callerCheck.Next()
 			case <-idle.C():
-				if s.callerStillResolves(r) == nil {
-					_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
-					_ = stream.Flush()
-				}
+				s.sendFrame(w, r, "event: keepalive\ndata: {}\n\n")
 				return false
 			case <-r.Context().Done():
 				return false

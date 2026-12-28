@@ -100,7 +100,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A credential that has ended stops what it opened within ten seconds: a socket, an event stream, and a write whose body is still arriving.
   A request's caller is resolved before its body is read, and no limit is set on how long a client takes to send one, so an answer given once would let a revoked credential write for as long as its holder kept a body open.
   Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`), but for a command bar change that its person approved, which carries no credential and whose transaction checks that person's grant.
-  The question comes last, after every wait and just before what it guards, since the credential can end during any wait.
+  A body asks at the bytes that come a second or more after the last answer, and a socket's checks run each second beside its frames.
+  An event stream sends its header before its first read of the run, and after that asks, writes and flushes each frame with nothing between, since the credential can end during any wait (`sendFrame`; a draft's stream reads and asks before each of its frames).
   A new event stream, and a route outside the table that reads a body, has to ask for itself (`callerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 

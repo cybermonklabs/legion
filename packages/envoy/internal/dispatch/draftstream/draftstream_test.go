@@ -128,35 +128,63 @@ func TestServeEndsAtItsBound(t *testing.T) {
 	}
 }
 
-type slowReader struct {
+type heldReader struct {
 	*httptest.ResponseRecorder
-	took func()
+	wrote, flushed func()
 }
 
-func (r slowReader) Write(p []byte) (int, error) {
-	defer r.took()
+func (r heldReader) Write(p []byte) (int, error) {
+	defer r.wrote()
 	return r.ResponseRecorder.Write(p)
 }
 
-// A client that takes a draft past the stream's bound gets no end that no read permitted: the read
-// after the draft judges it again, and one that fails ends the stream with no end frame.
+func (r heldReader) Flush() { r.flushed() }
+
+// A client that holds the stream gets no frame that no read permitted. The first flush sends the
+// header, which waits for the rest of the request's body, so it comes before the first read. A
+// client that takes a draft past the stream's bound gets the end from a read of its own: one that
+// fails sends none.
 //
-// Control: a stream that sends the end of the bound with the draft of the same read sends it here.
-func TestServeSendsNoEndThatNoReadPermitted(t *testing.T) {
+// Controls: a stream that flushes its header with its first frame sends the draft that was read
+// before the wait, and one that sends the end of the bound with the draft of the same read sends it
+// here.
+func TestServeSendsNothingThatNoReadPermitted(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
-	fake.MoveAtEachArm(t)
-	client := slowReader{httptest.NewRecorder(), func() { fake.Advance(time.Minute) }}
-	reads := 0
-	draftstream.Serve(client, httptest.NewRequest(http.MethodGet, "/", nil), draftstream.Options{Poll: 200 * time.Millisecond, Bound: time.Minute, Clock: fake},
-		func(context.Context) (json.RawMessage, bool, error) {
-			if reads++; reads > 1 {
-				return nil, false, errors.New("the reader's sign-in has ended")
+	const draft, end = "event: draft\ndata: {\"body\":\"Ship\"}\n\n", "event: end\ndata: {}\n\n"
+	for _, row := range []struct {
+		name        string
+		holdsHeader bool
+		ends        bool
+		reads       int
+		want        string
+	}{
+		{name: "the sign-in ends while the client holds the header", holdsHeader: true, ends: true, reads: 1, want: ""},
+		{name: "the sign-in ends while the client takes a draft past the bound", ends: true, reads: 2, want: draft},
+		{name: "the client takes a draft past the bound and is still signed in", reads: 2, want: draft + end},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+			fake.MoveAtEachArm(t)
+			ended := false
+			hold := sync.OnceFunc(func() { ended = row.ends; fake.Advance(time.Minute) })
+			client := heldReader{httptest.NewRecorder(), hold, func() {}}
+			if row.holdsHeader {
+				client.wrote, client.flushed = client.flushed, client.wrote
 			}
-			return json.RawMessage(`{"body":"Ship"}`), false, nil
+			reads := 0
+			draftstream.Serve(client, httptest.NewRequest(http.MethodGet, "/", nil), draftstream.Options{Poll: 200 * time.Millisecond, Bound: time.Minute, Clock: fake},
+				func(context.Context) (json.RawMessage, bool, error) {
+					reads++
+					if ended {
+						return nil, false, errors.New("the reader's sign-in has ended")
+					}
+					return json.RawMessage(`{"body":"Ship"}`), false, nil
+				})
+			if got := client.Body.String(); got != row.want || reads != row.reads {
+				t.Errorf("the stream read its run %d times and sent %q, want %d and %q", reads, got, row.reads, row.want)
+			}
 		})
-	if got, want := client.Body.String(), "event: draft\ndata: {\"body\":\"Ship\"}\n\n"; got != want {
-		t.Errorf("the stream sent %q, want the draft alone, %q", got, want)
 	}
 }
 
