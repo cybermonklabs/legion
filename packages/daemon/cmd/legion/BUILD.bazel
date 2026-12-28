@@ -1,3 +1,5 @@
+# gazelle:build_tags legion_move_fixture
+# gazelle:build_tags legion_prepush_fixture
 # gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
@@ -153,6 +155,7 @@ go_test(
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
+        "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep

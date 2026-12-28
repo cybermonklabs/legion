@@ -91,10 +91,12 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		lines.WriteString(update.Line())
 		lines.WriteString("\n")
 	}
-	return g.shared(ctx, what, child{
-		argv:  []string{"bash", check.path, req.Remote, req.URL},
-		dir:   req.Dir,
-		stdin: strings.NewReader(lines.String()),
+	return g.sharedPush(ctx, req, what, func() child {
+		return child{
+			argv:  []string{"bash", check.path, req.Remote, req.URL},
+			dir:   req.Dir,
+			stdin: strings.NewReader(lines.String()),
+		}
 	})
 }
 
