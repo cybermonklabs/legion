@@ -1,7 +1,7 @@
 The owner leaves the end of an earlier mark under its suspended agent.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -215,7 +215,7 @@
+@@ -228,7 +228,7 @@
        else if (r.st == "running" or r.isOver) afterMark(x, p, op)
        else if (isIts and op.mark.st == "ended")
          afterMark(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isOver: true }), p, op)

@@ -11,17 +11,17 @@ module suspended_marks_owner_test {
     .then(gives("P")).then(asks("P", "mark")).then(mails).then(marks("P")).then(hearsBoth("P"))
     .expect(frozenMissedNothing)
 
-  // P is about to end the first mark. Its successor Q has set a second one and frozen the agent.
-  run endWithoutItsConditionTest = from(late).then(steps("P", 1))
+  // P is about to end the first mark. Its successor Q has ended it, set a second one and frozen the agent.
+  run endWithoutItsConditionTest = from(late).then(steps("P", 1)).then(asks("Q", "mark"))
     .then(freezes("Q")).then(steps("P", 1)).then(claims)
     .expect(markedKeepsRole)
-  run endJudgedBeforeTheKeyTest = from(late)
+  run endJudgedBeforeTheKeyTest = from(late).then(asks("Q", "mark"))
     .then(freezes("Q")).then(steps("P", 2)).then(claims)
     .expect(markedKeepsRole)
 
   // The servers lose the first mark without a word, and Q's new mark gets its number. So P's end takes Q's
   // mark away, which the design accepts until Q's next pass. The new mark itself counts as any other.
-  run endAfterAQuietLossTest = from(late).then(steps("P", 1)).then(do(loseQuietly(w, "a"))).then(freezes("Q"))
+  run endAfterAQuietLossTest = from(late).then(steps("P", 1)).then(do(loseQuietly(w, "a"))).then(asks("Q", "mark")).then(freezes("Q"))
     .expect(w.quiet == Set() and kept(w, "a"))
     .then(steps("P", 1))
     .expect(not(kept(w, "a")))
@@ -30,8 +30,9 @@ module suspended_marks_owner_test {
     .then(asks("Q", "mark"))
     .expect(w.quiet == Set() and kept(w, "a"))
 
-  // The servers lose Q's mark without a word, and the first mark stands again until P ends it.
-  run endOfAnOlderMarkAfterAQuietLossTest = from(late).then(steps("P", 1)).then(freezes("Q")).then(do(loseQuietly(w, "a")))
+  // Q finds nothing at a server that is behind, and writes over the first mark. The servers lose Q's mark without a
+  // word, and the first one stands again until P ends it.
+  run endOfAnOlderMarkAfterAQuietLossTest = from(late).then(steps("P", 1)).then(whole(lookAtMark(w, "Q", NO_MARK), "Q")).then(freezes("Q")).then(do(loseQuietly(w, "a")))
     .expect(w.marks.get("a").id == 1 and kept(w, "a"))
     .then(steps("P", 1)).then(claims)
     .expect(markedKeepsRole and not(w.lease.get("a").held))
@@ -88,4 +89,20 @@ module suspended_marks_owner_test {
   run startingAgentIsNotMarkedAgainTest = from(alone).then(mails).then(looks("F")).then(asks("P", "mail"))
     .then(do(startAgent(w, "P"))).then(do(loseQuietly(w, "a"))).then(rests)
     .expect(markedKeepsRole)
+
+  // No server can read a value in front of the mark, so the owner's reader does not bring it. The agent has
+  // reported back.
+  run owedEndIsDroppedTest = from({ ...asleep, isDeaf: true }).then(mails).then(looks("F")).then(asks("P", "mail"))
+    .then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, "P")))
+    .expect(isOwed(w.records.get("a")) and kept(w, "a"))
+    .then(rests)
+    .expect(endNotRefusedForGood)
+
+  // The owner gives a suspend up and asks for the next one before it has ended the mark of the first, then gives that
+  // one up too.
+  run suspendForgetsAnOwedEndTest = from({ ...ready, isDeaf: true }).then(marks("P")).then(gives("P"))
+    .then(do(suspend(w, "P"))).then(gives("P"))
+    .expect(kept(w, "a"))
+    .then(rests)
+    .expect(endNotRefusedForGood)
 }

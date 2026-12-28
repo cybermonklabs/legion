@@ -1,12 +1,12 @@
 The owner ends the mark once it has started the agent.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -211,7 +211,7 @@
+@@ -223,7 +223,7 @@
      val isIts = op.mark.st != "missing" and op.mark.id == r.id
      if (op.at == 1) {
        if (isAll and r.store == op.n) drop(x, p)
--      else if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, verdict: "end" })
-+      else if (Set("running", "started").contains(r.st) and op.mark.st == "stands") go(x, p, { ...op, verdict: "end" })
+-      else if (r.st == "running" and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
++      else if (Set("running", "started").contains(r.st) and op.mark.st == "stands") go(x, p, { ...op, was: r.id, verdict: "end" })
+       else if (isOwed(r)) afterMark(noteStray(setRecord(x, op.s, { ...r, isOver: true }), op.s), p, op)
        else if (r.st == "running" or r.isOver) afterMark(x, p, op)
        else if (isIts and op.mark.st == "ended")
-         afterMark(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isOver: true }), p, op)

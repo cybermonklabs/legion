@@ -28,6 +28,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   So a look brings the key's value, an older one, or nothing.
   What the owner's reader brings is judged like a look, and what it does not bring says nothing.
   The owner judges each value by the agent's record alone, and remembers no key.
+  Its reader can stop before a value that no server can read, and then it brings no mark at all.
 
 ## What is searched whole, and what by chance
 
@@ -116,7 +117,7 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - The owner looks a second time at an answer that is missing or older than the one in its record before it starts the agent for it.
   The model starts the agent at once, which allows more orders.
-  In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second.
+  In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and an owed end is over after one look that finds no mark that stands.
 
 - The store of marks has room.
   A full one refuses a mark, and its agent stays awake, or an end, which is tried again.
@@ -132,6 +133,10 @@ The third case that the design accepts, a loss of the role service's leases toge
   Then neither a list nor a place is left.
 
 - A message that the log loses by its age before fan-out copied it.
+
+- A mark that an old process of the owner writes over an agent at rest, while the owner's reader brings no mark.
+  The record owes no end then, so the mark stands until the value that stops the reader is repaired.
+  The alert on values that cannot be read tells the operator.
 
 - A mark under a name that is not the session's owner, the move of a session or of a role group, and the switch that turns suspends off.
 

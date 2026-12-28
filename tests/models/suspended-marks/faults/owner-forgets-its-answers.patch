@@ -1,7 +1,7 @@
 The owner takes any "nothing waits" for the one on which it froze the agent.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -185,7 +185,7 @@
+@@ -195,7 +195,7 @@
      val r = x.records.get(op.s)
      val kept = if (op.kind == "mail") { ...r, mail: op.answer } else { ...r, roles: op.answer }
      val isFull = kept.mail.st == "none" and kept.roles.st == "none"

@@ -1,7 +1,7 @@
 The owner writes a mark again under the id that its record holds.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -216,6 +216,7 @@
+@@ -229,6 +229,7 @@
        else if (isIts and op.mark.st == "ended")
          afterMark(setRecord({ ...x, told: x.told.union(Set(op.s)) }, op.s, { ...wake(x, op.s).records.get(op.s), isOver: true }), p, op)
        else if (isIts and not(isAll)) drop(x, p)

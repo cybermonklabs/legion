@@ -29,7 +29,7 @@ module suspended_marks_small {
     if (op.kind == "idle") op
     else { ...op, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
       id: if (op.verdict == "end" or op.at > 3) 0 else op.id, gen: 1,
-      was: if (op.verdict == "again" and op.at < 4 and op.was == x.records.get("a").id) op.was else 0 }
+      was: if (Set("again", "end").contains(op.verdict) and op.at < 4 and op.was == x.records.get("a").id) op.was else 0 }
   }
   // Answers of one content are told apart by their order alone.
   pure def plainAnswer(answers: Set[S::Answer], a: S::Answer): S::Answer =
@@ -39,7 +39,7 @@ module suspended_marks_small {
     answers.filter(a => r.st == "suspending" and r.id > 0 and a.st != "missing" and a.id == r.id)
   pure def plainRecord(r: S::Record): S::Record = {
     val isKept = r.st == "suspending" or r.st == "suspended"
-    { ...r, id: if (r.st == "running") 0 else r.id, isOver: r.isOver and r.st != "running",
+    { ...r, id: if (S::isAtRest(r)) 0 else r.id, isOver: r.isOver and not(S::isAtRest(r)),
       mail: if (isKept) r.mail else S::NO_ANSWER, roles: if (isKept) r.roles else S::NO_ANSWER }
   }
   pure def plain(from: S::World): S::World = {
@@ -60,6 +60,7 @@ module suspended_marks_small {
     { ...x,
       news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
       age: 0, seen: Set(), ended: Set(), owed: x.owed, gap: S::ready.gap, told: if (r.st == "running") Set() else x.told,
+      strays: if (S::isAtRest(r) or (r.st == "suspending" and r.id == 0)) x.strays.intersect(Set("a")) else Set(),
       lists: S::ready.lists, passed: S::ready.passed, nextSig: S::ready.nextSig, nextId: ids.size(),
       seqs: x.seqs.set("log", S::ready.passed).set("marks", if (m.rev == x.seqs.get("marks")) 2 else 3)
         .set("fanout", mails.size()).set("roles", roles.size()),
@@ -101,9 +102,11 @@ module suspended_marks_small {
     val after = S::through(S::claim(S::goSilent(S::w, "a"), "a"), "claim")
     all { after.broken != Set(), becomes(after) }
   }
-  // What the parts come to once all of them run is looked at in every state.
+  // What the parts come to once all of them run is looked at in every state, also with an owner whose reader
+  // brings no mark.
   action rests = {
-    val after = S::restsWell(S::w)
+    nondet isDeaf = Set(false, true).oneOf()
+    val after = S::restsWell({ ...S::w, isDeaf: isDeaf })
     all { after.broken != Set(), becomes(after) }
   }
   action step = any {

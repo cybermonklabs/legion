@@ -2312,6 +2312,18 @@
           "tests": ["ownerOnlyHearsItsReaderTest"]
         },
         {
+          "name": "owed-end-is-dropped",
+          "patch": "tests/models/suspended-marks/faults/owed-end-is-dropped.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["owedEndIsDroppedTest"]
+        },
+        {
+          "name": "suspend-forgets-an-owed-end",
+          "patch": "tests/models/suspended-marks/faults/suspend-forgets-an-owed-end.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["suspendForgetsAnOwedEndTest"]
+        },
+        {
           "name": "older-end-is-left",
           "patch": "tests/models/suspended-marks/faults/older-end-is-left.patch",
           "violates": "holdsAtEachStep",
@@ -2380,7 +2392,9 @@
                 "older-end-is-left",
                 "end-is-not-noted",
                 "complete-before-the-marks",
-                "starting-agent-is-not-marked-again"
+                "starting-agent-is-not-marked-again",
+                "owed-end-is-dropped",
+                "suspend-forgets-an-owed-end"
               ]
             }
           ]
