@@ -146,6 +146,27 @@ supplies it. A time-cut token cannot read the present-only directory.
 
 ## The commands
 
+An issue summary from `dispatch read --issue <KEY>` or `dispatch read --ref dispatch://<KEY>` shows up to 10 incoming rows under `Referenced by:`.
+When the graph read succeeds and more rows are available, the summary gives the omitted count and a command to continue.
+Use `dispatch read --issue <KEY> --view backlinks --limit 10 --offset 0` to read just the first page of those rows.
+The limit can be 1 to 100 and defaults to 10.
+The offset defaults to 0.
+For a positive offset, copy the displayed command with its `--cursor`.
+Each page reads the current graph with your credentials.
+If the ordered rows have changed, the client stops the walk and prints a command to restart at offset zero.
+Use the backlinks view with a live issue and omit the event and history flags.
+A token limited to a past time cannot read backlink pages.
+
+If the issue’s scoped references read fails and a separate read of the incoming links set on purpose succeeds, the summary prints up to 10 of those links and the exact number omitted.
+It gives a filtered `dispatch api --path` command to read all of those links and an offset-zero command to retry the complete backlink list, including text and document links.
+If the separate incoming read also fails, use the printed offset-zero command to retry the scoped read.
+Outgoing links still appear under `Links:` when their separate read succeeds.
+
+Backlink pages require the server's scoped issue graph.
+Deploy server support to every serving node and ensure every supported rollback version provides it before releasing clients that use it.
+During a rolling release, a server without that support still answers the ordinary issue summary and marks the graph sections unavailable.
+If a backlink page reaches an older server or the scoped read times out, it gives an offset-zero command to restart once the scoped read is available.
+
 Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
 It follows all pages and identifies each task by its issue and block ID.
 It lists tasks after their prerequisites, groups cycles, and marks unscheduled tasks.

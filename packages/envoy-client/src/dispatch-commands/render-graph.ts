@@ -11,7 +11,7 @@ import type {
 } from "@legion/contracts";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
-import type { DispatchClient, GraphReferencesQuery } from "../dispatch-http";
+import { DispatchServiceError, type DispatchClient, type GraphReferencesQuery } from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { LEFT_OUT, type LeftOutPart, type ReadCut } from "./as-of";
@@ -19,8 +19,12 @@ import { dispatchAnswered } from "./failures";
 import { attributeValueText } from "./one-line-json";
 
 export type EdgeDirection = "in" | "out";
+export type GraphSection = {
+  readonly node: GraphNode;
+  readonly edges?: readonly GraphEdge[] | null;
+};
 
-function referenceLines(read: GraphReferences | string, direction: EdgeDirection): string[] {
+function referenceLines(read: GraphSection | string, direction: EdgeDirection): string[] {
   if (typeof read === "string") return [`- ${read}`];
   const edges = read.edges ?? [];
   if (edges.length === 0) return ["- none"];
@@ -48,13 +52,14 @@ export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const relation =
     edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
   const words = direction === "out" ? relation : inboundWords([relation]);
-  const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
-  const excerpt =
-    node.deleted_at == null
-      ? node.edited_at == null
+  const head = edge.excerpt === undefined ? [] : [textHead(edge.excerpt.text)];
+  const detail =
+    node.deleted_at != null
+      ? [deletedMark(node.deleted_at, node.deleted_by)]
+      : node.edited_at == null
         ? head
-        : `${head}${editedMark(node.edited_at)} · `
-      : `${deletedMark(node.deleted_at, node.deleted_by)} · `;
+        : [...head, editedMark(node.edited_at)];
+  if (edge.created_at !== undefined) detail.push(edge.created_at);
   const block = edge.block === undefined ? "" : ` (block ${edge.block.ref ?? edge.block.id})`;
   const parent = node.parent ?? undefined;
   const item =
@@ -65,7 +70,8 @@ export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
     item === undefined
       ? `${node.kind} ${node.ref ?? node.id}`
       : `${item.kind} ${item.ref ?? item.id} block ${node.block_id ?? node.id}`;
-  return `- ${words} ${source} (${excerpt}${edge.created_at})${block}`;
+  const description = detail.length === 0 ? "" : ` (${detail.join(" · ")})`;
+  return `- ${words} ${source}${description}${block}`;
 }
 
 function unavailableReason(error: unknown): string {
@@ -93,12 +99,25 @@ export function graphReferences(
   return presentOrUnavailable(cut, LEFT_OUT.graph, () => client.getReferences(query));
 }
 
-export function issueReferencesOrUnavailable(
+export function canRecoverIssueReferences(error: unknown): boolean {
+  if (!(error instanceof DispatchServiceError)) return true;
+  const { status } = error;
+  return status >= 500 || status === 408 || status === 429 || (status === 404 && !error.fromDispatch);
+}
+
+export async function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
   cut?: ReadCut
-): Promise<IssueReferencesAnswer | string> {
-  return presentOrUnavailable(cut, LEFT_OUT.issueReferences, () => client.getIssueReferences(key));
+): Promise<{ answer: IssueReferencesAnswer | string; tryGraphFallback: boolean }> {
+  if (cut !== undefined) {
+    return { answer: cut.leave(LEFT_OUT.issueReferences), tryGraphFallback: false };
+  }
+  try {
+    return { answer: await client.getIssueReferences(key, true), tryGraphFallback: false };
+  } catch (error) {
+    return { answer: unavailableReason(error), tryGraphFallback: canRecoverIssueReferences(error) };
+  }
 }
 
 export function issueCoverageOrReason(
@@ -122,8 +141,8 @@ export async function graphSections(
 }
 
 export function graphSectionLines(
-  incoming: GraphReferences | string,
-  outgoing: GraphReferences | string,
+  incoming: GraphSection | string,
+  outgoing: GraphSection | string,
   referencedBy: readonly string[] = referenceLines(incoming, "in")
 ): string[] {
   return [

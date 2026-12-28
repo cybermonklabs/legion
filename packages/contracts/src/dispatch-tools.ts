@@ -22,6 +22,7 @@ import {
   ASK_URGENCIES,
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
+  DEFAULT_ISSUE_BACKLINKS_LIMIT,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_COMPONENTS_MODES,
@@ -643,10 +644,14 @@ const READ_MESSAGE_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
-const READ_VIEWS = ["plan"] as const;
+const READ_VIEWS = ["plan", "backlinks"] as const;
+const MAX_ISSUE_BACKLINKS_LIMIT = 100;
 const READ_VIEW_RULE =
-  "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+  "Use view plan or backlinks with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
+const READ_BACKLINK_PAGE_RULE = "--limit, --offset and --cursor need --view backlinks.";
+const READ_BACKLINK_CURSOR_RULE =
+  "Use --offset 0 to start, or copy the displayed command with both a positive --offset and its --cursor.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_BACKLINK_PAGE_RULE} ${READ_BACKLINK_CURSOR_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -667,6 +672,9 @@ function readProblem(value: unknown): string | undefined {
     readonly ref?: unknown;
     readonly history?: unknown;
     readonly view?: unknown;
+    readonly limit?: unknown;
+    readonly offset?: unknown;
+    readonly cursor?: unknown;
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
@@ -684,6 +692,11 @@ function readProblem(value: unknown): string | undefined {
       input.events === undefined &&
       input.all_events === undefined &&
       input.as_of === undefined);
+  const pageKept =
+    input.view === "backlinks" ||
+    (input.limit === undefined && input.offset === undefined && input.cursor === undefined);
+  const needsCursor = typeof input.offset === "number" && input.offset > 0;
+  const cursorKept = input.view !== "backlinks" || needsCursor === (input.cursor !== undefined);
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -695,6 +708,8 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [pageKept, READ_BACKLINK_PAGE_RULE],
+      [cursorKept, READ_BACKLINK_CURSOR_RULE],
     ]);
   }
   const alone =
@@ -707,6 +722,8 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [pageKept, READ_BACKLINK_PAGE_RULE],
+    [cursorKept, READ_BACKLINK_CURSOR_RULE],
   ]);
 }
 
@@ -2887,7 +2904,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
   {
     name: "dispatch_read",
     order: 4200,
-    example: { issue: "DSP-1" },
+    example: { issue: "DSP-1", view: "backlinks", offset: 0 },
     description:
       "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
@@ -2900,6 +2917,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Coverage gaps do not fail the read. A document summary gives its version count and any approval. " +
       "Nested comment replies name their parent with Answers. Edits show when they occurred. Deletions show who deleted the post and when. " +
       "Use Referenced by and Links, when present, to trace references in and out. " +
+      `An issue summary shows at most ${DEFAULT_ISSUE_BACKLINKS_LIMIT} rows under Referenced by. If it omits rows, it gives the number omitted and the command to continue. ` +
+      "Use --view backlinks with --issue to read one page. For the next page, copy the command with its --offset and --cursor. Each page reads with your current access and gives a restart command if the visible rows change. " +
       "Live document block reads give the text and last changed version when available. Type and attributes come from the current block, not the pinned version. " +
       "A live comment or message block gives its text and last changed revision when available. " +
       "A pinned read adds the earlier text and says whether the block is unchanged, changed or removed. A removed block has no current details. " +
@@ -2969,8 +2988,23 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .describe(
           "Use plan with issue alone to read its Plan and the Plans of its descendants. " +
             "Each task appears once with its issue, after the tasks it needs. Each issue shows its start and done positions. " +
-            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position."
+            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position. " +
+            "Use backlinks with issue alone to read one page of Referenced by."
         )
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: MAX_ISSUE_BACKLINKS_LIMIT })
+        .describe(
+          `With --view backlinks, the maximum rows on this page, 1–${MAX_ISSUE_BACKLINKS_LIMIT}. Default ${DEFAULT_ISSUE_BACKLINKS_LIMIT}.`
+        )
+        .optional(),
+      offset: z
+        .number({ int: true, min: 0 })
+        .describe("With --view backlinks, the number of rows already read. Default 0. A positive offset needs its cursor.")
+        .optional(),
+      cursor: z
+        .string({ min: 1 })
+        .describe("With --view backlinks and a positive offset, use the cursor from the displayed continuation command.")
         .optional(),
       as_of: asOfArgument(
         z,

@@ -17,6 +17,8 @@ export const DISPATCH_EVENT_BODY_MAX = 32000;
 
 export const MAX_COMMENT_MENTIONS = 10;
 
+export const DEFAULT_ISSUE_BACKLINKS_LIMIT = 10;
+
 export const SEARCH_QUERY_MAX = 1000;
 
 type SearchKindParameter = NonNullable<
