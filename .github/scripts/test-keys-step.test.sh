@@ -68,9 +68,11 @@ sleep "${JQ_SECONDS:-0}"
 if [ -n "${JQ_FAILS:-}" ]; then echo 'jq: error' >&2; exit "$JQ_FAILS"; fi
 printf -- '--config=ci\n--jobs=8\n'
 STANDIN
-# A stand-in grep: it reads the build events as grep does, after a wait the case asks for.
+# A stand-in grep: it reads the build events as grep does, after a wait the case asks for, or it
+# ignores SIGTERM and never ends.
 cat > "$root/bin/grep" <<STANDIN
 #!/usr/bin/env bash
+if [ -n "\${GREP_DEAF:-}" ]; then echo \$\$ > "\$CASE/pid"; trap '' TERM; while :; do sleep 0.1; done; fi
 if [ -n "\${GREP_SECONDS:-}" ]; then
   echo \$\$ > "\$CASE/pid"
   sleep "\$GREP_SECONDS" &
@@ -111,7 +113,8 @@ PY
 
 events="{\"id\":{\"testResult\":{\"label\":\"${target}_shard_2\"}}}"
 
-# run <name> [VAR=value …]: runs the script, and sets code, said, calls and alive for the checks.
+# run <name> [VAR=value …]: runs the script, and sets code, said, calls, alive and took (its time in
+# milliseconds) for the checks.
 # CASE_EVENTS, CASE_SUMMARY, CASE_SIGNAL, CASE_AFTER, CASE_JOB_AGE, CASE_CACHE and CASE_STEP steer
 # the case itself. With CASE_STEP, it runs the step's run line as the runner does, in `bash -e`, and
 # a signal goes to that shell alone, as the runner sends it.
@@ -136,14 +139,19 @@ run() {
     printf '%s\n' "$step_run" > "$case/step.sh"
     command=(env -C "$case" bash -e "$case/step.sh")
   fi
+  local began=${EPOCHREALTIME//[!0-9]/}
   env PATH="$root/bin:$PATH" BAZEL="$root/bin/bazel" CASE="$case" BEP_DIR="$case/bep" \
     RUNNER_TEMP="$case/tmp" TESTED_SHA=0000000000000000000000000000000000000000 CASE_JOB_AGE="${CASE_JOB_AGE:-60}" \
     GITHUB_EVENT_PATH="$case/event.json" GITHUB_STEP_SUMMARY="${CASE_SUMMARY:-$case/summary}" "$@" \
     "${command[@]}" > "$case/out" 2>&1 &
   step=$!
   if [ -n "${CASE_SIGNAL:-}" ]; then
+    # A loaded machine can take many seconds to reach the marker, so the wait ends with the script.
     local marker=$case/${CASE_AFTER:-pid} waited=0
-    while [ ! -s "$marker" ] && [ "$waited" -lt 200 ]; do sleep 0.05; waited=$((waited + 1)); done
+    while [ ! -s "$marker" ] && kill -0 "$step" 2>/dev/null && [ "$waited" -lt 1200 ]; do
+      sleep 0.05
+      waited=$((waited + 1))
+    done
     if [ ! -s "$marker" ]; then
       echo "  UNKNOWN: $name never reached $marker" >&2
       FAIL=$((FAIL + 1))
@@ -156,6 +164,7 @@ run() {
   set +e
   wait "$step"
   code=$?
+  took=$(((${EPOCHREALTIME//[!0-9]/} - began) / 1000))
   set -e
   said=$(<"$case/summary")
   if [ -e "$case/tmp/test-keys" ]; then said+=' [and left its files]'; fi
@@ -231,14 +240,24 @@ run jq-fails JQ_FAILS=5
 check 'a failed jq fails the script instead of emptying the options' \
   "$(is "$code|$said|$calls" "5|$no_table reading the options of the job's bazel test failed with exit code 5, and the log of this step says why. $report_alone|")"
 
-# The first command always gets its turn, however slow the machine is.
-run hangs HANG=cquery TEST_KEYS_SECONDS=5
-check 'a command that hangs is stopped when the time is used up' \
-  "$(is "$code|$said|$alive" "124|$no_table asking Bazel what the test is built from did not end in the 5 seconds that this report may take. $report_alone|no")"
+# On a loaded machine each command can take a second to start, so the commands before a later one
+# can use up a short time, and that command is then not started. A case that needs one command to
+# use up the time makes it the first; a case that ends with a signal keeps the whole 90 seconds.
+run hangs GREP_DEAF=1 TEST_KEYS_SECONDS=2
+check 'a command that ignores SIGTERM is killed, and the reason is the time' \
+  "$(is "$code|$said|$calls|$alive" "124|$no_table looking for the target's results in the build events did not end in the 2 seconds that this report may take. $report_alone||no")"
 
-run hangs-deaf DEAF=cquery TEST_KEYS_SECONDS=5
-check 'a command that ignores that is killed, and the reason is the time as well' \
-  "$(is "$code|$said|$alive" "124|$no_table asking Bazel what the test is built from did not end in the 5 seconds that this report may take. $report_alone|no")"
+# expired <seconds>: whether the summary says that the report used up its time, at any command.
+expired() {
+  local limit=" $1 seconds that this report may take"
+  [[ $said == "$no_table "*" did not end in the$limit. $report_alone" ||
+    $said == "$no_table "*" was not started: the$limit were used up. $report_alone" ]] && echo true || echo false
+}
+# What the read of the build events used is not there for the commands after it: were the time
+# each command's own, a cquery that hangs would end the report at 8 + 10 s.
+run shared-time GREP_SECONDS=8 HANG=cquery TEST_KEYS_SECONDS=10
+check "the time is the report's, not each command's: a command that hangs after a slow one ends the report at 10 s" \
+  "$(is "$code|$(expired 10)|$alive|$((took < 15000))" "124|true|no|1")"
 
 # Reading the build events is a command of the report like the others: it has the report's time,
 # no command starts once that time is used up, and a signal while it reads ends the report.
@@ -262,15 +281,15 @@ CASE_SIGNAL=INT run int-while-bazel-runs HANG=cquery
 check 'SIGINT while a command runs: 130, the reason, and nothing left running' \
   "$(is "$code|$said|$alive" "130|$no_table asking Bazel what the test is built from $stopped $report_alone|no")"
 
-CASE_SIGNAL=TERM CASE_AFTER=jq-started run term-while-reading-options JQ_SECONDS=2
+CASE_SIGNAL=TERM CASE_AFTER=jq-started run term-while-reading-options JQ_SECONDS=60
 check 'SIGTERM while it reads the options: 143 and the reason, not the status of the last command' \
   "$(is "$code|$said" "143|$no_table reading the options of the job's bazel test $stopped $report_alone")"
 
-CASE_SIGNAL=INT CASE_AFTER=jq-started run int-while-reading-options JQ_SECONDS=2
+CASE_SIGNAL=INT CASE_AFTER=jq-started run int-while-reading-options JQ_SECONDS=60
 check 'SIGINT while it reads the options: 130 and the reason' \
   "$(is "$code|$said" "130|$no_table reading the options of the job's bazel test $stopped $report_alone")"
 
-CASE_SIGNAL=TERM run term-while-scanning GREP_SECONDS=10
+CASE_SIGNAL=TERM run term-while-scanning GREP_SECONDS=60
 check 'SIGTERM while it reads the build events: 143, the reason, and nothing left running' \
   "$(is "$code|$said|$alive" "143|$no_table looking for the target's results in the build events $stopped $report_alone|no")"
 
@@ -281,11 +300,11 @@ check 'SIGKILL: 137, and the script cannot say anything' "$(is "$code|$said" '13
 CASE_STEP=1 run step-works
 check "the step's run line gives the table" "$(is "$code|$said" '0|the table')"
 
-CASE_STEP=1 CASE_SIGNAL=INT run step-int HANG=compare TEST_KEYS_SECONDS=10
+CASE_STEP=1 CASE_SIGNAL=INT run step-int HANG=compare
 check "SIGINT to the step's shell, as the runner sends it: 130, the reason, and nothing left running" \
   "$(is "$code|$said|$alive" "130|$no_table comparing the keys $stopped $report_alone|no")"
 
-CASE_STEP=1 CASE_SIGNAL=TERM run step-term HANG=compare TEST_KEYS_SECONDS=10
+CASE_STEP=1 CASE_SIGNAL=TERM run step-term HANG=compare
 check "SIGTERM to the step's shell: 143, the reason, and nothing left running" \
   "$(is "$code|$said|$alive" "143|$no_table comparing the keys $stopped $report_alone|no")"
 
