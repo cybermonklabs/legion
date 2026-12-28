@@ -42,7 +42,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 			return false, false
 		}
 		if err != nil {
-			if further && ctx.Err() == nil {
+			if further && ctx.Err() == nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 				return true, false
 			}
 			if !lostToContextEnd(ctx, err) {
@@ -106,9 +106,8 @@ func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 }
 
 type keptStreamRead struct {
-	id string
-	at time.Time
-	// searched is how far the last walk to a notice got.
+	id       string
+	at       time.Time
 	searched bus.KeptSearch
 }
 

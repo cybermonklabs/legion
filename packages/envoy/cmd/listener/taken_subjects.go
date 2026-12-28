@@ -159,9 +159,9 @@ func (s *takenSubjectScan) read(ctx context.Context, i int, from uint64, again b
 			return nil
 		}
 	}
-	message, err := nextStoredThrough(ctx, s.client, s.subjects[i], from, s.last)
+	message, err := s.client.NextStoredMessage(ctx, s.subjects[i], from)
 	switch {
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case errors.Is(err, nats.ErrMsgNotFound), err == nil && s.last != 0 && message.Sequence > s.last:
 		*head = takenSubjectHead{read: true, none: true}
 	case err != nil:
 		return fmt.Errorf("read %s after %d: %w", s.subjects[i], from, err)
@@ -169,14 +169,6 @@ func (s *takenSubjectScan) read(ctx context.Context, i int, from uint64, again b
 		*head = takenSubjectHead{read: true, message: message}
 	}
 	return nil
-}
-
-func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, next, last uint64) (bus.StoredMessage, error) {
-	stored, err := client.NextStoredMessage(ctx, subject, next)
-	if err == nil && last != 0 && stored.Sequence > last {
-		return bus.StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return stored, err
 }
 
 func (s *takenSubjectScan) first() (bus.StoredMessage, bool) {

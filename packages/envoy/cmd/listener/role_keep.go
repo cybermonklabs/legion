@@ -347,7 +347,6 @@ func cursorWriteSettled(err error) bool {
 
 func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	cursor := bus.KeptRoleCursor{Kept: kept, EndID: id.New()}
-	// The write follows both the cursor it replaces and the copy it ends, which can lie days apart.
 	after := max(c.seq, kept)
 	err := c.write(ctx, cursor)
 	if err == nil {

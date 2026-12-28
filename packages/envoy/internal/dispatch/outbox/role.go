@@ -982,8 +982,7 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // events - which the batch after this one forwards to its agent subject, once this owner is
 // settled and given back (publishBatch, lanes) - follow it, which a handover of its own would
 // race. What it costs every acknowledged keep is the role's claim read; a session read, the
-// lane's reads (keptCopyLeadsTheLane) and a forward follow only for a keep whose role a session
-// claimed meanwhile.
+// lane's reads and a forward follow only for a keep whose role a session claimed meanwhile.
 // A keep is keyed on its role topic, no holder being known when the batch planned its chains
 // (destination.key), so an event of the same owner that this batch sends to that session on a key
 // of its own - an author or follower route among them - races the handover as any two keys of one
@@ -991,12 +990,11 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 //
 // A read that failed - the lane, its cursor, the claim or the holder's session - ends the
 // handover, and so does a forward that failed; a read this process's own stop cancelled is not one
-// of them (lostToContextEnd), the batch saying that itself. Each read is bounded at 2 s - the
-// lane's cursor and each slice of the walk to its copy at probeTimeout (boundedKeptLanes, which New
-// puts in front of Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - and
-// the forward at its acknowledgement window, roleForwardAckTimeout. The walk has as many slices as
-// it takes to cross the kept messages of other roles before the copy, and a slice that crossed none
-// fails it (handOverKeptCopy). So does keptHandoverBound, the whole handover's. Such a failure, while
+// of them (lostToContextEnd), the batch saying that itself, and neither is a slice of the walk to
+// the copy that crossed a message within keptHandoverBound. Each read is bounded at 2 s - the lane's
+// cursor and each slice at probeTimeout (boundedKeptLanes, which New puts in front of
+// Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - and the forward at
+// its acknowledgement window, roleForwardAckTimeout. Such a failure, while
 // the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
 // keep would answer reached, and the chain would send its next send - another keep of the role -
@@ -1050,9 +1048,6 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 	return nil
 }
 
-// keptHandoverBound ends a handover that is still on its way to its copy: the role's later events,
-// and in a pass the rows after this one, wait behind it, and the listener's sweep hands the copy
-// over without it.
 const keptHandoverBound = 20 * time.Second
 
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
@@ -1065,12 +1060,6 @@ const keptHandoverBound = 20 * time.Second
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
 // claim read rather than on the lane's.
-//
-// A lane whose last ended copy is days old can have thousands of other roles' kept messages before
-// the copy just kept, more than one read's bound crosses. So the walk goes on from where a slice
-// stopped for as long as each gets further, up to keptHandoverBound, and the holder's later events
-// wait behind the keep meanwhile. The holder and the lane's cursor are read again before each
-// slice: a walk that long can see the role change hands.
 func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
 	if deps.KeptLanes == nil {
 		return nil
@@ -1186,9 +1175,6 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // which the outbox's own grant covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
-	// NextKeptMessage finds the next message of a kept subject without holding the stream's
-	// publishes back, going on from searched, and says how far it got, also when its time ran out
-	// (bus.Client.NextKeptMessage).
 	NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
@@ -1240,8 +1226,7 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one
 // a drain of that lane would hand over next, and the stream sequence it was found at, which the
-// caller records once that copy has reached the holder (handOverKept, keptHandovers.handed). It
-// goes on from searched and returns how far it got, which the caller's next slice goes on from.
+// caller records once that copy has reached the holder (handOverKept, keptHandovers.handed).
 //
 // The lane is read from past both the role's drain cursor and handed, the last copy of this role
 // the batch handed to the holder this handover resolved (keptHandovers.handedTo): a handover

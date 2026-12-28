@@ -1663,8 +1663,9 @@ so two listeners walking one lane do not forward a copy twice. A copy a walk end
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse
 before its publish - carries an `end_id` of the walk's own in that write (`bus.KeptRoleCursor`).
 When the stream stores the write and its answer is lost, the walk reads back the one write stored
-after the cursor it wrote against, and reports the copy only when that write carries its own
-`end_id`; another walk's write there means that walk reports it. A handover this process lost - a
+after both the cursor it wrote against and the copy it ended, which can lie days apart, and reports
+the copy only when that write carries its own `end_id`; another walk's write there means that walk
+reports it. A handover this process lost - a
 restart, a rolling deploy - is picked up by a sweep every five minutes, which hands over every lane
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
@@ -1680,12 +1681,15 @@ empty kept prefix costs no stored-message read. A walk
 that does not come to the message it read as the newest fails, as when the stream lost it meanwhile,
 and the next pass starts where this one did. So it does when the pass, after its last lane-head read,
 cannot read back that message, or a drain cursor past it that was the newest a head read had returned
-(at WARN): the walk and the heads could be of two states of the stream. A newest message below the
-one the pass's start rests on is the answer of a server that lost the stream's lead, so the pass walks
-to the message its start rests on instead.
-Only the stream leader answers these reads. A
-read of a lane's head or cursor, and the read back below, loads the block that holds its message.
-Reading the head of every lane across the
+(at WARN): the walk and the heads could be of two states of the stream. A restored stream loses its
+newest messages first, so these reads are enough: a loss after them takes the message that the next
+pass reads back, or only messages that the start does not rest on. A pass reads the newest message
+before it reads back the one its start rests on. The other way round, that one could stand and the
+stream then be restored and filled again, and the walk would start past copies that no pass read. A
+newest message below the one the pass's start rests on is the answer of a server that lost the
+stream's lead. A walk that ended there could hide the copies before the start, so the pass walks to
+the message its start rests on instead. A read of a lane's head or cursor, and the read back below,
+loads the block that holds its message. Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
 read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
@@ -1958,52 +1962,50 @@ subject, `notifications.legion.<project>.reports` (`daemonReports`), and never a
 Dispatch's expiry lane. A publish that names a Dispatch post and
 asks for a keep time stays a copy of that post, kept for that time on that time's lane.
 
-nats-server answers a search by subject with the stream locked, and every publish waits for it. From
-one copy of a lane to its next such a search loads every block between them, though the subject is
-exact, and from the stream's start too: the server's index can still name the block of a copy that
-left by age. So no read of a lane's next copy searches by its subject. A copy that a sweep's walk saw
-is read at its own sequence. Every other goes through `bus.Client.NextKeptMessage`, in a claim's, a
-registration's and a newly kept message's handover, in the handover behind a keep of Dispatch's
-outbox, and in the outbox's read of the next expiry notice. It reads the lane's newest message first
-and answers that nothing is left where that one is not past the sequence asked. Where the stream
-counts that one message alone on the lane, it is the next. Else each message under
-`notifications.envoy.kept.>` is read in turn until one is of the lane. That wildcard skips no block
-either, but each read ends at the next kept message.
-
-The stream can lose its newest messages, as in a restore, and give their sequences to others. A
-leader that was frozen answers from a stream that ends too early until it learns of its successor. So
-each such search rests on one message, its witness: the lane's newest, read before anything is
-crossed. While the stream holds the witness with its stored time, all below it is as the search read
-it. A copy is taken only if it is the witness or the witness still stands, and a count of one is
-believed only from an answer whose stream reaches the witness. Where the witness is gone, the search
-starts again after the cursor with a new one.
+nats-server answers a search by subject with the stream locked, and every publish waits for it. So no
+read of a lane's next copy searches by its subject. A copy that a sweep's walk saw is read at its own
+sequence. Every other goes through `bus.Client.NextKeptMessage`, whose doc comment gives its rules and
+their reasons: in a claim's, a registration's and a newly kept message's handover, in the handover
+behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry notice. It reads the
+lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
+each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
 The search sends one request for each kept message it crosses, so a drain takes up the listener's
 last sweep walk that came to its end (`keptCopyWalk`): by lane, each copy the walk read, and the
 message it ended at, past which the drain looks for a later copy while the stream holds that message.
-A sweep that read nothing, or whose walk failed, leaves the walk before it in place.
+Drains read that walk with no lock, so nothing changes it once the sweep has stored it. A sweep that
+read nothing, or whose walk failed, leaves the walk before it in place.
 
-A walk is what one leader read on its own disk. nats-server passes over a message whose record there is
-damaged and answers the next one, and another server can hold that message whole. So a drain asks who
-leads the stream before each copy it takes from the walk, with one `STREAM.INFO` that names no subject,
-and goes on without the walk where another leader answers, or none. The same server leading again counts
-as another one, by the `leader_since` of its answer, since its disk can be repaired meanwhile. So does a
-leader of a replicated stream that gives no such time. A stream with one copy has only its server's name.
-Until the next sweep has walked the kept messages under the new leader, each drain then searches from its
-lane's cursor.
+A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
+there (`bus.StreamLeader`). So after a drain has read a copy that the walk names, and before it takes
+that copy, it asks who leads the stream, with one `STREAM.INFO` that names no subject. Where another
+leader answers, or none, it searches from its lane's cursor. So does each drain until the next sweep has
+walked the kept messages under the new leader. A search asks the same before it takes a copy past a
+message that it crossed, and starts again after the cursor where the leader changed under it.
 
-A search that ends before it finds a copy keeps how far it got, its witness and the leader it read from
-(`bus.KeptSearch`), and the next pass goes on from there while that leader leads.
+Who leads and how many messages the lane holds are questions that a drain can go without, so each ends
+after one second. A search with no answer goes on from the cursor and keeps no progress, and a change of
+leader inside it goes unseen.
+
+Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
+search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
+then fails with its cursor before the damaged notice, until that notice can be read or a newer one stands.
+
+A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
+on from there, or from the end of a sweep's walk that lies further on and still stands.
 `roleKeepDrainWindow` ends a drain's search, and two seconds end
-each slice of the outbox's. The handover behind a keep reads the role's holder and the lane's cursor
-again and goes on, slice after slice, for as long as each crosses a message, up to
-`keptHandoverBound`, 20 seconds. After that the listener's sweep hands the copy over. The search for
-an expiry notice goes on in the outbox's next pass.
+each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
+crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
+messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
+slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
+at `keptHandoverBound`, 20 seconds, and the listener's sweep hands the copy over. The search for an
+expiry notice goes on in the outbox's next pass.
 
 A stored-message read whose request goes unanswered is sent again while its caller waits, since a
 server that lost its leader never answers. The first answer to any of its requests ends it, one that
-came while a later request failed included. A search, by subject or to the next kept message, is first
-sent again after five seconds, every other read after one.
+came while a later request failed included. The server can take seconds over a search, by subject or to
+the next kept message, and it runs each request it gets. So a search is first sent again after five
+seconds, every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the

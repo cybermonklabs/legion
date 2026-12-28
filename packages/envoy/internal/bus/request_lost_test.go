@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -874,8 +875,6 @@ func (tryEndsClock) WithTimeout(ctx context.Context, _ time.Duration) (context.C
 	return &endsOnceRead{Context: ended}, cancel
 }
 
-// endsOnceRead shows its end from the second read of Err on, as a try does whose time runs out
-// between a wait's own answer and the look at the try.
 type endsOnceRead struct {
 	context.Context
 	read bool
@@ -944,7 +943,8 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 				t.Fatalf("subscribe the responder: %v", err)
 			}
 			flushConn(t, "the responder's subscription", responder)
-			client := sharedServerClient(t, WithStreamSubjectsRefresh(time.Hour))
+			clk := clocktest.New(time.Now())
+			client := sharedServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 			type ownRequest struct{}
 			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
 			defer end()
@@ -970,9 +970,21 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 			client.beforeConfirmedPublish.Store(&before)
 			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
 
-			reply, err := client.requestRead(ctx, subject, nil, 10*time.Millisecond)
-			if !errors.Is(err, row.want) || (err == nil) != (row.want == nil) || (err == nil && string(reply.Data) != "answer") {
-				t.Fatalf("a read whose first request was %s before its second failed (%d sends) answered %v, want what the first request was answered (%v)", row.name, sends, err, row.want)
+			type ended struct {
+				reply *nats.Msg
+				err   error
+			}
+			ends := make(chan ended, 1)
+			began := clk.Now()
+			go func() {
+				reply, err := client.requestRead(ctx, subject, nil, time.Second)
+				ends <- ended{reply, err}
+			}()
+			clk.AwaitArmedAt(t, "the read's wait before it asks again", began.Add(time.Second))
+			clk.Advance(time.Second)
+			got := testwait.Receive(t, "the read to end", ends)
+			if !errors.Is(got.err, row.want) || (got.err == nil) != (row.want == nil) || (got.err == nil && string(got.reply.Data) != "answer") {
+				t.Fatalf("a read whose first request was %s before its second failed (%d sends) answered %v, want what the first request was answered (%v)", row.name, sends, got.err, row.want)
 			}
 		})
 	}

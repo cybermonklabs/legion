@@ -117,7 +117,7 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	for _, role := range roles[:fresh] {
 		cursors[role] = keepEnded(t, harness.client, role, cursors[role])
 	}
-	mark, from, end := sweep.mark.seq, sweep.from, streamLastSeq(t, harness.client)
+	mark, from, end := sweep.mark.Sequence, sweep.from, streamLastSeq(t, harness.client)
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
 	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d walk reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
@@ -327,16 +327,16 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 	}
 	for _, row := range []struct {
 		name   string
-		walked walkedKeptCopy
+		walked bus.KeptPosition
 		want   uint64
 	}{
-		{"the walked copy stands", walkedKeptCopy{seq: second, stored: stands.Time}, second},
-		{"another message stands at its sequence", walkedKeptCopy{seq: second, stored: stands.Time.Add(-time.Hour)}, first},
-		{"no message stands at its sequence", walkedKeptCopy{seq: second + 1, stored: stands.Time}, first},
+		{"the walked copy stands", bus.KeptPosition{Sequence: second, Stored: stands.Time}, second},
+		{"another message stands at its sequence", bus.KeptPosition{Sequence: second, Stored: stands.Time.Add(-time.Hour)}, first},
+		{"no message stands at its sequence", bus.KeptPosition{Sequence: second + 1, Stored: stands.Time}, first},
 	} {
 		harness.config.roleKeepDrains.walked.Store(&keptCopyWalk{
-			lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {0: {row.walked}}},
-			end:    walkedKeptCopy{seq: second, stored: stands.Time}.position(),
+			lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {0: {{KeptPosition: row.walked}}}},
+			end:    bus.KeptPosition{Sequence: second, Stored: stands.Time},
 			leader: leader,
 		})
 		got, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
@@ -647,8 +647,8 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 		t.Fatalf("the walk starts at %d after the pass that read role %s's cursor past its copy, want %d, the held copy", sweep.from, role, held.sequence)
 	}
 	sweepAgain(t, cfg, sweep)
-	if sweep.mark.seq <= held.sequence {
-		t.Errorf("after a pass that walked only the held copy, the message the next pass reads back is at %d, want role %s's cursor past its copy, above the held copy at %d: the start still rests on that cursor write", sweep.mark.seq, role, held.sequence)
+	if sweep.mark.Sequence <= held.sequence {
+		t.Errorf("after a pass that walked only the held copy, the message the next pass reads back is at %d, want role %s's cursor past its copy, above the held copy at %d: the start still rests on that cursor write", sweep.mark.Sequence, role, held.sequence)
 	}
 
 	restoreNotificationStream(t, rig.client(), snap)
@@ -679,21 +679,21 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
-	finished := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
+	finished := walkedKeptCopy{KeptPosition: bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}}
 	lane := keptLane{role: role}
 
 	var control keptSweepHold
-	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, &control); left || control.kept.seq != 0 {
+	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, &control); left || control.kept.Sequence != 0 {
 		t.Fatalf("control: the lane whose cursor passed its one walked copy reads left %v and holds %+v, want nothing left and no hold", left, control)
 	}
-	newer := walkedKeptCopy{seq: stored.Sequence + 1000, stored: time.Now()}
+	newer := walkedKeptCopy{KeptPosition: bus.KeptPosition{Sequence: stored.Sequence + 1000, Stored: time.Now()}}
 	var hold keptSweepHold
 	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, &hold)
 	if left {
 		t.Fatalf("the lane head read says copies are left, want it to say none: the lane holds nothing past its cursor")
 	}
 	if hold.kept != newer || hold.role != role || hold.reason != keptSweepHoldLeft {
-		t.Fatalf("the walk is held at %+v, want role %s's walked copy at %d past its cursor at %d", hold, role, newer.seq, stored.Sequence)
+		t.Fatalf("the walk is held at %+v, want role %s's walked copy at %d past its cursor at %d", hold, role, newer.Sequence, stored.Sequence)
 	}
 }
 

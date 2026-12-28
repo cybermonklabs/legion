@@ -314,10 +314,10 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 		t.Fatalf("readKeptLaneHead of a lane whose last copy the leader cannot read = %+v, %v; want bus.ErrUnreadableSubject, not an empty lane", head, err)
 	}
 	var hold keptSweepHold
-	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
+	walked := []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: d.kept, Stored: time.Now()}, window: roleKeepWindow}}
 	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, &hold)
-	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
-		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
+	if hold.kept.Sequence != d.kept || hold.reason != keptSweepHoldUnread {
+		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.Sequence, hold.reason, d.kept, keptSweepHoldUnread)
 	}
 	d.requireForwardedOnceReadable(t)
 }
@@ -461,7 +461,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 					t.Fatalf("read the leader the walk mark was read from: %v", err)
 				}
 				sweep.from = stored.Sequence + 1
-				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
+				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
 				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
 			}
 			from, mark, stream := sweep.from, sweep.mark, sweep.stream
@@ -473,7 +473,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweepAgain(t, harness.config, sweep)
 				witnessed := false
 				for _, read := range reads.Reads()[before:] {
-					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.seq) {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.Sequence) {
 						witnessed = true
 					}
 				}

@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
@@ -34,7 +35,6 @@ func (s unreadableStream) storeOtherRoles(t *testing.T, name string, roles int) 
 	}
 }
 
-// searchesSince leaves out a search sent again, which one that a loaded machine answers late is.
 func searchesSince(reads []bustest.StoredRead) []bustest.StoredRead {
 	var searches []bustest.StoredRead
 	for _, read := range reads {
@@ -326,5 +326,140 @@ func TestAFormerLeadersCountOfOneSkipsNoCopy(t *testing.T) {
 	}
 	if infos.Sent() == 0 {
 		t.Error("the read asked for no count, so the test shows nothing")
+	}
+}
+
+func keepBody(t *testing.T, client *bus.Client, subject, body string) uint64 {
+	t.Helper()
+	ack, err := client.JS().Publish(subject, []byte(body), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("store %s on %s: %v", body, subject, err)
+	}
+	return ack.Sequence
+}
+
+func TestASearchUnderTwoLeadersSkipsNoMessageEitherOfThemHolds(t *testing.T) {
+	t.Parallel()
+	const relayed, first, second = 0, 1, 2
+	cluster := testnats.StartCluster(t, 3)
+	reads := bustest.StartUnreadableReads(t, cluster.URLs()[relayed])
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect to the cluster: %v", err)
+	}
+	t.Cleanup(client.Close)
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	const firstCannotRead, secondCannotRead = `{"unread by":"the first leader"}`, `{"unread by":"the second leader"}`
+	finished := keepBody(t, client, lane, `{"finished":true}`)
+	waiting := keepBody(t, client, lane, firstCannotRead)
+	between := keepBody(t, client, bus.KeptRoleSubject("other"), `{"other":true}`)
+	keepBody(t, client, lane, secondCannotRead)
+	last := keepBody(t, client, lane, `{"last":true}`)
+	cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, last)
+	for _, damage := range []struct {
+		member int
+		body   string
+	}{{first, firstCannotRead}, {second, secondCannotRead}} {
+		cluster.Servers[damage.member].FlipStored(t, bus.Stream, []byte(damage.body))
+		cluster.AwaitReady(t)
+		cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, last)
+	}
+	cluster.MoveStreamLeader(t, bus.Stream, first)
+	var moved sync.Once
+	reads.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.NextRead && read.Seq == between+1 {
+			moved.Do(func() { cluster.MoveStreamLeader(t, bus.Stream, second) })
+		}
+	})
+
+	stored, _, err := client.NextKeptMessage(testwait.Context(t), lane, finished, bus.KeptSearch{})
+
+	if err != nil || stored.Sequence != waiting {
+		t.Fatalf("a search that two leaders answered found the message at %d (%v), want the one at %d, which the second leader holds whole", stored.Sequence, err, waiting)
+	}
+}
+
+func TestASearchTheLeaderCountsNothingForFindsTheNextMessage(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	clk := clocktest.New(time.Now())
+	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithClock(clk), bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	finished := keepBody(t, client, lane, `{"finished":true}`)
+	keepBody(t, client, bus.KeptRoleSubject("other"), `{"other":true}`)
+	next := keepBody(t, client, lane, `{"next":true}`)
+	keepBody(t, client, lane, `{"last":true}`)
+	infos.Arm(1 << 10)
+	type found struct {
+		stored   bus.StoredMessage
+		searched bus.KeptSearch
+		err      error
+	}
+	searches := make(chan found, 1)
+	ctx := testwait.Context(t)
+	go func() {
+		stored, searched, err := client.NextKeptMessage(ctx, lane, finished, bus.KeptSearch{})
+		searches <- found{stored, searched, err}
+	}()
+	testwait.Until(t, "the search to ask the leader for the lane's count", func() (int, bool) {
+		sent := infos.Sent()
+		return sent, sent > 0
+	})
+	clk.Advance(time.Second)
+
+	got := testwait.Receive(t, "the search to go on with no count", searches)
+
+	if got.err != nil || got.stored.Sequence != next {
+		t.Fatalf("the search found the message at %d (%v), want the one at %d", got.stored.Sequence, got.err, next)
+	}
+	if got.searched != (bus.KeptSearch{}) {
+		t.Errorf("the search kept %+v, want no progress: no leader said that it read what the search crossed", got.searched)
+	}
+}
+
+func TestADamagedNewestMessageHidesNoneBeforeIt(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const damaged = `{"notice":"damaged"}`
+	notices := bus.KeptExpiredSubjectPrefix + ">"
+	keepBody(t, client, bus.KeptRoleSubject("before"), `{"before":true}`)
+	older := keepBody(t, client, bus.KeptExpiredSubject("older"), `{"notice":"whole"}`)
+	keepBody(t, client, bus.KeptRoleSubject("between"), `{"between":true}`)
+	newer := keepBody(t, client, bus.KeptExpiredSubject("newer"), damaged)
+	keepBody(t, client, bus.KeptRoleSubject("after"), `{"after":true}`)
+	server.FlipStored(t, bus.Stream, []byte(damaged))
+	ctx := testwait.Context(t)
+
+	stored, searched, err := client.NextKeptMessage(ctx, notices, 0, bus.KeptSearch{})
+	if err != nil || stored.Sequence != older {
+		t.Fatalf("with the newest notice damaged the first one is at %d (%v), want the one at %d", stored.Sequence, err, older)
+	}
+	for range 2 {
+		stored, searched, err = client.NextKeptMessage(ctx, notices, older, searched)
+		if !errors.Is(err, bus.ErrUnreadableSubject) {
+			t.Fatalf("past the last whole notice the next one is at %d (%v), want bus.ErrUnreadableSubject: a damaged notice is not the end", stored.Sequence, err)
+		}
+	}
+	server.FlipStored(t, bus.Stream, []byte(damaged))
+	if whole, err := client.LastStoredMessage(ctx, notices); err != nil || whole.Sequence != newer {
+		t.Fatalf("with the damaged notice whole again the newest one is at %d (%v), want it, at %d", whole.Sequence, err, newer)
+	}
+	keepBody(t, client, bus.KeptExpiredSubject("newest"), `{"notice":"newest"}`)
+	if searched.Leader, err = client.StreamLeader(ctx); err != nil {
+		t.Fatalf("read who leads the stream: %v", err)
+	}
+	stored, _, err = client.NextKeptMessage(ctx, notices, older, searched)
+	if err != nil || stored.Sequence != newer {
+		t.Fatalf("with the damaged notice whole again the next one is at %d (%v), want it, at %d: the search that passed it could not read it", stored.Sequence, err, newer)
 	}
 }

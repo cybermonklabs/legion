@@ -569,39 +569,20 @@ func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) 
 func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
 	t.Parallel()
 	const slow = 5 * time.Second
-	lane := bus.KeptRoleSubject("slow-search")
-	for _, row := range []struct {
-		name   string
-		newest bool
-		read   func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error)
-	}{
-		{name: "a search of a subject", read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
-			return client.NextStoredMessage(ctx, lane, 1)
-		}},
-		{name: "a step from one kept message to the next", newest: true, read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
-			stored, _, err := client.NextKeptMessage(ctx, lane, 0, bus.KeptSearch{})
-			return stored, err
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			a := startAnsweredByTest(t)
-			asked := a.clock.Now()
-			answers := a.start(t, func(ctx context.Context, _ string) (bus.StoredMessage, error) { return row.read(ctx, a.client) })
-			if row.newest {
-				answerStoredRead(t, testwait.Receive(t, "the read of the lane's newest message", a.asked), lane, 7)
-			}
-			first := testwait.Receive(t, "the search's first request", a.asked)
-			a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
-			a.clock.Advance(slow - time.Millisecond)
-			answerStoredRead(t, first, lane, 7)
-			if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
-				t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
-			}
-			if again := len(a.asked); again != 0 {
-				t.Fatalf("the search was sent %d more times while its first request was still to be answered, want none", again)
-			}
-		})
+	a := startAnsweredByTest(t)
+	asked := a.clock.Now()
+	answers := a.start(t, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
+		return a.client.NextStoredMessage(ctx, subject, 1)
+	})
+	first := testwait.Receive(t, "the search's first request", a.asked)
+	a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
+	a.clock.Advance(slow - time.Millisecond)
+	answerStoredRead(t, first, "test.answered", 7)
+	if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+	}
+	if again := len(a.asked); again != 0 {
+		t.Fatalf("the search was sent %d more times while its first request was still to be answered, want none", again)
 	}
 }
 

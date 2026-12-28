@@ -24,9 +24,6 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
 const storedMessageWait = 10 * time.Second
 
-// A server that lost its leader never answers, so a read that waited this long asks again. The
-// server can take seconds over a search by subject and runs each request it gets, so a search
-// waits longer first.
 const (
 	leaderReadTry = time.Second
 	searchReadTry = 5 * time.Second
@@ -72,8 +69,7 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 // seq, reads once more, answering ErrUnreadableSubject where that read finds none either and the
 // end, read again, still lists one. An end it cannot read answers that error. Each request the
 // read sends is asked again while ctx lasts, and the first answer to any of them taken, so a server
-// that has lost its leader holds the read for one try and not for ctx's whole deadline. The first
-// try is five seconds: a ctx that ends sooner gets no second.
+// that has lost its leader holds the read for one try and not for ctx's whole deadline.
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
