@@ -297,6 +297,10 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 		case node.Relation != "graph_nodes":
 		case alias == "hidden_node" && node.Index != "graph_nodes_hidden":
 			faults = append(faults, read+": the reserved-rows predicate reads other than graph_nodes_hidden")
+		case alias == listedStoredNodeAlias:
+			if node.Index != storedUnlikeAbsentIndex || !condNamesID.MatchString(node.IndexCond) {
+				faults = append(faults, read+" under `"+node.IndexCond+"`: a loader reads its list's stored rows other than by (kind, id) of "+storedUnlikeAbsentIndex)
+			}
 		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
 		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
@@ -343,7 +347,9 @@ func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.No
 // loader's at batches below and above blockNodesKeptPlan) - under both plan cache modes, with
 // sequential and bitmap scans off, so a read no index can key shows as a sequential scan or an index
 // scan under no condition. The reasoning loader's part_of walk reads graph_tuples by an index's key
-// too.
+// too. The issue, artifact, ask, comment and message loaders read the stored rows of their list
+// through graph_nodes_unlike_absent, which holds every row of those kinds that is not live or not
+// project-visible, so a node it lacks is live and reserved for nobody.
 func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := WithResultNodes(context.Background())
@@ -467,6 +473,8 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			"a probe of artifacts by its key from a read of every row"},
 		{"the store node rule probed by its id alone", "source_node.kind = '", "source_node.kind || '' = '",
 			"a probe of a node's own row by (kind, id) from one by its id alone"},
+		{"the store node rule through the loaders' index", "source_node.kind = '", "(source_node.state <> 'live' or source_node.visibility <> 'project') and source_node.kind = '",
+			"a rule's probe of graph_nodes' primary key from one of the index that lacks the live, project-visible rows"},
 		{"the reserved-rows predicate over an expression of visibility", "hidden_node.visibility", "(hidden_node.visibility || '')",
 			"a read of the reserved rows from a read of graph_nodes' primary key"},
 	} {
@@ -478,6 +486,39 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			planned := plan(spliced, mode)
 			explaintest.RequireControlFails(t, control.name+" under "+mode, "the control", control.cannotTell, planned,
 				func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, control.name+" under "+mode, planned) })
+		}
+	}
+
+	loaders := held(listedStoredNodeAlias)
+	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message"} {
+		if !slices.ContainsFunc(loaders, func(statement explaintest.Statement) bool {
+			return strings.Contains(statement.SQL, listedStoredNodeAlias+".kind = '"+kind+"'")
+		}) {
+			t.Errorf("no held statement of the %s loader reads %s", kind, listedStoredNodeAlias)
+		}
+	}
+	for index, statement := range loaders {
+		for _, control := range []struct {
+			name  string
+			parts [][2]string
+		}{
+			{"with no condition on (kind, id)", [][2]string{{".kind = '", ".kind || '' = '"}, {".id = any(", ".id || '' = any("}}},
+			{"by kind alone", [][2]string{{".id = any(", ".id || '' = any("}}},
+		} {
+			sql := statement.SQL
+			for _, part := range control.parts {
+				from := listedStoredNodeAlias + part[0]
+				if strings.Count(sql, from) != 1 {
+					t.Fatalf("loader statement %d holds %q %d times, not once: %s", index+1, from, strings.Count(sql, from), statementHead(sql))
+				}
+				sql = strings.Replace(sql, from, listedStoredNodeAlias+part[1], 1)
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				name := fmt.Sprintf("loader statement %d reading its stored rows %s under %s", index+1, control.name, mode)
+				planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
+				explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
+					func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
+			}
 		}
 	}
 
