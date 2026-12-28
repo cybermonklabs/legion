@@ -78,6 +78,8 @@ _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
+
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
 _CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
@@ -91,7 +93,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -121,7 +123,7 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
-    "//packages/dispatch:e2e_files",
+    "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
@@ -132,6 +134,7 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
 _JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//:.omp-pin",
+    "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/test-fixtures:srcs",
@@ -468,6 +471,26 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_visible_world",
+    size = "small",
+    srcs = _VISIBLE_WORLD_TESTS,
+    # runner.sh puts this directory first on the PATH of the tests.
+    before = "ln -s \"$TEST_SRCDIR/$LEGION_TEST_BWRAP\" \"$TEST_TMPDIR/bin/bwrap\"",
+    bun_args = _VISIBLE_WORLD_TESTS,
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    deadline = 60,
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["git"],
+)
+
+bun_test(
     name = "bun_test_judge_docker",
     size = "small",
     srcs = _JUDGE_DOCKER_TESTS,
@@ -577,7 +600,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(
