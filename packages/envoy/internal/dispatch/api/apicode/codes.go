@@ -5,10 +5,9 @@
 // literal does not convert to one: the API's error writers take a Code.
 // Each code carries the name and status it answers under /api/v2
 // and the name and status it answers under /api/v1, which is the literal and the status that site
-// wrote before this list existed, but for the four v1 pairs new with it: API_V1_ENDED,
-// ORIGIN_REFUSED, QUERY_KEY_UNKNOWN and STATE_INVALID (TestV1CodesAreTheCodesOfC8a44f97 holds the
-// v1 pairs to the codes of c8a44f97, to those later merges on main added, and to the exceptions it
-// names, v1CodeExceptions). Most codes answer alike in both versions.
+// wrote before this list existed (TestV1CodesAreTheCodesOfC8a44f97 holds the v1 pairs to the codes
+// of c8a44f97, to those later merges on main added, and to the exceptions it names,
+// v1CodeExceptions). Most codes answer alike in both versions.
 //
 // Three kinds of code belong to no API version, so InV1 and InV2 are false for each. A server code
 // is answered off the API (the sign-in routes, the dashboard, the GitHub proxy, a test hook) under
