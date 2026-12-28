@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -104,6 +105,7 @@ type Deps struct {
 	CloseMargin                   time.Duration
 	IssueSettleBudget             time.Duration
 	Logger                        *slog.Logger
+	Metrics                       *metrics.Registry
 	SettlementResumePeriod        time.Duration
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
@@ -259,6 +261,7 @@ type Service struct {
 	documentSockets             sync.Map
 	schemaSwitches              atomic.Uint64
 	residentBytes               atomic.Int64
+	metered                     roomMetrics
 	appendFigures               roomAppendFigures
 	holdTimings                 holdTimings
 	settlementWakeups           atomic.Uint64
@@ -638,6 +641,7 @@ func New(deps Deps) *Service {
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
+	service.metered.register(deps.Metrics, service)
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
@@ -668,6 +672,7 @@ func New(deps Deps) *Service {
 	}
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
+	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -729,6 +734,7 @@ type RoomFigures struct {
 	RoomRecords        int                          `json:"room_records"`
 	Connections        int64                        `json:"connections"`
 	PendingUpdates     int                          `json:"pending_updates"`
+	LargestAppendQueue int                          `json:"largest_append_queue"`
 	PendingUpdateBytes int                          `json:"pending_update_bytes"`
 	DurableAppends     int64                        `json:"durable_appends"`
 	AppendBatches      uint64                       `json:"append_batches"`
@@ -789,6 +795,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		if !state.released {
 			figures.RoomRecords++
 			figures.PendingUpdates += state.pendingUpdates
+			figures.LargestAppendQueue = max(figures.LargestAppendQueue, state.pendingUpdates)
 			figures.PendingUpdateBytes += state.queuedBytes
 			figures.DurableAppends += state.durableAppends.Load()
 		}
@@ -1393,6 +1400,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
+	ledger.countRoomSyncSends()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
