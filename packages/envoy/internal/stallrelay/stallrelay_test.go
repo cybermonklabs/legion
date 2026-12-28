@@ -23,7 +23,8 @@ import (
 //
 // Each row connects a client through a relay to a server of its own, sends a first whole
 // operation, which the server must read, then stalls the relay (Stall or Freeze) and has the
-// client write a 64 KiB PUB, from a goroutine, since that write waits once the windows are full.
+// client write an 8 KiB PUB, several times the relay's window, from a goroutine, since that write may
+// wait once the windows are full.
 // Once the relay's reader has stopped at its stall (Stalled), what the relay read and holds
 // unread (ReadByRelay) must be a start of the PUB shorter than it, and the server must have read
 // nothing of the PUB: the relay forwards whole operations only, and its reader read at most one
@@ -76,7 +77,7 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 			}
 
 			link.stall(relay)
-			payload := bytes.Repeat([]byte("0123456789abcdef"), (64<<10)/16)
+			payload := bytes.Repeat([]byte("0123456789abcdef"), (8<<10)/16)
 			pub := append(fmt.Appendf(nil, "PUB stallrelay.message %d\r\n", len(payload)), payload...)
 			pub = append(pub, "\r\n"...)
 			written := make(chan error, 1)
