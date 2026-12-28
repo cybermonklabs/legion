@@ -224,12 +224,14 @@ itest_task(
         ":clickhouse",
         ":state_migrated",
         _STATE_TOOL,
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
     ],
     env = {
         "CLICKHOUSE": "$(rlocationpath :clickhouse)",
         "CLICKHOUSE_JOINING_NATIVE_PORT": named_port(":replica_2", "native"),
         "CLICKHOUSE_RESTORED_HTTP_PORT": named_port(":replica_1", "http"),
         "CLICKHOUSE_RESTORED_NATIVE_PORT": named_port(":replica_1", "native"),
+        "CLICKHOUSE_SCHEMA": "$(rlocationpaths //packages/envoy/internal/dispatch/telemetry:files_schema_all)",
         "CLICKHOUSE_STATE": "$(rlocationpath :state_migrated)",
         "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL,
     },
@@ -243,6 +245,16 @@ itest_task(
 
 itest_service_group(
     name = "replicas",
+    hygienic = False,
+    services = [
+        ":replica_1",
+        ":replica_2",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+itest_service_group(
+    name = "replicas_migrated",
     hygienic = False,
     services = [
         ":replica_1",

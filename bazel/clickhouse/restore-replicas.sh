@@ -2,13 +2,44 @@
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
+clickhouse="$runfiles/${CLICKHOUSE:?}"
 query() {
-  "$runfiles/${CLICKHOUSE:?}" client --host 127.0.0.1 --port "$1" --user admin --password admin --query "$2"
+  "$clickhouse" client --host 127.0.0.1 --port "$1" --user admin --password admin --query "$2"
 }
+schema=()
+for file in ${CLICKHOUSE_SCHEMA:?}; do
+  if [[ $file == *.up.sql ]]; then
+    schema+=("$runfiles/$file")
+  fi
+done
+sorted=$(printf '%s\n' "${schema[@]}" | LC_ALL=C sort)
+mapfile -t schema <<<"$sorted"
+statements=$(cat "${schema[@]}" | "$clickhouse" format -n --oneline)
+synced=legion_schema_versions
+while read -r statement; do
+  if [[ $statement =~ ^CREATE\ TABLE\ (IF\ NOT\ EXISTS\ )?events\.([A-Za-z0-9_]+)\ .*\ SETTINGS\ .*fsync_after_insert\ =\ 1 ]]; then
+    synced+=$'\n'"${BASH_REMATCH[2]}"
+  fi
+done <<<"$statements"
+synced=$(LC_ALL=C sort -u <<<"$synced")
+
 "$runfiles/${CLICKHOUSE_STATE_TOOL:?}" -restore "$runfiles/${CLICKHOUSE_STATE:?}" -url "http://127.0.0.1:${CLICKHOUSE_RESTORED_HTTP_PORT:?}"
-path=$(query "${CLICKHOUSE_RESTORED_NATIVE_PORT:?}" "SELECT zookeeper_path FROM system.database_replicas WHERE database = 'events'")
+while read -r table; do
+  query "${CLICKHOUSE_RESTORED_NATIVE_PORT:?}" "ALTER TABLE events.\`$table\` MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1"
+done <<<"$synced"
+path=$(query "$CLICKHOUSE_RESTORED_NATIVE_PORT" "SELECT zookeeper_path FROM system.database_replicas WHERE database = 'events'")
 query "${CLICKHOUSE_JOINING_NATIVE_PORT:?}" "CREATE DATABASE events ENGINE = Replicated('$path', '{shard}', '{replica}')"
 query "$CLICKHOUSE_JOINING_NATIVE_PORT" "SYSTEM SYNC DATABASE REPLICA events"
+tables=$(query "$CLICKHOUSE_JOINING_NATIVE_PORT" "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")
 while read -r table; do
   query "$CLICKHOUSE_JOINING_NATIVE_PORT" "SYSTEM SYNC REPLICA events.\`$table\`"
-done < <(query "$CLICKHOUSE_JOINING_NATIVE_PORT" "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")
+done <<<"$tables"
+for port in "$CLICKHOUSE_RESTORED_NATIVE_PORT" "$CLICKHOUSE_JOINING_NATIVE_PORT"; do
+  found=$(query "$port" "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' AND match(create_table_query, 'fsync_after_insert = 1') AND match(create_table_query, 'fsync_part_directory = 1') ORDER BY name")
+  found=$(LC_ALL=C sort -u <<<"$found")
+  if [[ $found != "$synced" ]]; then
+    echo "the restored store's tables that sync each insert differ from the migrations' on port $port:" >&2
+    diff <(echo "$synced") <(echo "$found") >&2 || true
+    exit 1
+  fi
+done
