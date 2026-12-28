@@ -21,11 +21,11 @@ func TestAReplacedLaunchsTokenResolvesStaleAfterARestart(t *testing.T) {
 			Tmux: &runtime.TmuxLocator{Window: "w", Pane: "%1"}},
 	}
 	written := NewBootTokens(st).Recording(st)
-	if err := written.PutClaim(ctx, c); err != nil {
+	if _, err := written.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the first launch: %v", err)
 	}
 	c.Generation, c.BootTokenHash = 2, supervise.HashBootToken("second launch")
-	if err := written.PutClaim(ctx, c); err != nil {
+	if _, err := written.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the second launch: %v", err)
 	}
 

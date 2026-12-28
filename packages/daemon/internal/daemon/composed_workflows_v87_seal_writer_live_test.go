@@ -296,7 +296,7 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		case supervise.StateSuspended:
 			c.SuspendedBy = supervise.SuspendedByOperator
 		}
-		if err := r.st.PutClaim(ctx, c); err != nil {
+		if _, err := r.st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("earlier claim store refused state %s: %v", state, err)
 		}
 	}
