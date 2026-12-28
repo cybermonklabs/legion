@@ -33,15 +33,23 @@ const (
 )
 
 type outageRig struct {
-	hold    *testnats.ReplyHold
-	client  *bus.Client
-	js      natsgo.JetStreamContext
-	github  *readerRig
-	step    *RepairStep
-	logs    *bytes.Buffer
-	pauseAt atomic.Pointer[string]
-	paused  chan struct{}
-	resume  chan struct{}
+	hold   *testnats.ReplyHold
+	client *bus.Client
+	js     natsgo.JetStreamContext
+	github *readerRig
+	step   *RepairStep
+	logs   *bytes.Buffer
+	pause  atomic.Pointer[outagePause]
+	paused chan struct{}
+	resume chan struct{}
+}
+
+// outagePause holds the first `of` requests whose method and path start with `at` until resume
+// closes; paused closes when the last of them arrives.
+type outagePause struct {
+	at      string
+	of      int32
+	arrived atomic.Int32
 }
 
 func newOutageRig(t *testing.T, lost ...int64) *outageRig {
@@ -117,9 +125,13 @@ func newOutageRig(t *testing.T, lost ...int64) *outageRig {
 
 func (r *outageRig) answer(w http.ResponseWriter, request *http.Request) {
 	at := request.Method + " " + request.URL.Path
-	if pause := r.pauseAt.Load(); pause != nil && *pause == at && r.pauseAt.CompareAndSwap(pause, nil) {
-		close(r.paused)
-		<-r.resume
+	if pause := r.pause.Load(); pause != nil && strings.HasPrefix(at, pause.at) {
+		if n := pause.arrived.Add(1); n <= pause.of {
+			if n == pause.of {
+				close(r.paused)
+			}
+			<-r.resume
+		}
 	}
 	id, object := strings.CutPrefix(at, "GET "+readsObject)
 	switch {
@@ -192,26 +204,29 @@ func (r *outageRig) published(t *testing.T) []int64 {
 // A repair pass whose NATS connection is down ends with the loss at once, as it runs under the
 // delivery-reconcile lease: its NATS calls do not wait for the connection, and its reads end at the
 // first one that lost it. The next pass, on a connection that is back, repairs the range, and reads
-// each lost object once in all. Three objects are lost.
+// each lost object once in all. Two objects more than a pass reads at once are lost.
 //   - The connection is down before the pass: the pass reads nothing from GitHub.
 //   - The connection goes down while the pass mints the installation's token, before the read of the
 //     first object's boundary: the pass reads nothing from GitHub.
-//   - The connection goes down while GitHub answers the read of the first object: the pass stores the
-//     answer it cannot publish, and the next pass publishes the stored answer and does not read the
-//     object again.
+//   - The connection goes down while GitHub answers the reads in flight: the pass stores the answers
+//     it cannot publish and starts no other read, and the next pass publishes the stored answers,
+//     reads the other objects, and does not read an object again.
 //
 // The control: a pass whose NATS calls wait for the connection does not end while it is down; one
 // whose reads go on after a read lost the connection does not end with the loss it names.
 func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRange(t *testing.T) {
 	t.Parallel()
-	lost := []int64{91, 92, 93}
+	var lost []int64
+	for id := range int64(CIRepairReadWorkers + 2) {
+		lost = append(lost, 91+id)
+	}
 	for _, row := range []struct {
 		name, pauseAt string
-		readFirst     bool
+		pauseFor      int32
 	}{
 		{name: "down before the pass"},
-		{name: "down before the read of the first object's boundary", pauseAt: mintToken},
-		{name: "down before the publish of the first answer", pauseAt: "GET " + readsObject + "91", readFirst: true},
+		{name: "down before the read of the first object's boundary", pauseAt: mintToken, pauseFor: 1},
+		{name: "down before the publish of the answers in flight", pauseAt: "GET " + readsObject, pauseFor: CIRepairReadWorkers},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -219,7 +234,7 @@ func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRa
 			if row.pauseAt == "" {
 				r.cut(t)
 			} else {
-				r.pauseAt.Store(&row.pauseAt)
+				r.pause.Store(&outagePause{at: row.pauseAt, of: row.pauseFor})
 			}
 			ended := make(chan struct{})
 			go func() {
@@ -227,7 +242,7 @@ func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRa
 				r.step.Run(t.Context(), time.Now().Add(time.Hour))
 			}()
 			if row.pauseAt != "" {
-				testwait.Receive(t, "the pass to reach "+row.pauseAt, r.paused)
+				testwait.Receive(t, fmt.Sprintf("the pass to send %d requests %s", row.pauseFor, row.pauseAt), r.paused)
 				r.cut(t)
 				close(r.resume)
 			}
@@ -240,9 +255,14 @@ func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRa
 				t.Fatalf("the pass whose connection was down logged:\n%s\nwant one failed pass that names %q", logs, bus.ErrRequestLostWithConnection)
 			}
 			reads, published := r.reads(t), r.published(t)
-			if len(published) != 0 || row.readFirst != slices.Contains(reads, 91) || !row.readFirst && len(reads) != 0 {
+			inFlight := 0
+			if row.pauseAt == "GET "+readsObject {
+				inFlight = int(row.pauseFor)
+			}
+			slices.Sort(reads)
+			if len(published) != 0 || len(reads) != inFlight || len(slices.Compact(slices.Clone(reads))) != len(reads) {
 				t.Fatalf("the pass whose connection was down read %v from GitHub and published %v, want nothing published"+
-					" and the first object read (%t), nothing else read before the connection was lost", reads, published, row.readFirst)
+					" and %d distinct objects read, the reads in flight when the connection was lost", reads, published, inFlight)
 			}
 
 			r.hold.Restore()
