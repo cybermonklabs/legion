@@ -62,6 +62,23 @@ func (a *issueSandboxAPI) runSandboxAgain(t *testing.T, name string, edit func(p
 		t.Fatalf("the controller stand-in made no pod of the Sandbox %s", name)
 	}
 	uid, _ := pod["metadata"].(map[string]any)["uid"].(string)
+	a.mu.Lock()
+	for secret, object := range a.objects["secrets"] {
+		if _, ok := slotOfSecret(name, secret); !ok || !ownedBySandboxNamed(object, name) || len(secretData(object)["LAUNCHER_TOKEN"]) == 0 {
+			continue
+		}
+		bound := kubeClone(object)
+		meta, _ := bound["metadata"].(map[string]any)
+		annotations, _ := meta["annotations"].(map[string]any)
+		if annotations == nil {
+			annotations = map[string]any{}
+			meta["annotations"] = annotations
+		}
+		annotations[launcherPodUID] = uid
+		a.putLocked("secrets", secret, bound)
+	}
+	a.mu.Unlock()
+	a.reconcile()
 	return uid
 }
 
