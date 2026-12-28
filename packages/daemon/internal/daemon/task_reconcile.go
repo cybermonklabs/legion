@@ -208,8 +208,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
 			before = hint.Revision - 1
 		}
+		var scan missedStopScan
 		if snapshot.Open {
-			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
 				return err
 			}
 		}
@@ -258,7 +259,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			if hint.Kind == intake.StopReachedEventType {
 				applied = hint.Event
 			}
-			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan); err != nil {
 				return err
 			}
 		}
@@ -965,7 +966,12 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	return q.applyTaskLifecycle(ctx, snapshot, reopen.Hint, reopen.Change, reopen.Issue, false)
 }
 
-func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64) error {
+type missedStopScan struct {
+	through int64
+	took    bool
+}
+
+func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
 	if q.work.records == nil {
 		return nil
 	}
@@ -973,11 +979,13 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, through)
+	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through)
 	if err != nil {
 		return err
 	}
-	held, took := local.StoppedBy != "", false
+	scan.through = through
+	held, took := local.StoppedBy != "", scan.took
+	defer func() { scan.took = took }()
 	settle := func() error {
 		current, err := q.readTaskIssue(ctx, "read the issue after taking an event it missed", snapshot.Issue)
 		if err != nil {
