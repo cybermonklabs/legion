@@ -408,6 +408,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
   An answer counts only for the present epoch, rights and connection.
   A claim serves only the wish of the host that it was made for: once the host gave the role up or asked for it in another way, it does not go again, and a late `held` counts only if the host still wants the role.
+  No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, unless the service told every try of it to wait.
   A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.
   What only describes the session never costs it its presence: a title is repaired and a tmux place that does not fit is left out, and the host is told of any other field that does not fit.

@@ -1709,3 +1709,33 @@ func TestCase_P8_NoConnectionLastsAsLongAsTheAnswerTakes(t *testing.T) {
 		}
 	})
 }
+
+func TestCase_P4_NotNowToAnOlderMessageKeepsTheWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.store(reviewer, "old")
+		armed := false
+		r.svc.treat = func(q request, _ int) *treatment {
+			if armed && q.Verb == native.RoleCallVerbCatchup {
+				armed = false
+				return &treatment{answer: unavailable(q.Verb, 10*time.Minute), delay: time.Second}
+			}
+			return nil
+		}
+		r.start(t)
+		after(2 * time.Second)
+		pushReconnect(r)
+		after(5 * time.Second)
+		r.svc.with(func() { armed = true })
+		r.svc.store(reviewer, "new")
+		after(500 * time.Millisecond)
+		reads := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.NotNow)
+		after(9 * time.Minute)
+		if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)) - reads; n != 0 {
+			t.Errorf("%d reads went out in the ten minutes that the service named", n)
+		}
+	})
+}

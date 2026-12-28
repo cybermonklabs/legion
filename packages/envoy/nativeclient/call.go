@@ -34,6 +34,7 @@ type call struct {
 	went   time.Time
 	paused bool
 	stale  bool
+	over   bool
 	blind  bool
 	tries  int
 	at     time.Time
@@ -175,6 +176,9 @@ func (h *holder) outlived(c *call) bool {
 }
 
 func (h *holder) forget(c *call) {
+	if c.verb == native.RoleCallVerbRead && !h.claimIsDue() {
+		delete(h.silent, c.key)
+	}
 	switch c {
 	case h.reading:
 		h.reading = nil
@@ -217,7 +221,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 		if c.verb == native.RoleCallVerbRelease {
 			h.releasesOut--
 		}
-		if c.stale {
+		if c.over {
 			c.stop()
 			h.forget(c)
 			return
@@ -241,7 +245,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	case native.RoleCallVerbClaim:
 		h.renewed = c.went
 	}
-	if h.outlived(c) {
+	if h.outlived(c) && v.do != giveUp {
 		h.forget(c)
 		return
 	}
@@ -362,8 +366,6 @@ func (h *holder) newRelease() *call {
 			h.releaseEnds()
 			if h.wanted {
 				h.releaseMode = native.RoleReleaseModeRelease
-			} else {
-				clear(h.silent)
 			}
 			if h.held && h.epoch == epoch {
 				h.drop()

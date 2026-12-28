@@ -951,37 +951,42 @@ func TestTheHostHearsNothingOfARoleThatItGaveUp(t *testing.T) {
 	}
 }
 
-func TestTheLastWordNamesTheReleaseThatGoesAgain(t *testing.T) {
+func TestCase_K18(t *testing.T) {
 	t.Parallel()
 	for _, handsBack := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the host hands the role back at last %t", handsBack), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t, reviewer)
-				r.svc.treat = func(q request, n int) *treatment {
-					if q.Verb == native.RoleCallVerbRelease && n == 1 {
-						return &treatment{answer: unavailable(q.Verb, time.Minute)}
+		for name, first := range map[string]treatment{
+			"has no answer":   {loseRequest: true},
+			"is told to wait": {answer: unavailable(native.RoleCallVerbRelease, time.Minute)},
+		} {
+			t.Run(fmt.Sprintf("the first call %s, and the host hands the role back at last %t", name, handsBack), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == native.RoleCallVerbRelease && n == 1 {
+							return &first
+						}
+						return nil
 					}
-					return nil
-				}
-				r.start(t)
-				after(5 * time.Second)
-				first, last, want := r.HandBack, r.Release, native.RoleReleaseModeRelease
-				if handsBack {
-					first, last, want = r.Release, r.HandBack, native.RoleReleaseModeHandBack
-				}
-				first(reviewer)
-				after(time.Second)
-				last(reviewer)
-				after(2 * time.Minute)
-				sent := r.svc.sent(native.RoleCallVerbRelease, reviewer)
-				if len(sent) != 2 || sent[1].release.Mode != want {
-					t.Fatalf("the releases are %+v, want two, and the second to %q", sent, want)
-				}
-				if l := r.svc.leaseOf(reviewer); l.handedBack != handsBack || l.free == handsBack {
-					t.Errorf("the lease is %+v", l)
-				}
+					r.start(t)
+					after(5 * time.Second)
+					before, last, want := r.HandBack, r.Release, native.RoleReleaseModeRelease
+					if handsBack {
+						before, last, want = r.Release, r.HandBack, native.RoleReleaseModeHandBack
+					}
+					before(reviewer)
+					after(time.Second)
+					last(reviewer)
+					after(2 * time.Minute)
+					sent := r.svc.sent(native.RoleCallVerbRelease, reviewer)
+					if len(sent) != 2 || sent[1].release.Mode != want {
+						t.Fatalf("the releases are %+v, want two, and the second to %q", sent, want)
+					}
+					if l := r.svc.leaseOf(reviewer); l.handedBack != handsBack || l.free == handsBack {
+						t.Errorf("the lease is %+v", l)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -1044,4 +1049,108 @@ func TestTheEndReleasesNoRoleThatTheHostWantsAgain(t *testing.T) {
 			t.Errorf("after the end the lease is %+v, and the host wants the role", l)
 		}
 	})
+}
+
+func TestCase_E3_TheBoundEndsWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for name, gives := range map[string]func(*rig){
+		"release":   func(r *rig) { r.Release(reviewer) },
+		"hand back": func(r *rig) { r.HandBack(reviewer) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				r.svc.store(reviewer, "one")
+				r.svc.store(reviewer, "two")
+				r.start(t)
+				after(20 * time.Second)
+				gives(r)
+				after(time.Second)
+				r.svc.lose(errors.New("the server is not there"))
+				after(time.Second)
+				r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+				r.host.answer(r.host.nth(reviewer, 2), nativeclient.Never("not for this agent"))
+				after(30 * time.Second)
+				r.svc.with(func() { r.svc.refuse = nil })
+				after(2 * time.Minute)
+				if l := r.svc.leaseOf(reviewer); !l.free && !l.handedBack {
+					t.Errorf("the role is still held: %+v", l)
+				}
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("the host was done with two messages before the role went, and %d of them are left for the next holder", n)
+				}
+				if n := len(r.svc.sent(native.RoleCallVerbRelease, reviewer)); n != 1 {
+					t.Errorf("%d releases went out, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+func TestAClaimBehindASecondReleaseGoesRoundInNoLoop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbRelease && n == 1 {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(5 * time.Second)
+		r.Release(reviewer)
+		r.svc.await(native.RoleCallVerbRelease, reviewer, 1, 10*time.Millisecond)
+		after(time.Second)
+		r.Release(reviewer)
+		tenureClaim(t, r, reviewer, false)
+		r.SetRights(rights("other"))
+		after(time.Minute)
+		l := r.svc.leaseOf(reviewer)
+		if !tenureMine(l) {
+			t.Errorf("the lease is %+v, want this process", l)
+		}
+		wantHeld(t, r, reviewer, l.epoch)
+	})
+}
+
+func TestCase_E3_TheHostWantsTheRoleBeforeTheReleaseGoes(t *testing.T) {
+	t.Parallel()
+	for _, byForce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by force %t", byForce), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.store(reviewer, "one")
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == native.RoleCallVerbReceipt && n == 1 {
+						return &treatment{delay: 4 * time.Second}
+					}
+					return nil
+				}
+				r.start(t)
+				r.svc.await(native.RoleCallVerbReceipt, reviewer, 1, 10*time.Millisecond)
+				epoch := r.svc.leaseOf(reviewer).epoch
+				r.Release(reviewer)
+				after(time.Second)
+				reads := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer))
+				tenureClaim(t, r, reviewer, byForce)
+				after(5 * time.Minute)
+				tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 0)
+				for _, q := range r.svc.sent(native.RoleCallVerbClaim, reviewer) {
+					if q.claim.Mode == native.RoleClaimModeHard {
+						t.Errorf("a claim by force went out for a role that the session holds: %+v", q)
+					}
+				}
+				wantHeld(t, r, reviewer, epoch)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordHeld)
+				if again := r.svc.sent(native.RoleCallVerbCatchup, reviewer)[reads:]; len(again) == 0 || again[0].After != 0 {
+					t.Errorf("the reads after the host wanted the role again are %+v, want one from the first copy", again)
+				}
+				wantTexts(t, r, reviewer, "one")
+			})
+		})
+	}
 }

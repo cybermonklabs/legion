@@ -222,7 +222,7 @@ func (h *holder) step() (next time.Time) {
 		if h.askLoss && !h.force && h.losing == nil {
 			sooner(h.freeAt())
 		}
-		if h.claimDue && h.wanted && !h.ending && (h.mayAsk() || now.Before(h.claimAt)) {
+		if h.claimDue && h.wanted && !h.ending && (h.mayAsk() && h.releasing == 0 || now.Before(h.claimAt)) {
 			sooner(h.claimAt)
 		}
 		if h.mayAsk() && h.releasing != 0 {
@@ -272,7 +272,12 @@ func (h *holder) nextAsk(now time.Time) *call {
 		if now.Before(h.releaseBy) && (h.row.busy() || len(h.ends) > 0) {
 			return nil
 		}
-		h.dropEnds()
+		for _, c := range h.ends {
+			if c.went.IsZero() && !c.paused {
+				h.releaseBy = now.Add(h.s.times.Repeat)
+				return nil
+			}
+		}
 		return h.newRelease()
 	case h.ending:
 		return nil
@@ -475,8 +480,8 @@ func (h *holder) lost(holder *native.RoleLeaseHolder) {
 		return
 	}
 	h.wanted = h.asked
-	h.claimDue = h.claimDue && h.wanted
 	if !h.wanted {
+		h.claimDue, h.checkOwn = false, h.checkOwn || h.claimDue
 		clear(h.silent)
 	}
 	h.tell(Word{Kind: WordLost, Holder: holder})
@@ -702,6 +707,9 @@ func (h *holder) released(mode string) {
 	case h.held:
 		h.row.stop()
 		h.ignorePage()
+		if h.reading != nil {
+			h.reading.over = true
+		}
 		h.readWanted, h.fromStart = false, false
 		h.release(h.epoch, h.now().Add(h.s.times.End))
 	}

@@ -326,6 +326,7 @@ func (s *Session) farewell(ctx context.Context, d time.Duration) {
 		s.mu.Lock()
 		l, shown := s.link, s.shown
 		s.openAtEnd = nil
+		s.saidEnd = s.saidEnd || !shown
 		s.mu.Unlock()
 		s.sending.Unlock()
 		if !shown {
