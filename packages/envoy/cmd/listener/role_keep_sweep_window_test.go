@@ -304,7 +304,11 @@ func TestASweptHandoverWhoseCursorWentBackReadsFromThatCursor(t *testing.T) {
 	judged := writeCursor(t, rig.client(), role, bus.KeptRoleCursor{Kept: first.sequence}, 0)
 	second := rig.keep(role, listenerCopy(role, sender, "the copy the sweep found past the cursor"))
 	ctx := testwait.Context(t)
-	walk, err := walkKeptCopies(ctx, rig.client(), 0)
+	end, err := rig.client().NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	walk, err := walkKeptCopies(ctx, rig.client(), 0, end)
 	if err != nil || walk.copies != 2 {
 		t.Fatalf("the sweep's walk read %d copies (%v), want the two of role %s", walk.copies, err, role)
 	}

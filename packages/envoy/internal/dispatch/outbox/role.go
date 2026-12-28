@@ -995,8 +995,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // lane's cursor and each slice of the walk to its copy at probeTimeout (boundedKeptLanes, which New
 // puts in front of Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - and
 // the forward at its acknowledgement window, roleForwardAckTimeout. The walk has as many slices as
-// it takes to cross the kept messages of other roles before the copy, within keptHandoverBound for
-// the whole, and only a slice that crossed none fails it (handOverKeptCopy). Such a failure, while
+// it takes to cross the kept messages of other roles before the copy, and a slice that crossed none
+// fails it (handOverKeptCopy). So does keptHandoverBound, the whole handover's. Such a failure, while
 // the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
 // keep would answer reached, and the chain would send its next send - another keep of the role -

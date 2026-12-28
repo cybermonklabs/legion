@@ -323,14 +323,19 @@ func (s *roleSend) missConfirmed() bool {
 	if err == nil && confirmed.State != roles.Live {
 		return true
 	}
-	if err == nil {
+	shown := confirmed.Holder == ""
+	switch {
+	case err == nil:
+		shown = s.shownHolder(confirmed).State != roles.Unclaimed
 		err = fmt.Errorf("the leader names a live holder of role %s, which this listener's own read did not", s.role)
+	case !shown:
+		shown = s.shownRecipient(confirmed.Holder) != ""
 	}
 	s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
 		slog.String("role", s.role),
 		slog.String("event_id", s.item.EventID),
 		slog.String("error", err.Error()))
-	if confirmed.Holder != "" && s.shownRecipient(confirmed.Holder) == "" {
+	if !shown {
 		return false
 	}
 	s.missUnread = err

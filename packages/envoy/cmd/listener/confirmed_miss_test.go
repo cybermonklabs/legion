@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -34,6 +35,29 @@ func (emptyCopyKV) Get(string) (natsgo.KeyValueEntry, error) { return nil, natsg
 
 func (kv emptyCopyKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
 	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+type publicCopyKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+}
+
+func (kv publicCopyKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	entry, err := kv.KeyValue.Get(key)
+	if err != nil {
+		return nil, err
+	}
+	return publicEntry{entry}, nil
+}
+
+func (kv publicCopyKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+type publicEntry struct{ natsgo.KeyValueEntry }
+
+func (e publicEntry) Value() []byte {
+	return bytes.ReplaceAll(e.KeyValueEntry.Value(), []byte(`"PRIV"`), []byte(`"INFRA"`))
 }
 
 func claimSeenByTheLeaderAlone(t *testing.T, d *listenerDeps, holder, role string) {
@@ -112,11 +136,14 @@ func TestAnUnkeptPublishIsRefusedAsUnclaimedOnlyOnALeadersWord(t *testing.T) {
 func TestAnUnkeptPublishTellsNothingOfAHolderItsSenderMayNotSee(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		unread bool
+		name    string
+		session func(bus.KeyValue) bus.KeyValue
 	}{
 		{name: "the leader names a live holder"},
-		{name: "no leader returns the session of the holder that one names", unread: true},
+		{name: "no leader returns the session of the holder that one names", session: withNoLeader},
+		{name: "the leader names a live holder that the listener's own copy shows in a public project", session: func(old bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(publicCopyKV{KeyValue: old.Legacy(), leader: old}, old.WatchHandle(), old.Streams())
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -133,8 +160,8 @@ func TestAnUnkeptPublishTellsNothingOfAHolderItsSenderMayNotSee(t *testing.T) {
 			unclaimed := publish()
 			requireStatus(t, unclaimed, http.StatusNotFound, "the INFRA session's publish to an unclaimed role")
 			claimSeenByTheLeaderAlone(t, rig.deps, privOwner, role)
-			if row.unread {
-				swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, withNoLeader)
+			if row.session != nil {
+				swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, row.session)
 			}
 
 			if held := publish(); held.Code != unclaimed.Code || held.Body.String() != unclaimed.Body.String() {
