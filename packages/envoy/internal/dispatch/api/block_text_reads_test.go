@@ -79,13 +79,13 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 		}
 		return bound
 	}
-	digests := []string{refstest.SeededList + ": " + refs.BlockTextSum(document.List(pin-1)), textsCheck + ": " + refs.BlockTextSum(textsCheckText)}
-	digestTakes := []string{refstest.TakeDigest(refstest.SeededList, pin-1), refstest.TakeDigest(textsCheck, 2)}
-	checkTakes := []string{refstest.TakeOpening(refstest.SeededList, pin-1), refstest.TakeOpening(textsCheck, 2), refstest.TakeText(textsCheck, 2)}
-	for _, n := range refstest.Kept(pin - 1) {
-		digests = append(digests, refstest.SeededItem(n)+": "+refs.BlockTextSum(document.Item(n, pin-1)))
-		digestTakes = append(digestTakes, refstest.TakeDigest(refstest.SeededItem(n), refstest.SeededWriter(n, pin-1)))
-		checkTakes = append(checkTakes, refstest.TakeOpening(refstest.SeededItem(n), refstest.SeededWriter(n, pin-1)))
+	digests := []string{refstest.SeededList + ": " + refs.BlockTextSum(document.List(pin)), textsCheck + ": " + refs.BlockTextSum(textsCheckText)}
+	digestTakes := []string{refstest.TakeDigest(refstest.SeededList, pin), refstest.TakeDigest(textsCheck, 2)}
+	checkTakes := []string{refstest.TakeOpening(refstest.SeededList, pin), refstest.TakeOpening(textsCheck, 2), refstest.TakeText(textsCheck, 2)}
+	for _, n := range refstest.Kept(pin) {
+		digests = append(digests, refstest.SeededItem(n)+": "+refs.BlockTextSum(document.Item(n, pin)))
+		digestTakes = append(digestTakes, refstest.TakeDigest(refstest.SeededItem(n), refstest.SeededWriter(n, pin)))
+		checkTakes = append(checkTakes, refstest.TakeOpening(refstest.SeededItem(n), refstest.SeededWriter(n, pin)))
 	}
 	slices.Sort(digests)
 
@@ -114,13 +114,13 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	return []refstest.BlockTextRead{
 		{
 			Name:  "the blocks of a document at a cut",
-			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text_sha256"]) }, atTheCut(blockDigestsAtTheCutStatement), document.ID, pin-1),
+			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text_sha256"]) }, atTheCut(blockDigestsAtTheCutStatement), document.ID, pin),
 			Want:  strings.Join(digests, "\n"),
 			Takes: digestTakes,
 		},
 		{
 			Name:  "the checks of a document at a cut",
-			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text"]) }, atTheCut(checkTextsAtTheCutStatement), document.ID, pin-1),
+			Read:  sent(func(row map[string]any) string { return fmt.Sprintf("%v: %v", row["block_id"], row["text"]) }, atTheCut(checkTextsAtTheCutStatement), document.ID, pin),
 			Want:  textsCheck + ": " + textsCheckText,
 			Takes: checkTakes,
 		},

@@ -77,6 +77,15 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 		opening := []rune(whole)
 		return fmt.Sprintf("%s: present true, %q %q %q", block, whole, BlockTextSum(whole), string(opening[:min(len(opening), 300)]))
 	}
+	texts := map[Target]string{
+		{Kind: BlockNodeKind, ID: node(kept)}:                document.Item(3, latest),
+		{Kind: BlockNodeKind, ID: node(refstest.SeededList)}: document.List(latest),
+	}
+	textsTakes := []string{refstest.TakeText(kept, refstest.SeededWriter(3, latest)), refstest.TakeText(refstest.SeededList, latest)}
+	if stands := document.Item(16, latest); stands != "" {
+		texts[Target{Kind: BlockNodeKind, ID: node(refstest.SeededItem(16))}] = stands
+		textsTakes = append(textsTakes, refstest.TakeText(refstest.SeededItem(16), refstest.SeededWriter(16, latest)))
+	}
 	return []refstest.BlockTextRead{
 		{
 			Name: "the columns of document_block_history",
@@ -176,14 +185,13 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 		{
 			Name: "BlockTexts",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				texts, _, err := BlockTexts(ctx, tx, textsReader, []Target{{Kind: BlockNodeKind, ID: node(kept)}, {Kind: BlockNodeKind, ID: node(refstest.SeededList)}})
+				texts, _, err := BlockTexts(ctx, tx, textsReader, []Target{
+					{Kind: BlockNodeKind, ID: node(kept)}, {Kind: BlockNodeKind, ID: node(refstest.SeededList)}, {Kind: BlockNodeKind, ID: node(refstest.SeededItem(16))},
+				})
 				return fmt.Sprint(texts), err
 			},
-			Want: fmt.Sprint(map[Target]string{
-				{Kind: BlockNodeKind, ID: node(kept)}:                document.Item(3, latest),
-				{Kind: BlockNodeKind, ID: node(refstest.SeededList)}: document.List(latest),
-			}),
-			Takes: []string{refstest.TakeText(kept, refstest.SeededWriter(3, latest)), refstest.TakeText(refstest.SeededList, latest)},
+			Want:  fmt.Sprint(texts),
+			Takes: textsTakes,
 		},
 		{
 			Name: "OutermostContainers",
@@ -283,9 +291,9 @@ func deref[T any](value *T) T {
 }
 
 // placeSeededBlocks writes what the reads above need beside the history: the current rows of the
-// first document's blocks, the nodes that say item 3 stands in the list and a lens hangs on the
-// dropped item, an ask in item 3, the delete mark of the second document, and a version of the third
-// that its block index owes.
+// first document's blocks, with one of item 16, which SeededVersions deletes, the nodes that say
+// item 3 stands in the list and a lens hangs on the dropped item, an ask in item 3, the delete mark
+// of the second document, and a version of the third that its block index owes.
 func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest.SeededDocument) {
 	t.Helper()
 	ctx := context.Background()
@@ -327,8 +335,9 @@ func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest
 		{"the current rows of the document's blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id, node_kind, node_address)
 			values ($1, $3, $2 || '#' || $3, 'bullet_list', 'sha', 'excerpt', 1, now(), null, $5, $2 || '#' || $3),
-			       ($1, $4, $2 || '#' || $4, 'paragraph', 'sha', 'excerpt', 1, now(), $3, $5, $2 || '#' || $4)`,
-			[]any{document.ID, document.RefKey, refstest.SeededList, kept, BlockNodeKind}},
+			       ($1, $4, $2 || '#' || $4, 'paragraph', 'sha', 'excerpt', 1, now(), $3, $5, $2 || '#' || $4),
+			       ($1, $6, $2 || '#' || $6, 'paragraph', 'sha', 'excerpt', 1, now(), $3, $5, $2 || '#' || $6)`,
+			[]any{document.ID, document.RefKey, refstest.SeededList, kept, BlockNodeKind, refstest.SeededItem(16)}},
 		{"an ask in the kept item", `
 			insert into asks (id, author, question, artifact_id, block_artifact_id, block_id)
 			values ($1, '{"kind":"user","id":"alice"}', 'Which item?', $2, $2, $3)`, []any{textsAsk, document.ID, kept}},

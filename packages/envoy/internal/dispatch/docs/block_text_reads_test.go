@@ -14,17 +14,20 @@ import (
 // TestEachReadOfABlockTextAnswersItsVersion holds each statement of this package that asks
 // document_block_history (refstest.HoldBlockTextReads). Beside the seeded items the document holds
 // two plan tasks: one that version 3 dropped, version 4 brought back and version 5 edited, and one
-// of the longest id, which version 2 wrote.
+// of the longest id, which version 2 wrote. Version 2 made a check a plan task and a plan task a
+// check, so the opening of another version than the one asked for settles one of the two.
 func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	documents := refstest.SeedBlockTexts(t, database)
-	document, returned, long := documents[0], "returned", strings.Repeat("l", 256)
+	document, returned, long, became, ceased := documents[0], "returned", strings.Repeat("l", 256), "became", "ceased"
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into document_block_texts (artifact_id, block_id, version, text)
-		values ($1, $2, 1, $4), ($1, $2, 3, null), ($1, $2, 4, $4), ($1, $2, 5, $4 || ' '), ($1, $3, 2, $5)`,
-		document.ID, returned, long, ":::plan_task{#"+returned+" size=\"5\"}\nBuild it.\n:::", ":::plan_task{#"+long+"}\nBuild it.\n:::"); err != nil {
-		t.Fatalf("seed the plan tasks: %v", err)
+		values ($1, $2, 1, $4), ($1, $2, 3, null), ($1, $2, 4, $4), ($1, $2, 5, $4 || ' '), ($1, $3, 2, $5),
+		       ($1, $6, 1, ':::check{#' || $6 || E'}\nRead it.\n:::'), ($1, $6, 2, ':::plan_task{#' || $6 || E'}\nBuild it.\n:::'),
+		       ($1, $7, 1, ':::plan_task{#' || $7 || E'}\nBuild it.\n:::'), ($1, $7, 2, ':::check{#' || $7 || E'}\nRead it.\n:::')`,
+		document.ID, returned, long, ":::plan_task{#"+returned+" size=\"5\"}\nBuild it.\n:::", ":::plan_task{#"+long+"}\nBuild it.\n:::", became, ceased); err != nil {
+		t.Fatalf("seed the typed blocks: %v", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		update artifact_versions set authors = jsonb_build_array(jsonb_build_object('kind', 'session', 'id', 'writer-of-' || number))
@@ -32,6 +35,13 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 		t.Fatalf("give each version a session of its own: %v", err)
 	}
 	dropped := refstest.SeededItem(8)
+	runOf := func(id string) func(context.Context, *explaintest.RecordedTx) (string, error) {
+		return func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
+			starts := map[string]int{id: refstest.SeededVersions}
+			settled, err := extendTaskRunsFromBlockIndex(ctx, tx, document.ID, refstest.SeededVersions, starts)
+			return fmt.Sprintf("settled %t, %s from version %d", settled, id, starts[id]), err
+		}
+	}
 	refstest.HoldBlockTextReads(t, database, documents, func(int) []refstest.BlockTextRead {
 		return []refstest.BlockTextRead{
 			{
@@ -57,13 +67,16 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 				},
 			},
 			{
-				Name: "extendTaskRunsFromBlockIndex of a block that is no plan task",
-				Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-					settled, err := extendTaskRunsFromBlockIndex(ctx, tx, document.ID, 1, map[string]int{dropped: 1})
-					return fmt.Sprintf("settled %t", settled), err
-				},
-				Want:  "settled false",
-				Takes: []string{refstest.TakeOpening(dropped, 1)},
+				Name:  "extendTaskRunsFromBlockIndex of a check that became a plan task",
+				Read:  runOf(became),
+				Want:  fmt.Sprintf("settled false, %s from version %d", became, refstest.SeededVersions),
+				Takes: []string{refstest.TakeOpening(became, 1), refstest.TakeOpening(became, 2)},
+			},
+			{
+				Name:  "extendTaskRunsFromBlockIndex of a plan task that became a check",
+				Read:  runOf(ceased),
+				Want:  fmt.Sprintf("settled false, %s from version %d", ceased, refstest.SeededVersions),
+				Takes: []string{refstest.TakeOpening(ceased, 1), refstest.TakeOpening(ceased, 2)},
 			},
 		}
 	})
