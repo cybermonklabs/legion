@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -397,16 +395,16 @@ func (r *eventLinesRig) awaitEvent(t *testing.T, eventID, what, condition string
 func (r *eventLinesRig) comment(t *testing.T, key, body string, targets ...string) (commentID, eventID string) {
 	t.Helper()
 	commentID = r.process.mention(t, key, body, targets...)
-	return commentID, r.eventOf(t, "comment.created", commentID)
+	return commentID, r.eventOf(t, commentID)
 }
 
-func (r *eventLinesRig) eventOf(t *testing.T, typ, commentID string) string {
+func (r *eventLinesRig) eventOf(t *testing.T, commentID string) string {
 	t.Helper()
 	var id int64
 	if err := r.database.Pool.QueryRow(context.Background(), `
-		select id from events where type = $1 and payload ->> 'id' = $2 order by id limit 1
-	`, typ, commentID).Scan(&id); err != nil {
-		t.Fatalf("read the %s event of comment %s: %v", typ, commentID, err)
+		select id from events where type = 'comment.created' and payload ->> 'id' = $1 order by id limit 1
+	`, commentID).Scan(&id); err != nil {
+		t.Fatalf("read the comment.created event of comment %s: %v", commentID, err)
 	}
 	return strconv.FormatInt(id, 10)
 }

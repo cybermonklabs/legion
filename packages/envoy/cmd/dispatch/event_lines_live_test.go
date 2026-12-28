@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -92,7 +91,7 @@ func TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWai
 
 // TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention runs the behind route of
 // l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
-// others: its event backs off at each read while its holder's mention is being sent.
+// others: its event is blocked at each read while its holder's mention is being sent.
 func TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention(t *testing.T) {
 	t.Parallel()
 	rig := newEventLinesRig(t, false)

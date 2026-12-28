@@ -33,13 +33,6 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 			due:   true,
 		}}
 	}
-	topic := func(event *batchEvent, state sendState) *chainSend {
-		return &chainSend{
-			event: event,
-			dest:  destination{subject: "notifications.dispatch.issue.T-1.comment.created", label: "topic", id: "T-1"},
-			state: state,
-		}
-	}
 	withForward := func(id int64, state sendState, topicLost bool) *batchEvent {
 		event := commentCreated(id)
 		forward := &chainSend{
@@ -57,7 +50,11 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		}
 		event.sends = []*chainSend{forward}
 		if topicLost {
-			event.sends = append(event.sends, topic(event, lost))
+			event.sends = append(event.sends, &chainSend{
+				event: event,
+				dest:  destination{subject: "notifications.dispatch.issue.T-1.comment.created", label: "topic", id: "T-1"},
+				state: lost,
+			})
 		}
 		return event
 	}
