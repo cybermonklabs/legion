@@ -1,6 +1,3 @@
-// Package providers holds the check every component makes before it registers anything: that the
-// consumer passed it a provider for each package it creates resources with, so no resource falls
-// back to a default provider of the plugin's own SDK version.
 package providers
 
 import (
@@ -13,11 +10,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 )
 
-// Require returns nil when opts carry a provider of package pkg, and otherwise an error naming
-// component and pkg. It reads the providers option, which the provider option adds its provider
-// to as well. A provider's package is the last part of its type, pulumi:providers:<pkg>, read from
-// its URN: a component served by the plugin receives each provider as a reference whose URN is all
-// it has.
 func Require(ctx context.Context, component, pkg string, opts ...pulumi.ResourceOption) error {
 	ro, err := pulumi.NewResourceOptions(opts...)
 	if err != nil {

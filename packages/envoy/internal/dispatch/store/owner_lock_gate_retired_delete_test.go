@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Deregister's DELETE takes server_processes ROW EXCLUSIVE before the real
-// server_processes_last_live trigger updates dashboard_builds. Hold the deleted row FOR UPDATE
-// to pause between those two relation locks. The migration must queue on server_processes
-// without first locking dashboard_builds against the trigger's UPDATE.
 func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
@@ -48,8 +44,6 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The test rolls the deleter back until it hands the transaction to the deregistration's
-	// goroutine, which alone uses it and rolls it back from then on.
 	deleterHandedOff := false
 	defer func() {
 		if !deleterHandedOff {
@@ -70,8 +64,6 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 	deleterHandedOff = true
 	go func() {
 		defer close(deleteFinished)
-		// This is processes.Registration.Deregister's statement; its existing AFTER DELETE
-		// statement trigger, not a test replacement, stamps the dashboard build.
 		tag, err := deleter.Exec(deleterCtx, `delete from server_processes where instance = $1`, instance)
 		if err == nil {
 			if tag.RowsAffected() != 1 {
@@ -82,9 +74,6 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 		_ = deleter.Rollback(context.Background())
 		deleted <- err
 	}()
-	// A failure below cancels the deregistration and waits for its goroutine, which rolls the
-	// deleter back, so the test's goroutine never touches the transaction while the DELETE is in
-	// its query.
 	defer func() {
 		cancelDeleter()
 		<-deleteFinished

@@ -7,16 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A create that does not request an unassigned issue follows the default-assignee chain.
-// The last step is the project's default assignee, which every project names.
-//
-// Each step of the chain is driven through POST /api/v1/issues and the issue is then read back,
-// since the create's answer and the stored row must name the same person.
 func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// carol is nobody's creator and holds no token here, so an issue reaching her reached the
-	// project's default and nothing else.
 	seedPeople(t, database, "carol")
 	createAssigneeProject(t, handler)
 	putDefaultAssignee(t, handler, "CORE", "carol")
@@ -31,7 +24,6 @@ func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	})
 
 	for _, step := range []struct {
-		// step is the step of the chain the create rests on, person whom it must reach.
 		step   string
 		person string
 		create func() assigneeIssue
@@ -80,13 +72,6 @@ func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	}
 }
 
-// A parent in another project passes on no assignee, as it passes on no repository, components
-// or legion label: the parent's step of the chain (defaultAssignee) is read only from a parent of
-// the new issue's own project, so a BETA issue filed for nobody under an ALPHA issue bob holds
-// lands on BETA's default, carol, and never on bob or on ALPHA's default, dave. The steps before
-// it still decide first: the assignee the create names, and the person who files it. A child of a
-// parent in its own project still takes that parent's assignee, in ALPHA and in BETA alike, which
-// is the control.
 func TestAParentInAnotherProjectPassesOnNoAssignee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -156,19 +141,9 @@ func TestAParentInAnotherProjectPassesOnNoAssignee(t *testing.T) {
 	}
 }
 
-// A create that sends assignee as an explicit JSON null names nobody, as one that sends no
-// assignee does, so it walks the same chain (defaultAssignee) and lands on a person: the person
-// the credential acts for, else the parent's assignee, else the project's default. Only a PATCH
-// clears an issue's assignee (unassignIssue), and a parent left so is where the child's chain
-// passes to the project's default.
-//
-// Each issue is read back, and the project's listing, which every issue summary carries its
-// assignee on (GET /api/v1/issues has no assignee filter), names a person for every one of them.
 func TestACreateNamingNobodyTakesTheDefault(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// carol is nobody's creator and holds no token here, so an issue reaching her reached the
-	// project's default and nothing else.
 	seedPeople(t, database, "carol")
 	createAssigneeProject(t, handler)
 	putDefaultAssignee(t, handler, "CORE", "carol")
@@ -179,7 +154,6 @@ func TestACreateNamingNobodyTakesTheDefault(t *testing.T) {
 
 	created := map[string]string{}
 	for _, step := range []struct {
-		// step is who sends the null, person whom the issue must reach.
 		step   string
 		person string
 		create func() assigneeIssue

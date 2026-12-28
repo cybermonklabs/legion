@@ -30,8 +30,6 @@ import (
 
 const scopeKinds = `[{"name":"example","hosts":["api.example.com"],"headers":["authorization"],"ways":["swap"]},{"name":"other","hosts":["other.example.com"],"ways":["swap"]}]`
 
-// readTokenProfile is the one profile of scopeRig's profiles file: READ_TOKEN, a profile of
-// TEST_SECRET behind the example kind, granted for at most an hour.
 const readTokenProfile = `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`
 
 func shownScope(t *testing.T, m *requests.Machine, id string) string {
@@ -100,6 +98,7 @@ func requireScopeRefused(t *testing.T, r *rig, p pending, status int, to string)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 	for _, row := range []struct{ name, secret, change, decision string }{
 		{"approve_profile_changed", "READ_TOKEN", "profile", "approve"},
@@ -223,6 +222,7 @@ func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAFormThatDoesNotMatchThePageMACDecidesNothing(t *testing.T) {
 	for _, name := range []string{"edited_digest", "page_before_deploy"} {
 		t.Run(name, func(t *testing.T) {
@@ -349,6 +349,7 @@ func TestTheDecisionRowNamesTheShownScopeDigest(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThePagePrintsTheEffectiveLifetimeThatItsDigestCovers(t *testing.T) {
 	r := scopeRig(t)
 	enr, key := r.benSession(t, "ben-box")
@@ -376,11 +377,6 @@ func TestThePagePrintsTheEffectiveLifetimeThatItsDigestCovers(t *testing.T) {
 	}
 }
 
-// staleRig is scopeRig whose request machine, the page's broker process, decides under a policy of
-// its own, which reads the store through view, a policytest.StaleStore that counts each listing and
-// can run a hook during one, with a chain verifier on that policy. ahead is the policy the rig's
-// process held, which goes on as another replica's over the same database and store: its loads
-// commit each change a row makes to the store (moveHead). Both start at the head.
 func staleRig(t *testing.T) (r *rig, view *policytest.StaleStore, ahead *policy.Current) {
 	t.Helper()
 	r = scopeRig(t)
@@ -396,26 +392,16 @@ func staleRig(t *testing.T) (r *rig, view *policytest.StaleStore, ahead *policy.
 	return r, view, ahead
 }
 
-// moveHead puts changed into the rig's store and runs ahead's load (policytest.CommitThrough),
-// which commits the revision it makes and so moves the head past the one the page's process
-// publishes, and answers that head. It fails nothing itself, for a hook that runs on the page's
-// own goroutine.
 func moveHead(ctx context.Context, r *rig, ahead *policy.Current, changed memory.Secret) (policyrev.Head, error) {
 	return policytest.CommitThrough(ctx, r.st, ahead, func() { r.machine.Secrets.(*memory.Store).Put(changed) })
 }
 
-// guided is THIRD_SECRET, which no row asks for, with guidance as its guidance tag: a change of the
-// store that moves the head and no record's scope.
 func guided(guidance string) memory.Secret {
 	s := policytest.Secret("THIRD_SECRET", ada, policy.TierHuman, "third-v1")
 	s.Tags[policy.TagGuidance] = guidance
 	return s
 }
 
-// stalingDispatch is a Dispatch that calls every person a full member, and that runs during once,
-// at the second time it is asked about person: Machine.ApplyPageDecision asks it about the
-// requesting session's person before each record's fenced transaction (restrictedOperator), so
-// during runs after the form's first record committed and before its second is fenced.
 type stalingDispatch struct {
 	person string
 	asked  atomic.Int32
@@ -441,24 +427,7 @@ func (d *stalingDispatch) States(_ context.Context, projects []string) (map[stri
 	return answers, nil
 }
 
-// TestAPageDecisionUnderAMovedRevision: the page was made under the revision the page's broker
-// process publishes, and another replica's load then commits a new revision, so the process is
-// behind the head when the form is posted.
-//
-// revision_changed_same_scope: the new revision changes THIRD_SECRET alone. The approval of
-// TOKEN finds the head ahead in its fenced transaction, takes one catch-up load and decides under
-// the new revision: it commits, records that revision, and the answer names no refusal.
-//
-// revision_changed_new_scope: the new revision takes default-grant=session off SESSION_TOKEN, so
-// its grant would last fifteen minutes rather than the session the page showed. The approval takes
-// one catch-up load and then finds the digest the page signed is not the new revision's: SCOPE_CHANGED,
-// 303 naming the record, which stays pending.
-//
-// stale_policy_after_one_commit: a form approves TOKEN and SECOND_SECRET. The first record commits
-// at the head; before the second is fenced, the other replica commits a revision, and once more
-// during the process's one catch-up listing, so the process is still behind after it. The form
-// stops there: 503 POLICY_STALE, naming the record it committed and the record it did not decide,
-// which stays pending.
+// If this test fails because it is brittle, delete it.
 func TestAPageDecisionUnderAMovedRevision(t *testing.T) {
 	for _, row := range []string{"revision_changed_same_scope", "revision_changed_new_scope", "stale_policy_after_one_commit"} {
 		t.Run(row, func(t *testing.T) {

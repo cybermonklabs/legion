@@ -1,13 +1,3 @@
-// The whole-daemon test of an issue whose pull request merged before its run started, on the rig of
-// done_by_checks_rig_test.go: a real Dispatch of this checkout that reads the rig's GitHub
-// stand-in, the fake runtime, and the daemon's own store. A release before recorded a merge that
-// came while the issue was not in merging on the pull request's row alone, with no merge snapshot,
-// and the issue's move into merging takes that merge into verifying.
-// TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMergeSnapshot reads the
-// snapshot that entry leaves, the first read of the checks after it, close-wait.md and the first
-// look of the production check, once with a merged row that names every field of the merge and
-// once with one that names no base, which GitHub's answer fills. Every wait is on a row the daemon
-// or Dispatch wrote, which the log names.
 package daemon
 
 import (
@@ -23,25 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// An issue whose pull request merged before its run started enters verifying with a complete merge
-// snapshot, and its production check opens: check c-path of the change's Verification document.
-//
-// GitHub merged the issue's pull request as M before the boot, and the daemon's store holds the
-// pull request's row merged, with no merge snapshot of the issue. The project runs a production
-// check, and the issue's Verification document holds a check before the merge and one after it.
-// GitHub's closed of the merge reaches the daemon after the boot and changes nothing: the row is
-// merged already, and the snapshot stays empty. The issue walks its steps, with a pass of its check
-// before the merge at its head once its tester passed, before its review. Its architect's sign-off
-// moves it into merging, which takes the merge already made: no merger starts, and it stands in verifying
-// with the status testing from that sign-off on, while its retro beside the merge runs. Its
-// snapshot names the pull request at its head, M, main and acme/widgets, the first read of its
-// checks after the entry names M as main's merge commit, close-wait.md names M, and the tester is
-// told look 1 of the production check, open at generation 1 at M.
-//
-// In the first subtest the merged row names every field of the merge, and the entry completes the
-// snapshot from it. In the second the row names no base: the entry completes every other field
-// from it, and the close read reads the pull request from GitHub and takes the base from GitHub's
-// answer before it reads the checks.
 func TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMergeSnapshot(t *testing.T) {
 	t.Parallel()
 	t.Run("the merged row names its base", func(t *testing.T) {
@@ -67,14 +38,6 @@ func TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMer
 	})
 }
 
-// mergedBeforeItsRunToVerifying makes the rig of one issue, ACME-1, in a project that runs a
-// production check, with doneByChecksBothChecks as its Verification document, on pull request #41
-// at its head, which GitHub merged as M before the boot and whose merged row in the store names
-// base as its base (mergedBeforeTheBoot). It publishes GitHub's closed of the merge and waits for
-// the daemon to apply it, then walks the issue from its first step through its retro, and checks it
-// stands in verifying, status testing, with no slot, and that no merger was launched. It answers the
-// rig and a moment before the sign-off, the move that took the merge: no read of the issue's checks
-// began before it.
 func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig, time.Time) {
 	t.Helper()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
@@ -123,9 +86,6 @@ func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig,
 	return r, entered
 }
 
-// mergedBeforeItsRunSnapshot is nil where merge, the walk's issue's merge snapshot, names pull
-// request #41 at its head, merged as M into main on acme/widgets at GitHub's merged_at of it, and
-// says what differs otherwise.
 func mergedBeforeItsRunSnapshot(r *doneByChecksRig, merge record.Merge) error {
 	want := record.Merge{Number: doneByChecksPull, Head: stepRecordsHead, SHA: doneByChecksMergeCommit, Base: "main", Repo: liveRepo}
 	pull, _ := r.standIn.pullRequest(doneByChecksPull)
@@ -137,10 +97,6 @@ func mergedBeforeItsRunSnapshot(r *doneByChecksRig, merge record.Merge) error {
 	return nil
 }
 
-// readsItsMergeAndOpensItsProductionCheck is the walk's issue waiting in verifying on its merge, M:
-// the first read of its checks that began after entered names M as main's merge commit,
-// close-wait.md names M, and the tester is told look 1 of the production check, which stands open
-// at generation 1 at M once that look's turn ends with no report.
 func readsItsMergeAndOpensItsProductionCheck(r *doneByChecksRig, entered time.Time) {
 	t := r.t
 	t.Helper()

@@ -9,28 +9,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// The client reads an issue's links from Dispatch's answer for the issue (HTTPClient.IssueRow):
-// each link's URL and kind, in Dispatch's order, and that the answer named its links (Issue.Links,
-// Issue.LinksKnown), which the boot's read of a running issue's links takes (intake.DetailLinks).
-// testdata/links/detail-acme-5768.json is the captured detail of ACME-5768, which links two pull
-// requests, acme/widgets#5481 in its own repository and acme/deploy#6990 in another
-// (testdata/links/README.md). The same answer with an empty list names no links; with no
-// external_links, as a Dispatch release that serves none answers, or with a null, it says nothing
-// of them.
-//
-// The faults it catches: a client that reads no external_links, under which the detail names no
-// links and says nothing of them; one that drops or reorders a link; and one that reads an answer
-// with no links named as one that names none.
 func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
 	t.Parallel()
 	detail, err := os.ReadFile(filepath.Join("testdata", "links", "detail-acme-5768.json"))
 	if err != nil {
 		t.Fatalf("read detail-acme-5768.json: %v", err)
 	}
-	// linked is the captured member of the two links, which each row below but the capture
-	// replaces; withLinks is the capture with that member replaced by links, "" for none.
 	const linked = `"external_links": [
     {
       "url": "https://github.com/acme/widgets/pull/5481",
@@ -74,7 +62,7 @@ func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-5768")
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-5768")
 			if err != nil {
 				t.Fatalf("read ACME-5768: %v", err)
 			}

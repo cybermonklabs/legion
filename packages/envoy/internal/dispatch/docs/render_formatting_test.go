@@ -17,32 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The cases here hold a room's replay copy (newDocumentCopy) and rendering state to the room's own
-// formatting, down to the markers behind it. From ygo v1.54.1 a document that applies a remote
-// update touching formatted text follows it with a local commit of its own, the format cleanup Yjs
-// runs (cleanupYTextAfterTransaction, crdt.WithFormatCleanup): the room runs it for the updates its
-// browsers send, and never for the transactions it commits itself - Dispatch's own in-room writes
-// (Server.Apply, serviceTransact) and a live write's fork. Every copy that replays the room's
-// commits - the shadow here, the fold of the stored updates - applies each of them as a remote
-// update, the room's local ones included, so a copy that cleaned up would delete markers the room
-// keeps and hold formatting the room never held. newDocumentCopy turns the cleanup off for every
-// such copy; with crdt.WithFormatCleanup(false) taken out of it, both cases below fail.
-
-// formattingRun is the run the fixed case marks and unmarks, seeded bold and italic
-// (formattingDocument) and long enough to hold the review's shape: a marked 'x', a plain 'x' and a
-// marked 'xxy'.
 const formattingRun = "xxxxy"
 
-// markOn is a mark's value as the browser editor and the service write it: a mark with no
-// attributes of its own.
 var markOn = map[string]any{}
 
-// formattingMarks are the marks the storm sets and clears. Each one renders, so a mark the replay
-// copy holds and the room does not shows in the markdown too (renderShadow.check); none of them
-// may cover the text of a code block, which is why the storm picks from markableTexts.
 var formattingMarks = []string{"strong", "emphasis", "strike_through"}
 
-// formattingWords are the words the storm types.
 var formattingWords = strings.Fields("one two three alpha beta gamma")
 
 // TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly holds that a copy replaying the room's
@@ -51,11 +31,6 @@ var formattingWords = strings.Fields("one two three alpha beta gamma")
 // updates, which it does.
 func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 	t.Parallel()
-	// The storm below runs four seeds by 160 steps, and two by 60 under the race detector or
-	// -short, where each round costs several times as much. The read sits in the test rather
-	// than in the helper it passes the sizes to, since go_name_lists.py holds a test whose own body
-	// reads raceEnabled to a plain run: docs_norace_test, a plain build, runs this test at full
-	// size.
 	seeds, steps := []uint64{1, 2, 3, 4}, 160
 	if raceEnabled || testing.Short() {
 		seeds, steps = []uint64{1, 2}, 60
@@ -66,19 +41,9 @@ func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 	})
 }
 
-// F1. The shape sjawhar/legion#2496's review names: four of the service's own writes leave the
-// room holding 'x', 'x', 'xxy' - marked, plain, marked - where a copy that ran the cleanup keeps,
-// of each key, only the last marker of the gap the third write's delete makes, and so holds a text
-// reading 'xxxxy', all marked, with the plain run swallowed. Every write is a local transaction of
-// the room's (writeInRoom), which the room runs no cleanup for, so the markers they leave are the
-// room's own and the replay copy must keep every one - which is why such a copy is caught at that
-// third write, by the markers it tombstones and the room does not.
 func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 	service, artifactID, sh, live, rendering := newFormattingRoom(t)
 
-	// The run's tail loses its italics: the marker that ends them stands in the gap the later
-	// writes add their own markers to, which is what gives the cleanup two markers of one key
-	// there to call the first redundant.
 	writeInRoom(t, service, artifactID, "unitalicise the tail", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, formattingRun)
 		return func(txn *crdt.Transaction) {
@@ -87,8 +52,6 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 	})
 	shadowHoldsTheRoom(t, sh, live, rendering, "the tail lost its italics")
 
-	// A bold character typed at the head of the run, and taken out again: the room keeps the
-	// markers it left, since nothing cleans up after a local transaction.
 	writeInRoom(t, service, artifactID, "insert a bold character", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, formattingRun)
 		return func(txn *crdt.Transaction) {
@@ -103,7 +66,6 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 	})
 	shadowHoldsTheRoom(t, sh, live, rendering, "the character after it was deleted")
 
-	// The second character loses both marks, which leaves the plain run between two marked ones.
 	writeInRoom(t, service, artifactID, "unmark the second character", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, "x")
 		return func(txn *crdt.Transaction) {
@@ -112,9 +74,6 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 	})
 	shadowHoldsTheRoom(t, sh, live, rendering, "the second character was unmarked")
 
-	// The room's own runs, so a change in what the writes above leave is told apart from a replay
-	// copy that drifted from them. The tail keeps the bold the seeded markdown wrote, whose value
-	// carries the marker it was written with; the head carries the write's own bold.
 	const want = `"x"+strong=map[] "x" "xxy"+strong=map[marker:*] `
 	if got := textRuns(roomText(t, live, "x")); got != want {
 		t.Fatalf("the room's run is %s, and the review's shape is %s", got, want)
@@ -123,13 +82,6 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 	sh.check(t)
 }
 
-// F2. A seeded storm of formatted writes of both kinds on one live room: the service's own local
-// transactions in the room (writeInRoom: typing, marking and unmarking runs, deleting), the
-// committed live writes of the document API (joinedApplyOps, a markdown replace that bolds or
-// italicises a word, forked and published into the room), and a connected browser's own updates,
-// which the room applies as remote and cleans up after. After every commit the replay copy, caught
-// up, must stand exactly where the room stands: the same state vector and delete set, and the same
-// delta for every text node of the fragment.
 func testAReplicaReplaysInterleavedFormatting(t *testing.T, seeds []uint64, steps int) {
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) { formattingRound(t, seed, steps) })
@@ -142,10 +94,6 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 	bob := newRoomPeer(t, service, artifactID, 2, reuseBob, nil)
 	rng := rand.New(rand.NewPCG(644, seed))
 	word := func() string { return formattingWords[rng.IntN(len(formattingWords))] }
-	// flipped is a mark the run at index does not carry as it stands, cleared where it does: a
-	// format that restates what the text already holds writes no marker and commits a transaction
-	// with no content, whose update is the room's delete set and nothing else - and two such
-	// commits encode the same bytes, which the shadow reads as two classes of one update.
 	flipped := func(text *crdt.YXmlText, index int) crdt.Attributes {
 		mark := formattingMarks[rng.IntN(len(formattingMarks))]
 		if _, held := marksAt(text, index)[mark]; held {
@@ -153,9 +101,6 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 		}
 		return crdt.Attributes{mark: markOn}
 	}
-	// textOp is one write on text: a word typed with or without marks, a run marked or unmarked,
-	// or characters deleted. It answers no change where the text is too short for the op drawn,
-	// which leaves the step to write nothing.
 	textOp := func(text *crdt.YXmlText) (string, func(txn *crdt.Transaction)) {
 		length := text.Len()
 		switch rng.IntN(5) {
@@ -186,10 +131,6 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 		}
 	}
 
-	// focused is the text node the storm is working in. It stays on one node for several steps,
-	// so that its marks, unmarks and deletes meet each other's markers: a gap holding two markers
-	// of one key is where the cleanup finds one to call redundant, and a storm that spread every
-	// write over the whole document would make such a gap only rarely.
 	focus := 0
 	focused := func(texts []*crdt.YXmlText) *crdt.YXmlText {
 		if len(texts) == 0 {
@@ -206,7 +147,7 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 	for step := range steps {
 		made := ""
 		switch kind := rng.IntN(10); {
-		case kind < 5: // the service's own write, a local transaction of the room's
+		case kind < 5:
 			writeInRoom(t, service, artifactID, "the storm's local write", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 				text := focused(textsUnder(fragment, true))
 				if text == nil {
@@ -219,7 +160,7 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 				made = "local " + name
 				return change
 			})
-		case kind < 9: // a connected browser's update, which the room applies as remote
+		case kind < 9:
 			bob.sync()
 			text := focused(bob.markableTexts())
 			if text == nil {
@@ -231,7 +172,7 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 			}
 			made = "browser " + name
 			bob.send(change)
-		default: // a committed live write of the document API, forked and published into the room
+		default:
 			find, with := "iota", "**iota**"
 			if bolded {
 				find, with = "**iota**", "iota"
@@ -261,16 +202,10 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 	}
 }
 
-// formattingDocument is a small document for the formatting cases: the run the fixed case works
-// on, seeded bold and italic, paragraphs and a list the storm types and marks into, the word the
-// document API's replace bolds, and a code block, which carries no mark.
 func formattingDocument() string {
 	return "# Formatting\n\n**_" + formattingRun + "_**\n\nAlpha beta gamma.\n\n- Delta epsilon\n- Zeta eta\n\n```\ncode stays plain\n```\n\nTheta iota kappa.\n"
 }
 
-// newFormattingRoom is a service whose settlement waits an hour and whose rooms stay resident for
-// the test's run (holdRoomsResident), with renders watched from before the formatting document is
-// seeded, its room loaded, and one browser edit committed.
 func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc, *roomRendering) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -289,26 +224,13 @@ func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc
 	return service, artifactID, sh, live, rendering
 }
 
-// roomCommit names which of the two kinds of local transaction writeInRoom commits on the room.
 type roomCommit int
 
 const (
-	// serviceWrite is one of the service's own in-room writes (Server.Apply, serviceTransact),
-	// the way Dispatch's in-room writes commit: a local transaction of the room's, which ygo
-	// runs no format cleanup after and whose origin the room's observer reads as the service's.
 	serviceWrite roomCommit = iota
-	// noOrigin is the way ygo's own formatting cleanup commits: doc.Transact with no origin
-	// argument at all (crdt.Doc.Transact takes the origin variadically). Server.Apply captures
-	// only what its own transact helper commits, so such a transaction is not captured and Apply
-	// answers ErrNoChanges - which is the point of it: the commit reaches the room's update
-	// observers, and ygo's persistence, naming no one.
 	noOrigin
 )
 
-// writeInRoom commits change on the room's live document, as the commit kind names. prepare runs
-// before the transaction opens and answers the change to commit, or nil for nothing to write:
-// reading a shared type takes the document's lock, which the open transaction holds, so the nodes
-// a change writes are found first. made names the write in a failure.
 func writeInRoom(t *testing.T, service *Service, artifactID, made string, kind roomCommit, prepare func(fragment *crdt.YXmlFragment) func(*crdt.Transaction)) {
 	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -329,7 +251,6 @@ func writeInRoom(t *testing.T, service *Service, artifactID, made string, kind r
 	}
 }
 
-// allTextRuns is the runs and marks of every text node under doc's fragment, in document order.
 func allTextRuns(doc *crdt.Doc) []string {
 	texts := textsUnder(doc.GetXmlFragment(fragmentName), false)
 	runs := make([]string, len(texts))
@@ -339,8 +260,6 @@ func allTextRuns(doc *crdt.Doc) []string {
 	return runs
 }
 
-// textRuns is a text node's delta - its runs and the marks each carries, with every mark's value
-// (crdt.YXmlText.ToDelta) - written so a failure reads as the formatting itself.
 func textRuns(text *crdt.YXmlText) string {
 	var out strings.Builder
 	for _, run := range text.ToDelta() {
@@ -353,10 +272,6 @@ func textRuns(text *crdt.YXmlText) string {
 	return out.String()
 }
 
-// marksAt is the marks the text carries at index, as of now: those of the run that holds it, or
-// of the last run for an index at the text's end. It reads the text outside any transaction
-// (crdt.YText.ToDelta), as its callers do. A run's length is counted in bytes, which is ygo's
-// index for the ASCII the document here holds (formattingDocument, formattingWords).
 func marksAt(text *crdt.YXmlText, index int) crdt.Attributes {
 	at := 0
 	marks := crdt.Attributes{}
@@ -375,11 +290,6 @@ func marksAt(text *crdt.YXmlText, index int) crdt.Attributes {
 	return marks
 }
 
-// markedRunOf is a run of the text that carries marks, drawn at random as the text stands.
-// Deleting one strands the markers that open and close it in one gap, where the cleanup calls the
-// first of each key redundant - it is the editing a user does, bold a word and then change their
-// mind - and a storm that deleted only at random would reach that gap by chance. The offsets are
-// read afresh for every delete, since every other write moves them.
 func markedRunOf(rng *rand.Rand, text *crdt.YXmlText) (at, run int, ok bool) {
 	var runs [][2]int
 	for _, delta := range text.ToDelta() {
@@ -399,15 +309,11 @@ func markedRunOf(rng *rand.Rand, text *crdt.YXmlText) (at, run int, ok bool) {
 	return found[0], found[1], true
 }
 
-// roomText is the room's text node whose text starts with prefix.
 func roomText(t *testing.T, live *crdt.Doc, prefix string) *crdt.YXmlText {
 	t.Helper()
 	return xmlTextWithPrefix(t, live.GetXmlFragment(fragmentName), prefix)
 }
 
-// deleteDifference names the clients whose tombstoned runs the replay copy and the room disagree
-// on, with both sides' runs: a cleanup the copy ran alone tombstones the markers of one write, and
-// naming them reads better than two whole delete sets of a storm's document.
 func deleteDifference(copied, room *crdt.IDSet) string {
 	clients := map[crdt.ClientID]bool{}
 	for _, client := range append(copied.Clients(), room.Clients()...) {

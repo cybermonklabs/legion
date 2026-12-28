@@ -14,32 +14,22 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// knipPin is the Knip of tools/quality/npm/package.json.
 const knipPin = "6.49.0"
 
-// knipConfig is Knip's configuration, read from the base.
 const knipConfig = "knip.jsonc"
 
-// knip is Knip, run over the workspaces of the side's root: unused files, exports, types and
-// dependencies.
 type knip struct{}
 
-// NewKnip returns the adapter of Knip.
 func NewKnip() run.Tool { return knip{} }
 
 func (knip) Name() string       { return census.Knip }
 func (knip) Triggers() []string { return tscTriggers }
 func (knip) Configs() []string  { return []string{knipConfig} }
 
-// Plan reads the whole tree on both sides, since a change anywhere can leave a file or an export
-// unused.
 func (knip) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
 	return run.Plan{Pin: knipPin, Whole: true}, nil
 }
 
-// Run runs Knip in the side's root with the base's configuration. Its inputs are the side's
-// tracked files of Knip's classes. A side with no package.json, such as an empty base, has no
-// project for Knip and installs nothing.
 func (knip) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	args, version, ok, err := npmWholeTree(ctx, env, side, "knip/bin/knip.js", knipConfig)
 	if err != nil {
@@ -63,17 +53,12 @@ func (knip) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) 
 	return run.Result{Version: version, Inputs: inputs, Findings: findings}, nil
 }
 
-// knipItem is one entry of a category list of Knip's JSON reporter.
 type knipItem struct {
-	Namespace string `json:"namespace"` // the enum, class or namespace of a member
+	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Line      int    `json:"line"`
 }
 
-// knipParse reads Knip's JSON reporter. Exit 0 or 1 is a result; 2 (a configuration or run error)
-// and any other exit are not. Each item of each non-empty category list of each issue is a
-// finding: the category is its rule, the issue's file its path, and the item's name (a member's
-// with its parent, `Enum.Member`; a group of duplicates' names joined) its message and anchor.
 func knipParse(out output) ([]diag.Finding, error) {
 	if out.Exit != 0 && out.Exit != 1 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("knip exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
@@ -92,7 +77,6 @@ func knipParse(out output) ([]diag.Finding, error) {
 		}
 		categories := make([]string, 0, len(issue))
 		for category := range issue {
-			// owners lists the CODEOWNERS of the file, not issues.
 			if category != "file" && category != "owners" {
 				categories = append(categories, category)
 			}
@@ -115,8 +99,6 @@ func knipParse(out output) ([]diag.Finding, error) {
 	return findings, nil
 }
 
-// knipName is one item's name and line: an object, or a list of objects (a group of duplicate
-// exports), whose names are joined and whose first line is the line.
 func knipName(raw json.RawMessage) (string, int, error) {
 	var group []knipItem
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
@@ -146,7 +128,6 @@ func knipName(raw json.RawMessage) (string, int, error) {
 	return strings.Join(names, ", "), group[0].Line, nil
 }
 
-// knipInputs counts the tracked files of the tree at root whose class is one of Knip's.
 func knipInputs(ctx context.Context, root string) (int, error) {
 	args := []string{"ls-files", "-z", "--"}
 	for _, class := range census.ClassesOf(census.Knip) {

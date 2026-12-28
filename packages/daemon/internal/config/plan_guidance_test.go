@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// `plan_guidance` is a path of the deployment's, resolved against the directory of the file that
-// names it as `instructions` is, and never against the daemon's working directory. Load reads no
-// file at the path: boot reads it, so the path loads with nothing on disk.
 func TestPlanGuidanceIsAPathKeyReadAtBoot(t *testing.T) {
 	t.Run("a relative path resolves against the file's directory", func(t *testing.T) {
 		path := writeConfigFile(t, minimalFile+"plan_guidance: rules/plan-guidance.md\n")
@@ -43,12 +40,6 @@ func TestPlanGuidanceIsAPathKeyReadAtBoot(t *testing.T) {
 	})
 }
 
-// The copy an owner's prompt reads starts with a heading that names the deployment and a blank
-// line, and ends with a blank line and the operator's file verbatim; what stands between is
-// Legion's own prompt text, whose words no test holds. A configured file with nothing in it is a
-// misconfiguration, never an empty guidance, and a file that cannot be read is refused naming the
-// operator's path where the file writes `plan_guidance` in a path's shape, and the key alone where
-// it does not, as the deployment's instructions are.
 func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) {
 	t.Run("the copy", func(t *testing.T) {
 		stateDir := filepath.Join(t.TempDir(), "state")
@@ -73,8 +64,6 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 		t.Fatal(err)
 	}
 	absent := filepath.Join(dir, "absent.md")
-	// The largest file the bound takes, and one byte more: every owner reads the whole guidance at
-	// every launch, and under Kubernetes it travels in the launcher's start frame.
 	largest := filepath.Join(dir, "largest.md")
 	if err := os.WriteFile(largest, []byte(strings.Repeat("g", PlanGuidanceMaxBytes)), 0o644); err != nil {
 		t.Fatal(err)
@@ -83,7 +72,6 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 	if err := os.WriteFile(over, []byte(strings.Repeat("g", PlanGuidanceMaxBytes+1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A FIFO is read forever by a plain read with no writer: boot would never finish it.
 	fifo := filepath.Join(dir, "fifo.md")
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
@@ -121,10 +109,6 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 	})
 }
 
-// The loader judges the shape of `plan_guidance` on the path as the file writes it, before it is
-// joined to the file's directory, which is no value of the operator's: a path of a path's shape is
-// named by a refusal of its file, and one in no path's shape, as a token pasted where the path goes
-// is, is never named, nor is the read's error, which repeats it.
 func TestPlanGuidanceIsNamedByItsPathOnlyInAPathsShape(t *testing.T) {
 	t.Run("a path in a path's shape", func(t *testing.T) {
 		path := writeConfigFile(t, minimalFile+"plan_guidance: rules/absent.md\n")

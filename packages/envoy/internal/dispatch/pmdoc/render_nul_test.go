@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// A U+0000 a browser edit leaves in a live document is written as U+FFFD, which is what CommonMark
-// reads one as, wherever the rendering writes the character as it is: a node's text, a link's href
-// and title, an image's source, alt and title, a code block's language, a typed block's id. The
-// markdown a version stores then holds none, which PostgreSQL's text cannot store. A typed block's
-// other attributes are written quoted, U+0000 as the escape \x00, and read back as U+0000.
 func TestRenderWritesNoNul(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }

@@ -8,7 +8,7 @@ import (
 )
 
 func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.invokeLensFrom(w, r, v2Body[lensInvocationInput](r))
@@ -16,7 +16,6 @@ func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 
 type lensKindsQuery struct{ pageQuery }
 
-// lensKindsRead is the catalogue page, with the same item shape as the v1 schema's lens_kinds.
 type lensKindsRead struct{ page[lensKindRead] }
 
 func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {

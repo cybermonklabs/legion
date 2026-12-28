@@ -107,8 +107,6 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		writeInternal(w, "restore the hold row", err)
 		return
 	}
-	// The restored row is one above the log's latest entry, which the floor accepted, so it raises
-	// the floor once it verifies as the store answered it.
 	if err := s.acceptWritten(row); err != nil {
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
 		return

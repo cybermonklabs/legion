@@ -1,34 +1,34 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -48,49 +48,66 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	signals     context.Context
+	stopSignals context.CancelFunc
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	listener     net.Listener
+	server       *http.Server
+	serveErr     <-chan error
+	gate         *readinessGate
+	observer     *accesslog.Observer
+	registration *processes.Registration
+
+	runner          jobRunner
+	leaseCallers    *store.LeaseCallers
+	leases          bootLeases
+	declaredCallers []string
 
 	natsClient     *bus.Client
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
-	mergeWindow        []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	attributor         *delivery.Attributor
-	webDistDir         string
-	dashboardBuild     dashboard.Published
-	fileStore          files.Store
-	// searchIndexesInBackground is that openDatabase left the search indexes to the background
-	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	database                  *store.Store
+	mergeWindow               []string
+	approvalCheck             mergewindow.ApprovalCheck
+	mergeableReadSince        time.Time
+	attributor                *delivery.Attributor
+	webDistDir                string
+	release                   readiness.Build
+	dashboardEntry            string
+	releaseEnv                releasePassEnv
+	fileStore                 files.Store
 	searchIndexesInBackground bool
 
-	signIn          *oidc.CodeFlow
-	people          *peoplestore.PgPeopleStore
-	signingKey      auth.SigningKeys
-	sessions        *peoplestore.PgSessionStore
-	requestIdentity identity.Identity
-	broker          *events.Broker
-	documentService *docs.Service
-	specForm        api.SpecForm
-	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.VerifierSet
-	embedder        embed.Embedder
-	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	met             *metrics.Registry
+	signIn                 *oidc.CodeFlow
+	people                 *peoplestore.PgPeopleStore
+	signingKey             auth.SigningKeys
+	sessions               *peoplestore.PgSessionStore
+	requestIdentity        identity.Identity
+	identityCache          *identity.Cache
+	broker                 *events.Broker
+	documentService        *docs.Service
+	specForm               api.SpecForm
+	decisionStep           *docs.DecisionStep
+	serviceTokens          *oidc.VerifierSet
+	issuerHealth           issuers
+	embedder               embed.Embedder
+	gitHubCalls            *githubrate.Counter
+	githubRatePublications *metrics.Counter
+	answersLatency         *sessionanswers.Latency
+	built                  routes.AppContextOptions
+	met                    *metrics.Registry
+	shares                 *accesslog.Shares
 
-	leaseCallers *store.LeaseCallers
-	leases       startupLeases
-	appCtx       *routes.AppContext
+	gitHubConditional *githubapp.ConditionalReads
 
-	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
-	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	appCtx *routes.AppContext
+
+	outboxPublisher *outbox.Outbox
+	outboxStopped   <-chan struct{}
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
@@ -100,62 +117,35 @@ type startupState struct {
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
+	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
-	reconciler             *cireconcile.Reconciler
+	ciPollingAvailable     bool
+	ciPollingActive        atomic.Bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
-	// cancelled ctx stops it.
+	waitIntakes      func()
+	waitFill         func()
+	waitCounts       func()
+	waitPush         func()
+	waitShares       func()
 	waitCancel       func()
+	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
-}
-
-type startupLeases struct {
-	settlementResumption    duty.Leases
-	searchTermStats         duty.Leases
-	referenceExcerpt        duty.Leases
-	documentCompaction      duty.Leases
-	hnswFreeze              duty.Leases
-	editNotices             duty.Leases
-	blockIndex              duty.Leases
-	refsForms               duty.Leases
-	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
-	ciReconcile             duty.Leases
-	windowReconcile         duty.Leases
-	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
-	architectureImport      duty.Leases
-	deliveryReconcile       duty.Leases
-	maintenanceSweep        duty.Leases
-	registryPrune           duty.Leases
-	embeddingProjectKeyFill duty.Leases
-	meaningVectorsFill      duty.Leases
-	searchItemsFill         duty.Leases
-	textTreeFill            duty.Leases
-	checkStates             duty.Leases
-	parentStatusFix         duty.Leases
-	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	textVersions            *pgxpool.Pool
+	exitDeadline     time.Time
 }
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
+	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	blockIndexTest                                    <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
@@ -164,5 +154,10 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	pushEvents, pushReleased                          <-chan struct{}
+	searchItemsEvents                                 <-chan struct{}
+	taskProgressOwed, taskProgressMembership          <-chan struct{}
+	announcerMembership, announcerAnnounced           <-chan struct{}
+	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

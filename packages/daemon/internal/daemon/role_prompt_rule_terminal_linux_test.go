@@ -1,11 +1,5 @@
 //go:build linux && e2e
 
-// The pseudo-terminal the role-prompt proof (role_prompt_rule_live_test.go) runs `legion
-// controller start` at, as an operator's terminal runs it. It is Linux's: it unlocks and names the
-// terminal /dev/ptmx opens with Linux's own ioctls (TIOCSPTLCK, TIOCGPTN) and opens it under
-// /dev/pts. Every live proof that drives real panes runs on Linux alone, and the counterpart on any
-// other platform fails the test that calls it (role_prompt_rule_terminal_other_test.go), so this
-// package still builds where the proofs cannot run.
 package daemon
 
 import (
@@ -21,10 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// startInTerminal starts argv with env in dir at a pseudo-terminal of its own, as an operator's
-// terminal runs a command: its standard streams the terminal's, in a session of its own whose
-// controlling terminal that is. What it writes to the terminal goes to log. The test's end kills
-// its process group. It answers the command and a channel closed once the command has exited.
 func startInTerminal(t *testing.T, argv, env []string, dir, log string) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)

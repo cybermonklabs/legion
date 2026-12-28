@@ -2,8 +2,6 @@ package mcpbridge
 
 import "encoding/json"
 
-// JSON-RPC 2.0 types for the MCP protocol.
-
 type jsonrpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      int             `json:"id"`
@@ -11,7 +9,6 @@ type jsonrpcRequest struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
-// jsonrpcNotification is a JSON-RPC 2.0 notification (no id field).
 type jsonrpcNotification struct {
 	JSONRPC string          `json:"jsonrpc"`
 	Method  string          `json:"method"`
@@ -31,8 +28,6 @@ type jsonrpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
-
-// MCP-specific types.
 
 type initializeParams struct {
 	ProtocolVersion string           `json:"protocolVersion"`

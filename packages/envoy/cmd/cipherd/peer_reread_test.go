@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// abandoningCall is a memory store behind which the caller of one kind of call goes away while it
-// is in flight: once cut names it ("Read" or "Describe"), that call ends its caller's context
-// through cancel and fails as the AWS SDK does once a context has ended. Every other call is the
-// store's own.
 type abandoningCall struct {
 	*memory.Store
 	cut    string
@@ -54,13 +50,9 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 	t.Parallel()
 	driven := 0
 	for _, row := range []struct {
-		name string
-		// cut is the call whose caller goes away.
-		cut string
-		// ran is whether peerReread answers the reread as one that ran (nil), with the tags it
-		// read in force, and so with the new version of the value it lists.
-		ran bool
-		// dropped is what the reread drops from the airlock proxy's cache.
+		name    string
+		cut     string
+		ran     bool
 		dropped []string
 	}{
 		{"its value read", "Read", true, []string{"APP_KEY"}},
@@ -76,8 +68,6 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A retag to human tier, with a new version of the value (a trailing space, which the
-			// decoder still reads), so the reread both merges new tags and reads the value.
 			local.Put(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+" "))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -102,14 +92,6 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 	}
 }
 
-// TestAPeersRereadDropsEveryNameServedFromTheValueItRead: the airlock's proxy holds a grant's
-// values by the name the grant was released under, a profile's own name for a profile, so a
-// peer's reread of a source drops that source's profiles from the proxy's cache too, and a reread
-// of a profile drops its source and its sibling profiles, which are served from the one stored
-// value the reread read (policy.Current.RereadNames). Dropping the reread name alone left the
-// source's old value in every request of a profile of another name until its grant ended. The
-// source is behind a kind (policytest.Proxied), so its profiles are behind it too, as the names the
-// proxy holds values of are.
 func TestAPeersRereadDropsEveryNameServedFromTheValueItRead(t *testing.T) {
 	t.Parallel()
 	local := memory.New(policytest.Proxied(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"), "example"))
@@ -135,18 +117,6 @@ func TestAPeersRereadDropsEveryNameServedFromTheValueItRead(t *testing.T) {
 	}
 }
 
-// TestAPeersRereadDropsAMintedSourcesNamesOnlyWhenItMovedTheValueVersion: a minted name's held
-// value is a token the proxy minted from the stored value, so a reread drops the names of a type
-// source (policy.Lookup.Moved) only when it moved that source's value version
-// (policy.Set.ValueVersion): a reread of the source or of a profile of it that finds the version
-// the live policy held drops nothing, and the proxy goes on spending the token it holds, rather
-// than minting again for every held grant of every profile at one public call. A reread that
-// moved it drops every profile of it. A stored value has no version the policy tracks, so its
-// reread is the only signal of a new value, and drops every name served from it each time. The
-// stored value is behind a kind (policytest.Proxied), as the names the proxy holds values of are.
-//
-// The named revert: peerReread drops current.RereadNames(name) whatever the version did; the two
-// rows of an unmoved github-app source then drop its names and this test fails.
 func TestAPeersRereadDropsAMintedSourcesNamesOnlyWhenItMovedTheValueVersion(t *testing.T) {
 	t.Parallel()
 	local := memory.New(
@@ -183,7 +153,6 @@ func TestAPeersRereadDropsAMintedSourcesNamesOnlyWhenItMovedTheValueVersion(t *t
 			t.Errorf("a peer's reread of %s, a stored value's, dropped %q; want %q: its reread is the only signal of a new value", name, dropped, stored)
 		}
 	}
-	// A new version of the App's value (a trailing space, which the decoder still reads).
 	local.Put(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+" "))
 	if dropped := reread("APP_READ"); !slices.Equal(dropped, app) {
 		t.Errorf("a peer's reread of APP_READ that moved its source's value version dropped %q; want %q", dropped, app)

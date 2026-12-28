@@ -11,13 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// reroledSpec starts the implementer's agent on a tester step.
 func reroledSpec(t *testing.T) runtime.SpawnSpec {
 	return testSpec(t, implementerToken, claim.RoleTester, testTree)
 }
 
-// A generation on a second role uses its slot's Claude Code directory and resumes the transcript
-// its first generation left there.
 func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -51,7 +48,6 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	}
 }
 
-// Two claims on one role keep separate state homes and install and load their own plugins.
 func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -89,8 +85,6 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 	}
 }
 
-// A launch on a second role writes the agent's address record and leaves the other agent's
-// generation alone. A restarted runtime reads that record when it checks for moved addresses.
 func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

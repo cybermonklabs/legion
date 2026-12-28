@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames: a listed account's token is taken only
-// from an issuer its BROKER_SERVICE_LOGINS entry names; the same account of another named issuer is
-// ErrAccountNotListed, as an account no entry lists is. The credential a login issues records the
-// URL of the issuer whose token made it, and authenticates.
 func TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	first := oidc.NamedIssuer{Name: "first", URL: "https://first.example"}
 	second := oidc.NamedIssuer{Name: "second", URL: "https://second.example"}
@@ -74,10 +70,6 @@ func TestAServiceTokenIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	}
 }
 
-// TestTokenLoginRefusesAnIssuerNameNotInIssuers: a Kubernetes service token whose issuer name
-// svc.Enroll.Issuers does not hold (including when Issuers is nil) is refused by TokenLogin with
-// an error and writes no launcher credential, rather than storing NULL for
-// launcher_credentials.issuer.
 func TestTokenLoginRefusesAnIssuerNameNotInIssuers(t *testing.T) {
 	first := oidc.NamedIssuer{Name: "first", URL: "https://first.example"}
 	ctx := context.Background()

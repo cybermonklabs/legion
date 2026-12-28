@@ -14,7 +14,6 @@
 /// "Told" is a delivery to the live subscribed session, not a published message. The README names
 /// the Go function each action states and what the model leaves out.
 module stall_notice_envoy {
-  // Catalog entries pair an exact sanitized topic with its canonical GitHub owner/name.
   pure def resolveCanonical(catalog: Set[(str,str)],subject: str): Set[str] = {
     val matching = catalog.filter(entry => entry._1 == subject).map(entry => entry._2)
     matching
@@ -22,15 +21,10 @@ module stall_notice_envoy {
 
   pure def validTopicNumber(number: str): bool = Set("1","2147483647").contains(number)
 
-  // A claim-clock projection executes three chunks: two 20-second queries complete before
-  // the final chunk starts at 40 seconds. One clock tick is ten seconds; claims last three.
   type ClaimClock = { enabled: bool, phase: int, now: int, passAt: int, owner: str -> int, until: str -> int }
   pure val noClaimClock: ClaimClock = { enabled:false,phase:0,now:0,passAt:0,owner:Map("A"->0,"B"->0),until:Map("A"->0,"B"->0) }
   pure def chunkClaimUntil(passStarted: int, claimAt: int): int = claimAt + 3
   val freshChunkClaims = not(watch.bad.contains("freshChunkClaims"))
-  // ---------------------------------------------------------------------------------------------
-  // Bounds. Each instance fixes them (stall_notice_envoy_checks.qnt); the README gives each reason.
-  // ---------------------------------------------------------------------------------------------
 
   /// The pull requests, all on one base, each with at most one subscribed session.
   const PRS: Set[str]
@@ -56,9 +50,6 @@ module stall_notice_envoy {
   /// Listener crashes between a publish and the clear of the record's pending event.
   const MAX_CRASH: int
 
-  // ---------------------------------------------------------------------------------------------
-  // Names.
-  // ---------------------------------------------------------------------------------------------
 
   pure val OPEN = "open"
   pure val CLOSED = "closed"
@@ -73,9 +64,6 @@ module stall_notice_envoy {
   /// (mergestate.ConfirmWait), in ticks of the 30-second ladder wait (mergestate.LadderWait).
   pure val CONFIRM_TICKS = 2
 
-  // ---------------------------------------------------------------------------------------------
-  // Types.
-  // ---------------------------------------------------------------------------------------------
 
   /// GitHub's side of one pull request.
   type GitHub = { state: str, head: int, conflicts: bool, computed: bool }
@@ -119,7 +107,6 @@ module stall_notice_envoy {
   }
 
   /// The environment of a behaviour: Envoy's code and what it has spent.
-  // Discovery retains the canonical catalog, the lossy subscription, and each record's target.
   type Namespace = {
     enabled: bool, catalog: Set[(str,str,str)], aliases: Set[(str,str)], subject: str, normalized: str,
     number: str, requested: bool, resolved: bool, rejected: bool, targets: Set[str], bindings: str -> str,
@@ -156,9 +143,6 @@ module stall_notice_envoy {
     canonicalPublishes: Set[(str,str)],
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // State.
-  // ---------------------------------------------------------------------------------------------
 
   var gh: str -> GitHub
   var net: Net
@@ -179,9 +163,6 @@ module stall_notice_envoy {
   var env: Env
   var watch: Watch
 
-  // ---------------------------------------------------------------------------------------------
-  // Pure rules of Envoy, each as the Go function it names.
-  // ---------------------------------------------------------------------------------------------
 
   pure val noFirst: FirstRead = { head: -1, age: 0 }
   pure val noRecord: Record = {
@@ -202,9 +183,7 @@ module stall_notice_envoy {
 
   /// mergestate.Record.Apply: one answer of GitHub written to the record. It returns the record.
   pure def apply(x0: Record, a: Answer): Record = {
-    // An answer read before the last trigger leaves that trigger's read owed.
     val owed = x0.owed and a.stale
-    // The standing conflict ends with a read that finds its head clean, closed or replaced.
     val x = observeTerminal(if (a.state != OPEN or a.mergeable == MERGEABLE or a.head != x0.standing) { ...x0, standing: -1 } else x0, a.state)
     if (a.stale) { ...x0, owed: true }
     else if (a.state != OPEN) { ...noRecord, kept: true, owed: false, closed: true, told: x.told,
@@ -220,10 +199,6 @@ module stall_notice_envoy {
     else { ...x, owed: owed, ladder: false, first: { head: a.head, age: 0 } }
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The watch: each step judged against the claims, from the state around the step and never from
-  // Envoy's own answers.
-  // ---------------------------------------------------------------------------------------------
 
   /// The watch after Dispatch wrote answer a of pull request i, its record now post.
   pure def watchedAnswer(w: Watch, i: str, pre: Record, post: Record, a: Answer): Watch = {
@@ -264,9 +239,6 @@ module stall_notice_envoy {
       .union(if (should and not(owing)) Set("readsOnEachPush") else Set()),
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Initial states.
-  // ---------------------------------------------------------------------------------------------
 
   pure val noSpent: Spent = { base: 0, lost: 0, repeat: 0, close: 0, offline: 0, leave: 0, subscribe: 0, crash: 0, expiry: 0, lateRecovery: 0 }
 
@@ -323,9 +295,6 @@ module stall_notice_envoy {
     initWithLimits(PRS.mapBy(i => true), conflicts, subscribed, reads, {...maximumLimits,scanDeadline:scanDeadline})
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The environment: GitHub and its webhook deliveries.
-  // ---------------------------------------------------------------------------------------------
 
   /// A push to the pull request's branch: a new head, which conflicts or not (c), and which GitHub
   /// has not computed. Its synchronize delivery goes to the listener, or is lost for good (lose).
@@ -421,9 +390,6 @@ module stall_notice_envoy {
     rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The environment: the subscribed session.
-  // ---------------------------------------------------------------------------------------------
 
   /// The session's connection drops; its consumer keeps what is published for it.
   action offline(i: str): bool = all {
@@ -492,9 +458,6 @@ module stall_notice_envoy {
 
   action deliver(i: str): bool = nondet h = inbox.get(i).oneOf() deliverWith(i, h)
 
-  // ---------------------------------------------------------------------------------------------
-  // Envoy: the webhook listener.
-  // ---------------------------------------------------------------------------------------------
 
   /// The webhook route hands a pull_request delivery (opened, synchronize, reopened) to the
   /// listener's requester (mergestate.Requester.Observe): a pull request with a subscriber owes a
@@ -599,9 +562,6 @@ module stall_notice_envoy {
     stream' = stream.set(i, stream.get(i).union(Set((rec.get(i).standing, session.get(i))))), env' = env,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // Envoy: Dispatch's reader.
-  // ---------------------------------------------------------------------------------------------
 
   /// Dispatch's reader reads GitHub for a record whose read is due (mergestate.Reader.pass, in
   /// batches of five pull requests per GraphQL query): GitHub answers for the head and the base as
@@ -617,8 +577,6 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
-  // Read eligibility uses the persisted claim's owner/deadline, not perfect in-flight exclusion.
-  // A represents each of the two preceding chunks; B is the final chunk's pull request.
   action claimClockRead(i: str, owner: int): bool = all {
     env.clock.owner.get(i)==0 or env.clock.until.get(i)<=env.clock.now,
     val c = env.clock
@@ -673,7 +631,6 @@ module stall_notice_envoy {
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
-  // Reader.Pass starts every due read. The replay's bound fits one query chunk.
   action readPass: bool = all {
     env.reads, PRS.forall(i => inflight.get(i).length() == 0), PRS.exists(i => due(rec.get(i))),
     inflight' = PRS.mapBy(i => {
@@ -695,7 +652,6 @@ module stall_notice_envoy {
     gh' = gh, net' = net, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env,
   }
 
-  // Negative control only: expiry of an open PR's identity, as in the old CI bucket policy.
   action expireOpenIdentity(i: str): bool = all {
     rec.get(i).kept, env.spent.expiry == 0, inflight.get(i).length() == 0,
     rec' = rec.set(i, noRecord), stream' = stream.set(i, Set()), inbox' = inbox.set(i, Set()),
@@ -704,7 +660,6 @@ module stall_notice_envoy {
     watch' = { ...watch, copied: watch.copied.set(i, Set()) },
   }
 
-  // One macro step is 60 days since the close the listener observed, not a bucket-wide TTL.
   action closedRetentionPasses(i: str): bool = all {
     rec.get(i).kept, rec.get(i).closeAge >= 0, rec.get(i).closeAge < 2, not(rec.get(i).merged),
     rec' = rec.set(i, { ...rec.get(i), closeAge: 2 }),
@@ -728,18 +683,15 @@ module stall_notice_envoy {
     gh' = gh, net' = net, inflight' = inflight, subs' = subs, session' = session, live' = live,
   }
 
-  // Listener records a subscription; invalid GraphQL numbers never start discovery.
   action requestNamespace: bool = all {
     env.namespace.enabled,not(env.namespace.requested),not(env.namespace.rejected),
     val n=env.namespace
     val normalized=n.aliases.filter(pair => pair._1==n.subject).fold(n.subject,(_,pair) => pair._2)
-    // Four raw boundary inputs, not a second numeric parser. TLC integers cannot hold MAX_INT+1.
     val valid=validTopicNumber(n.number)
     env'={...env,namespace:{...n,normalized:normalized,requested:valid,rejected:not(valid)}},
     gh'=gh,net'=net,rec'=rec,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,
   }
 
-  // Dispatch resolves every matching canonical repository, not a guessed reverse of the topic.
   action discoverNamespace: bool = all {
     env.namespace.enabled,env.namespace.requested,not(env.namespace.resolved),
     val n=env.namespace
@@ -754,7 +706,6 @@ module stall_notice_envoy {
     },
   }
 
-  // One PublishPending pass, used by the namespace conformance trace.
   action publishNamespace: bool = all {
     env.namespace.enabled,PRS.exists(i => rec.get(i).pending>=0),
     val sending=PRS.filter(i => rec.get(i).pending>=0)
@@ -796,7 +747,6 @@ module stall_notice_envoy {
     gh' = gh,net' = net,rec' = rec,inflight' = inflight,subs' = subs,session' = session,live' = live,inbox' = inbox,env' = env,watch' = watch,
   }
 
-  // Recovery after 72 hours, after publication but before recording the sent triple.
   action recoverPastDuplicateWindow(i: str): bool = all {
     rec.get(i).pending >= 0, stream.get(i).size() > 0, env.spent.lateRecovery < env.limits.lateRecovery,
     stream' = stream.set(i, Set()), env' = { ...env, spent: { ...env.spent, lateRecovery: 1 } },
@@ -833,9 +783,6 @@ module stall_notice_envoy {
     gh' = gh, net' = net, rec' = rec, inflight' = inflight, subs' = subs, session' = session, live' = live, stream' = stream, inbox' = inbox, env' = env, watch' = watch,
   }
 
-  // ---------------------------------------------------------------------------------------------
-  // The steps.
-  // ---------------------------------------------------------------------------------------------
 
   action environment = any {
     nondet i = PRS.oneOf() any {
@@ -855,9 +802,6 @@ module stall_notice_envoy {
 
   action step = if(env.clock.enabled) claimClockStep else any { environment, envoy }
 
-  // ---------------------------------------------------------------------------------------------
-  // Claims for a subscribed session; the README's table names each one.
-  // ---------------------------------------------------------------------------------------------
 
   /// Receipt identity is unconditional: a late restart never erases a duplicate.
   val onceForEachHead = not(watch.bad.contains("onceForEachHead"))
@@ -889,9 +833,6 @@ module stall_notice_envoy {
       (gh.get(i).head != rec.get(i).standing or not(gh.get(i).conflicts))) implies rec.get(i).owed)
   val safety = and { onceWithinDuplicateWindow, toldOnlyConfirmed, owedOnlySubscribed, readsOnEachPush, noTriggerLost, toldInTime, subscriberLeaseLive, knownTriggersBlockStaleCopies }
 
-  // ---------------------------------------------------------------------------------------------
-  // Liveness: a head that conflicts and stays so is told to the session subscribed to its topics.
-  // ---------------------------------------------------------------------------------------------
 
   /// Head h of i's pull request conflicts on GitHub while it is open and a session subscribed; a
   /// session that stays subscribed is one session (a new one starts what it was told afresh).
@@ -901,12 +842,10 @@ module stall_notice_envoy {
       (not(env.namespace.enabled) or validTopicNumber(env.namespace.number))
   }
 
-  // Told and its late-copy control use the same session-specific receipt decision.
   def received(i: str, s: int, h: int): bool = watch.receipts.contains((i, s, h))
 
   val vars = (gh, net, rec, inflight, subs, session, live, stream, inbox, env, watch)
 
-  // The assumptions of Told, each its own conjunct so that a control can remove one alone.
   temporal fairEvents = PRS.forall(i => weakFair(applyHeadEvent(i), vars)) and weakFair(applyBaseEvent, vars)
   temporal fairGitHub = PRS.forall(i => weakFair(compute(i), vars))
   temporal fairDiscovery = weakFair(requestNamespace,vars) and weakFair(discoverNamespace,vars)
@@ -929,8 +868,6 @@ module stall_notice_envoy {
   /// Told: under every assumption, a head that stays conflicting is told to its subscribed session.
   temporal told = (fair and scanWithinLease and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
 
-  // On the bounded histories every head/session predicate eventually stabilizes, and receipts
-  // only grow. This form and Told therefore agree; CI checks both and refutes paired controls.
   val currentReceipts = PRS.forall(i => stuckAt(i,gh.get(i).head) implies received(i,session.get(i),gh.get(i).head))
   temporal toldCurrentWhileStuck = eventually(always(currentReceipts))
   temporal toldCurrent = (fair and scanWithinLease and consumedBeforeExpiry) implies (healthy implies toldCurrentWhileStuck)
@@ -940,7 +877,6 @@ module stall_notice_envoy {
   /// Told when a delivery is lost for good, the redelivery sweep's 72 hours past: the gap the
   /// README shows.
   temporal toldDespiteALostEvent = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(env.reads) implies toldWhileStuck)
-  // Each control removes one assumption and must give a counterexample.
   temporal toldWithoutEvents = and { consumedBeforeExpiry, scanWithinLease, fairGitHub, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
   temporal toldWithoutGitHub = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairReads, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
   temporal toldWithoutReads = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairTicks, fairPublish, fairSessions } implies (healthy implies toldWhileStuck)
@@ -948,8 +884,6 @@ module stall_notice_envoy {
   temporal toldWithoutPublish = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairReads, fairTicks, fairSessions } implies (healthy implies toldWhileStuck)
   temporal toldWithoutSessions = and { consumedBeforeExpiry, scanWithinLease, fairEvents, fairGitHub, fairReads, fairTicks, fairPublish } implies (healthy implies toldWhileStuck)
   temporal toldWithoutScanDeadline = (fair and consumedBeforeExpiry) implies (healthy implies toldWhileStuck)
-  // This control can fail only after S1 actually received H, while S2 stays on that same H but
-  // receives no copy. S1's earlier receipt must not satisfy S2's Told obligation.
   temporal toldWithoutLateCopies = and {
     consumedBeforeExpiry,scanWithinLease,fairEvents,fairGitHub,fairTicks,fairPublish,fairSessions,fairDiscovery,
     PRS.forall(i => weakFair(readStart(i),vars) and weakFair(applyAnswer(i),vars) and weakFair(scan(i),vars)),
@@ -959,7 +893,6 @@ module stall_notice_envoy {
   /// Without the retention premise, a sent but unread copy can expire with no further publication.
   temporal toldWithoutRetention = (fair and scanWithinLease) implies (healthy implies toldWhileStuck)
 
-  // The CI exports disjoin each original/current control. A counterexample must refute both.
   temporal toldCurrentBeforeTheChange = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(not(env.reads) and env.spent.lost==0) implies toldCurrentWhileStuck)
   temporal toldCurrentDespiteALostEvent = (fair and scanWithinLease and consumedBeforeExpiry) implies (always(env.reads) implies toldCurrentWhileStuck)
   temporal toldCurrentWithoutEvents = and {consumedBeforeExpiry,scanWithinLease,fairGitHub,fairReads,fairTicks,fairPublish,fairSessions} implies (healthy implies toldCurrentWhileStuck)
@@ -975,9 +908,6 @@ module stall_notice_envoy {
   } implies (healthy implies toldCurrentWhileStuck)
   temporal toldCurrentWithoutRetention = (fair and scanWithinLease) implies (healthy implies toldCurrentWhileStuck)
 
-  // ---------------------------------------------------------------------------------------------
-  // Witnesses: each an observation the checker must reach.
-  // ---------------------------------------------------------------------------------------------
 
   val toldOnce = watch.seen.contains("toldOnce")
   val toldTwoHeads = watch.seen.contains("toldTwoHeads")

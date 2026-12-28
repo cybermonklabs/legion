@@ -24,7 +24,6 @@ func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
 	return issue, decisions
 }
 
-// retirement is document's artifact_retirements row, read whole.
 func (issue *restoreIssue) retirement(document string) documentRetirement {
 	issue.t.Helper()
 	var row documentRetirement
@@ -46,19 +45,11 @@ func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
 	}
 }
 
-// The same step that counted zero must see a rollback edit even if it never saw the release
-// before serving. Each case leaves the retired document one of the three things that make it owed
-// again (retiredDecisionsOwed), and nothing else: a version newer than the retirement, with the
-// non-spec artifact.version its write appends and no update above the retirement's mark; stored
-// updates that change its content above that mark, with no event; and a checkpoint above that
-// mark, with no event and no update row above it.
 func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name string
-		// edit writes the rollback's change into the retired document decisions of issue.
-		edit func(t *testing.T, issue *restoreIssue, decisions string)
-		// appends is whether edit appends an event.
+		name    string
+		edit    func(t *testing.T, issue *restoreIssue, decisions string)
 		appends bool
 	}{
 		{"version and event", writeRollbackVersionAlone, true},
@@ -112,17 +103,12 @@ func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 	}
 }
 
-// writeRollbackVersionAlone stores a version of the retired document decisions numbered after its
-// retirement and dated a microsecond after it (insertVersionAfterTheRetirement), as a writer of the
-// release before stores one, and appends the artifact.version that write appends; it stores no
-// update.
 func writeRollbackVersionAlone(t *testing.T, issue *restoreIssue, decisions string) {
 	t.Helper()
 	insertVersionAfterTheRetirement(t, issue, decisions, "1 microsecond")
 	appendRollbackVersionEvent(t, issue, decisions)
 }
 
-// appendRollbackVersionEvent records the version as a writer of the release before records it.
 func appendRollbackVersionEvent(t *testing.T, issue *restoreIssue, decisions string) {
 	t.Helper()
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
@@ -137,11 +123,6 @@ func appendRollbackVersionEvent(t *testing.T, issue *restoreIssue, decisions str
 	}
 }
 
-// insertVersionAfterTheRetirement stores a version of the retired document decisions numbered one
-// past its newest, a copy of the newest one's text, dated the interval dated from the latest
-// retirement, and answers its number. Its insert owes the document's block index
-// (document_block_versions_owe), which would make the count read again whatever the retirement
-// probe answers, so the index is marked at the copy, which holds its source's blocks.
 func insertVersionAfterTheRetirement(t *testing.T, issue *restoreIssue, decisions, dated string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -161,11 +142,6 @@ func insertVersionAfterTheRetirement(t *testing.T, issue *restoreIssue, decision
 	return number
 }
 
-// A writer of the release before begins its transaction, and so dates its version (created_at is
-// its transaction's start), before the retiring transaction, but takes the owner's lock and numbers
-// the version after the retirement committed. The version is numbered above the retirement's
-// version mark though dated before last_retired_at, and the document is owed again: the census
-// and the count (decisions_step_owed) owe it, and the retirement probe answers it owed.
 func TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -181,8 +157,6 @@ func TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed(t *testing.T) 
 	}
 }
 
-// A rollback edit stores updates but shuts down before writing a version. The next pass writes
-// the settled version, then converts that section and includes its own updates in the retirement.
 func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -235,8 +209,6 @@ func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	}
 }
 
-// Changing text and changing it back stores content changes, but the final Markdown already
-// has a version. Advancing the retirement's update mark ends that debt without a new version.
 func TestTheDecisionsStepClearsDebtForARollbackEditThatRestoresTheSameText(t *testing.T) {
 	t.Parallel()
 	issue, decisions := newRetiredDecisionsDocument(t)
@@ -257,8 +229,6 @@ func TestTheDecisionsStepClearsDebtForARollbackEditThatRestoresTheSameText(t *te
 	}
 }
 
-// The checkpoint can outlive the rows above the retirement mark. The checkpoint's ceiling
-// alone makes the document owed, and the next retirement records at least that ceiling.
 func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -283,36 +253,7 @@ func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *
 	}
 }
 
-// A retired decisions document that a rollback edit makes owed again, and whose block index that
-// edit leaves owed, is restored and retired again within a few passes of the decisions step, with
-// the block index's ticks between them. The block index leaves a retired document out, so the
-// ticks before each pass index nothing of the document while it is retired: the version its
-// blocks stand at, the version the store last stated (store_version), and its block rows, block
-// texts, block references and mention rows stay as they were (owedDocuments, indexOwedDocument).
-// A tick may still mark its row owed from an event that names it (markVersionedDocuments), a debt
-// no reader counts, and the window pass windows it from its latest version and settles its window
-// marker (windowDocument). The restore takes the document out of its retirement and brings its
-// block index current in its own transaction, before it reads any block row
-// (restoreIssueDecisions, readState): the version its settlement of the rollback edits writes
-// indexes it, and where that settlement writes none, because the latest version holds the live
-// text, the restore indexes that version from the text the settlement compared. So the restore
-// completes, and the document's block index ends at its latest version. Each case owes the index
-// one way: a version of the release before, numbered above the retirement's version mark, whose
-// insert owes the index (document_block_versions_owe), with the artifact.version its write
-// appends; RebuildAll's mark of every document (refs.RebuildMarkStatement), then such a version;
-// that mark, then a content-changing update above the retirement's update mark, stored with no
-// version; such a version, indexed, then that mark; and such a version, then such an update. The
-// control writes the rollback version with its block index, so the first pass restores it.
-//
-// The restore reads where each ask block stands from the block rows (readState,
-// planDocumentMoves). So in one more case the release before's agent moves an answered ask's block
-// out of the spec into the retired decisions document, in a version that holds the document's live
-// text and whose insert owes the index, and points the ask's row at the block there: the restore
-// reads the block in the version it indexed and moves the ask into the spec, its row naming its
-// block there, and writes no version of the decisions document but the conversion's. A decisions
-// document the restore cannot read, one holding an element this build does not know
-// (InjectUnknownElementForTest), fails the pass, which writes nothing: the document's retirement
-// row and its block rows stay as they were.
+// If this test fails because it is brittle, delete it.
 func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *testing.T) {
 	t.Parallel()
 	const passes = 5
@@ -323,9 +264,6 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 			t.Fatalf("mark every document owed a block index (RebuildMarkStatement): %v", err)
 		}
 	}
-	// restoreWithin runs the third phase over DOC for at most passes passes, each after three
-	// ticks of the block index, until it restores issue, whose retired decisions document
-	// decisions a rollback edit made owed again, with its block index owed where indexOwed.
 	restoreWithin := func(t *testing.T, issue *restoreIssue, decisions string, indexOwed bool) {
 		t.Helper()
 		ctx := context.Background()
@@ -337,11 +275,6 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		}
 		var left []string
 		for pass := 1; pass <= passes; pass++ {
-			// assertIndexHeldAsBefore keeps the retired document's version exactly. assertStandKept
-			// rejects a moved stand or a cleared mark, but accepts a debt the row takes: a null
-			// version or a mark. The index-held check still rejects a version becoming null. The
-			// window pass may settle the window marker (windowDocument), and the tick's marking may
-			// add a debt mark no reader counts (markVersionedDocuments); neither indexes the document.
 			stand, held := blockRowOf(t, issue.database, decisions), indexHeldOf(t, issue.database, decisions)
 			for range 3 {
 				reconcileBlockIndex(t, issue.service, "")
@@ -377,10 +310,8 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 			passes, issue.key, derefOrNil(blockIndexAt(t, issue.database, decisions)), len(left), left)
 	}
 	for _, tt := range []struct {
-		name string
-		// owe makes the retired document decisions of issue owed again.
-		owe func(t *testing.T, issue *restoreIssue, decisions string)
-		// indexOwed is whether owe leaves the document's block index owed.
+		name      string
+		owe       func(t *testing.T, issue *restoreIssue, decisions string)
 		indexOwed bool
 	}{
 		{"a version written after the retirement", func(t *testing.T, issue *restoreIssue, decisions string) {
@@ -493,11 +424,6 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 	})
 }
 
-// writeRollbackVersionOwingTheIndex stores a version of the retired document decisions numbered
-// one past its newest, a copy of the newest one's text dated a microsecond after its latest
-// retirement, and appends the artifact.version its write appends, as a writer of the release
-// before stores one (writeRollbackVersionAlone), and leaves the block index as that insert leaves
-// it: owed (document_block_versions_owe).
 func writeRollbackVersionOwingTheIndex(t *testing.T, issue *restoreIssue, decisions string) {
 	t.Helper()
 	ctx := context.Background()

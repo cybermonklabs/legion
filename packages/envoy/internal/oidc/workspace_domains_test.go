@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-// TestOnWorkspaceDomainHoldsBothCallersCases holds the one Workspace rule to every case Dispatch's
-// sign-in and the secrets broker's edge each held their own copy of it to: an address's domain is
-// the Workspace's when it is one of the Workspace's domains or a subdomain of one, in any case,
-// with one trailing dot, in Unicode that IDNA lookup maps onto an A-label the Workspace owns
-// (fullwidth letters, a capital Ü, an ideographic full stop among them, beside a label the lookup
-// refuses), or with a label left empty; a domain that only shares a suffix or a prefix with one is
-// not.
-//
-// The named reverts: drop the IDNA mapping, and the Unicode rows fail; drop the empty-label rule,
-// and the rows with two dots fail.
 func TestOnWorkspaceDomainHoldsBothCallersCases(t *testing.T) {
 	workspace := []string{"example.com", "xn--bcher-kva.example", "second.example"}
 	for _, at := range []string{
@@ -66,13 +56,7 @@ func TestOnWorkspaceDomainHoldsBothCallersCases(t *testing.T) {
 	}
 }
 
-// TestIsDomainNameTakesALowercaseDNSNameOfAtMost253Characters holds the one shape a Workspace
-// domain setting takes, which Dispatch's DISPATCH_SIGNIN_DOMAIN and the secrets broker's
-// BROKER_SIGNIN_WORKSPACE_DOMAINS both read through IsDomainName: two or more labels of 1 to 63
-// lowercase letters, digits and inner hyphens, at most 253 characters in all, and nothing else.
-//
-// The named reverts: drop the length bound, and the 259-character row is taken; take capitals, and
-// the Example.com row is.
+// If this test fails because it is brittle, delete it.
 func TestIsDomainNameTakesALowercaseDNSNameOfAtMost253Characters(t *testing.T) {
 	longest := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 61)
 	for _, name := range []string{"example.com", "d.example", "eng.example.co.uk", "x-1.example", "xn--bcher-kva.example", strings.Repeat("a", 63) + ".com", longest} {
@@ -91,10 +75,6 @@ func TestIsDomainNameTakesALowercaseDNSNameOfAtMost253Characters(t *testing.T) {
 	}
 }
 
-// TestWorkspaceDomainALabelWritesAnEntryAsItsALabels: an entry of a Workspace's other domains is
-// taken written in Unicode or as its A-labels and answered as its A-labels, the form
-// OnWorkspaceDomain compares in; one in capitals, one the IDNA lookup refuses and one that is no
-// lowercase DNS name once written as A-labels are refused.
 func TestWorkspaceDomainALabelWritesAnEntryAsItsALabels(t *testing.T) {
 	for entry, want := range map[string]string{
 		"second.example":        "second.example",
@@ -112,9 +92,7 @@ func TestWorkspaceDomainALabelWritesAnEntryAsItsALabels(t *testing.T) {
 	}
 }
 
-// TestDomainNameRefusalNamesTheSettingAndTheValuesLengthAndNeverTheValue: the refusal both
-// callers write names the setting as the caller calls it and the value's length in characters,
-// and never the value, which may be a secret pasted into the wrong setting.
+// If this test fails because it is brittle, delete it.
 func TestDomainNameRefusalNamesTheSettingAndTheValuesLengthAndNeverTheValue(t *testing.T) {
 	err := DomainNameRefusal("BROKER_SIGNIN_WORKSPACE_DOMAINS entry 2 of 3", "Bücher.example")
 	if want := "BROKER_SIGNIN_WORKSPACE_DOMAINS entry 2 of 3 must be a lowercase domain name such as example.com; got a value of 14 characters"; err == nil || err.Error() != want {

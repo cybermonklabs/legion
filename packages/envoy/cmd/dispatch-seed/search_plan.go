@@ -16,12 +16,11 @@ type searchPlan struct {
 	Total int            `json:"total"`
 }
 
-// planSearch replays the draws in seedRun.do's order for the data set of sizes. Projects and the
-// other omitted steps consume no draws from the text stream. The plan keeps no document history
-// or database rows.
 func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 	r := seedRun{sizes: sizes}
-	r.startDraw()
+	if err := r.startDraw(); err != nil {
+		return searchPlan{}, err
+	}
 	documentKind := refs.DocumentWindowKind
 	askKind := refs.ItemAsk.WindowKind()
 	commentKind := refs.ItemComment.WindowKind()
@@ -52,13 +51,11 @@ func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 			return searchPlan{}, fmt.Errorf("document %s: %w", document.RefKey, err)
 		}
 		counts.Kinds[documentKind] += documentWindowCount(drawn)
-		// Coverage uses the issue's title plus its primary document, if it has one.
 		if document.Primary && !hasEmbeddingText(issueTitles[document.Issue]) && hasEmbeddingText(drawn.latest().markdown) {
 			counts.Kinds["issue"]++
 		}
 	}
 
-	// Hold open asks until deliveries can add their answers. A decline adds no part.
 	openAsks := make(map[int]askRow)
 	for index, ask := range r.plan.asks {
 		if err := ctx.Err(); err != nil {
@@ -139,7 +136,6 @@ func countEmbeddingWindows(windows []itemblocks.Window) int {
 	return count
 }
 
-// Coverage's somethingToEmbed test excludes text made entirely of whitespace.
 func hasEmbeddingText(text string) bool {
 	return strings.TrimSpace(text) != ""
 }

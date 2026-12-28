@@ -7,9 +7,10 @@ import (
 )
 
 var routePostV1ProjectsKeyArchitectureSourcesSync = declareRoute(routeDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/projects/{key}/architecture-sources/sync", ProjectOf: projectPathProject,
-	Auth:        authAny,
+	Method:      http.MethodPost,
+	Pattern:     "/api/v1/projects/{key}/architecture-sources/sync",
+	Caller:      callerRule{Kind: callerSignedIn},
+	Sight:       sightPath,
 	Description: "Import every architecture source of a project now, each whatever another's import did; 200 carries every updated row in the order the sources were added, each with its own last_error (an access failure included).",
 	Handler:     (*server).syncArchitectureSources,
 	Successor:   successorIs(http.MethodPost, "/projects/{key}/architecture-syncs"),

@@ -18,34 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 )
 
-// pinnedJJRows are the rows of .github/ci-tools.yaml that pin jj, by GOARCH: each row's digest is
-// the sha256 of the jj binary itself, the `./jj` member of the release tarball.
 var pinnedJJRows = map[string]string{"amd64": "jj", "arm64": "jj-aarch64"}
 
-// PinnedJJ is the jj that .github/ci-tools.yaml pins for this machine's architecture, for a test of
-// what the pinned jj does: the first jj on the test process's PATH whose bytes have the pin's
-// sha256, wherever it stands on PATH, so another jj in front of it (a dev box's own build, a
-// fork) changes nothing about which binary the test runs. On CI the install-jj action puts the
-// pinned binary at ~/.local/bin/jj. A relative PATH entry is taken against the test's working
-// directory at the lookup, so the path PinnedJJ answers is absolute and runs from any directory.
-// The test logs the binary's path and its --version, and fails, naming the pin and each jj on PATH
-// with its digest, when PATH holds none: a machine without the pinned jj fails the test by name
-// rather than testing another binary.
 func PinnedJJ(tb testing.TB) string {
 	tb.Helper()
-	row, ok := pinnedJJRows[runtime.GOARCH]
-	if !ok {
-		tb.Fatalf(".github/ci-tools.yaml pins no jj for %s", runtime.GOARCH)
-	}
-	version, digest, err := readJJPin(row)
-	if err != nil {
-		tb.Fatal(err)
-	}
+	row, version, digest := jjPinForArch(tb)
 	found, _ := lookpath.Others(os.Getenv("PATH"), "jj", "")
 	passed := make([]string, 0, len(found))
 	for _, each := range found {
-		// lookpath.Others keeps a relative entry as a shell does; exec.Cmd would take such a path
-		// against its Dir, and the caller runs jj from directories of its own.
 		path, err := filepath.Abs(each.Path)
 		if err != nil {
 			passed = append(passed, fmt.Sprintf("%s (%v)", each.Path, err))
@@ -76,26 +56,72 @@ func PinnedJJ(tb testing.TB) string {
 	return ""
 }
 
-// readJJPin reads the version and digest of row from the .github/ci-tools.yaml of the repository
-// the test runs in, found by walking up from the test's working directory.
-func readJJPin(row string) (version, digest string, err error) {
-	dir, err := os.Getwd()
+func PinnedJJVersion(tb testing.TB) string {
+	tb.Helper()
+	_, version, _ := jjPinForArch(tb)
+	return version
+}
+
+func jjPinForArch(tb testing.TB) (row, version, digest string) {
+	tb.Helper()
+	row, ok := pinnedJJRows[runtime.GOARCH]
+	if !ok {
+		tb.Fatalf(".github/ci-tools.yaml pins no jj for %s", runtime.GOARCH)
+	}
+	version, digest, err := readJJPin(row)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return row, version, digest
+}
+
+var jjPinFiles = []string{
+	filepath.Join("packages", "daemon", "internal", "fixturegit", "jj_rows.yaml"),
+	filepath.Join(".github", "ci-tools.yaml"),
+}
+
+func findJJPins() (dir, relative string, err error) {
+	dir, err = os.Getwd()
 	if err != nil {
 		return "", "", err
 	}
-	var path string
+	dir = filepath.Clean(dir)
+	top := runfilesRoot(dir)
 	for {
-		candidate := filepath.Join(dir, ".github", "ci-tools.yaml")
-		if _, err := os.Stat(candidate); err == nil {
-			path = candidate
-			break
+		for _, candidate := range jjPinFiles {
+			if _, err := os.Stat(filepath.Join(dir, candidate)); err == nil {
+				return dir, candidate, nil
+			}
 		}
 		parent := filepath.Dir(dir)
+		if dir == top {
+			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it up to the root of its runfiles, TEST_SRCDIR %s: a Bazel test that links this package holds //packages/daemon/internal/fixturegit:jj_rows through the package's data", strings.Join(jjPinFiles, ", "), top)
+		}
 		if parent == dir {
-			return "", "", fmt.Errorf("no .github/ci-tools.yaml in the test's working directory or any above it")
+			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it", strings.Join(jjPinFiles, ", "))
 		}
 		dir = parent
 	}
+}
+
+func runfilesRoot(dir string) string {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	root = filepath.Clean(root)
+	if rel, err := filepath.Rel(root, dir); err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
+}
+
+func readJJPin(row string) (version, digest string, err error) {
+	dir, relative, err := findJJPins()
+	if err != nil {
+		return "", "", err
+	}
+	path := filepath.Join(dir, relative)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", err
@@ -121,7 +147,6 @@ func readJJPin(row string) (version, digest string, err error) {
 	return "", "", fmt.Errorf("%s has no row %s", path, row)
 }
 
-// fileSHA256 is the hex sha256 of the file at path.
 func fileSHA256(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {

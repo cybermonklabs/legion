@@ -5,12 +5,13 @@ go_library(
     srcs = ["reviewround.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/reviewround",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/commitid"],
 )
 
 go_test(
     name = "reviewround_test",
+    size = "small",
     srcs = ["reviewround_test.go"],
-    deadline = 900,  # keep
     embed = [":reviewround"],
     tags = ["x86_64"],
 )

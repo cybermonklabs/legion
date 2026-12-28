@@ -15,18 +15,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The plugin's Construct copies a consumer's inputs into ListenerArgs, and refuses a plain-typed
-// field whose input carries a dependency or is unknown (Pulumi SDK v3.265.0
-// go/pulumi/provider.go:395, :765-766), a path pulumi.WithMocks never takes. natsUrls and seed
-// are the inputs a consumer takes from other resources or stacks, so these tests send them as
-// outputs of another resource, then unknown as under preview.
-
-// upstream is the resource natsUrls and seed come from.
 var upstream = resource.URN("urn:pulumi:s::p::example:index:Hub::hub")
 
-// construct serves the plugin in process with host's mocks behind it, constructs a listener named
-// example-host-a from inputs with a docker provider, and returns what the mocks saw and
-// Construct's error.
 func construct(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -36,7 +26,6 @@ func construct(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pu
 	return m, err
 }
 
-// plainInputs are exampleArgs' plain fields, as a consumer sends them.
 func plainInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"machineId": property.New("example-host-a"),
@@ -44,6 +33,7 @@ func plainInputs() map[string]property.Value {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesNatsUrlsAndSeedFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := plainInputs()
@@ -77,9 +67,6 @@ func TestConstructTakesUnknownNatsUrlsAndSeedUnderPreview(t *testing.T) {
 	require.True(t, envs.IsComputed(), "envs from unknown inputs are unknown, not %s", envs.TypeString())
 }
 
-// A plain field is for a literal: Construct refuses one whose input carries a dependency, before
-// the listener registers anything. This is the path the two tests above prove natsUrls and seed
-// stay clear of.
 func TestConstructRefusesAPlainFieldFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := plainInputs()
@@ -92,12 +79,8 @@ func TestConstructRefusesAPlainFieldFromAnotherResource(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// seedValue is a user seed (nkeys v0.4.15 README.md line 45).
 const seedValue = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 
-// constructNamed serves the plugin in process with host's mocks behind it and constructs a
-// listener named name from inputs, with a docker and a command provider, as a consumer's program
-// does, and returns what the mocks saw and Construct's error.
 func constructNamed(t *testing.T, name string, inputs map[string]property.Value) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -108,7 +91,6 @@ func constructNamed(t *testing.T, name string, inputs map[string]property.Value)
 	return m, err
 }
 
-// object is a property map of string fields.
 func object(fields map[string]string) property.Value {
 	m := map[string]property.Value{}
 	for k, v := range fields {
@@ -117,8 +99,6 @@ func object(fields map[string]string) property.Value {
 	return property.New(property.NewMap(m))
 }
 
-// carriedText is every string in inputs, one per line, secrets and nested values included: what a
-// registration carries to the engine and the provider.
 func carriedText(inputs resource.PropertyMap) string {
 	var texts []string
 	var walk func(v resource.PropertyValue)
@@ -145,16 +125,9 @@ func carriedText(inputs resource.PropertyMap) string {
 	return strings.Join(texts, "\n")
 }
 
-// A listener refuses an nkey seed in each of its inputs but seed, through the plugin's
-// Construct as a consumer's program reaches it, naming the input and never quoting the seed, and
-// no resource it registers carries the seed in its inputs or aliases. machineId and
-// natsUrls are refused by core, the rest by the listener. Each row's clean value, in the same
-// place, constructs the listener. seed is the one input that is a seed, and is accepted.
 func TestConstructRefusesASeedInEveryInputButSeed(t *testing.T) {
 	t.Parallel()
 	const url = "nats://hub.internal.example:4222"
-	// split cuts v in two DNS labels; joined is text in either case with '.', '-', '_' and
-	// whitespace removed, as a reader joins a seed split over them.
 	split := func(v string) string { return v[:len(v)/2] + "." + v[len(v)/2:] }
 	joined := func(text string) string {
 		return strings.Map(func(r rune) rune {
@@ -167,7 +140,7 @@ func TestConstructRefusesASeedInEveryInputButSeed(t *testing.T) {
 	shown := func(text string) bool { return strings.Contains(joined(text), seedValue) }
 	rows := []struct {
 		name  string
-		setup func(inputs map[string]property.Value, v string) string // returns the listener's name
+		setup func(inputs map[string]property.Value, v string) string
 		want  string
 		clean string
 	}{
@@ -254,8 +227,6 @@ func TestConstructRefusesASeedInEveryInputButSeed(t *testing.T) {
 	}
 }
 
-// seed is the one input that is a seed: it is accepted, and goes into the container's environment
-// as a secret.
 func TestConstructAcceptsASeedAsSeed(t *testing.T) {
 	t.Parallel()
 	inputs := plainInputs()

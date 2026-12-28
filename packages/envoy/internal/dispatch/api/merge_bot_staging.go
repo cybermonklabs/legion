@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,6 +44,7 @@ type mergeBotStagingPushV2 struct {
 	Run        int64                 `json:"run"`
 	RunURL     string                `json:"run_url"`
 	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
+	BaseRuns   []mergebot.BaseRun    `json:"base_runs" nullable:"false"`
 }
 
 type mergeBotRetryPairV2 struct {
@@ -74,19 +74,12 @@ type mergeBotStagingReads interface {
 	DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
 }
 
-// mergeBotStagingQuery is GET /api/v2/merge-bot/staging's query: the day reads' repo and day, and
-// whether a staging falls on the day by its start or by its end.
 type mergeBotStagingQuery struct {
 	mergeBotDayQuery
 	By string `query:"by" enum:"started,ended" default:"started"`
 }
 
-// mergeBotDayViewer applies the day reads' common authentication and project visibility to the
-// day query of the caller's route.
 func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -95,18 +88,17 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 	if !ok {
 		return
 	}
-	ok = false
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	ok = false
+	var err error
+	if _, err = s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err = access.Resolve(r.Context(), pool, caller)
+	viewer, err = s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -117,6 +109,14 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 
 func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[mergeBotStagingQuery](r)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	if legionPublisher(caller) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
+		writeError(w, r, apicode.ReadOnlyToken, legionPublisherReadRefusal)
+		return
+	}
 	repo, day, viewer, ok := s.mergeBotDayViewer(w, r, query.mergeBotDayQuery)
 	if !ok {
 		return
@@ -129,8 +129,6 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// mergeBotStagingDay answers the stagings of repo that started on day, or that ended on it where
-// byEnd is set, with their departures.
 func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, error) {
 	read, readLeft := reads.DayStagings, reads.DayStagingLeft
 	if byEnd {
@@ -168,6 +166,10 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for j, push := range staging.Pushes {
 			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
+			p.BaseRuns = push.BaseRuns
+			if p.BaseRuns == nil {
+				p.BaseRuns = []mergebot.BaseRun{}
+			}
 			if push.Run != 0 {
 				p.RunURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, push.Run)
 			}
@@ -181,7 +183,6 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
-			// A missing member/rank is no authority to reveal an issue's test or comment.
 			visible := l.IssueKey == ""
 			for _, member := range staging.Members {
 				if member.Number == l.Number && member.Head == l.Head && member.Rank.IssueKey == l.IssueKey {

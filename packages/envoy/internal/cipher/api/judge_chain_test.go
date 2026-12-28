@@ -11,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// judgedSeconds is the seconds DEEL_API_KEY's judge tag on this server gives the model judge: well
-// inside the 15 minutes of the human-tier class, so a record can ask for less than the class
-// allows and still more than its tag does.
 const judgedSeconds = 300
 
-// judgedModel is the model a forged judge actor here names.
 const judgedModel = "claude-opus-4-6"
 
-// newJudgeServer is newTestServer with DEEL_API_KEY behind the airlock, its proxy tag naming a kind
-// of the profiles file, and tagged with a judge of judgedSeconds. The grant chain verifier reads
-// that tag from the server's live policy, as cmd/cipherd builds it; a test that moves the tag under
-// a grant retags the key afterwards.
 func newJudgeServer(t *testing.T) *testServer {
 	t.Helper()
 	return newProxiedTestServer(t, []string{"DEEL_API_KEY"}, func(d *api.Deps) {
@@ -30,13 +22,6 @@ func newJudgeServer(t *testing.T) *testServer {
 	})
 }
 
-// grantOfJudgedRecord drives one request through the routes a session and an approval page use —
-// POST /v1/requests, the record's own page, GET /v1/requests/{id} — and then rewrites the
-// decision the page wrote into one the model judge made: the judge's own actor and no login at
-// all, which is how the broker writes its approvals (record.JudgeActor, a null login). That is
-// the forged half of a forged or stale judged record: a row saying the judge decided this, on a
-// record the tags may never have let it decide, or no longer do. Everything else about the
-// record and its grant is what the real routes wrote.
 func grantOfJudgedRecord(t *testing.T, ts *testServer, enrollmentID string, sessionKey *ecdsa.PrivateKey, reason string, lifetime int, names ...string) string {
 	t.Helper()
 	compact := signAgentSecretRequestFor(t, sessionKey, ts.URL, reason, lifetime, names...)
@@ -68,18 +53,6 @@ func grantOfJudgedRecord(t *testing.T, ts *testServer, enrollmentID string, sess
 	return *read.GrantID
 }
 
-// TestAForgedJudgedRecordReleasesNothing: a grant whose record carries the model judge's actor
-// releases only while its keys' judge tags still admit that record — the whole of what a judge's
-// approval rests on, since no person's login stands behind it. Every release re-derives the
-// chain (VerifyChain), so the two records the tags do not admit are refused at the route a
-// session reads values through, whether the row was forged outright or the tag moved under a
-// grant that was honestly judged: a record naming a key that needed a decision and that carries no
-// judge tag, and one whose signed lifetime is past the seconds the key's tag gives the judge now.
-// The records the tags do admit release — one whose reason names an issue and one whose reason
-// names none, since what the reason says is the judge's to read and no condition of the chain, and
-// one whose judge key stands beside WORKER_TOKEN, which the session got at once and which needed
-// no decision of anyone's — which is what makes the two refusals the tags' doing and not the
-// rewrite's.
 func TestAForgedJudgedRecordReleasesNothing(t *testing.T) {
 	t.Parallel()
 	const judgeableReason = "INFRA-1353 needs the key to drive the stack"
@@ -100,7 +73,6 @@ func TestAForgedJudgedRecordReleasesNothing(t *testing.T) {
 			lifetime: judgedSeconds, secrets: []string{"DEEL_API_KEY", "WORKER_TOKEN"}, released: true,
 		},
 		{
-			// The tag gave the judge five minutes when the request was written, and two now.
 			name: "a lifetime past the seconds the key's tag gives the judge now", reason: judgeableReason,
 			lifetime: judgedSeconds, secrets: []string{"DEEL_API_KEY"}, chainSeconds: 120,
 		},

@@ -1,8 +1,5 @@
 package claudebridge
 
-// A result of another turn that ends a Send's step before Claude Code takes the Send must not
-// answer the Send not taken: the order below is Claude Code 2.1.310's own, recorded.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -18,12 +15,8 @@ import (
 	"time"
 )
 
-// e6ScriptEnv names, in the copy of the test binary that plays Claude Code, the order it takes
-// the Send in (e6Scripts).
 const e6ScriptEnv = "E6_SCRATCH_SCRIPT"
 
-// e6Recorded contains Claude Code 2.1.310's lines around a background completion and the queued
-// input ec5de65a, indexed by recorded line number and cut to the fields the bridge reads.
 var e6Recorded = map[int]string{
 	32: `{"type":"command_lifecycle","command_uuid":"412bb57f-fa7a-482e-b127-2033b71e446d","state":"queued","uuid":"f7d1f0ed-d33e-440a-a88e-67407f7b424f","session_id":"e6d43eab-5d74-4065-b9cb-c341a1e01abd"}`,
 	33: `{"type":"command_lifecycle","command_uuid":"412bb57f-fa7a-482e-b127-2033b71e446d","state":"started","uuid":"c2647065-b7a0-44ea-ac92-5d21eea53bc7","session_id":"e6d43eab-5d74-4065-b9cb-c341a1e01abd"}`,
@@ -54,7 +47,6 @@ var e6Recorded = map[int]string{
 	58: `{"type":"command_lifecycle","command_uuid":"37b86819-a67d-4f58-b251-08ef1436a604","state":"completed","uuid":"c30d1bf2-78e9-474d-a7a6-28fb1200d976","session_id":"e6d43eab-5d74-4065-b9cb-c341a1e01abd"}`,
 }
 
-// e6Deliveries are the recorded case's three inbox lines (events.jsonl:24,26,28), by content.
 var e6Deliveries = map[string]map[string]string{
 	"E6_SLOW_SOAK_10": {"id": "delivery-5e5e1083-dd9d-4ca4-a70e-ad48b60e5fd7",
 		"message": "61f1e410-267a-4545-96f5-c3eebc5a28f1", "content": "E6_SLOW_SOAK_10"},
@@ -64,12 +56,6 @@ var e6Deliveries = map[string]map[string]string{
 		"message": "55618013-ef09-45fa-9d3e-c85b1ff54330", "content": "E6_SLOW_SOAK_12"},
 }
 
-// e6Scripts is what Claude Code writes for each user message it reads, by the message's text: a
-// number is a recorded line (e6Recorded), a string a gate the test opens (rig.release).
-// "background-first" is the recorded order: Claude Code queues the Send (42), runs the turn its
-// finished background task owes (43-45), whose result names no user message, and only then takes
-// the Send (46, 48-52). "taken-first" is the control: the same lines, with the Send taken before
-// that turn.
 func e6Scripts(script string) map[string][]any {
 	send := map[string][]any{
 		"background-first": {42, 43, 44, "first", 45, "second", 46, 48, 49, 50, 51, 52},
@@ -82,8 +68,6 @@ func e6Scripts(script string) map[string][]any {
 	}
 }
 
-// TestE6ScratchClaudeCode is the Claude Code of the copies of the test binary that
-// TestE6AResultOfAnotherTurnBeforeTheTake starts; run any other way it skips.
 func TestE6ScratchClaudeCode(t *testing.T) {
 	script := os.Getenv(e6ScriptEnv)
 	if script == "" {
@@ -92,10 +76,7 @@ func TestE6ScratchClaudeCode(t *testing.T) {
 	os.Exit(e6ClaudeCode(script))
 }
 
-// e6ClaudeCode plays Claude Code as e6Scripts says, recording what it reads and writes beside the
-// rig's record ("in", "out line", "out gate", "out done").
 func e6ClaudeCode(script string) int {
-	// Under Bazel the test binary's main catches SIGTERM; Claude Code ends on it.
 	signal.Reset(syscall.SIGTERM)
 	recordPath := os.Getenv("FAKE_CLAUDE_RECORD")
 	record, err := os.OpenFile(recordPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -115,8 +96,6 @@ func e6ClaudeCode(script string) int {
 	}
 	write := func(line []byte) { fmt.Fprintf(os.Stdout, "%s\n", line) }
 	scripts := e6Scripts(script)
-	// The recording names the uuids its own bridge wrote; this bridge writes a fresh one per input,
-	// so each recorded uuid is read as the one written for the same Send.
 	identities := make(map[string]string)
 	reader := bufio.NewReader(os.Stdin)
 	for {
@@ -175,9 +154,6 @@ func e6ClaudeCode(script string) int {
 				recorded = strings.ReplaceAll(recorded, recordedUUID, nativeUUID)
 			}
 			if strings.HasPrefix(recorded, `{"type":"command_lifecycle"`) && in.UUID == "" {
-				// Claude Code 2.1.310 writes these rows only for an input that carries its own
-				// uuid: the case's seed, which carries none, has none (native.stdout.1.jsonl:1-6),
-				// and E6_BASELINE, which carries one, has three (:7-13).
 				continue
 			}
 			write([]byte(recorded))
@@ -187,20 +163,11 @@ func e6ClaudeCode(script string) int {
 	}
 }
 
-// e6Answer is one inbox answer and when the test read it.
 type e6Answer struct {
 	InboxAnswer
 	at time.Time
 }
 
-// TestE6AResultOfAnotherTurnBeforeTheTake drives the bridge through the order E6 recorded on real
-// Claude Code 2.1.310 (REPORT.md, soak-hold-2.1.310, attempt ec5de65a): E6_SLOW_SOAK_11 is
-// written as the next step of E6_SLOW_SOAK_10's turn while a background task's completion turn is
-// due; Claude Code queues it, runs that turn, whose result names no user message, and takes the
-// Send after that result. A Send must be answered once, taken, and only once Claude Code has
-// written its echo. The second row adds E6_SLOW_SOAK_12, which arrives while the Send waits, as it
-// did in the recording. The control has Claude Code take the Send before the completion turn.
-// Each row logs what each side wrote, the frames, the answers and when they came.
 func TestE6AResultOfAnotherTurnBeforeTheTake(t *testing.T) {
 	for _, row := range []struct {
 		name, script string
@@ -215,10 +182,6 @@ func TestE6AResultOfAnotherTurnBeforeTheTake(t *testing.T) {
 }
 
 func e6Run(t *testing.T, script string, next bool) {
-	// The rig's Claude Code is a copy of this test binary. fakeClaudeEnv=0, the later value in the
-	// copy's environment, has TestMain run the tests there rather than fakeClaude, and -test.run
-	// picks the one that plays e6Scripts. The testing package parses nothing after "--"; the
-	// bridge finds the session there.
 	r := newRigWithEnv(t, []string{fakeClaudeEnv + "=0", e6ScriptEnv + "=" + script},
 		"-test.run=^TestE6ScratchClaudeCode$", "--", "-p", "--resume", sessionID)
 	start := time.Now()
@@ -270,7 +233,7 @@ func e6Run(t *testing.T, script string, next bool) {
 		note("%s", what)
 		recorded := r.recorded()
 		lines := strings.Split(recorded, "\n")
-		lines = lines[:len(lines)-1] // the last element is what follows the last newline
+		lines = lines[:len(lines)-1]
 		for _, line := range lines[seen:] {
 			if described := e6DescribeRecord(line); described != "" {
 				note("    %s", described)
@@ -331,7 +294,6 @@ func e6Run(t *testing.T, script string, next bool) {
 			return fmt.Sprintf("%v after gate second opened", at.Sub(second).Round(time.Millisecond))
 		}
 	}
-	// echoed is when the gate that lets out the Send's echo opened.
 	echoed := second
 	if script == "taken-first" {
 		echoed = first
@@ -360,15 +322,12 @@ func e6Run(t *testing.T, script string, next bool) {
 	}
 }
 
-// e6Names names the recorded user messages' uuids.
 var e6Names = map[string]string{
 	"412bb57f-fa7a-482e-b127-2033b71e446d": "E6_SLOW_SOAK_10",
 	"ec5de65a-7fa1-4f66-b398-fe46ba552c02": "E6_SLOW_SOAK_11",
 	"37b86819-a67d-4f58-b251-08ef1436a604": "E6_SLOW_SOAK_12",
 }
 
-// e6DescribeRecord is one line of the copy's record in words, "" for the lines that only set the
-// rig up.
 func e6DescribeRecord(line string) string {
 	var head struct {
 		Type        string          `json:"type"`

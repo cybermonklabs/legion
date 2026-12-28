@@ -10,23 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every writer of an ask's answer state writes it on the ask's node first (asks.Settle), and the
-// asks row is the projection of what it wrote. After each writer the
-// node's answer_state, its answer's words, selection and time, its answered_by and decided_by, and
-// its resolution read what the row reads, the answer_state carrying the event that write appended
-// as its cause. The writers: the answer route, a change of the answer, the resolve route, the
-// decline route, each of them again through PUT /api/v2/asks/{id}/state (putAskStateV2), an
-// issue's close (its withdrawal) and its reopen, the reopen's resolution of an approval request
-// whose documents break the form of The Spec, the approval carry's answer of an open approval
-// request, and settlement's retraction of an ask whose block left its document and its restoration
-// when the block comes back.
 func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	t.Parallel()
 	t.Run("the ask routes and an issue's close and reopen", func(t *testing.T) {
@@ -55,8 +44,6 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		}
 		requireTheAnswerOnTheNode(t, database, "the decline route", declined.ID, "ask.resolved")
 
-		// PUT /api/v2/asks/{id}/state, the successor of the answer, resolve and decline routes, writes
-		// through the same writers (recordAnswer, recordResolution, recordDecline), on the node first.
 		state := func(what, askID string, body map[string]any) model.Ask {
 			t.Helper()
 			response := dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body, "alice")
@@ -96,14 +83,9 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	})
 
 	t.Run("a reopen that leaves an approval request resolved for the form of The Spec", func(t *testing.T) {
-		// The request opens over a clean spec, and a browser edit breaks the form of the spec while
-		// the issue is closed, at version 2. The reopen judges the request at version 2 and leaves
-		// it resolved, with the findings as its reason, in the reopener's name
-		// (prepareRestoration): its node holds that resolution under the reopen's ask.resolved,
-		// and no answer.
 		fault := formFaults[0]
 		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
-		documents := tree.deps.Docs.(*docs.Service)
+		documents := documentServiceIn(t, tree.deps.Docs)
 		issue := createFormIssue(t, tree.handler, tree.root, "A request the reopen leaves resolved", fault.document(fault.clean))
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 		peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
@@ -131,9 +113,6 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	})
 
 	t.Run("the approval carry", func(t *testing.T) {
-		// The carry that answers an open approval request here is the restore's: the agent's undo
-		// of its edit holds the approved text. (A person's answer writes one version, its block's
-		// kept state alone, which R5's case carries; this document holds no ask block.)
 		handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
 		issue := createInteractionIssue(t, handler, "TEST", "The carry's answer on the node", "A spec\n")
 		reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
@@ -160,18 +139,11 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 	})
 }
 
-// heldValue is one value an ask's node holds now: the value, and the event its tuple carries.
 type heldValue struct {
 	value string
 	event int64
 }
 
-// requireTheAnswerOnTheNode fails unless the node of askID holds the answer state its asks row
-// holds, after the write what names: the row names its node; answer_state is the row's state and
-// carries the newest event of eventType that names the ask; an answer the row holds is on the node
-// as its words (absent for an answer of none), its selection and its time, with answered_by and
-// decided_by at its person, each carrying that event where the write was an answer; no answer
-// leaves none of them; and the resolution likewise.
 func requireTheAnswerOnTheNode(t *testing.T, database *store.Store, what, askID, eventType string) {
 	t.Helper()
 	ctx := context.Background()

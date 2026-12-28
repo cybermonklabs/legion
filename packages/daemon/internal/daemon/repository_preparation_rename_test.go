@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// An issue whose repository no record names, spelled as the repository was called before GitHub
-// renamed it, is recorded on the name GitHub gives it now and admitted. GitHub answers the old
-// name with a redirect to the new one, so both role Apps answer installed and the repository's
-// read names it under its new name: the record carries GitHub's spelling, as for any repository
-// an issue resolves to (R4). The preparation keeps GitHub's answer under the name GitHub gave, and
-// the resolution of the issue's own name must find it there; otherwise the issue is left unread
-// at every preparation, with nothing said on it and nothing recorded, for ever, while GitHub has
-// answered every read it was asked.
 func TestAnIssueOnARenamedRepositoryNoRecordNamesIsRecordedOnGitHubsNameForIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

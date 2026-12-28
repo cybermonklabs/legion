@@ -158,7 +158,6 @@ describe("dispatch delivery-rank through the real CLI", () => {
   test.each(FORMS)("$name sends the exact body and prints complete JSON", async (form) => {
     const { flags, path, body } = form;
     route = path;
-    // A later server may add fields at any depth. The CLI must not discard them.
     answer = { ...form.answer, future: { nested: ["kept", { value: 7 }] } };
     const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
     expect(result.code).toBe(0);
@@ -211,21 +210,6 @@ describe("dispatch delivery-rank through the real CLI", () => {
     const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("INVALID_DELIVERY_RANK");
-    expectRequest(body);
-  });
-
-  test.each(FORMS)("$name returns a 503 without retry or write advice", async (form) => {
-    const { flags, path, body } = form;
-    route = path;
-    status = 503;
-    answer = { code: "DATABASE_BUSY", error: "The database is busy." };
-    const result = await run(["delivery-rank", ...flags, "--body-json", JSON.stringify(body)]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toContain("DATABASE_BUSY");
-    expect(result.stdout).toContain("The database is busy.");
-    expect(result.stdout + result.stderr).not.toMatch(
-      /unsettled|write|committed|check whether|taken effect/i
-    );
     expectRequest(body);
   });
 

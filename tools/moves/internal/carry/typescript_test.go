@@ -2,6 +2,7 @@ package carry_test
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The history of a TypeScript carry over a move. B holds roving.ts under the moved
-// directory, peer.ts beside it and main.ts, which imports roving.ts; U is the move of
-// web/src/features/shell to web/src/lib/shell, made as a move pull request makes it; the branch H
-// adds pane.ts, an importer of roving.ts, adds added.ts under the moved directory, which imports
-// peer.ts and roving.ts, adds an import of pane.ts to main.ts beside its import of roving.ts, and
-// adds outside/branch-importer.ts, which no reads pattern selects and which does not move.
 const (
 	tsMoveID       = "20261210120000-shell"
 	tsRoving       = "export const roving = () => \"roving ok\";\n"
@@ -41,18 +36,13 @@ func tsShellMap(reads []string) manifest.Manifest {
 	}
 }
 
-// newTSHistory builds the history with the move m in a git repository, with main at U and the
-// branch checked out at H.
 func newTSHistory(t *testing.T, m manifest.Manifest) rename {
 	t.Helper()
-	dir := testrepo.Init(t, map[string]string{
+	dir, base, upstream := movedHistory(t, map[string]string{
 		"web/src/features/shell/roving.ts": tsRoving,
 		"web/src/features/peer.ts":         tsPeer,
 		"web/src/main.ts":                  tsMainB,
-	})
-	r := openRepo(t, dir)
-	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	upstream := testrepo.MoveCommit(t, r, base, m)
+	}, nil, []manifest.Manifest{m})
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	head := testrepo.Commit(t, dir, map[string]string{
@@ -61,12 +51,9 @@ func newTSHistory(t *testing.T, m manifest.Manifest) rename {
 		"web/src/main.ts":                 tsMainH,
 		"outside/branch-importer.ts":      tsOutside,
 	}, nil, "branch work")
-	return rename{dir: dir, base: base, upstream: upstream, head: head, repo: r}
+	return rename{dir: dir, base: base, upstream: upstream, head: head}
 }
 
-// tsCarried is the carried tree's files with reads web/src/**: every importer of a moved file and
-// every moved file with its specifiers at the new paths, and the file outside reads as the branch
-// wrote it.
 func tsCarried() map[string]string {
 	return map[string]string{
 		"web/src/features/inbox/pane.ts": tsPaneCarried,
@@ -77,12 +64,9 @@ func tsCarried() map[string]string {
 	}
 }
 
-// tsRequireCarried holds the tree of rev to want, file by file and byte for byte, with nothing
-// left under the moved directory's old path.
 func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]string) {
 	t.Helper()
-	ctx := context.Background()
-	entries, err := r.LsTree(ctx, rev)
+	entries, err := r.LsTree(context.Background(), rev)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,32 +75,25 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 			t.Errorf("%s is left at the moved directory's old path", e.Path)
 		}
 	}
-	paths := make([]string, 0, len(want))
-	for p := range want {
-		paths = append(paths, p)
-	}
-	slices.Sort(paths)
-	for _, p := range paths {
-		content, err := r.Blob(ctx, rev+":"+p)
-		if err != nil {
-			t.Errorf("the carried tree has no %s: %v", p, err)
+	carried := blobsOf(t, r, slices.DeleteFunc(entries, func(e gitx.Entry) bool { _, ok := want[e.Path]; return !ok }))
+	for _, p := range slices.Sorted(maps.Keys(want)) {
+		content, ok := carried[p]
+		if !ok {
+			t.Errorf("the carried tree has no %s", p)
 			continue
 		}
-		if string(content) != want[p] {
+		if content != want[p] {
 			t.Errorf("%s =\n%s\nwant\n%s", p, content, want[p])
 		}
 	}
 }
 
-// A branch that adds an importer of a moved file and a file under the moved directory carries
-// clean over the move, in a git checkout and in a jj workspace, colocated and not, with both
-// files' specifiers at the new paths; a map whose reads is empty still rewrites the branch's new
-// file under the moved directory, which moves.
 func TestCarryTypeScript(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 
 	t.Run("git", func(t *testing.T) {
+		t.Parallel()
 		h := newTSHistory(t, tsShellMap([]string{"web/src/**"}))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
@@ -125,8 +102,8 @@ func TestCarryTypeScript(t *testing.T) {
 		if !slices.Equal(o.result.Moves, []string{tsMoveID}) {
 			t.Errorf("Moves = %v, want [%s]", o.result.Moves, tsMoveID)
 		}
-		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
-			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
+		if p := revParse(t, h.dir, "HEAD^1", "HEAD^2"); p[0] != h.head || p[1] != h.upstream {
+			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
 		}
 		tsRequireCarried(t, openRepo(t, h.dir), "HEAD", tsCarried())
 
@@ -138,16 +115,15 @@ func TestCarryTypeScript(t *testing.T) {
 		}
 	})
 
-	// reads selects no file: added.ts is read because it moves, and pane.ts and main.ts, which
-	// reads does not select and which do not move, are as the branch wrote them.
 	t.Run("git_empty_reads", func(t *testing.T) {
+		t.Parallel()
 		h := newTSHistory(t, tsShellMap(nil))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not carry clean:\n%s", o)
 		}
-		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
-			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
+		if p := revParse(t, h.dir, "HEAD^1", "HEAD^2"); p[0] != h.head || p[1] != h.upstream {
+			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
 		}
 		tsRequireCarried(t, openRepo(t, h.dir), "HEAD", map[string]string{
 			"web/src/lib/shell/added.ts":     tsAddedCarried,
@@ -161,6 +137,7 @@ func TestCarryTypeScript(t *testing.T) {
 		{"jj_not_colocated", "--no-colocate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			testrepo.RequireJJ(t)
 			h := newTSHistory(t, tsShellMap([]string{"web/src/**"}))
 			gitClone := t.TempDir()
@@ -178,8 +155,8 @@ func TestCarryTypeScript(t *testing.T) {
 			if o.err != nil || o.code != 0 {
 				t.Fatalf("the jj carry did not carry clean:\n%s", o)
 			}
-			merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-			if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != h.head+" "+h.upstream {
+			merge, parents, _ := strings.Cut(testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `commit_id ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`), " ")
+			if parents != h.head+" "+h.upstream {
 				t.Errorf("the jj merge has parents %s, want %s %s", parents, h.head, h.upstream)
 			}
 			r := openRepo(t, ws)
@@ -191,7 +168,7 @@ func TestCarryTypeScript(t *testing.T) {
 				t.Errorf("the jj carry gave tree %s, the git carry %s", got, want)
 			}
 			tsRequireCarried(t, r, merge, tsCarried())
-			noLeftovers(t, ws)
+			noLeftovers(t, r)
 		})
 	}
 }

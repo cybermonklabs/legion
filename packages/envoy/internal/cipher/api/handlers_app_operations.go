@@ -1,8 +1,3 @@
-// handlers_app_operations.go: POST /v1/github/app-operations, the GitHub App operations a listed
-// service asks the broker to make with the App's own JSON Web Token. Part of the routes a listed
-// service calls with its own ServiceAccount token (accountAuth), and the only route the
-// githubAppOperations power reaches: the broker signs the token, sends GitHub the operation's one
-// fixed request and carries GitHub's answer back, so no caller holds the App's key or token.
 package api
 
 import (
