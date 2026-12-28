@@ -21,26 +21,37 @@
 //	go build -o <file> ./cmd/dispatch-side-by-side && <file> --base <checkout> --head <checkout> --out <dir>
 //		[--database-url <url>] [--subject <file>] [--steps <file>]... [--route '<METHOD> <pattern>']...
 //
-// The run sends every route a drive holds. --subject names a JSON file of the subject a pull request
-// moves, {"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...], "accepted":
-// [{"route": "<METHOD> <pattern>", "step": "<step>", "table": "<table>", "groups": ["<column>", ...],
-// "by": "<link>"}, ...]}, in which accepted and step can be left out: an accepted order lets the rows of a
-// table that differ in one of the columns change places at that route, and nothing else (acceptedOrder). The
-// report then names only the subject's routes sent nothing, its tables no request changed and the
-// fields of its tables left out, and every difference whatever route it is on; with no subject, it
-// names them for every route and table. --steps names a _test.go file of package api whose tour steps
-// (addTourSteps) the run sends too, each step by a name of its own: a pull request writes the cases that
-// it needs there, and the base's binary, which records the requests, is built with the file. The report
-// names the file with its SHA-256, and a step of it that no world was sent fails the run. --route filters the routes the run sends, for debugging: *
-// in a pattern stands for any run of characters, and the method ANY for every method; the report of
-// a filtered run says at its top that it is no record. --database-url is a Postgres server's URL
-// whose login may create databases, by default DISPATCH_TEST_DATABASE_URL. The exit is 0 where the
-// run found no difference, 1 where it found one, and 2 where it could not run, or where two sides
-// that agree show nothing: the base answered another status than the recorder, a side holds no row a
-// request names, neither side has an item in a list the recorder filled, or a drive or a tour step
-// failed on the recorder, as a step does that is answered another status than it expects. go run answers 1 for both 1 and 2.
-// Where the base and the head build one server, as where a head changes tests alone, the report and the
-// last line say that both sides are the same code: such a run judges no change.
+// The run sends every route a drive holds. The exit is 0 where it found no difference, 1 where it found
+// one, and 2 where it could not run, or where two sides that agree show nothing: the base answered
+// another status than the recorder, a side holds no row a request names, neither side has an item in a
+// list the recorder filled, or a drive or a tour step failed on the recorder, as a step does that is
+// answered another status than it expects. go run answers 1 for both 1 and 2. Where the base and the
+// head build one server, as where a head changes tests alone, the report and the last line say that
+// both sides are the same code: such a run judges no change.
+//
+// --database-url is a Postgres server's URL whose login may create databases, by default
+// DISPATCH_TEST_DATABASE_URL.
+//
+// --subject names a JSON file of the subject a pull request moves:
+//
+//	{"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...],
+//	 "accepted": [{"route": "<METHOD> <pattern>", "step": "<step>", "table": "<table>",
+//	               "groups": ["<column>", ...], "by": "<link>"}, ...]}
+//
+// The report then names only the subject's routes sent nothing, its tables no request changed and the
+// fields of its tables left out, and every difference whatever route it is on; with no subject, it names
+// them for every route and table. An entry of accepted, which can be left out as its step can, lets the
+// rows of a table that differ in one of the columns change places at that route, and nothing else
+// (acceptedOrder).
+//
+// --steps names a _test.go file of package api whose tour steps (addTourSteps) the run sends too, each by
+// a name of its own: a pull request writes there the cases that it needs. The base's binary, which
+// records the requests, is built with the file. The report names the file with its SHA-256, and a step of
+// it that no world was sent fails the run.
+//
+// --route filters the routes the run sends, for debugging: * in a pattern stands for any run of
+// characters, and the method ANY for every method. The report of a filtered run says at its top that it
+// is no record.
 //
 // Where a read of the subject has a rule for who may see a row that looks at something other than
 // the project, such as a session, a party or an author, the subject writes two steps for that route in
