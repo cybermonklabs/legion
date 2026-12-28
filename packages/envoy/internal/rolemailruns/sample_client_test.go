@@ -701,7 +701,7 @@ func (h *held) give() {
 				c.w.Tell(h.role, rolemailruns.ToldNewer)
 			}
 		} else if h.open[2*m.Seq] && !c.breaks("C7") {
-		} else if h.inWork[m.Copy] && !c.breaks("R5") {
+		} else if h.inWork[m.Copy] && !c.breaks("R5") && !(c.breaks("C7") && h.open[2*m.Seq]) {
 		} else if kind != "" {
 			h.inWork[m.Copy] = true
 			h.finish(m, native.RoleCallVerbRefuse)

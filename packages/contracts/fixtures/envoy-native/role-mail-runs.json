@@ -133,9 +133,9 @@
         { "at": 1, "do": "start" },
         { "at": 28, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
         { "at": 29.2, "do": "lose_leases" },
-        { "at": 60, "do": "store", "role": "a", "messages": ["long", "plain"] },
-        { "at": 88, "do": "lose_leases" },
-        { "at": 94, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 150, "do": "store", "role": "a", "messages": ["long", "plain"] },
+        { "at": 178, "do": "lose_leases" },
+        { "at": 184, "do": "store", "role": "a", "messages": ["plain"] },
         { "at": 200, "do": "lose_leases", "for": 100 },
         { "at": 205, "do": "store", "role": "b", "messages": ["plain", "plain"] }
       ],
@@ -184,7 +184,12 @@
         { "at": 74, "do": "host_claim", "role": "b", "by_force": true },
         { "at": 76, "do": "store", "role": "b", "messages": ["plain"] },
         { "at": 76.06, "do": "take", "role": "b" },
-        { "at": 80, "do": "store", "role": "b", "messages": ["plain"] }
+        { "at": 80, "do": "store", "role": "b", "messages": ["plain"] },
+        { "at": 130, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 130.12, "do": "take", "role": "a" },
+        { "at": 131.5, "do": "let_go", "role": "a" },
+        { "at": 133, "do": "host_claim", "role": "a" },
+        { "at": 134, "do": "store", "role": "a", "messages": ["plain"] }
       ],
       "hit": [
         "claim b 1",
@@ -206,9 +211,21 @@
         "push a 1",
         "read b 2",
         "claim b 4",
-        "catchup b 5"
+        "catchup b 5",
+        "catchup a 8",
+        "host a 6",
+        "host a 7",
+        "catchup a 9",
+        "read a 3",
+        "claim a 3",
+        "catchup a 10",
+        "catchup a 11",
+        "host a 8"
       ],
-      "host": { "a": "a1-a2 handled, a3-a4 not now, a6 handled", "b": "b3 handled" }
+      "host": {
+        "a": "a1-a2 handled, a3-a4 not now, a6 handled, a7-a8 not now, a10 handled",
+        "b": "b3 handled"
+      }
     },
     {
       "name": "the host gives a role up",
