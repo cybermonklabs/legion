@@ -1388,84 +1388,29 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(buildRig.published).toHaveLength(0);
   }
 
-  for (const row of [
-    { name: "longer-then-shorter", firstWait: 60, secondWait: 5, reverse: false },
-    { name: "shorter-then-longer", firstWait: 5, secondWait: 60, reverse: false },
-    { name: "429-then-late-503", firstWait: 60, secondWait: undefined, reverse: true },
-    { name: "429-then-transport-error", firstWait: 60, secondWait: undefined, reverse: false },
-    { name: "429-then-kept", firstWait: 60, secondWait: "kept", reverse: true },
-  ] as const) {
-    const base = 1_793_000_000_000;
-    const run = await reminderReplies(base);
+  for (const late of [
+    reminderRateLimit(60),
+    listenerAnswered(409, { error: "stream refused", code: "stream_refused" }),
+    listenerAnswered(404, { reason: "unclaimed", error: "nobody holds the role" }),
+    new TypeError("late transport error"),
+  ]) {
+    const run = await reminderReplies(1_793_000_000_000);
     const older = run.fire();
     await run.entered(0);
+    run.reminder.apply({ kind: "tool-call" });
+    await run.reminder.settle(said("New work."));
     const newer = run.fire();
     await run.entered(1);
-    const first = row.reverse ? 1 : 0;
-    const second = 1 - first;
-    run.reply(first).reject(reminderRateLimit(row.firstWait));
-    await (first === 0 ? older : newer);
-    if (row.secondWait === "kept") {
-      run.reply(second).resolve({ kept: true, keptUntil: base + 3_600_000 });
-    } else {
-      run
-        .reply(second)
-        .reject(
-          row.secondWait === undefined
-            ? row.name === "429-then-late-503"
-              ? listenerAnswered(503, { error: "the listener restarted" })
-              : new TypeError("connection lost")
-            : reminderRateLimit(row.secondWait)
-        );
-    }
-    await (second === 0 ? older : newer);
-    const key = run.published[0]?.idempotencyKey;
-    expect(run.published[1]?.idempotencyKey, row.name).toBe(key);
-    expect(run.entries.at(-1), row.name).toMatchObject({
-      reported: false,
-      reportKey: key,
-      reportNotBefore: base + 60_000,
-    });
-    const reminded = run.sent.length;
-    run.setTime(base + 59_999);
+    run.reply(1).resolve({});
+    await newer;
+    const saved = run.entries.at(-1);
+    const lines = [...run.lines];
+    run.reply(0).reject(late);
+    await older;
+    expect(run.entries.at(-1)).toEqual(saved);
+    expect(run.lines).toEqual(lines);
     await run.fire();
-    expect(run.sent.length, row.name).toBe(reminded + 1);
-    expect(run.published.length, row.name).toBe(2);
-    run.setTime(base + 60_000);
-    const eligible = run.fire();
-    await run.entered(2);
-    run.reply(2).resolve({});
-    await eligible;
-    expect(run.entries.at(-1), row.name).toMatchObject({ reported: true, reportKey: key });
-    expect(run.entries.at(-1)?.reportNotBefore, row.name).toBeUndefined();
-  }
-  for (const reset of [false, true]) {
-    for (const late of [
-      reminderRateLimit(60),
-      listenerAnswered(409, { error: "stream refused", code: "stream_refused" }),
-      listenerAnswered(404, { reason: "unclaimed", error: "nobody holds the role" }),
-      new TypeError("late transport error"),
-    ]) {
-      const run = await reminderReplies(1_793_000_000_000);
-      const older = run.fire();
-      await run.entered(0);
-      if (reset) {
-        run.reminder.apply({ kind: "tool-call" });
-        await run.reminder.settle(said("New work."));
-      }
-      const newer = run.fire();
-      await run.entered(1);
-      run.reply(1).resolve({});
-      await newer;
-      const saved = run.entries.at(-1);
-      const lines = [...run.lines];
-      run.reply(0).reject(late);
-      await older;
-      expect(run.entries.at(-1)).toEqual(saved);
-      expect(run.lines).toEqual(lines);
-      await run.fire();
-      expect(run.published).toHaveLength(2);
-    }
+    expect(run.published).toHaveLength(2);
   }
 
   {
@@ -1499,6 +1444,43 @@ test("a notice the listener failed is published again by the run's next reminder
       });
     }
   }
+});
+
+test("a reminder that comes while the architect notice has no answer publishes nothing, and the answer's wait holds the next publication", async () => {
+  const base = 1_793_000_000_000;
+  const run = await reminderReplies(base);
+  const first = run.fire();
+  await run.entered(0);
+  const reminded = run.sent.length;
+
+  const during = await Promise.race([
+    run.fire().then(() => "reminded" as const),
+    run.entered(1).then(() => "published again" as const),
+  ]);
+  expect(during).toBe("reminded");
+  expect(run.sent).toHaveLength(reminded + 1);
+  expect(run.published).toHaveLength(1);
+
+  run.reply(0).reject(reminderRateLimit(60));
+  await first;
+  const key = run.published[0]?.idempotencyKey;
+  expect(run.entries.at(-1)).toMatchObject({
+    reported: false,
+    reportKey: key,
+    reportNotBefore: base + 60_000,
+  });
+
+  run.setTime(base + 59_999);
+  await run.fire();
+  expect(run.published).toHaveLength(1);
+
+  run.setTime(base + 60_000);
+  const eligible = run.fire();
+  await run.entered(1);
+  expect(run.published[1]?.idempotencyKey).toBe(key);
+  run.reply(1).resolve({});
+  await eligible;
+  expect(run.entries.at(-1)).toMatchObject({ reported: true, reportKey: key });
 });
 
 test("an unread refusal body leaves an architect reminder pending", async () => {

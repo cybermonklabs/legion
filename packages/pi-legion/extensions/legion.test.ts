@@ -99,10 +99,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-import {
-  competingReminderEntry,
-  rateLimitedReminderEntry,
-} from "../../pi-shared/test/phase-reminder-replies";
+import { rateLimitedReminderEntry } from "../../pi-shared/test/phase-reminder-replies";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import { type TrialStatus, createVendorBaseTrial } from "../src/vendor-base-trial";
@@ -4244,9 +4241,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
 
-      const produced = await competingReminderEntry(1_793_000_000_000);
+      const produced = await rateLimitedReminderEntry(1_793_000_000_000, "60");
       const floor = produced.reportNotBefore;
-      if (floor === undefined) throw new Error("the competing replies lost their floor");
+      if (floor === undefined) throw new Error("the rate-limited reply set no floor");
       const futurePublishes: unknown[] = [];
       const futureBranch = [{ type: "custom", customType: PHASE_STALL_ENTRY, data: produced }];
       setSystemTime(new Date(floor - 1));

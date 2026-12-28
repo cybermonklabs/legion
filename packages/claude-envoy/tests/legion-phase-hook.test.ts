@@ -17,10 +17,7 @@ import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { until } from "@legion/test-fixtures/wait"
-import {
-  competingReminderEntry,
-  rateLimitedReminderEntry,
-} from "../../pi-shared/test/phase-reminder-replies"
+import { rateLimitedReminderEntry } from "../../pi-shared/test/phase-reminder-replies"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
@@ -1947,9 +1944,9 @@ test("the architect notice a resumed worker's reminder earns names what the work
     await after.close()
   }
 
-  const produced = await competingReminderEntry(1_793_000_000_000)
+  const produced = await rateLimitedReminderEntry(1_793_000_000_000, "60")
   const floor = produced.reportNotBefore
-  if (floor === undefined) throw new Error("the competing replies lost their floor")
+  if (floor === undefined) throw new Error("the rate-limited reply set no floor")
   let clock = floor - 1
   const timers: (() => void | Promise<void>)[] = []
   const scheduler = {

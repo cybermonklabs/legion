@@ -188,6 +188,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const now = deps.now ?? Date.now;
   let stall: PhaseStallState = { state: "active", count: 0 };
   let report: ReminderReport = { settled: false };
+  // A second attempt under the key of a publication that has no answer yet could go out inside
+  // the Retry-After that answer names.
+  let publishing: string | undefined;
   let generation = 0;
   let turnRunning = false;
   let carrying: { readonly id: string; readonly text: string; readonly seen: boolean } | undefined;
@@ -440,11 +443,15 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const reportWaitActive = (): boolean =>
     report.notBefore !== undefined && now() < report.notBefore;
 
+  const reportInFlight = (): boolean => report.key !== undefined && report.key === publishing;
+
   const tellArchitect = async (work: string, textCall: boolean): Promise<void> => {
-    if (deps.claim() === undefined || reportWaitActive()) return;
+    if (deps.claim() === undefined || reportWaitActive() || reportInFlight()) return;
     const buildingFor = report.key;
     const publish = await deps.publisher();
-    if (report.key !== buildingFor || !architectDue() || reportWaitActive()) return;
+    if (report.key !== buildingFor || !architectDue() || reportWaitActive() || reportInFlight()) {
+      return;
+    }
     const claim = deps.claim();
     if (claim === undefined) return;
     if (publish === undefined) {
@@ -458,6 +465,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (report.key === undefined) report = { settled: false, key };
     writeEntry();
     const reminders = stall.count;
+    publishing = key;
     try {
       const topic = roleTopic(owner ?? roleToken(deps.project ?? "", claim.tree, "architect"));
       const answer = await publish({
@@ -549,6 +557,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         reminders,
         error: messageFor(error),
       });
+    } finally {
+      if (publishing === key) publishing = undefined;
     }
   };
 

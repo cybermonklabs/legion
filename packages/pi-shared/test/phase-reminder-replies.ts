@@ -104,21 +104,6 @@ export async function reminderReplies(at: number) {
   };
 }
 
-export async function competingReminderEntry(at: number): Promise<PhaseStallEntry> {
-  const run = await reminderReplies(at);
-  const older = run.fire();
-  await run.entered(0);
-  const newer = run.fire();
-  await run.entered(1);
-  run.reply(1).reject(reminderRateLimit(60));
-  await newer;
-  run.reply(0).reject(new Error("the older request failed without a wait"));
-  await older;
-  const entry = run.entries.at(-1);
-  if (entry === undefined) throw new Error("the competing responses wrote no reminder entry");
-  return entry;
-}
-
 export async function rateLimitedReminderEntry(
   at: number,
   retryAfter: string
