@@ -342,7 +342,7 @@ func (r *relay) await(t testing.TB, end waitEnd, what string, settled func() (re
 func (r *relay) Close(t testing.TB) {
 	t.Helper()
 	if err := r.close(); err != nil {
-		t.Error(err)
+		t.Errorf("%v", err)
 	}
 }
 

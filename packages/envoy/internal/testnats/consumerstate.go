@@ -27,27 +27,33 @@ var (
 func registerServer(server *Server) {
 	serversMu.Lock()
 	defer serversMu.Unlock()
-	servers[registered(server)] = server
+	servers[registryKey(server.url)] = server
 }
 
 func unregisterServer(server *Server) {
 	serversMu.Lock()
 	defer serversMu.Unlock()
-	if address := registered(server); servers[address] == server {
-		delete(servers, address)
+	if key := registryKey(server.url); servers[key] == server {
+		delete(servers, key)
 	}
 }
 
-func registered(server *Server) string { return strings.TrimPrefix(server.url, "nats://") }
-
-func ServerAt(uri string) *Server {
+func registryKey(uri string) string {
 	parsed, err := url.Parse(uri)
 	if err != nil {
+		return ""
+	}
+	return parsed.Host
+}
+
+func ServerAt(uri string) *Server {
+	key := registryKey(uri)
+	if key == "" {
 		return nil
 	}
 	serversMu.Lock()
 	defer serversMu.Unlock()
-	return servers[parsed.Host]
+	return servers[key]
 }
 
 type storedConsumer struct {
@@ -192,19 +198,19 @@ func listSubscriptions(t testing.TB, srv *natsserver.Server, account, subject st
 func connectedServer(t testing.TB, conn *natsgo.Conn) (*Server, *natsserver.Server, string) {
 	t.Helper()
 	connected := conn.ConnectedUrlRedacted()
-	parsed, err := url.Parse(connected)
-	if err != nil || parsed.Host == "" {
+	key := registryKey(connected)
+	if key == "" {
 		t.Fatalf("testnats: the connection is connected to %q, which names no server", connected)
 	}
 	serversMu.Lock()
-	server := servers[parsed.Host]
+	server := servers[key]
 	serversMu.Unlock()
 	if server == nil {
-		t.Fatalf("testnats: no server this package started is at %s, the address the connection is connected to", parsed.Host)
+		t.Fatalf("testnats: no server this package started is at %s, the address the connection is connected to", key)
 	}
 	srv := server.natsServer()
 	if srv == nil {
-		t.Fatalf("testnats: the server at %s is stopped", parsed.Host)
+		t.Fatalf("testnats: the server at %s is stopped", key)
 	}
 	cid, err := conn.GetClientID()
 	if err != nil {
@@ -212,10 +218,10 @@ func connectedServer(t testing.TB, conn *natsgo.Conn) (*Server, *natsserver.Serv
 	}
 	connz, err := srv.Connz(&natsserver.ConnzOptions{CID: cid, Username: true})
 	if err != nil {
-		t.Fatalf("testnats: read connection %d from the server at %s: %v", cid, parsed.Host, err)
+		t.Fatalf("testnats: read connection %d from the server at %s: %v", cid, key, err)
 	}
 	if len(connz.Conns) != 1 {
-		t.Fatalf("testnats: the server at %s holds %d open connections with client id %d, want the connection's one", parsed.Host, len(connz.Conns), cid)
+		t.Fatalf("testnats: the server at %s holds %d open connections with client id %d, want the connection's one", key, len(connz.Conns), cid)
 	}
 	account := connz.Conns[0].Account
 	if account == "" {

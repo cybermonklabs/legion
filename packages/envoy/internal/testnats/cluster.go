@@ -171,8 +171,9 @@ func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, confi
 			}
 		}
 	}()
+	end := boundOf(t)
 	for i, server := range cluster.Servers {
-		launches[i] = server.begin(t)
+		launches[i] = server.begin(t, end)
 	}
 	for i, server := range cluster.Servers {
 		server.finish(t, launches[i]).write(t, server.id)

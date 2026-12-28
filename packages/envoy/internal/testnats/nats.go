@@ -1051,7 +1051,8 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, authe
 		server.mu.Lock()
 		retiring := server.retiring
 		server.mu.Unlock()
-		if retiring != nil && !server.awaitRetirement(retiring, boundOf(t)) {
+		if retiring != nil && !retiring.ended() {
+			go server.freeAfter(retiring.down)
 			return
 		}
 		unregisterServer(server)
@@ -1059,7 +1060,7 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, authe
 			stopInCleanup(t, []*Server{server})
 		}
 		if err := server.free(); err != nil {
-			t.Error(err)
+			t.Errorf("%v", err)
 		}
 	})
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
@@ -1181,17 +1182,28 @@ type launching struct {
 	starting    time.Time
 	started     time.Time
 	transferred bool
+	end         waitEnd
 }
 
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
-	launch := s.begin(t)
+	launch := s.begin(t, boundOf(t))
 	defer launch.abandon()
 	return s.finish(t, launch)
 }
 
-func (s *Server) begin(t testing.TB) *launching {
+func (s *Server) begin(t testing.TB, end waitEnd) *launching {
 	t.Helper()
+	s.mu.Lock()
+	retiring := s.retiring
+	s.mu.Unlock()
+	if retiring != nil {
+		select {
+		case <-retiring.down:
+		default:
+			t.Fatalf("launch the NATS server %s while the shutdown of its abandoned launch has not ended", s.label())
+		}
+	}
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
 		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
@@ -1205,7 +1217,7 @@ func (s *Server) begin(t testing.TB) *launching {
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	launch := &launching{server: s, srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts), returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
+	launch := &launching{server: s, srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts), returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now(), end: end}
 	go func() {
 		defer close(launch.returned)
 		srv.Start()
@@ -1214,8 +1226,8 @@ func (s *Server) begin(t testing.TB) *launching {
 }
 
 type retirement struct {
-	down     chan struct{}
-	detached bool
+	down chan struct{}
+	end  waitEnd
 }
 
 func (l *launching) abandon() {
@@ -1223,47 +1235,43 @@ func (l *launching) abandon() {
 		return
 	}
 	l.transferred = true
-	retiring := &retirement{down: make(chan struct{})}
+	retiring := &retirement{down: make(chan struct{}), end: l.end}
 	l.server.mu.Lock()
 	l.server.retiring = retiring
 	l.server.mu.Unlock()
-	go l.retire(retiring)
+	go l.retire(retiring.down)
 }
 
-func (l *launching) retire(retiring *retirement) {
+func (l *launching) retire(down chan<- struct{}) {
 	<-l.returned
 	l.srv.Shutdown()
 	l.srv.WaitForShutdown()
-	l.server.mu.Lock()
-	close(retiring.down)
-	detached := retiring.detached
-	l.server.mu.Unlock()
-	if !detached {
-		return
+	close(down)
+}
+
+func (r *retirement) ended() bool {
+	if r.end.bounded {
+		timer := time.NewTimer(time.Until(r.end.end))
+		defer timer.Stop()
+		select {
+		case <-r.down:
+			return true
+		case <-timer.C:
+		}
 	}
-	unregisterServer(l.server)
-	if err := l.server.free(); err != nil {
-		fmt.Fprintf(os.Stderr, "testnats: free the abandoned NATS server %s: %v\n", l.server.label(), err)
+	select {
+	case <-r.down:
+		return true
+	default:
+		return false
 	}
 }
 
-func (s *Server) awaitRetirement(retiring *retirement, end waitEnd) (freeHere bool) {
-	if end.bounded {
-		timer := time.NewTimer(time.Until(end.end))
-		select {
-		case <-retiring.down:
-		case <-timer.C:
-		}
-		timer.Stop()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	select {
-	case <-retiring.down:
-		return true
-	default:
-		retiring.detached = true
-		return false
+func (s *Server) freeAfter(down <-chan struct{}) {
+	<-down
+	unregisterServer(s)
+	if err := s.free(); err != nil {
+		fmt.Fprintf(os.Stderr, "testnats: free the abandoned NATS server %s: %v\n", s.label(), err)
 	}
 }
 
@@ -1277,10 +1285,10 @@ func (s *Server) free() error {
 
 func (s *Server) finish(t testing.TB, launch *launching) startTimes {
 	t.Helper()
-	if err := awaitStart(t, launch.returned, launch.failed); err != nil {
+	if err := awaitStart(t, launch.end, launch.returned, launch.failed); err != nil {
 		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
 	}
-	if err := awaitReady(t, launch.srv, s.log); err != nil {
+	if err := awaitReady(t, launch.end, launch.srv, s.log); err != nil {
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
 	if err := outliveResponseTimers(launch.srv); err != nil {
@@ -1306,9 +1314,8 @@ func (s *Server) finish(t testing.TB, launch *launching) startTimes {
 	return timing
 }
 
-func awaitStart(t testing.TB, done, failed <-chan struct{}) error {
+func awaitStart(t testing.TB, end waitEnd, done, failed <-chan struct{}) error {
 	t.Helper()
-	end := boundOf(t)
 	var expired <-chan time.Time
 	if end.bounded {
 		timer := time.NewTimer(time.Until(end.end))
@@ -1339,10 +1346,10 @@ type readiness interface {
 	ReadyForConnections(time.Duration) bool
 }
 
-func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
+func awaitReady(t testing.TB, end waitEnd, srv readiness, log *logCapture) error {
 	t.Helper()
 	fatal := false
-	until(t, boundOf(t), "the NATS server to accept connections", func() (string, bool) {
+	until(t, end, "the NATS server to accept connections", func() (string, bool) {
 		ready := srv.ReadyForConnections(readyProbe)
 		if log.fatalLogged() {
 			fatal = true
