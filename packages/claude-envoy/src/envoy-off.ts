@@ -23,6 +23,7 @@ export function inboundOffChannelSession(options: {
     onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
+    gapDisplayed: () => undefined,
     messageOf: () => undefined,
     async rememberRole(role) {
       if (stopping()) return

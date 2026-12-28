@@ -1731,11 +1731,23 @@ function installChannelSetup<Host extends object, Mod>(
   const dedupe = createDeliveryDedupe()
   let ledgerBound: string | undefined
 
+  const gapConfirm: { pending: boolean; turnId: string | undefined } = {
+    pending: false,
+    turnId: undefined,
+  }
+
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     const shown =
       notice.kind === "retention_gap"
         ? showStatus(gapNoticeText(notice))
         : showNotice(gapNoticeText(notice))
+    shown.then(
+      () => {
+        gapConfirm.pending = true
+        gapConfirm.turnId = undefined
+      },
+      () => {},
+    )
     return shown.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
@@ -1801,6 +1813,7 @@ function installChannelSetup<Host extends object, Mod>(
     shutdownSettleMs,
     deregister,
     dedupe,
+    gapConfirm,
     tellGapNotice,
     ledger,
     restoreDelivery,
@@ -2791,6 +2804,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     serialized,
     shutdownSettleMs,
     deregister,
+    gapConfirm,
     ledger,
     restoreDelivery,
     restoreTurns,
@@ -3130,6 +3144,19 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
+      if (event.kind === "turn-start") {
+        if (gapConfirm.pending || gapConfirm.turnId !== undefined) {
+          gapConfirm.turnId = event.turnId
+          gapConfirm.pending = false
+        }
+      } else if (
+        event.kind === "step" &&
+        gapConfirm.turnId !== undefined &&
+        event.turnId === gapConfirm.turnId
+      ) {
+        vars.relay?.delivery.gapDisplayed()
+        gapConfirm.turnId = undefined
+      }
     },
     gapDisplayed() {
       vars.relay?.delivery.gapDisplayed()
