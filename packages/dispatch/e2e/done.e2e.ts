@@ -35,8 +35,8 @@ import {
 } from "./inbox-pane";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
-import { hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
-import { settledState, settledValue } from "./settled";
+import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
+import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -94,21 +94,26 @@ function answerCard(page: Page, askId: string): Locator {
   return inboxPane(page).locator(`[data-answer-card="${askId}"]`);
 }
 
-function doneControl(page: Page): Locator {
-  return isPhone(page)
-    ? page.getByRole("dialog", { name: "Inbox options" }).locator("[data-done-control]")
-    : page.locator("[data-inbox-head] [data-done-control]");
-}
-
 async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promise<void> {
   await showPhoneOptions(page);
-  const control = doneControl(page);
+  const head = page.locator("[data-inbox-head]");
+  const inMore = !isPhone(page) && hasItemStrip(page);
+  const more = head.getByRole("button", { exact: true, name: "More" });
+  if (inMore) await setExpanded("the Inbox's More menu", more, "open");
+  const control = inMore
+    ? page
+        .getByRole("menu", { name: "More" })
+        .getByRole("menuitemcheckbox", { exact: true, name: "Done" })
+    : (isPhone(page) ? page.getByRole("dialog", { name: "Inbox options" }) : head).locator(
+        "[data-done-control]"
+      );
   await expect(control, `${at}: a control in the Inbox's head opens Done`).toBeVisible();
   await control.click();
   await expect(
     control,
     `${at}: the Done control is ${shows === "done" ? "pressed while Done" : "not pressed while the Inbox"} shows`
-  ).toHaveAttribute("aria-pressed", shows === "done" ? "true" : "false");
+  ).toHaveAttribute(inMore ? "aria-checked" : "aria-pressed", shows === "done" ? "true" : "false");
+  if (inMore) await setExpanded("the Inbox's More menu", more, "shut");
   await expect
     .poll(() => new URL(page.url()).searchParams.get("show"), {
       message: `${at}: the address says ${shows === "done" ? "Done (?show=done)" : "the Inbox"}`,
@@ -691,7 +696,7 @@ test("done items at 1440x900", async ({ browser }) => {
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 // If this test fails because it is brittle, delete it.
-test("done items at 1280x900, the reading column's width", async ({ browser }) => {
+test("done items at 1024x900, the reading column's width", async ({ browser }) => {
   await doneItems(browser, SPLIT);
 });
 

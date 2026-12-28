@@ -7,7 +7,7 @@ usage() {
 Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_answered_decisions?sslmode=disable \
          BASELINE_SHA=<the commit of the release this branch lands after> \
          [DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN] \
-         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/envoy-dispatch] \
+         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/dispatchd-test] \
          bash e2e/acceptance/answered-decisions.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
@@ -33,9 +33,9 @@ if [[ -z "${BASELINE_BINARY:-}" ]]; then
   BASELINE_BINARY="$TMPDIR/base-dispatch"
 fi
 # shellcheck disable=SC2031 # this shell's own TMPDIR
-head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
+head_binary="${HEAD_BINARY:-$TMPDIR/bin/dispatchd-test}"
 [[ -f "$head_binary" && -x "$head_binary" ]] || {
-  printf 'HEAD_BINARY %s is not an executable file: build it as the Verification preamble does\n' "$head_binary" >&2
+  printf 'HEAD_BINARY %s is not an executable file: build it with -tags testhooks as the Verification preamble does\n' "$head_binary" >&2
   exit 2
 }
 readonly head_binary
@@ -1201,7 +1201,7 @@ broker_code=0
 (
   cd -- "$envoy_dir"
   env DISPATCH_TEST_DATABASE_URL="$test_database_url" BASELINE_SHA="$BASELINE_SHA" \
-    go test -tags basebuild -count=1 -v -timeout 30m -run "^${broker_test}\$" ./cmd/dispatch
+    go test -tags basebuild,testhooks -count=1 -v -timeout 30m -run "^${broker_test}\$" ./cmd/dispatch
 ) >"$work/broker.out" 2>&1 || broker_code=$?
 broker_failure=""
 if [[ "$broker_code" != 0 ]]; then
@@ -1212,9 +1212,9 @@ elif grep -q -- '--- SKIP' "$work/broker.out"; then
   broker_failure="it skipped: $(grep -- '--- SKIP' "$work/broker.out")"
 fi
 [[ -z "$broker_failure" ]] || {
-  printf 'the output of go test -run ^%s$ ./cmd/dispatch:\n' "$broker_test"
+  printf 'the output of go test -tags basebuild,testhooks -run ^%s$ ./cmd/dispatch:\n' "$broker_test"
   sed 's/^/  /' "$work/broker.out"
-  fail broker "go test -tags basebuild -run ^$broker_test\$ ./cmd/dispatch passes and skips nothing" "$broker_failure"
+  fail broker "go test -tags basebuild,testhooks -run ^$broker_test\$ ./cmd/dispatch passes and skips nothing" "$broker_failure"
 }
 sed -n "/^--- PASS: $broker_test /p" "$work/broker.out"
 pass broker "$broker_test passes and skips nothing: under the base release a broker token scoped to a person drops an answered ask, and this head's step leaves it out, with one removed_by to that person"
