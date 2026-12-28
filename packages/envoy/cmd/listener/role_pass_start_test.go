@@ -77,15 +77,20 @@ func TestAListenerTakesNoHandOverThatAnAuthServiceDoesNotGuard(t *testing.T) {
 		name        string
 		environment func(string) (string, bool)
 		projects    []string
+		asDispatch  bool
 		says        string
 	}{
 		{name: "no credential of its own", environment: testnats.SeedOnly(""), says: "no service credential of its own"},
 		{name: "a static user's seed", environment: testnats.SeedOnly("a-seed"), says: "no service credential of its own"},
+		{name: "the listener beside Dispatch", environment: servicePresented(bus.ServiceTokenFileEnvVar), asDispatch: true, says: bus.NoSessionConsumerGrantEnvVar},
 		{name: "an edge listener", environment: servicePresented(bus.ServiceTokenFileEnvVar), projects: []string{"INFRA"}, says: "edge listener"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newEdgeRigServing(t, row.projects)
+			if row.asDispatch {
+				listener.deps.consumers.noConsumerGrant = true
+			}
 			logs, met := &logtest.Buffer{}, metrics.New()
 			pass := startRolePass(listener.deps, row.environment, newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
 			if lines := logLines(logs.String(), "role pass"); pass != nil || len(lines) != 1 || !strings.Contains(lines[0], row.says) {
@@ -106,7 +111,7 @@ func TestAListenerTakesNoHandOverThatAnAuthServiceDoesNotGuard(t *testing.T) {
 				encodedPass(t, passOf(t, passSession(passSender, "INFRA"), item))); !errors.Is(err, natsgo.ErrNoResponders) {
 				t.Fatalf("a hand-over ended with %v, want no listener to take it", err)
 			}
-			if row.projects != nil {
+			if row.projects != nil || row.asDispatch {
 				return
 			}
 			holder := startSessionStandIn(t, listener.url, passHolder, answerDone)
