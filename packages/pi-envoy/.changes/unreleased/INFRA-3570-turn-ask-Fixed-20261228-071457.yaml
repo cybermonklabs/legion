@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  In a Legion claim session, pi-envoy now asks the Legion daemon before an Envoy card, a person's typed Dispatch input, a card wake, a re-handed card or a failure notice starts a turn of an idle session. The daemon can hold the turn while a launch replaces the pod. A held frame is refused as `startup_deferral` and comes again, with no delivery limit; a held card wake asks again every 10 seconds. A daemon that does not answer within 5 seconds also holds the turn. When an allowed turn does not start, the session tells the daemon to forget it. A session with no Legion claim asks nothing and delivers as before.
+  In a Legion claim session, pi-envoy now asks the Legion daemon before an Envoy card, a person's typed Dispatch input, a card wake, a re-handed card or a failure notice starts a turn of an idle session. The daemon can hold the turn while a launch replaces the pod. A held frame is refused as `startup_deferral` and comes again, with no delivery limit; a held card wake asks again every 10 seconds. A daemon that does not answer within 5 seconds also holds the turn. When an allowed turn does not start, the session tells the daemon to forget it. A session with no Legion claim asks nothing and delivers as before. It reads Envoy plugin interface version 13: install it with the `@sjawhar/pi-legion` released beside it.
 time: 2026-12-28T07:14:57Z
 custom:
     Issue: INFRA-3570

@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  A Legion claim session now publishes a turn ask on the Envoy plugin interface (interface version 13), which pi-envoy uses to ask the daemon at `POST /legion/v1/claims/turn-ask` before it starts a turn by itself. The session withdraws it at shutdown. A phase reminder that would start a turn of an idle worker asks the daemon first too, and while the daemon holds the turn it asks again every 10 seconds instead of sending. A session with no claim publishes nothing.
+  A Legion claim session now publishes a turn ask on the Envoy plugin interface (interface version 13), which pi-envoy uses to ask the daemon at `POST /legion/v1/claims/turn-ask` before it starts a turn by itself. The session withdraws it at shutdown. A phase reminder that would start a turn of an idle worker asks the daemon first too, and while the daemon holds the turn it asks again every 10 seconds instead of sending. A session with no claim publishes nothing. Install it with the `@sjawhar/pi-envoy` released beside it.
 time: 2026-12-28T07:14:57Z
 custom:
     Issue: INFRA-3570
