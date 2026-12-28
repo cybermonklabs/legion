@@ -64,19 +64,27 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
+notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-An agent session receives `ci` and `stream` topics only when its subscription names that kind.
-For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
-kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
-in the owner or repository position does not replace the kind name. The Legion daemon names
-`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+An agent session receives `ci`, `stream` and `body` topics only when its subscription names that
+kind. For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>` or `….body`. A
+wildcard in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
+refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
+receives the `body` copies too and acknowledges each without reading it.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
 It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 Other events do not carry these fields. The capped `payload` is unchanged.
+The listener then publishes each of those deliveries once more, last, on its repository's `body`
+subject: the same envelope, with the same `github_body` or `github_body_omitted`. A reader that
+needs the whole body reads that subject. A copy that would not fit within the hub's max payload
+less 8 KiB goes as the `github_body_omitted` marker, and the listener logs `github body copy
+omitted` with the delivery, the topic, `body_bytes` and the reason.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
@@ -323,6 +331,22 @@ owner named and on nothing else, so such a session posts only to its project's c
 read a thread with the token
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
 
+Legion posts only in Slack channels and never sends a person a direct message. The tool refuses a
+`channel` that is not a channel's id, one starting with `C`, before it asks the broker for
+anything: a direct message's id (`D…`), a person's (`U…` or `W…`, which Slack delivers as a direct
+message), a `G` id, which Slack gives a group direct message, or a channel's name. It then reads
+the conversation with Slack's `conversations.info` and posts nothing when Slack calls it a direct
+message or a group direct message (`is_im` or `is_mpim`) or the read fails, since Slack says only
+those fields, and not the id's prefix, tell a group direct message from a channel. The one failed
+read it posts after is the airlock's `403 CHANNEL_NOT_ALLOWED`, which a private project's grant
+answers to every call but its post; the proxy then asks Slack about the post's channel itself.
+Behind the airlock, the broker's proxy carries only a short list of exact calls of
+`LEGION_SLACK_BOT_TOKEN`, whoever's grant it is: a few reads, this post to a `C` id, which it too
+checks with `conversations.info` first, and a file's download.
+So a session that spends the token through `agent-secrets` with its own call cannot send a direct
+message either
+([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
+
 ## How Dispatch's events arrive
 
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
@@ -439,11 +463,22 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-Dispatch appends one `check.state_changed` on an issue each time the state of one of its
-`before_merge` checks at a head changes or the failed CI runs to report change. The optional
+Dispatch appends one `check.state_changed` whenever the settled state, the supporting result
+references or the failed CI runs to report of a `before_merge` check at a head change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
 to avoid sending the same failure to the same worker twice for one task and head.
+
+A failed read of continuous integration (CI) leaves that check's last published state in place.
+If a check has no published state, a failed read leaves it without one. Events for other checks
+can still list it in the set. When repositories share the same commit, a failed read in one
+also preserves the published state of that check at the commit in the others.
+Dispatch retries the read.
+A CI record that is missing or overflowed is no failed read: it is an answer, and Dispatch publishes
+the check as `unknown` for `read_failed`.
+The results routes report failures they encounter when they read CI, regardless of the last state published.
+A reset of the event log publishes no state again: until a check's next event, only a change of its
+state counts as a change.
 
 A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
@@ -459,11 +494,11 @@ or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `s
 check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
-form (`check: null`) there, and it carries `quiet: true` unless the removal made that head ready:
-every state the head still holds is `yes`, and a check it lost was not `yes` there. At a head a
-removal made ready no event is quiet, whichever carries its new set. No other state that
-changes after that start is quiet. The stream keeps every one, so a reader that follows each
-issue's check states, such as the Legion daemon, reads them there.
+form (`check: null`) there. The form is quiet unless the removal can make the head ready.
+Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
+For an unread check, Dispatch uses the last published state when deciding whether to wake
+followers. The results routes still read current evidence. The stream keeps quiet events for
+readers that follow check states, such as the Legion daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
@@ -1186,7 +1221,10 @@ runs. NATS does not answer a request it refuses, so the daemon's state shows suc
 as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+releases them on the consumer's own count, and the daemon's log names the refused subject. A daemon
+with `scoped_nats_intake` sends no such get: it confirms the Dispatch consumer through a short-lived
+probe consumer, its hold poller holds the roots until a probe answers, and its state gives the age
+of a consumer's oldest waiting message only where the daemon holds that message.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today
@@ -1196,7 +1234,8 @@ request for each name and nothing before it, and a delete answered "consumer not
 done. The table holds no consumer delete, since the delete names the project and
 `core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
-admits by its service token, which the service answers with the same set. A user of either hub
+admits by its service token under a `daemon/-/*` entry, which the service answers with the same set;
+a `daemon/-/-` entry grants the delete for the account's own projects. A user of either hub
 that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
 both): the table's entries,
 `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project,
