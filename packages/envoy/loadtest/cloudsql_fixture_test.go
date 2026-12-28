@@ -98,10 +98,3 @@ func minutePoints(values ...float64) []cloudsqlPoint {
 	}
 	return points
 }
-
-func shown[T any](p *T) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
