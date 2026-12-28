@@ -179,9 +179,8 @@ func TestTheSweepFoldsRowsJustPastTwoHoursAndLeavesThoseJustInside(t *testing.T)
 }
 
 // rowsAFoldReads runs one fold of limit as the sweep runs it (foldWriteCounts) in a transaction it
-// rolls back, and answers how many rows of embeddings_write_counts the statement read by a scan of
-// the table or fetched through an index (pg_stat_xact_user_tables, which counts the transaction's
-// own reads before any flush), and how many it folded.
+// rolls back, and answers how many rows of embeddings_write_counts the statement read (rowsReadOf)
+// and how many it folded.
 func rowsAFoldReads(t *testing.T, database *Store, limit int) (read, folded int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -193,11 +192,7 @@ func rowsAFoldReads(t *testing.T, database *Store, limit int) (read, folded int6
 	if folded, err = foldWriteCounts(ctx, tx, limit); err != nil {
 		t.Fatalf("fold the write counts: %v", err)
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
-		from pg_stat_xact_user_tables where relid = 'public.embeddings_write_counts'::regclass`).Scan(&read); err != nil {
-		t.Fatalf("read the fold's reads: %v", err)
-	}
-	return read, folded
+	return rowsReadOf(t, ctx, tx, "embeddings_write_counts"), folded
 }
 
 // TestAFoldReadsABoundedPrefixOfABacklog stages a backlog of 100,000 rows of one hour five hours

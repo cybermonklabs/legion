@@ -147,7 +147,7 @@ type SearchItemsBatch struct {
 // tx, a transaction of the caller's that the caller commits: the batch holds the search items lock
 // until tx ends, and the queue rows it takes go only with tx's commit. It takes the rows up to the
 // batch's last id, one range of the primary key, and joins no list of them: the queue is almost empty
-// most of the time, and with statistics or a plan from then PostgreSQL reads such a list again for
+// most of the time, and with statistics or a plan from then PostgreSQL can read such a list again for
 // each row of a backlog.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {

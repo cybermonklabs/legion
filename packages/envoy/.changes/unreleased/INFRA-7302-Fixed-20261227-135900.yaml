@@ -8,9 +8,9 @@ body: |-
   the time limit ends a batch. It logs that as the warning `dispatch: a search items worker batch ran
   into its time limit; the worker goes on with fewer rows`. An item that cannot be written inside the
   limit even alone moves behind the others in the queue, and the worker's error names its kind and id.
-  A batch also reads the queue once. When the queue had been almost empty at its last `analyze`, a
-  batch read the oldest rows again for each row that waited: with 50,000 rows waiting, one batch of
-  500 took 25 s.
+  A batch now finds its last queue id once. When the queue had been almost empty at its last
+  `analyze`, a batch read the oldest rows again for each row that waited: with 50,000 rows waiting,
+  one batch of 500 took 25 s.
 time: 2026-12-27T13:59:00Z
 custom:
     Issue: INFRA-7302
