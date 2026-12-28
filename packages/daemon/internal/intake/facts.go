@@ -65,6 +65,8 @@ type DispatchIssue struct {
 
 	Requester claim.Role
 
+	StatusRole claim.Role
+
 	ResolvedRepo string
 
 	Blockers []string
@@ -103,6 +105,10 @@ type DispatchIssue struct {
 
 	FoldedCloseSeq int64
 
+	Listed bool
+
+	TodoMoveSeq int64
+
 	LabelSetter string
 
 	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
@@ -128,6 +134,23 @@ type TaskCloseRetro struct {
 type TaskRootHistoryRead struct {
 	After   int64
 	Through int64
+}
+
+// ControllerMove reports a status move of the project's controller: the daemon's write it asked
+// for, or its own session's move Dispatch checked as the controller's (StatusRole).
+func (f DispatchIssue) ControllerMove() bool {
+	return f.DaemonActor && f.Requester == claim.RoleController || f.StatusRole == claim.RoleController
+}
+
+// ReadmissionSeq is the sequence of the move back to todo that a re-admission or re-entry on this
+// fact records. A listing's own sequence can be later than that move, and a stop sent between the
+// two must still stop the issue's new run, so a listing names only the move to todo that its issue's
+// event log shows, and proves none where the log shows none.
+func (f DispatchIssue) ReadmissionSeq() (int64, bool) {
+	if f.Listed {
+		return f.TodoMoveSeq, f.TodoMoveSeq > 0
+	}
+	return f.Seq, true
 }
 
 type PullRequestLink struct {
@@ -230,7 +253,8 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq,
+		Listed: true}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -1100,13 +1124,23 @@ type LingerExpired struct {
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
-// StopReached stops this project's Issue when the stop of By reaches it.
-// BySeq is the event sequence in By's project; it must not be compared to Issue's sequence.
+// StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
+// Dispatch writes one on every open descendant of a stopped issue, in every project, the stopped
+// issue's own included: it cannot know which rows a daemon's own walk reaches. So a daemon can
+// take one stop twice, by its walk and by the notice, and a notice can arrive after the issue it
+// names was readmitted. settleStopReached refuses such a late notice.
+//
+// BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
+// sequence: the two run in different projects, and this issue's is routinely the higher.
+//
+// Seq is this notice's own sequence on Issue, read from the event's envelope. It orders the notice
+// against the issue's own events. Zero means unknown, and such a notice applies unconditionally.
 type StopReached struct {
 	Issue string
 	By    string
 	Cause record.StopCause
 	BySeq int64
+	Seq   int64
 }
 
 func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
@@ -1649,6 +1683,9 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 }
 
 func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int64, error) {
+	if stop, ok := fact.(StopReached); ok {
+		return settleStopReached(ctx, tx, stop)
+	}
 	issue, ok := fact.(DispatchIssue)
 	if !ok {
 		return fact, true, 0, nil
@@ -1695,6 +1732,30 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	}
 	issue.OutdatedBy = applied
 	return issue, true, applied, nil
+}
+
+// settleStopReached refuses a stop notice older than the run it would end. A readmission records
+// the sequence of the status move that started the issue's newer run (record.Issue.ReadmittedSeq).
+// A notice below that sequence was written before that move, so the readmission came after the
+// stop and overrides it: the notice applies nothing, and the readmission's sequence is reported as
+// OutdatedBy. A notice at a later sequence is a later stop, and it applies.
+//
+// Only a readmission outdates a notice. A later comment, a title change, or a status move that
+// starts no newer run (in_progress to in_review) leaves the stop to apply: no newer run exists for
+// it to end, and refusing it would leave the issue running beneath a stopped one. A notice with no
+// sequence, or on an issue this daemon does not record, applies as before.
+func settleStopReached(ctx context.Context, tx pgx.Tx, stop StopReached) (Fact, bool, int64, error) {
+	if stop.Seq == 0 {
+		return stop, true, 0, nil
+	}
+	recorded, err := record.NewStore().Issue(ctx, tx, stop.Issue)
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.By, stop.Seq, err)
+	}
+	if recorded != nil && recorded.ReadmittedSeq > stop.Seq {
+		return nil, false, recorded.ReadmittedSeq, nil
+	}
+	return stop, true, 0, nil
 }
 
 func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {

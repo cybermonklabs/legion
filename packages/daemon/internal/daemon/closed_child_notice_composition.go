@@ -38,6 +38,12 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 	if r.notices == nil || r.supervisor == nil {
 		return errors.New("closed-child notice delivery requires an Envoy publisher and claim supervisor")
 	}
+	if lapsed, err := r.closedChildCopyLapsed(ctx, queued); err != nil || lapsed {
+		if lapsed {
+			r.dropClosedChildNotice(row, "re-held copy lapsed")
+		}
+		return err
+	}
 	close, result, reason, err := r.readClosedChildNoticeProof(ctx, row.Issue, queued.Proof)
 	if err != nil {
 		return err
@@ -146,6 +152,25 @@ func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow
 		return fmt.Errorf("keep the key of the closed-child check notice of %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+// closedChildCopyLapsed reports whether queued is a re-held copy queued more than 72 hours ago
+// (store.PublishedControllerNoticeRetention, the time a published key is kept). The exception path
+// writes the copy's mark, reholdMark of the count it copies from, in the transaction that queues it,
+// and never deletes it, so a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
+// read or route, so a copy that can never reach its architect (Dispatch never answers, no ancestor
+// architect runs, no holder answers) ends within its 72 hours and one retry's wait, at most 64 s
+// (fault.Backoff), and the way back of 20261228011817 waits out every copy on time alone.
+func (r *outbox) closedChildCopyLapsed(ctx context.Context, queued record.ClosedChildCheckNotice) (bool, error) {
+	if queued.ResendOf == 0 {
+		return false, nil
+	}
+	mark := reholdMark(record.OutboxKey(queued.ResendOf), queued.Resends-1)
+	kept, err := store.ProcessedWithin(ctx, r.pool, reholdMarks, mark, store.PublishedControllerNoticeRetention)
+	if err != nil {
+		return false, fmt.Errorf("read when the copy of closed-child notice row %d was queued: %w", queued.ResendOf, err)
+	}
+	return !kept, nil
 }
 
 func (r *outbox) readClosedChildNoticeProof(ctx context.Context, child string, proof record.ClosedChildNoticeProof) (*intake.TaskChildClose, intake.DispatchResultChanged, string, error) {

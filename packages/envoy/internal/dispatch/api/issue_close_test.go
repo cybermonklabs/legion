@@ -350,6 +350,69 @@ func TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal(t *testing.T) {
 	}
 }
 
+// The daemon's close_root asks this close and refuses nothing on its own children, so this is the one
+// judge of R41: every child Dispatch shows at a status but done holds the close, whatever work a
+// daemon holds for it. A child a stop parked shows backlog here; icebox and another project's child
+// hold it too. The control shows a done child does not.
+func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project, foreign, status string
+	}{
+		{name: "a child in icebox", project: "VCIA", status: "icebox"},
+		{name: "a child a stop parked in backlog", project: "VCIB", status: "backlog"},
+		{name: "a child of another project in icebox", project: "VCIC", foreign: "VCIX", status: "icebox"},
+		{name: "control: a child done", project: "VCID", status: "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, tc.project)
+			rig.protectedMerge(t, 70)
+			childProject := rig.project
+			if tc.foreign != "" {
+				if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+					t.Fatalf("create project %s: %d %s", tc.foreign, response.Code, response.Body.String())
+				}
+				childProject = tc.foreign
+			}
+			child := createChildIssue(t, rig.handler, childProject, rig.issue, "A child spec\n")
+			if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": tc.status}, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("move %s to %s: %d %s", child.Key, tc.status, response.Code, response.Body.String())
+			}
+			closed := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if tc.status == "done" {
+				wantClosed(t, closed, closeOutcomeClosed)
+				return
+			}
+			wantCloseRefused(t, closed, apicode.CloseChildOpen, child.Key)
+			if status := rig.status(t); status == "done" {
+				t.Fatalf("%s after the refused close stands %s, want it open while %s is %s", rig.issue, status, child.Key, tc.status)
+			}
+		})
+	}
+}
+
+// A person's done of a child runs no close check where the parent status rule holds in no project,
+// so a child can be done with its own child still open. The close of the root counts every issue
+// beneath it, not its children alone; the control closes once the grandchild is done.
+func TestAVerifiedCloseRefusesAnOpenGrandchildBeneathADoneChild(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCIG")
+	rig.protectedMerge(t, 70)
+	child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
+	grandchild := createChildIssue(t, rig.handler, rig.project, child.Key, "A grandchild spec\n")
+	rig.patchDone(t, child.Key)
+	if status := readMarkedIssueState(t, rig.database, child.Key).status; status != "done" {
+		t.Fatalf("premise: %s after a person's done stands %s, want done with %s open beneath it", child.Key, status, grandchild.Key)
+	}
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseChildOpen, grandchild.Key)
+	if status := rig.status(t); status == "done" {
+		t.Fatalf("%s after the refused close stands %s, want it open while %s is open beneath %s", rig.issue, status, grandchild.Key, child.Key)
+	}
+	rig.patchDone(t, grandchild.Key)
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+}
+
 func TestAVerifiedCloseNamesOnlyTheChildrenItsCallerMayRead(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLV")

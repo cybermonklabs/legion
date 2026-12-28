@@ -87,6 +87,7 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 }
 
 type eventLogEntry struct {
+	id    int64
 	seq   int64
 	issue *intake.DispatchIssue
 }
@@ -95,13 +96,14 @@ func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry
 	entries := make([]eventLogEntry, 0, len(log))
 	for i, raw := range log {
 		var head struct {
+			ID   int64  `json:"id"`
 			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
-		entry := eventLogEntry{seq: head.Seq}
+		entry := eventLogEntry{id: head.ID, seq: head.Seq}
 		if intake.IsIssueEvent(head.Type) {
 			fact, _, err := intake.DecodeDispatchEvent(project, key, raw)
 			if err != nil {

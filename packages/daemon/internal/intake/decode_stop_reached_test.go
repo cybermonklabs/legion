@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestAWellFormedStopDecodesIntoTheFactItsHandlerTakes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode a well-formed stop: %v", err)
 	}
-	want := StopReached{Issue: stopRecipient, By: stopSource, Cause: record.StopBacklog, BySeq: 14}
+	want := StopReached{Issue: stopRecipient, By: stopSource, Cause: record.StopBacklog, BySeq: 14, Seq: 3}
 	if fact != Fact(want) {
 		t.Fatalf("a well-formed stop decoded as %#v, want %#v", fact, want)
 	}
@@ -197,5 +198,40 @@ func TestTheStopFactIsRegisteredAsADispatchFact(t *testing.T) {
 	// above is registration and not the decoder being reached by some other route.
 	if fact, _, err := DecodeDispatchEvent("OTH", stopRecipient, unregistered); fact != nil || err != nil {
 		t.Fatalf("an unregistered type answered fact %#v, error %v; want nothing", fact, err)
+	}
+}
+
+// TestALateStopNoticeIsLoggedAsTheStopItIs pairs the two lines a consumer logs for a fact that
+// applied nothing: a stop notice older than its issue's readmission names the stop and the
+// readmission, and an issue event keeps the line and fields it had.
+func TestALateStopNoticeIsLoggedAsTheStopItIs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		fact  Fact
+		line  string
+		attrs []any
+	}{
+		{
+			name: "stop_notice",
+			fact: StopReached{Issue: stopRecipient, By: stopSource, Cause: record.StopBacklog, BySeq: 14, Seq: 2},
+			line: OutdatedStopNoticeLine,
+			attrs: []any{"event_id", "dispatch:91", "issue", stopRecipient, "seq", int64(2),
+				"by", stopSource, "by_seq", int64(14), "readmitted", int64(3)},
+		},
+		{
+			name:  "issue_event",
+			fact:  DispatchIssue{Key: stopRecipient, Seq: 2},
+			line:  OutdatedIssueFactLine,
+			attrs: []any{"event_id", "dispatch:91", "issue", stopRecipient, "seq", int64(2), "applied", int64(3)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line, attrs := outdatedFactLog("dispatch:91", tc.fact, 3)
+			if line != tc.line || !slices.Equal(attrs, tc.attrs) {
+				t.Fatalf("the outdated %T logs %q %v, want %q %v", tc.fact, line, attrs, tc.line, tc.attrs)
+			}
+		})
 	}
 }

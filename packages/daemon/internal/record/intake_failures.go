@@ -542,6 +542,24 @@ func (s *Postgres) OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project str
 	return IntakeGiveUps{Consumers: consumers, Newest: listed}, nil
 }
 
+func (s *Postgres) OpenGiveUpsUnder(ctx context.Context, tx pgx.Tx, project, consumer string, subjectPrefixes []string) ([]IntakeFailure, error) {
+	patterns := make([][]byte, len(subjectPrefixes))
+	for i, prefix := range subjectPrefixes {
+		patterns[i] = []byte(prefix + "%")
+	}
+	rows, err := tx.Query(ctx, `select `+intakeFailureColumns+` from intake_failures
+		where project = $1 and consumer = $2 and `+openGiveUp+` and subject like any($3)
+		order by stream_seq, stored_at, id`, project, consumer, patterns)
+	if err != nil {
+		return nil, fmt.Errorf("list %s's open give-ups of %s under %v: %w", consumer, project, subjectPrefixes, err)
+	}
+	given, err := pgx.CollectRows(rows, intakeFailureRow)
+	if err != nil {
+		return nil, fmt.Errorf("list %s's open give-ups of %s under %v: %w", consumer, project, subjectPrefixes, err)
+	}
+	return given, nil
+}
+
 func (s *Postgres) IntakeRecords(ctx context.Context, tx pgx.Tx) ([]IntakeFailure, error) {
 	rows, err := tx.Query(ctx, `select `+intakeFailureColumns+` from intake_failures order by id`)
 	if err != nil {

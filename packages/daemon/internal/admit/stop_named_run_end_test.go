@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -89,6 +90,24 @@ func (r *ownerRig) namedStopOwnTodo(key string) {
 		PersonActor: "smoke", StatusChanged: true})
 }
 
+// admitReadChild runs an admission pass with what Dispatch's workflow read shows of a child: its
+// todo bound to its parent's task, read at its recorded sequence. The daemon reads that before each
+// pass (daemon/owed_pass.go, daemon/task_admission.go), and this rig reads nothing. Without the
+// read, the admission holds a todo child that is not handed over at its first phase until a read
+// names its parent (the LineFirstPhase read in promoteHolds), so the child never takes a slot.
+func (r *ownerRig) admitReadChild(key string) {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	ctx := context.WithValue(r.t.Context(), taskAdmissionReadKey{}, map[string]taskAdmissionRead{
+		key: {parent: deref(recorded.Parent), revision: recorded.LastDispatchSeq, status: recorded.Status,
+			facts: dispatch.WorkflowAdmission{Eligible: true}},
+	})
+	id := fmt.Sprintf("%s-%d-admission-read", key, recorded.LastDispatchSeq)
+	if result, err := applyRankedFact(r.t, ctx, r.pool, "controller", id, intake.ControllerTick{}, r.engine, r.admission); err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply the admission pass that reads %s: refusal %+v, error %v", key, result.Refusal, err)
+	}
+}
+
 // A stop of a running child that names the child ends the child's own flow run, and after the
 // child's own todo the admission starts a new flow run for it. While the stopped run's row stays
 // open, the admission's OpenFlowRun inserts nothing, and the resumed child carries the stopped run.
@@ -148,6 +167,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			rig.personMove(ownerChild, "backlog", false)
 			rig.personMove(ownerChild, "todo", false)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			rig.admitReadChild(ownerChild)
 			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning ||
 				!holdsSlot(t, rig.pool, ownerChild) {
 				t.Fatalf("premise: %s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t; want it admitted at generation 2",
@@ -183,6 +203,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 
 			rig.namedStopOwnTodo(ownerChild)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			rig.admitReadChild(ownerChild)
 			if resumed := issue(t, rig.pool, ownerChild); resumed.StoppedBy != "" || resumed.Generation != 3 || !holdsSlot(t, rig.pool, ownerChild) {
 				t.Fatalf("premise: %s after its own todo: %s at generation %d, stopped by %q, holding a slot %t; want it admitted at generation 3",
 					ownerChild, resumed.Phase, resumed.Generation, resumed.StoppedBy, holdsSlot(t, rig.pool, ownerChild))

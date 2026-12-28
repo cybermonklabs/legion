@@ -654,7 +654,9 @@ func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dis
 // and its echo through the regular route. Only the write the outbox matched to the person's current
 // approval of the root's primary spec carries that person's authority; a daemon todo no approval
 // asked for, an approval of another document, a stale approval sequence, and an approval a later
-// status change overtook all leave the person's stop in place.
+// status change overtook all leave the person's stop in place. Each write starts as the handover the
+// engine queued for the approval, so the gate's approvalSeq and the outbox's reading of it are
+// checked together; each row then names its own approval sequence.
 func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -683,7 +685,10 @@ func TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo(t *testing.T) {
 				t.Fatalf("the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
 			board := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
-			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write := queuedHandover(t, pool, records, engine, key, spec, person)
+			if write.ApprovalSeq != 3 {
+				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)
+			}
 			write.ApprovalSeq = tc.approval
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(),
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -733,6 +738,29 @@ func approvalBoard(key, spec, reviewed, person string, moved bool) *approvalStat
 		}
 	}
 	return board
+}
+
+func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, key, spec, person string) record.StatusWrite {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: spec, LatestVersion: 2, ApprovedVersion: new(1)})
+	}); err != nil {
+		t.Fatalf("put the design gate of %s: %v", key, err)
+	}
+	applyFact(t, pool, "dispatch", "approved", intake.DispatchArtifact{Key: key, ArtifactID: spec, Kind: intake.DispatchArtifactApproved, Version: 2,
+		Mark: record.EventMark{Seq: 3, At: time.Now()}, Actor: dispatch.Actor{Kind: "user", ID: person},
+		Issue: &dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: "backlog", Rank: "A", HandedOver: true,
+			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3}}, engine)
+	var payload []byte
+	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		key, string(record.OutboxKindDispatchStatus), string(record.PersonHandoverStatusRow)).Scan(&payload); err != nil {
+		t.Fatalf("premise: the approval of %s's primary spec while its stop holds queued no person's handover: %v", key, err)
+	}
+	var write record.StatusWrite
+	if err := json.Unmarshal(payload, &write); err != nil {
+		t.Fatalf("decode the queued handover of %s: %v", key, err)
+	}
+	return write
 }
 
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {

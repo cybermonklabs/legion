@@ -155,7 +155,7 @@ only you can give is waited for. Legion turns auto-merge on nowhere, approves no
 your behalf and changes nobody's right to merge.
 
 Dispatch records each planned merge's delivery.
-The issue closes after its required work is delivered, each applicable check passes, its children are closed and no defect or request remains open.
+The issue closes after its required work is delivered, each applicable check passes, Dispatch shows each issue beneath it `done` at every depth (a child or grandchild in `icebox`, `triage` or `backlog` still holds the close, and a cancel is `done` with a reason), and no defect or request remains open.
 A production check, when configured, applies to each actual merge.
 Dispatch records a check failure after delivery as a defect for the next change of the same issue.
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
@@ -182,8 +182,14 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   dashboard. A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its
   agents stop, each once the turn it is in ends, however long that takes, so a turn already under
   way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
-  Taking the label off alone does not stop a tree at work, but a root that waits on a person then
-  leaves the workflow (`phase: done`).
+  Taking the label off, as a person or the controller, stops a tree at work in the same way; a root
+  that still waits in line only leaves the line.
+  The stop reaches every issue beneath the stopped one that Dispatch shows open, at every depth and
+  in every project, a child that runs as a tree of its own included; an issue Dispatch shows `done`
+  is passed over. Each issue it reaches stays stopped and holds no slot until its own move to
+  `todo`: yours, the controller's on a stopped child that is not a tree root, or the daemon's `todo`
+  when you approve a stopped root's current primary spec. A stop that arrives late, or again, does
+  not stop an issue that its own `todo` already resumed.
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
   parent or a parent of another project, and the issue moves to `todo` itself; an approval that
@@ -191,14 +197,16 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
   either: set it to `todo`. The tree starts over as a new generation, from its architect, whether
-  or not its work merged; Legion reads no merge from GitHub to decide it.
+  or not its work merged; Legion reads no merge from GitHub to decide it. The `todo` resumes that
+  issue only: each issue the stop reached beneath it waits for its own `todo`.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
 Dispatch commits the issue status. On admission the daemon requests `in_progress`. When the
 issue's work is done, or its architect calls `close_root`, the daemon asks Dispatch for verified
-close. Dispatch checks delivery, results and open children, defects and asks. If Dispatch refuses
-the close, the architect gets the reason.
+close. Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while
+any issue beneath it, at every depth, is not `done`. If Dispatch refuses the close, the architect
+gets the reason.
 
 An authorized status change stands, including while the issue is in `verifying`. Moving a running
 issue to `done`, `backlog`, `icebox` or `triage` stops its workflow. The controller can pause

@@ -750,6 +750,12 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 		client.issues[summary.Key] = summary.Issue()
 	}
 	check, task, defect := seedChildAwaitingFold(t, w, record.DoneStatus)
+	// Every outbox row the boots queue comes after this mark, so the suspension counted below is the
+	// fold's own and not a pending row from before (replacePendingSuspension keeps one pending row).
+	var bootMark int64
+	if err := w.pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&bootMark); err != nil {
+		t.Fatalf("read the outbox mark before the boots: %v", err)
+	}
 	for range 2 {
 		if err := w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("native admission after the committed fold: %v", err)
@@ -773,9 +779,9 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 	// listing that drops the receipt's fold moves nothing on this child, which is done on both sides,
 	// and so queues none.
 	var suspensions int
-	if err := w.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`,
-		refoldedKey, string(record.OutboxKindIssueSuspend)).Scan(&suspensions); err != nil || suspensions == 0 {
-		t.Fatalf("the reopened child's committed fold at sequence 3 queued %d suspensions, want its own: %v", suspensions, err)
+	if err := w.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and id > $3`,
+		refoldedKey, string(record.OutboxKindIssueSuspend), bootMark).Scan(&suspensions); err != nil || suspensions != 1 {
+		t.Fatalf("the two boots queued %d suspensions of the reopened child after outbox row %d, want exactly the one of its committed fold at sequence 3: %v", suspensions, bootMark, err)
 	}
 	if got := client.logReads[refoldedKey]; got != 0 {
 		t.Fatalf("the newer fold used %d history reads, want the close receipt", got)
@@ -913,8 +919,8 @@ func requireFoldedChild(t *testing.T, w *workflowRuntime, seq int64, check recor
 	}
 	var suspensions int
 	if err := w.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
-		writeChild, string(record.OutboxKindIssueSuspend)).Scan(&suspensions); err != nil || suspensions == 0 {
-		t.Fatalf("the folded child queued %d suspensions, want the fold's own: %v", suspensions, err)
+		writeChild, string(record.OutboxKindIssueSuspend)).Scan(&suspensions); err != nil || suspensions != 1 {
+		t.Fatalf("the folded child queued %d suspensions, want exactly the fold's own one: %v", suspensions, err)
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		plan, err := w.records.Plan(ctx, tx, child.Key, child.Generation)

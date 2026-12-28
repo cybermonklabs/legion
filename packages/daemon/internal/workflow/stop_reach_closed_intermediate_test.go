@@ -9,6 +9,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// TestTheLocalStopPassesAClosedIntermediate measures what the LOCAL traversal reaches when an open
+// issue sits beneath a CLOSED intermediate in the same project: root X stopped by a person's backlog
+// move, its child Y closed, and Y's child Z open and running as a tree of its own. Dispatch also
+// sends Z a notice of its own (TestTheWalkPassesAClosedIntermediateInEveryProject), so the daemon
+// can reach Z twice; this test measures the local reach alone.
+//
+// RootsBeneath (record/store.go rootsBeneathSQL) recurses through every issue of the project by its
+// parent link and filters nothing on status, phase or closure, and stopTreesBeneath then skips only
+// a root of the stopped tree itself, one out of the workflow, or one that lingers. So Z is reached.
+//
+// The control is the same tree with Y open: Z must be reached there too, or a red closed case could
+// mean the instrument cannot see a reach at all.
 func TestTheLocalStopPassesAClosedIntermediate(t *testing.T) {
 	t.Parallel()
 	const root, middle, beneath = "LEGION-208", "LEGION-209", "LEGION-300"

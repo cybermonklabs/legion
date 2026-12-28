@@ -123,7 +123,11 @@ func TestADoneCloseKeepsAnEarlierStopsMarkAndReleasesNoProcess(t *testing.T) {
 		t.Errorf("%s after its root's close is stopped by %q, want \"an earlier stop\" kept: a close is no stop and clears none",
 			child, got.StoppedBy)
 	}
-	for _, row := range superviseRowsOf(t, pool, child, "end_session") {
+	rows := superviseRowsOf(t, pool, child, "end_session")
+	if !slices.ContainsFunc(rows, func(row record.SuperviseRequest) bool { return row.Role == claim.RoleImplementer }) {
+		t.Fatalf("the close of %s queued no end_session of %s's working implementer among %+v, want one with release false", root, child, rows)
+	}
+	for _, row := range rows {
 		if row.Release {
 			t.Errorf("the close of %s queued an %s of %s's %s with release true, want no release: only a stop releases the process",
 				root, row.Op, child, row.Role)

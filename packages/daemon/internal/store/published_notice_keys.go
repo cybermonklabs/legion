@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -61,6 +62,20 @@ func KeptPublishedNotice(ctx context.Context, pool TxPool, key string) (offered 
 		return found{offered: offered, kept: true}, nil
 	})
 	return got.offered, got.kept, err
+}
+
+// ProcessedWithin reports whether source keeps eventID marked (record's MarkProcessed) within the
+// last age. A re-held copy of a closed-child check notice lives 72 hours from its mark.
+func ProcessedWithin(ctx context.Context, pool TxPool, source, eventID string, age time.Duration) (bool, error) {
+	return ReadOnly(ctx, pool, "read an event's mark", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var kept bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
+			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3))`,
+			source, eventID, age.Seconds()).Scan(&kept); err != nil {
+			return false, fmt.Errorf("read whether %s event %s was marked within %s: %w", source, eventID, age, err)
+		}
+		return kept, nil
+	})
 }
 
 func PublishedNoticeKeyKept(ctx context.Context, pool TxPool, key string) (bool, error) {

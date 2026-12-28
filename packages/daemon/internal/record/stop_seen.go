@@ -11,16 +11,20 @@ import (
 
 // ClaimStopSeen takes the claim of one stop of issue, named by the issue byKey at seq, the sequence
 // of byKey's own event in byKey's project, never this issue's own sequence. It answers true where
-// this transaction is the one that applies the stop, and false where this stop, or a newer one of
-// the same byKey, already applied.
+// this transaction is the first to take this stop, and false where this stop, or a newer one of the
+// same byKey, was already taken.
 //
 // The read and the write are one statement, so the row lock is held for the rest of the caller's
 // transaction and the claim commits or rolls back with the effects the caller then runs. A stop
 // whose transaction fails stays unclaimed and applies on its next delivery.
 //
-// What it holds is one pair of issue and byKey: two ancestors stopping one issue are two stops, and
-// both apply. It is no fence for the mark, which is first-writer-wins already; it fences the effects
-// that run before the mark.
+// What it holds is one pair of issue and byKey: two ancestors stopping one issue are two stops, each
+// taken on its own. A stop taken while another already holds the issue keeps that first stop and
+// still reaches what runs beneath it, and its claim keeps a replay of it from applying after the
+// issue's own todo. The local walk of a stop and Dispatch's notice of it claim the same pair, byKey
+// and the sequence of byKey's own event, so of the two, whichever comes second applies nothing. It
+// is no fence for the mark, which is first-writer-wins already; it fences the effects that run
+// before the mark.
 //
 // A seq of zero or less is refused rather than claimed. A stop whose producer left out the source
 // sequence cannot be ordered against another of the same byKey, and a second zero would read as

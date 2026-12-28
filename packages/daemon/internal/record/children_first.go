@@ -124,6 +124,36 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	}
 }
 
+// ChildOpenForClose says whether a child holds its parent's close: each child that Dispatch shows at
+// a status but done does, as Dispatch's parent rule counts it, whatever work this daemon holds for
+// the child. Dispatch has no cancelled status: a cancel is done with a reason. The mirror's row says
+// what Dispatch shows unless the record took a newer Dispatch event than the row carries; a row read
+// with no sequence is Dispatch's own answer.
+func ChildOpenForClose(child DispatchIssueRow, recorded *Issue) bool {
+	return ChildShownStatus(child, recorded) != DoneStatus
+}
+
+func ChildShownStatus(child DispatchIssueRow, recorded *Issue) string {
+	if recorded != nil && child.Seq > 0 && child.Seq < recorded.LastDispatchSeq {
+		return recorded.DispatchStatus
+	}
+	return child.Status
+}
+
+// StopShownStatus is the status Dispatch shows for an issue a stop may reach, by the newest Dispatch
+// observation of it: the blockers mirror's row against the record's own, by the rule of
+// ChildShownStatus. With neither, the record's own status stands in.
+func StopShownStatus(recorded Issue, mirrored *DispatchIssueRow) string {
+	shown := recorded.DispatchStatus
+	if mirrored != nil && mirrored.Status != "" {
+		shown = ChildShownStatus(*mirrored, &recorded)
+	}
+	if shown == "" {
+		shown = recorded.Status
+	}
+	return shown
+}
+
 func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 	return child != nil && OutOfWorkflow(child.Status) && !ClosedMemberTodo(*child, row.Status, row.Seq) &&
 		!(child.Behind(row.Seq) && row.Status != child.DispatchStatus)

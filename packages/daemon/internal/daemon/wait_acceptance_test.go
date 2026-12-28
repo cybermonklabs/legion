@@ -111,7 +111,9 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	o.holdOutbox = walk.held.holds
 	o.outboxSweep = 100 * time.Millisecond
 	walk.d = startDaemon(t, cfg, o)
-	walk.pool = mounted.store.Pool()
+	// The daemon's own pool is gated: it sends a statement only inside a transaction. The fixture's
+	// trigger, timer schedule and reads are raw statements, so they take a pool of their own.
+	walk.pool = openGuardedPool(t, cfg.PostgresDSN)
 	recordOutboxWrites(t, walk.pool)
 	setDispatchStatus(t, board.base, walk.issue, "todo")
 	for _, id := range ids {

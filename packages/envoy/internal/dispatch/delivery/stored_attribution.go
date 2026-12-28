@@ -475,13 +475,13 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		orderedAt = pr.MergedAt
 	}
 	var headed, reopened bool
-	var headIssue, ownerIssue *string
+	var headIssue, ownerIssue, headSource *string
 	if err := tx.QueryRow(ctx, `
 		select h.repo is not null, h.issue_key, r.issue_key,
-			coalesce(h.reopen_event_at > $3::timestamptz, false)
+			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened); err != nil {
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource); err != nil {
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
@@ -506,6 +506,11 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 			headRepo = *pr.Attribution.HeadRepo
 		}
 		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
+		// The row carries no pull request ids of its own, so a binding's credit, which a write gave
+		// the head by its ids, stands as the pass over stored rows keeps it (lockStoredPullRequests).
+		if headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil {
+			verdict = headIssue
+		}
 		stale = !sameText(verdict, headIssue)
 	}
 	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {

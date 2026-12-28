@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -253,6 +254,7 @@ type TaskWorkflow struct {
 	Checks                 []TaskCheckSet     `json:"checks" nullable:"false"`
 	PullRequests           []TaskPull         `json:"pull_requests" nullable:"false"`
 	positionalSteps        []StepRead
+	otherPullObservations  []TaskPull
 	Defects                []TaskDefect                  `json:"defects" nullable:"false"`
 	CIFailures             []TaskCIFailure               `json:"ci_failures" nullable:"false"`
 	Plan                   *Plan                         `json:"-"`
@@ -866,14 +868,34 @@ func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
 		pullRequestID int64
 	}
 	merged := make(map[providerIdentity]bool)
-	for _, pull := range w.PullRequests {
+	var pulls []TaskPull
+	for pull := range w.pullObservations() {
+		pulls = append(pulls, *pull)
 		if pull.State == "merged" && pull.repositoryID > 0 && pull.pullRequestID > 0 {
 			merged[providerIdentity{pull.repositoryID, pull.pullRequestID}] = true
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(w.PullRequests), func(pull TaskPull) bool {
+	return slices.DeleteFunc(pulls, func(pull TaskPull) bool {
 		return pull.State == "open" && merged[providerIdentity{pull.repositoryID, pull.pullRequestID}]
 	})
+}
+
+// pullObservations yields each current pull occurrence (PullRequests), then the issue's other
+// attributed occurrences of the same pulls (readOtherPullObservations): another spelling of a
+// name, or another name with the same immutable IDs. Name and identity checks read them all.
+func (w *TaskWorkflow) pullObservations() iter.Seq[*TaskPull] {
+	return func(yield func(*TaskPull) bool) {
+		for i := range w.PullRequests {
+			if !yield(&w.PullRequests[i]) {
+				return
+			}
+		}
+		for i := range w.otherPullObservations {
+			if !yield(&w.otherPullObservations[i]) {
+				return
+			}
+		}
+	}
 }
 
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
@@ -914,8 +936,7 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	var firstMergedAt, lastClosedAt *time.Time
 	var undatedClosure bool
 	var mergedHead, mergeCommit string
-	for i := range w.PullRequests {
-		pull := &w.PullRequests[i]
+	for pull := range w.pullObservations() {
 		if pull.repositoryID != repositoryID || pull.pullRequestID != pullID {
 			continue
 		}
@@ -974,9 +995,35 @@ func (w *TaskWorkflow) AmbiguousLegacyPull(attempt *TaskAttempt) *report.ResultP
 	return ambiguous
 }
 
+// UnanchoredLegacyPull reports a legacy receipt whose launch recorded no GitHub ids of its pull
+// request: no observation can deliver it (R34).
+func (w *TaskWorkflow) UnanchoredLegacyPull(attempt *TaskAttempt) bool {
+	if !attempt.legacyReceipt() {
+		return false
+	}
+	repositoryID, pullID := attempt.launchAnchor()
+	return repositoryID <= 0 || pullID <= 0
+}
+
+func (attempt *TaskAttempt) legacyReceipt() bool {
+	return attempt != nil && attempt.Report != nil && attempt.Report.Commit != "" &&
+		!attempt.identityChecked && attempt.pullRepositoryID == 0 && attempt.pullRequestID == 0
+}
+
+// launchAnchor is GitHub's ids of the pull request the reported launch recorded, 0 where none.
+func (attempt *TaskAttempt) launchAnchor() (repositoryID, pullID int64) {
+	for _, launch := range attempt.Launches {
+		if uint64(launch.Number) == attempt.Report.Launch && launch.Placement != nil {
+			return launch.Placement.RepositoryID, launch.Placement.PullID
+		}
+	}
+	return 0, 0
+}
+
+// legacyNamedPull lets a receipt without ids name its pull request, but credits only the
+// observation holding the ids its launch recorded: never the name alone (R34).
 func (w *TaskWorkflow) legacyNamedPull(attempt *TaskAttempt) (*TaskPull, *report.ResultPullRequest) {
-	if attempt == nil || attempt.Report == nil || attempt.Report.Commit == "" ||
-		attempt.identityChecked || attempt.pullRepositoryID != 0 || attempt.pullRequestID != 0 {
+	if !attempt.legacyReceipt() {
 		return nil, nil
 	}
 	reported := attempt.ResultPullRequest()
@@ -984,7 +1031,9 @@ func (w *TaskWorkflow) legacyNamedPull(attempt *TaskAttempt) (*TaskPull, *report
 	if ambiguous {
 		return nil, reported
 	}
-	if match == nil || match.repositoryID <= 0 || match.pullRequestID <= 0 {
+	repositoryID, pullID := attempt.launchAnchor()
+	if match == nil || repositoryID <= 0 || pullID <= 0 ||
+		match.repositoryID != repositoryID || match.pullRequestID != pullID {
 		return nil, nil
 	}
 	return match, nil
@@ -995,8 +1044,7 @@ func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest, all
 		return nil, false
 	}
 	var match *TaskPull
-	for i := range w.PullRequests {
-		pull := &w.PullRequests[i]
+	for pull := range w.pullObservations() {
 		if pull.Number != reported.Number || !strings.EqualFold(pull.Repository, reported.Repository) {
 			continue
 		}

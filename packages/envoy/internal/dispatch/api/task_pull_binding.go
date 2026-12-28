@@ -92,12 +92,19 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		if current.Issue != "" && current.Issue != issue {
 			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
 		}
-		if commitid.Valid(current.Head) && current.Branch != "" && current.InRepository != nil {
+		headKnown := commitid.Valid(current.Head) && current.Branch != "" && current.InRepository != nil
+		if headKnown && current.Identified() {
 			continue
 		}
 		pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.deps.GitHub, ref.Repository, ref.Number, s.clock().Now())
 		if err != nil || pull.VerifiedHeadRepository == "" {
+			if headKnown {
+				return reads, unidentifiedTaskPull(task, ref.Repository)
+			}
 			return reads, unknownTaskPull(task, ref.Repository)
+		}
+		if pull.PullRepositoryID <= 0 || pull.PullRequestID <= 0 {
+			return reads, unidentifiedTaskPull(task, ref.Repository)
 		}
 		if !strings.EqualFold(ref.Repository, pull.VerifiedHeadRepository) {
 			return reads, outsideTaskPull(task, ref.Repository)
@@ -179,6 +186,9 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if !*current.InRepository {
 		return outsideTaskPull(task, repository)
 	}
+	if !current.Identified() {
+		return unidentifiedTaskPull(task, repository)
+	}
 	if current.Issue != "" && current.Issue != issue {
 		return anotherIssuesTaskPull(repository, task.PullRequest)
 	}
@@ -207,6 +217,10 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {
 	return errorf(apicode.PlanInput, "task %s needs the head repository of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
+}
+
+func unidentifiedTaskPull(task workflowstore.PlanTask, repository string) error {
+	return errorf(apicode.PlanInput, "task %s needs GitHub's ids of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
 }
 
 func outsideTaskPull(task workflowstore.PlanTask, repository string) error {

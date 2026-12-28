@@ -142,7 +142,8 @@ func serveOriginalPullWithBody(t *testing.T, rig taskWorkflowRig, status int, he
 			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 			return
 		}
-		fmt.Fprintf(w, `{"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}`, body, taskWorkflowHead, headRepo)
+		repositoryID, pullID := testPullIDs("acme/widgets", 73)
+		fmt.Fprintf(w, `{"id":%d,"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":"acme/widgets","id":%d}}}`, pullID, body, taskWorkflowHead, headRepo, repositoryID)
 	})
 	return calls
 }
@@ -539,5 +540,57 @@ func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
 		`update projects set visibility = 'private' where key = $1`, project)
 	if body := duplicate(otherRig); strings.Contains(body, "original-review") || strings.Contains(body, rig.issue.Key) {
 		t.Fatalf("duplicate refusal exposed the private task or issue: %s", body)
+	}
+}
+
+// Plan selection binds a pull request only with GitHub's ids of it (R34): a stored head holding
+// none is read again, and a read that gives none leaves no binding and names why.
+func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		github     int
+		wantStatus int
+	}{
+		{name: "the read gives the ids", github: http.StatusOK, wantStatus: http.StatusOK},
+		{name: "the read fails", github: http.StatusNotFound, wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			const repo = "acme/widgets"
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+			seedExec(t, rig.database, "store a read head of the pull request holding no GitHub ids", `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
+					verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3)`, repo, taskWorkflowHead, at)
+			rig.setPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
+			before := readOriginalPullWorkflow(t, rig)
+			calls := serveOriginalPull(t, rig, test.github, repo)
+			response := rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+			})
+			wantStatus(t, "select a plan naming a pull request whose stored head holds no ids", response, test.wantStatus)
+			if calls.Load() == 0 {
+				t.Fatal("plan selection bound a stored head holding no GitHub ids without reading them")
+			}
+			after := readOriginalPullWorkflow(t, rig)
+			if test.wantStatus != http.StatusOK {
+				if !strings.Contains(response.Body.String(), "needs GitHub's ids") || after.Plan.ID != before.Plan.ID || len(after.PullRequests) != 0 {
+					t.Fatalf("a read without ids bound the pull request or hid why: %s, %+v", response.Body.String(), after)
+				}
+				return
+			}
+			var repositoryID, pullID int64
+			if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
+				from pull_request_heads where repo = $1 and number = 73`, repo).Scan(&repositoryID, &pullID); err != nil {
+				t.Fatal(err)
+			}
+			if wantRepository, wantPull := testPullIDs(repo, 73); repositoryID != wantRepository || pullID != wantPull {
+				t.Fatalf("bound head holds ids %d/%d, want GitHub's %d/%d", repositoryID, pullID, wantRepository, wantPull)
+			}
+		})
 	}
 }

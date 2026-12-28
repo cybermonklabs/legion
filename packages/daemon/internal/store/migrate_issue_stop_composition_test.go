@@ -44,13 +44,16 @@ func TestIssueStopMigrationsKeepOneMarkerAcrossEitherUpgradeAndRollback(t *testi
 					t.Fatal(err)
 				}
 			}
+			// Dispatch shows the stopped issue done and the claim has started again after the stop, so
+			// no stop refusal of a way back below both holds (migration_rollback_stop_target_test.go
+			// holds those refusals); the marker and the fence stay for the columns to keep.
 			seed := func() {
 				t.Helper()
-				exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-					values ($1,'LEGION-901','LEGION','Stopped branch','testing',1,'in_progress','A',7)`, issue)
+				exec(`insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq)
+					values ($1,'LEGION-901','LEGION','Stopped branch','testing',1,'in_progress','done','A',7)`, issue)
 				exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-					launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-					values ('legion-LEGION-903-architect','LEGION','LEGION-901',$1,'architect',2,'older','', 'queued',0,0,0,0)`, issue)
+					launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_start_row)
+					values ('legion-LEGION-903-architect','LEGION','LEGION-901',$1,'architect',2,'older','', 'queued',0,0,0,0,902)`, issue)
 				exec(`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
 					(901, 'supervise', $1, '{"kind":"end_session","release":true}'::jsonb, 0, now(), ''),
 					(902, 'notice', $1, '{"release":true}'::jsonb, 0, now(), '')`, issue)

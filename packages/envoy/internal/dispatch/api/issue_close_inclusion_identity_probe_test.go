@@ -55,8 +55,12 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 				rig.requireCompares(t, 0)
 			}
 			if tc.change == "other" {
-				seedExec(t, rig.database, "detach the original pull", `update pull_request_heads set issue_key = null where repo = $1 and number = $2`,
-					closeRepo, inclusionPull)
+				// The task's own reported pull still counts when it credits no issue
+				// (workflowstore.taskPullEvidenceQuery), so another issue takes its credit.
+				elsewhere := createdIssue(t, "create the issue the original pull now credits",
+					createIssueUnder(t, rig.handler, rig.project, "Another issue", "", map[string]any{"spec": "A spec\n"}))
+				seedExec(t, rig.database, "detach the original pull", `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
+					closeRepo, inclusionPull, elsewhere.Key)
 				writeKnownMergeOnBase(t, rig.database, closeRepo, inclusionPull+1, nearHeadCommit, rig.issue, "main", mergeCommit)
 			} else if tc.change != "" {
 				seedExec(t, rig.database, "the renamed repository's default branch is still protected",
@@ -65,6 +69,7 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 				rig.setRepositoryID(t, inclusionRepo, inclusionRepoID)
 				seedExec(t, rig.database, "the same GitHub pull moves to the repository's new name",
 					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, closeRepo, inclusionPull, inclusionRepo)
+				verifyFixturePullRepository(t, rig.database, inclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, closeRepo, reusedID)
 				if tc.change == "reuse" {
 					seedExec(t, rig.database, "the original pull is no longer attributed here",
@@ -124,6 +129,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 			rig := newInclusionCloseRig(t)
 			attempt := rig.setup(t, closeRepo, tc.head, mergeCommit, inclusionPull)
 			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			rig.anchorLaunch(t, attempt, inclusionRepoID)
 			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
 			missing := wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
 			if want := fmt.Sprintf("%s stays open: For task %s, the identity of the reported pull request is not yet known.", rig.issue, inclusionTask); missing.Reason != want {
@@ -145,6 +151,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					 values ($1, 'main', 'base', '{}', now())`, inclusionRepo)
 				writeKnownMergeOnBase(t, rig.database, inclusionRepo, inclusionPull, tc.head, rig.issue, "main", mergeCommit)
+				verifyFixturePullRepository(t, rig.database, inclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, inclusionRepo, inclusionRepoID)
 				wantClosed(t, rig.requestClose(t), closeOutcomeClosed)
 				rig.requireDelivered(t, attempt, true)
@@ -177,6 +184,42 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 	}
 }
 
+// A legacy receipt names its pull request, but only the GitHub ids its launch recorded credit a
+// delivery (R34): a launch without them credits nothing, and neither does a replacement pull
+// request under the same name.
+func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		anchor bool
+		reason string
+	}{
+		{name: "a launch without placement", reason: ": its launch recorded no GitHub ids of the pull request."},
+		{name: "a replacement under the same name", anchor: true, reason: "."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newInclusionCloseRig(t)
+			attempt := rig.setup(t, closeRepo, headCommit, mergeCommit, inclusionPull)
+			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			observed := int64(inclusionRepoID)
+			if tc.anchor {
+				rig.anchorLaunch(t, attempt, inclusionRepoID)
+				observed += 10
+			}
+			rig.setRepositoryID(t, closeRepo, observed)
+			refused := wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
+			want := fmt.Sprintf("%s stays open: For task %s, the identity of the reported pull request is not yet known%s", rig.issue, inclusionTask, tc.reason)
+			if refused.Reason != want {
+				t.Fatalf("legacy receipt reason = %q, want %q", refused.Reason, want)
+			}
+			rig.requireDelivered(t, attempt, false)
+			rig.requireCompares(t, 0)
+			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
+		})
+	}
+}
+
 func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
 	t.Helper()
 	const version = 20261226044647
@@ -197,6 +240,17 @@ func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string)
 		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
 	}
 	return receipt
+}
+
+// anchorLaunch records at the attempt's launch the GitHub ids of its pull request under the
+// repository id given, as each launch confirmed since placements carry ids does.
+func (rig *inclusionCloseRig) anchorLaunch(t *testing.T, attempt string, repositoryID int64) {
+	t.Helper()
+	seedExec(t, rig.database, "record the pull request's GitHub ids at launch", `update workflow_run_launches
+		set placement = jsonb_build_object('workspace', 'worktree', 'place_key', 'default', 'repository', $3::text,
+			'pull_request', $4::int, 'repository_id', $5::bigint, 'pull_id', $6::bigint)
+		where issue_key = $1 and run_id = $2 and launch = 1`,
+		rig.issue, attempt, closeRepo, inclusionPull, repositoryID, testPullID(repositoryID, inclusionPull))
 }
 
 func TestAVerifiedCloseWaitsForAHalfBoundReportAtTheExactHead(t *testing.T) {

@@ -2486,6 +2486,7 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 		Repo: repoFull, URL: payload.HTMLURL, Title: payload.Title, Body: payload.Body,
 		HeadRef: payload.Head.Ref,
 		pull:    PullRequestKey{Repo: payload.Base.Repo.FullName, Number: payload.Number},
+		ids:     pullIdentity{repositoryID: payload.Base.Repo.ID, pullID: payload.ID},
 	}
 }
 
@@ -3010,6 +3011,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
 		HeadRef: payload["head_ref"],
 		pull:    PullRequestKey{Repo: repoFull, Number: number},
+		ids:     envelopePullIdentity(payload),
 	}
 	headRepo := payload["head_repo"]
 	deleted := headRepo == "" && payload["head_repo_deleted"] == "true"
@@ -3074,19 +3076,12 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	if claimRead && !deleted {
 		claim = dispatchClaimKeyOf(slices.Values(facts.bodyTrailerLines()))
 	}
-	repositoryID, repositoryErr := strconv.ParseInt(payload["pull_repository_id"], 10, 64)
-	pullID, pullErr := strconv.ParseInt(payload["pull_request_id"], 10, 64)
-	if repositoryErr != nil {
-		repositoryID = 0
-	}
-	if pullErr != nil {
-		pullID = 0
-	}
+	ids := facts.ids
 	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		VerifiedHeadRepository: headRepo,
 		PullRequestAuthor:      payload["author"],
-		PullRepositoryID:       repositoryID, PullRequestID: pullID,
+		PullRepositoryID:       ids.repositoryID, PullRequestID: ids.pullID,
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
@@ -3097,6 +3092,20 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
 	})
+}
+
+// envelopePullIdentity is GitHub's ids an envelope carries for its pull request, 0 for each it
+// carries none of or none that parses.
+func envelopePullIdentity(payload map[string]string) pullIdentity {
+	repositoryID, repositoryErr := strconv.ParseInt(payload["pull_repository_id"], 10, 64)
+	pullID, pullErr := strconv.ParseInt(payload["pull_request_id"], 10, 64)
+	if repositoryErr != nil {
+		repositoryID = 0
+	}
+	if pullErr != nil {
+		pullID = 0
+	}
+	return pullIdentity{repositoryID: repositoryID, pullID: pullID}
 }
 
 // headWriteReserve is the part of a message's deadline an intake's commit read leaves its head

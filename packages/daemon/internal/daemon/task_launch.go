@@ -184,7 +184,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
-		team, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, outside, attempt.TeamRun)
+		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
 		if err != nil || !team.Admitted {
 			return err
 		}
@@ -721,8 +721,9 @@ func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) erro
 	return w.outbox.mergerWaitsForTheDesignGate(ctx, recorded, claim.RoleMerger)
 }
 
+// importedMergerFailed reads the import through the launch path's store, as importedQueuedTaskDelivery does.
 func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attempt string) (bool, error) {
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.pool, issue)
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
 	if err != nil || !stage.Imported {
 		return false, err
 	}
@@ -863,8 +864,12 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	return b
 }
 
+// importedQueuedTaskDelivery reads the import through w.bootStore, the store the launch path reads its
+// takes and launches from. In the daemon w.pool is that store's pool (workflow.go: w.pool = st.Pool();
+// workflow_boot.go: w.bootStore = st), so the read is the same; a runtime built without w.pool no
+// longer dereferences nil here.
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.pool, issue)
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
 	if err != nil || !stage.Imported {
 		return store.LegacyTaskDelivery{}, err
 	}

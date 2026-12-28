@@ -1219,6 +1219,13 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 		if !keepsFailure {
 			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 		}
+	case http.StatusConflict:
+		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
+		// it would answer that retry under the same key with the same refusal for the key's whole
+		// retention, and the Legion daemon retries a contended status write under the same key.
+		if keptRefusalCode(body) == apicode.ParentContended.Name() {
+			return false
+		}
 	}
 	return storedStatus(status, keepsFailure)
 }

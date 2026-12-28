@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, level bool) bool {
@@ -50,14 +52,81 @@ type foldCloseReader interface {
 }
 
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
+	change, _, _, err := w.listedChange(ctx, recorded, listed, nil, false)
+	return change, err
+}
+
+// listingWrite is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
+// applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
+// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
+// event log up to the listing shows no such move.
+func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
 	if !recorded.Behind(listed.Seq) {
-		return nil, nil
+		return nil, 0, nil
+	}
+	var events []json.RawMessage
+	read := false
+	if recorded.StoppedBy != "" {
+		after, err := w.unappliedTodoFrom(ctx, *recorded)
+		if err != nil {
+			return nil, 0, err
+		}
+		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
+			return nil, 0, err
+		}
+		if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
+			return nil, 0, err
+		}
+		if !recorded.Behind(listed.Seq) {
+			return nil, 0, nil
+		}
+		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
+			change, err := intake.StatusChangeOf(raw)
+			return err == nil && change.Seq <= recorded.LastDispatchSeq
+		})
+		read = true
+	}
+	change, events, read, err := w.listedChange(ctx, *recorded, listed, events, read)
+	if err != nil || !listingReadmits(*recorded, listed) {
+		return change, 0, err
+	}
+	if change == nil && (!read || recorded.DispatchStatus == "todo") {
+		after := recorded.LastDispatchSeq
+		if recorded.DispatchStatus == "todo" {
+			after = 0
+		}
+		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
+			return nil, 0, err
+		}
+	}
+	moved, err := intake.NewestStatusChangeUpTo(events, listed.Seq)
+	if err != nil || moved == nil || moved.Status != "todo" {
+		return change, 0, err
+	}
+	return change, moved.Seq, nil
+}
+
+func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
+	if listed.Status != "todo" || recorded.StoppedBy != "" || !recorded.Behind(listed.Seq) {
+		return false
+	}
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		// A native verifying root whose history read covers its todo (TaskRootHistory, set by the
+		// task admission) re-admits too, so its listing must prove the move as well.
+		return listed.HandedOver && (recorded.Readmittable() || listed.TaskRootHistory != nil)
+	}
+	return recorded.Status != "todo" && !workflow.RunsNextChange(recorded)
+}
+
+func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, events []json.RawMessage, read bool) (*intake.StatusChange, []json.RawMessage, bool, error) {
+	if !recorded.Behind(listed.Seq) {
+		return nil, events, read, nil
 	}
 	fold := canReadFold(recorded, listed.Status)
 	if !record.InWorkflow(recorded) && !fold {
 		closing, err := w.closeRequestPending(ctx, recorded)
 		if err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 		// A child whose close the record took (ClosedOnChecksAt), or whose close request still
 		// waits for Dispatch, can list at the status the record already holds after a person's
@@ -66,10 +135,10 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		// move, so such a child reads its event log anyway: the actor of the newest change there
 		// is the only thing that separates a person's round trip from the daemon's own echo.
 		if listed.Status == recorded.Status && recorded.ClosedOnChecksAt == nil && !closing {
-			return nil, nil
+			return nil, events, read, nil
 		}
 		if !record.ClosedByItsRecord(recorded) && !record.VerificationParked(recorded) && !closing {
-			return nil, nil
+			return nil, events, read, nil
 		}
 	}
 	if fold && recorded.Phase == phase.Done &&
@@ -78,22 +147,96 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		if reader, ok := w.dispatch.(foldCloseReader); ok {
 			seq, revision, err := reader.FoldCloseSequence(ctx, recorded.Key)
 			if err != nil && !dispatch.Missing(err) {
-				return nil, fmt.Errorf("read the close receipt of %s from Dispatch: %w", recorded.Key, err)
+				return nil, nil, false, fmt.Errorf("read the close receipt of %s from Dispatch: %w", recorded.Key, err)
 			}
 			if err == nil && revision >= listed.Seq {
 				if seq <= recorded.LastDispatchSeq || seq > listed.Seq {
-					return nil, nil
+					return nil, events, read, nil
 				}
-				return &intake.StatusChange{Seq: seq, Changed: true, FoldedCloseSeq: seq}, nil
+				return &intake.StatusChange{Seq: seq, Changed: true, FoldedCloseSeq: seq}, events, read, nil
 			}
 		}
 	}
-	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+	if !read {
+		var err error
+		if events, err = w.listedEvents(ctx, recorded, recorded.LastDispatchSeq); err != nil {
+			return nil, nil, false, err
+		}
+		read = true
+	}
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	return change, events, read, err
+}
+
+func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
+	for i, raw := range events {
+		var head struct {
+			Seq int64 `json:"seq"`
+		}
+		if json.Unmarshal(raw, &head) == nil && head.Seq > upTo {
+			events = events[:i]
+			break
+		}
+	}
+	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, events)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.issue == nil || !workflow.StoppedTodoEvent(*recorded, *entry.issue) {
+			continue
+		}
+		prepared, err := w.prepareIssueOn(ctx, *entry.issue, recorded, true)
+		if err != nil {
+			return fmt.Errorf("prepare the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
+		}
+		var later *intake.RetryLater
+		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(entry.id), prepared, w.handlers...); errors.As(err, &later) {
+			w.log.Info("workflow: the todo of a stopped listed issue waits for its own status write to settle; its event applies when it arrives",
+				"issue", recorded.Key, "seq", entry.seq, "error", err)
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("apply the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
+		}
+		fresh, err := w.recordOf(ctx, recorded.Key)
+		if err != nil {
+			return err
+		}
+		if fresh != nil {
+			*recorded = *fresh
+		}
+		w.log.Info("workflow: the listing applied the todo of a stopped issue from its Dispatch event log",
+			"issue", recorded.Key, "seq", entry.seq, "event", entry.id, "stopped_by", recorded.StoppedBy)
+		return nil
+	}
+	return nil
+}
+
+func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issue, after int64) ([]json.RawMessage, error) {
+	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, after)
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
-			recorded.Key, recorded.LastDispatchSeq, err)
+			recorded.Key, after, err)
 	}
-	return intake.NewestStatusChange(events, listed.Seq)
+	return events, nil
+}
+
+func (w *workflowRuntime) unappliedTodoFrom(ctx context.Context, recorded record.Issue) (int64, error) {
+	if recorded.DispatchStatus != "todo" || recorded.LastDispatchSeq <= 0 {
+		return recorded.LastDispatchSeq, nil
+	}
+	var applied int64
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		applied, err = w.records.DispatchIssueApplied(ctx, tx, recorded.Key)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("read the last Dispatch event of %s its handlers applied: %w", recorded.Key, err)
+	}
+	if applied < recorded.LastDispatchSeq {
+		return recorded.LastDispatchSeq - 1, nil
+	}
+	return recorded.LastDispatchSeq, nil
 }
 
 // closeRequestPending states a record that finished its work while Dispatch has not closed it yet:

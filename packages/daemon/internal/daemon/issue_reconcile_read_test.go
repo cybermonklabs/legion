@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const reconcileMerged = "CAPTURE-962"
@@ -25,22 +26,28 @@ const mergedLink = "https://github.com/acme/widgets/pull/7"
 
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
 
-func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue) (subject string, envelope []byte, eventID string) {
 	t.Helper()
 	id := 1000 + event.Seq
 	r.client.mu.Lock()
 	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, id)
 	r.client.mu.Unlock()
 	if err != nil || !found {
-		t.Fatalf("the stand-in Dispatch stores no event %d of %s (%v), so there is nothing to give up", id, event.Key, err)
+		t.Fatalf("the stand-in Dispatch stores no event %d of %s (%v), so there is nothing to deliver", id, event.Key, err)
 	}
-	eventID := intake.DispatchEventID(id)
-	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": "issue",
+	eventID = intake.DispatchEventID(id)
+	envelope, err = json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": "issue",
 		"dedupe_key": eventID, "issued_at": 1, "payload_summary": event.Key + " issue updated", "payload": string(raw), "trace_id": eventID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: "notifications.dispatch.issue." + event.Key + ".issue.updated",
+	return "notifications.dispatch.issue." + event.Key + ".issue.updated", envelope, eventID
+}
+
+func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+	t.Helper()
+	subject, envelope, eventID := r.envelopeOf(t, event)
+	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
 		StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: envelope, EventSource: "dispatch", EventID: eventID}
 	var given record.IntakeFailure
 	records := record.NewStore()
@@ -52,12 +59,43 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 		given, _, err = records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", noted.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-time.Hour))
 		return err
 	}); err != nil {
-		t.Fatalf("give up event %d of %s: %v", id, event.Key, err)
+		t.Fatalf("give up event %s of %s: %v", eventID, event.Key, err)
 	}
 	return given
 }
 
-func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, held bool) intake.ReplayAnswer {
+func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
+	t.Helper()
+	subject, envelope, eventID := r.envelopeOf(t, event)
+	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, intake.ConsumerSpec{Project: "CAPTURE",
+		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
+		Logger: r.w.log, PrepareRepository: r.w.prepareRepository, ReadDispatchEvent: r.client.IssueEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the Dispatch consumer of the issue reconcile's tests")})
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	if _, err := r.stream.Publish(t.Context(), subject, envelope); err != nil {
+		t.Fatalf("publish %s: %v", eventID, err)
+	}
+	run, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- consumers.Run(run, r.w.handlers...) }()
+	testwait.Eventually(t, "the Dispatch consumer to apply "+eventID, func() bool {
+		applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{eventID})
+		if err != nil {
+			t.Fatalf("read whether %s is applied: %v", eventID, err)
+		}
+		return applied[eventID]
+	})
+	cancel()
+	if err := testwait.Receive(t, "the Dispatch consumer to stop", done); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the Dispatch consumer: %v", err)
+	}
+	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailure, held bool) (intake.ReplayAnswer, error) {
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
@@ -70,7 +108,12 @@ func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, h
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
-	answer, err := giveUps.Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+	return giveUps.Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+}
+
+func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, held bool) intake.ReplayAnswer {
+	t.Helper()
+	answer, err := r.replayAnswer(t, given, held)
 	if err != nil {
 		t.Fatalf("replay give-up %d: %v", given.ID, err)
 	}

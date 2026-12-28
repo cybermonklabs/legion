@@ -505,19 +505,20 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			actorSession = event.Actor.ID
 		}
 		personActor := personOf(dispatch.Actor(event.Actor))
+		moved := statusChanged(event.Type, issue.Changed)
 		labelSetter := ""
 		if actorSession != "" && issue.StatusRole == string(claim.RoleController) &&
 			slices.Contains(issue.Changed, "labels") && !dispatch.CarriesLegionLabel(issue.Labels) {
 			labelSetter = issue.StatusRole
 		}
-		changedStatus := statusChanged(event.Type, issue.Changed)
 		// Dispatch names the controller as the status writer only where it granted the controller's
 		// status right on an actual status move (issue_patch.go), so that move carries the controller's
 		// authority as the daemon's own write for the controller does.
-		controllerMove := actorSession != "" && changedStatus && issue.StatusRole == string(claim.RoleController)
+		controllerMove := actorSession != "" && moved && issue.StatusRole == string(claim.RoleController)
 		// Dispatch names the managing parent only on the park it verified for that parent's proven
 		// session, so that move carries the managing parent's authority over its child (R35).
-		managingPark := actorSession != "" && changedStatus && issue.StatusRole == managingParentStatusRole
+		managingPark := actorSession != "" && moved && issue.StatusRole == managingParentStatusRole
+		statusRole := sessionStatusRole(actorSession, moved, issue.StatusRole)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		var verifiedCloseAt *time.Time
@@ -534,9 +535,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, StatusRole: statusRole, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: changedStatus, VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
+			StatusChanged: moved, VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
 			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter, ControllerStatusMove: controllerMove,
 			ManagingParentPark: managingPark}, nil
 	}

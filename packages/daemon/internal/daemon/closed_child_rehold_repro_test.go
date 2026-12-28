@@ -230,8 +230,8 @@ func (r closedReholdRig) queued(t *testing.T) []record.OutboxPayload {
 // TestAClosedChildCheckNoticeIsQueuedAgainAfterAnExceptionThatFollowsItsPublish is the reproduction
 // of INFRA-3570's re-hold gap. The closed-child check notice publishes and its row is deleted; then
 // Envoy reports that its listener could not forward the publish. The requirement: the notice is
-// queued again for the architect, with its proof, as an ordinary notice is. On the base no copy is
-// queued: exceptionNotice refuses the plain closed-check-failed notice the exception carries.
+// queued again for the architect, with its proof, as an ordinary notice is. On the base the decode refuses kind closed-check-failed
+// (validNoticeKind), so nothing is queued; behind it, no published key is kept and a copy's resend_of is refused (validateOutboxPayload).
 func TestAClosedChildCheckNoticeIsQueuedAgainAfterAnExceptionThatFollowsItsPublish(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)

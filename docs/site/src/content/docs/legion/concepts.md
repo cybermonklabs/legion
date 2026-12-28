@@ -111,7 +111,9 @@ The controller files that issue, with the `legion` label only when your answer a
 it. An architect also files the children of its own issue.
 
 The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
-an issue. It reads pull requests as the review App.
+an issue. Its `todo` resumes a stopped child that is not a tree root; on a stopped root it is
+refused `409 ROOT_STOPPED`: only a person's `todo`, or a person's approval of the root's current
+primary spec, resumes a stopped root. It reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -373,7 +375,8 @@ one on its own.
 A child issue under a parent of its own project needs no label: it runs under its tree once the
 root is admitted. An issue under a parent of another project is the top of a tree of its own, and
 runs only with its own `legion` label, in its own project. Taking the label
-off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
+off a waiting root takes it out of line; a person or the controller taking it off a running tree
+stops the tree as a move to `backlog` does.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -621,7 +624,7 @@ Dispatch identifies obsolete pull requests for the architect to close.
 
 ## The close
 
-Dispatch verifies close when all planned work requiring delivery has reached its protected base, each current approved check passes, the children have closed, and there is no open defect or request.
+Dispatch verifies close when all planned work requiring delivery has reached its protected base, each current approved check passes, Dispatch shows each issue beneath it `done` at every depth (a child or grandchild in `icebox`, `triage` or `backlog` still holds the close, and a cancel is `done` with a reason), and there is no open defect or request.
 For a configured production check, each required merge needs its own result.
 A manual close or cancellation creates neither a delivery nor a pass.
 The retro can finish after the issue closes.
@@ -778,8 +781,10 @@ stands.
 A session with a claim in the tree can change the Dispatch status within the workflow while
 verification stays paused.
 The daemon asks Dispatch for verified close when the checks pass or when the architect calls
-`close_root` on a root or a child. Dispatch checks delivery, results and open children, defects
-and asks. The daemon leaves the workflow when it receives the close from Dispatch.
+`close_root` on a root or a child: `close_root` itself refuses no child, it queues the close request.
+Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while any issue
+beneath it, at every depth, is not `done`. The daemon leaves the workflow when it receives the close
+from Dispatch.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 After a verified close, Legion retains failures that Dispatch records for the root's next admission.
 A retraction removes the failure from that admission.

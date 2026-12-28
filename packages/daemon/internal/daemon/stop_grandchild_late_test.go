@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -99,8 +100,12 @@ func TestARecoveryWalkAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.T) 
 // move. Two writers stop the grandchild again here: the custody write marks what Dispatch shows below
 // gcStopped (task_reconcile.go), and the workflow's walk marks and ends each tree root beneath it that
 // stands in the workflow unmarked (linger.go ApplyStop). The custody write reads the grandchild's stop
-// fence, which its notice claimed, and skips it; the walk needs E6's claim of the same fence on the
-// local route (FixReview3 item 4), so this stays red until that lands.
+// fence, which its notice claimed, and skips it. The walk leaves the fenced grandchild out of the
+// seeds it takes from Dispatch's children (record.WithDispatchDescendants), which is the only way it
+// reaches the grandchild beneath an unrecorded intermediate or an unrecorded parent. Beneath a
+// recorded intermediate, the walk reaches it through the records (rootsBeneathSQL, parent = gcStopped)
+// and needs E6's claim of the same fence on the local route (FixReview3 item 4): those shapes stay red
+// until that lands.
 func TestALateFirstMoveAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
@@ -130,8 +135,9 @@ func TestALateFirstMoveAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.T)
 // todo, with the original source sequence. While the walk's stop held it, that notice would have
 // returned at linger.go:1100, before the fence claim at :1106; now stopReaches passes and the fence
 // was never claimed, so it stops the grandchild again and ends its successor. It stays red until
-// TREE's intake refusal of a StopReached older than the recipient's last applied status move lands,
-// or E6's claim of the fence by the local walk (FixReview3 item 4); either one turns it green.
+// TREE's intake refusal of a StopReached whose own sequence on the grandchild is below its recorded
+// re-admission (issues.readmitted_seq, which admission writes at the todo's sequence) lands, or E6's
+// claim of the fence by the local walk (FixReview3 item 4); either one turns it green.
 func TestALateFirstNoticeAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
@@ -156,6 +162,55 @@ func TestALateFirstNoticeAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.
 				r.restartAndWalk()
 				r.requireResumedUntouched(stage+", a restart and the daemon's walk", successor, before)
 			})
+		}
+	}
+}
+
+// gcReplays deliver a stop again after the grandchild's own resume: the same events under their own
+// event ids, and a new notice on each open row below gcStopped at the move's sequence, which is a new
+// delivery identity of the same stop.
+var gcReplays = []string{"the same events", "a new notice at the same source sequence"}
+
+// TestALocalStopDeliveredAgainAfterTheGrandchildResumesChangesNothing delivers the whole stop before
+// the grandchild's own todo, in either order, so the stop marks it once and the todo re-admits it,
+// and then delivers the same stop again after the resume, as each of gcReplays. Neither replay may
+// stop the grandchild again, end its successor, write any request for it or claim a stop fence anew.
+// Where the move stopped the grandchild first, its own notice arrived while that stop held it and
+// returned before its fence claim (linger.go:1100), so no fence holds the stop: the new notice then
+// stays red until E6's claim of the fence by the local walk (FixReview3 item 4). TREE's refusal does
+// not reach it, since the new notice's own sequence on the grandchild follows the re-admission.
+func TestALocalStopDeliveredAgainAfterTheGrandchildResumesChangesNothing(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
+		for _, shape := range gcShapes {
+			for _, noticesFirst := range []bool{false, true} {
+				for _, replay := range gcReplays {
+					t.Run(cause.name+"/"+shape.name+"/"+gcOrder(noticesFirst)+"/"+replay, func(t *testing.T) {
+						t.Parallel()
+						r := newGCRig(t, gcLocal, shape, gcStopped, "")
+						move, notices := r.localStop(cause)
+						all := slices.Concat([]intake.IssueHint{move}, notices)
+						if noticesFirst {
+							all = slices.Concat(notices, []intake.IssueHint{move})
+						}
+						r.readAll(all)
+						r.requireGrandchildStopped("after the stop")
+						fence := r.stopsSeen(gcGrandchild)
+						successor, before := r.resumeOnItsOwnTodo()
+						again := all
+						if replay != gcReplays[0] {
+							again = r.notices(cause.actor, "backlog", move.Revision, r.openBelow()...)
+						}
+						r.readAll(again)
+						stage := "after " + replay + " of the stop, delivered after the grandchild's own resume"
+						r.requireResumedUntouched(stage, successor, before)
+						r.requireFenceKept(stage, fence)
+						r.restartAndWalk()
+						r.requireResumedUntouched(stage+", a restart and the daemon's walk", successor, before)
+						r.requireFenceKept(stage+", a restart and the daemon's walk", fence)
+					})
+				}
+			}
 		}
 	}
 }
@@ -227,49 +282,60 @@ func (r *gcRig) sessionEnds(key string, from int64) int {
 }
 
 // resumeOnItsOwnTodo is the grandchild's own authorized move back to work after its stop: a
-// person's todo, which Dispatch stores at the grandchild's next sequence and the issue worker reads
-// (applyLifecycle; its custody write clears the stop with ResumeStopped). The rig runs the workflow
-// engine alone, without the blockers mirror and the admission of production's admit.Handlers, so this
-// then writes what those write for that todo: the Dispatch copy at the todo's sequence, and the
-// readmitted run with its successor's start on the same claim. It answers the start's outbox row and
-// the grandchild's outbox as the resume left it.
+// person's todo, which Dispatch stores at the grandchild's next sequence. The issue worker reads it
+// with production's lifecycle handlers (readWithAdmission): its custody write clears the stop with
+// ResumeStopped, the blockers mirror writes the Dispatch copy at the todo's sequence, and admission
+// re-admits the lingering root (admit.go readmit): its next generation, re-admitted at that
+// generation and named by the todo's sequence (issues.readmitted_generation and readmitted_seq).
+// The admission pass that promotes the re-admitted root is owed, not run (the daemon's owed-pass
+// timer delivers it, and the rig runs none), and no claim machine answers a start here, so this then
+// writes what those would: the promotion to implementing, and the successor's start at the new
+// generation, named by the re-admission, on the same claim, answered as started. It answers the
+// start's outbox row and the grandchild's outbox as the resume left it.
 func (r *gcRig) resumeOnItsOwnTodo() (int64, map[string]int) {
 	t := r.t
 	t.Helper()
+	stopped := readIssue(t, r.pool, gcGrandchild)
+	if stopped == nil {
+		t.Fatalf("premise: %s is not recorded before its own todo", gcGrandchild)
+	}
 	parent, labels := r.shape.grandchildParent(), []string{dispatch.LegionLabel}
 	r.board.setStatus(gcGrandchild, "todo")
 	todo := r.board.store(gcGrandchild, "issue.updated", gcPerson, map[string]any{"key": gcGrandchild, "title": gcGrandchild,
 		"status": "todo", "rank": "Y", "labels": labels, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": parent})
-	r.read(todo)
-	if got := readIssue(t, r.pool, gcGrandchild); got == nil || got.StoppedBy != "" {
-		t.Fatalf("premise: %s after its own todo stands as %+v, want the issue worker to have cleared its stop", gcGrandchild, got)
+	r.readWithAdmission(todo)
+	resumed := readIssue(t, r.pool, gcGrandchild)
+	if resumed == nil || resumed.StoppedBy != "" {
+		t.Fatalf("premise: %s after its own todo stands as %+v, want the issue worker to have cleared its stop", gcGrandchild, resumed)
+	}
+	if readmission := resumed.Readmitted(); readmission == nil || readmission.Seq != todo.Revision || resumed.Generation != stopped.Generation+1 {
+		t.Fatalf("premise: %s after its own todo at %d stands at generation %d (stopped at %d), re-admitted by %+v; want admission's "+
+			"re-admission at generation %d named by the todo. The late cases are UNMEASURED", gcGrandchild, todo.Revision,
+			resumed.Generation, stopped.Generation, readmission, stopped.Generation+1)
 	}
 	var start int64
 	seedCatchUp(t, r.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: gcGrandchild, Project: "LEGION", Seq: todo.Revision,
-			Status: record.Carry("todo"), Parent: record.Carry(parent), Labels: record.Carry(labels), Rank: record.Carry("Y"),
-			Applied: true}); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress', phase = $2,
-			linger_until = null, last_dispatch_seq = $3 where key = $1`, gcGrandchild, string(phase.Implementing), todo.Revision); err != nil {
+		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress', phase = $2 where key = $1`,
+			gcGrandchild, string(phase.Implementing)); err != nil {
 			return err
 		}
 		row, err := record.NewOutboxRow(gcGrandchild, record.SuperviseRequest{Op: "start", Tree: gcGrandchild, Role: claim.RoleImplementer,
-			Generation: 1, Phase: phase.Implementing, Task: "Continue " + gcGrandchild + " after its own resume.", Entry: 1}, time.Now())
+			Generation: resumed.Generation, Phase: phase.Implementing, Task: "Continue " + gcGrandchild + " after its own resume.", Entry: 1,
+			Readmission: resumed.Readmitted()}, time.Now())
 		if err != nil {
 			return err
 		}
 		if start, err = records.EnqueueID(ctx, tx, row); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update claims set last_start_row = $2, session = $3, state = 'working' where issue = $1 and role = $4`,
-			gcGrandchild, start, "ses-"+gcGrandchild+"-successor", string(claim.RoleImplementer))
+		_, err = tx.Exec(ctx, `update claims set generation = $5, last_start_row = $2, session = $3, state = 'working' where issue = $1 and role = $4`,
+			gcGrandchild, start, "ses-"+gcGrandchild+"-successor", string(claim.RoleImplementer), int64(resumed.Generation))
 		return err
 	})
 	if got := readIssue(t, r.pool, gcGrandchild); got == nil || !record.InWorkflow(*got) || got.StoppedBy != "" {
 		t.Fatalf("premise: %s after its readmission stands as %+v, want it running with no stop", gcGrandchild, got)
 	}
+	r.readmitted = resumed
 	return start, r.outbox(gcGrandchild)
 }
 
@@ -294,13 +360,24 @@ func (r *gcRig) requireStopKept(stage string, action map[string]int) {
 }
 
 // requireResumedUntouched holds the grandchild as its own resume left it, whatever came after: no stop
-// mark, still running, no request that ends the successor started at the outbox row successor, its
-// outbox as the resume left it (before), the original stop's one release, and nothing else moved.
+// mark, still running, at the generation and under the re-admission its own todo opened, no request
+// that ends the successor started at the outbox row successor, its outbox as the resume left it
+// (before), the original stop's one release, and nothing else moved.
 func (r *gcRig) requireResumedUntouched(stage string, successor int64, before map[string]int) {
 	r.t.Helper()
-	if got := readIssue(r.t, r.pool, gcGrandchild); got == nil || got.StoppedBy != "" || !record.InWorkflow(*got) {
+	if r.readmitted == nil {
+		r.t.Fatalf("%s: the case holds %s as its own resume left it, but the resume never read it back", stage, gcGrandchild)
+	}
+	got := readIssue(r.t, r.pool, gcGrandchild)
+	if got == nil || got.StoppedBy != "" || !record.InWorkflow(*got) {
 		r.t.Errorf("%s: %s, which runs again on its own authorized move, stands as %+v; want it running with no stop: "+
 			"a stop older than its resume stopped it again", stage, gcGrandchild, got)
+	}
+	if want := r.readmitted; got != nil && (got.Generation != want.Generation || got.ReadmittedGeneration != want.ReadmittedGeneration ||
+		got.ReadmittedSeq != want.ReadmittedSeq) {
+		r.t.Errorf("%s: %s stands at generation %d, re-admitted at generation %d by the move at %d; want generation %d, re-admitted "+
+			"at %d by its own todo at %d", stage, gcGrandchild, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq,
+			want.Generation, want.ReadmittedGeneration, want.ReadmittedSeq)
 	}
 	if ends := r.sessionEnds(gcGrandchild, successor); ends != 0 {
 		r.t.Errorf("%s: %d requests at or after the successor's start row %d end the session of %s's implementer; want none",
@@ -314,4 +391,26 @@ func (r *gcRig) requireResumedUntouched(stage string, successor int64, before ma
 	}
 	r.requireIntermediateUnchanged(stage)
 	r.requireBystandersUntouched(stage)
+}
+
+// stopsSeen answers the stop fences the record holds for key, by the issue whose stop each is.
+func (r *gcRig) stopsSeen(key string) map[string]record.StopSeen {
+	r.t.Helper()
+	seen, err := store.ReadOnly(r.t.Context(), r.pool, "read the stops seen of "+key,
+		func(ctx context.Context, tx pgx.Tx) (map[string]record.StopSeen, error) {
+			return record.NewStore().StopsSeen(ctx, tx, key)
+		})
+	if err != nil {
+		r.t.Fatalf("read the stops seen of %s: %v", key, err)
+	}
+	return seen
+}
+
+// requireFenceKept holds the grandchild's stop fences as fence: no delivery claimed one anew.
+func (r *gcRig) requireFenceKept(stage string, fence map[string]record.StopSeen) {
+	r.t.Helper()
+	same := func(a, b record.StopSeen) bool { return a.BySeq == b.BySeq && a.At.Equal(b.At) }
+	if got := r.stopsSeen(gcGrandchild); !maps.EqualFunc(got, fence, same) {
+		r.t.Errorf("%s: the stop fences of %s are %+v, want %+v: a delivery of the same stop claimed one anew", stage, gcGrandchild, got, fence)
+	}
 }

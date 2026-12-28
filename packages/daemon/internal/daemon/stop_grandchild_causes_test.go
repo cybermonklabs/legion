@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -402,6 +403,12 @@ type gcRig struct {
 	board   *gcBoard
 	queue   *taskIssueQueue
 	halt    context.CancelFunc // ends the running daemon's issue worker
+	// admitted are the running daemon's lifecycle handlers as production composes them
+	// (admit.Handlers: the blockers mirror, the workflow engine, admission and the wait and goal
+	// reconcilers). The rig reads with its workflow engine alone; readWithAdmission reads with these.
+	admitted []intake.Handler
+	// readmitted is the grandchild as admission re-admitted it on its own todo (resumeOnItsOwnTodo).
+	readmitted *record.Issue
 }
 
 func newGCRig(t *testing.T, route gcRoute, shape gcShape, by, byStatus string) *gcRig {
@@ -432,6 +439,18 @@ func (r *gcRig) start() {
 	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
+	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
+}
+
+// readWithAdmission reads hint as read does, but with every lifecycle handler production's issue
+// worker runs (r.admitted) instead of the workflow engine alone, and then goes back to the engine
+// alone. The queue is settled on both sides of the swap: read waits for every read it woke.
+func (r *gcRig) readWithAdmission(hint intake.IssueHint) {
+	r.t.Helper()
+	engineAlone := r.queue.lifecycleHandlers
+	r.queue.lifecycleHandlers = r.admitted
+	defer func() { r.queue.lifecycleHandlers = engineAlone }()
+	r.read(hint)
 }
 
 func (r *gcRig) running(key, tree, parent, rank string) record.Issue {

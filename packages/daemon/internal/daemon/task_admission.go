@@ -11,11 +11,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) error {
@@ -83,6 +85,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if settled {
 				continue
 			}
+			if held, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq); err != nil || held {
+				if err != nil {
+					w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
+					w.taskIssues.deferRead(hint)
+				}
+				continue
+			}
 		}
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
@@ -117,6 +126,18 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				continue
 			}
+		}
+		if recorded != nil && listingReadmits(*recorded, fact) {
+			_, moved, err := w.listingWrite(ctx, recorded, fact)
+			if err != nil || moved == 0 {
+				w.log.Warn("a listing re-admits no issue whose Dispatch event log proves no move back to todo; it reads the issue again",
+					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
+				if w.taskIssues != nil {
+					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				}
+				continue
+			}
+			fact.TodoMoveSeq = moved
 		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
@@ -188,6 +209,42 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 		return snapshot.Revision > fact.Seq, nil
 	}
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
+}
+
+// listingHoldsStoppedTodo answers whether the listing holds a stopped child at its record: the
+// child's event log names, after the record and up to the listing, a todo that releases the stop
+// (workflow.StoppedTodoEvent: a person's move, or the controller's move of a child). The issue
+// worker clears the stop as it applies that event (applyTaskLifecycle), and the workflow re-admits
+// the child from it. A listing that took that revision first would leave the event outdated, and
+// the child at its old generation once the stop clears. E6's listing route reads the same todo
+// (listed_writes.go applyStoppedTodo); there the workflow clears the stop, here only the issue
+// worker does, so this listing holds. This is one order that gives the R36 cross-project-stop
+// result (ACME-2); that run's logs do not prove it was the order there.
+//
+// Upgrade limit: a record that a read advanced to the todo's revision before this hold existed
+// stays there; a hold cannot step it back. A raw log entry names no asker, so the daemon's own
+// todo a person asked for (PersonAskedOwnStatus) does not hold.
+func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) (bool, error) {
+	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return false, nil
+	}
+	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+	if err != nil {
+		return false, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, recorded.LastDispatchSeq, err)
+	}
+	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.seq > upTo {
+			break
+		}
+		if issue := entry.issue; entry.seq > recorded.LastDispatchSeq && issue != nil && workflow.StoppedTodoEvent(recorded, *issue) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {

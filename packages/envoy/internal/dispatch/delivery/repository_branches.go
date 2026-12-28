@@ -36,7 +36,10 @@ const repositoryBranchesQuery = `
 	select repositories.repo from repositories
 	left join repository_default_branches b using (repo)
 	left join repository_default_branch_read_retries retry using (repo)
-	where (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval)
+	where (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or exists (
+			select from (select key, default_repo from projects union select project_key, repo from issues) n(project, repo)
+			where lower(n.repo) = repositories.repo and not exists (select from project_repository_ids r
+				where r.project = n.project and r.repo = repositories.repo)))
 		and (retry.retry_at is null or retry.retry_at <= statement_timestamp())
 	order by repositories.repo`
 
@@ -84,8 +87,26 @@ func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 		if err := recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt); err != nil {
 			failures = append(failures, err)
 		}
+		if err := recordProjectRepositoryIDs(ctx, pool, repo, answer.ID); err != nil {
+			failures = append(failures, err)
+		}
 	}
 	return errors.Join(failures...)
+}
+
+// recordProjectRepositoryIDs records GitHub's id of repo, from its repository read, for each project
+// that names repo as its default repository or as an issue's own. A recorded id never changes, so
+// a rename keeps it and a repository that later reuses the name is not the project's.
+func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo string, id int64) error {
+	_, err := pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
+		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
+			union select project_key from issues where lower(repo) = lower($1)) n(project)
+		on conflict (project, repo) do update set repository_id = excluded.repository_id
+		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, repo, id)
+	if err != nil {
+		return fmt.Errorf("record the GitHub id of %s for the projects that name it: %w", repo, err)
+	}
+	return nil
 }
 
 const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`

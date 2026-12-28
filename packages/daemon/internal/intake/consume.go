@@ -711,6 +711,8 @@ const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does 
 
 const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it was"
 
+const OutdatedStopNoticeLine = "intake: a stop notice older than its issue's readmission stopped nothing"
+
 const unreadFieldLine = "unreadable field taken as absent"
 
 type RecentKeys[K comparable] struct {
@@ -905,6 +907,11 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			return outcome
 		}
 		decoded = stored
+		if issue, ok := decoded.Fact.(DispatchIssue); ok {
+			if err := settleGivenUpBefore(work, spec, pool, handlers, issue); err != nil {
+				return nakOutcome("settle the issue's given-up earlier events", "nak the event behind its issue's given-up event", err)
+			}
+		}
 	}
 
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
@@ -928,9 +935,8 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 
 	if result.OutdatedBy != 0 {
-		issue, _ := decoded.Fact.(DispatchIssue)
-		log(slog.LevelInfo, OutdatedIssueFactLine,
-			"event_id", decoded.EventID, "issue", issue.Key, "seq", issue.Seq, "applied", result.OutdatedBy)
+		line, attributes := outdatedFactLog(decoded.EventID, decoded.Fact, result.OutdatedBy)
+		log(slog.LevelInfo, line, attributes...)
 	}
 	if result.Refusal != nil {
 		log(slog.LevelWarn, "committed refusal",
@@ -941,6 +947,18 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		)
 	}
 	return appliedOutcome()
+}
+
+// outdatedFactLog is the line a consumer logs for a fact that applied nothing because a newer one
+// had applied: an issue event at or below its unrecorded issue's applied sequence, or a stop
+// notice older than its issue's readmission, which names the stop and the readmission.
+func outdatedFactLog(eventID string, fact Fact, outdatedBy int64) (string, []any) {
+	if stop, ok := fact.(StopReached); ok {
+		return OutdatedStopNoticeLine, []any{"event_id", eventID, "issue", stop.Issue, "seq", stop.Seq,
+			"by", stop.By, "by_seq", stop.BySeq, "readmitted", outdatedBy}
+	}
+	issue, _ := fact.(DispatchIssue)
+	return OutdatedIssueFactLine, []any{"event_id", eventID, "issue", issue.Key, "seq", issue.Seq, "applied", outdatedBy}
 }
 
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {

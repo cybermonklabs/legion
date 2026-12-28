@@ -730,7 +730,7 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 			}
 			closes.Add(1)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: input.ReleaseID, ClosedAt: &at,
-				Launches: []dispatch.TaskLaunchEnd{{Attempt: parked.Attempt, Number: parked.Launch}},
+				Launches:          []dispatch.TaskLaunchEnd{{Attempt: parked.Attempt, Number: parked.Launch}},
 				RetiredWithoutEnd: []dispatch.TaskLaunchEnd{{Attempt: predecessor, Number: prior.Launch}}, ScopeEndCensus: true})
 		default:
 			t.Errorf("the pre-bind path sent %s %s before exact scope settlement", r.Method, r.URL.Path)

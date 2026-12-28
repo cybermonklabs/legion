@@ -949,8 +949,19 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.
 		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
 		// Its walk reaches the trees beneath the stopped issue through what this walk of Dispatch's
-		// children read, so an intermediate this daemon does not record hides none of them.
-		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, walked)
+		// children read, so an intermediate this daemon does not record hides none of them. It leaves
+		// out each descendant that has already taken this stop from its own notice (stopNotTakenYet):
+		// one that has run again since on its own move is new work, which this older stop must not end.
+		// This read comes before the apply's transaction; a fence claimed in between keeps its issue
+		// among the walk's seeds, as before this read.
+		var seeds []string
+		if seeds, err = store.ReadOnly(ctx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
+			func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+				return stopNotTakenYet(ctx, tx, walked, hint.Issue, fact.Seq)
+			}); err != nil {
+			return false, err
+		}
+		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 	}
 	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
 		return false, err

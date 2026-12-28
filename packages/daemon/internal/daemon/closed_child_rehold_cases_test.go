@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -153,6 +155,55 @@ func (r closedReholdRig) moveChild(t *testing.T) {
 		Project: "LEGION", Tree: root, Parent: &sibling, Title: "Child", Phase: phase.Done, Generation: closedReholdProof.Generation, Status: record.DoneStatus})
 }
 
+// The message of the log line of a closed-child notice row the outbox finishes without publishing,
+// and the reasons it names for a child moved since the proof and for a lapsed copy
+// (dropClosedChildNotice's msg and reason fields).
+const (
+	closedChildNoticeDropped      = "outbox closed-child notice finished without publishing"
+	closedChildNoticeChangedLocal = "changed local child"
+	closedChildNoticeCopyLapsed   = "re-held copy lapsed"
+)
+
+// noticeRowID answers the id of the one notice row the outbox queues, and fails on any other count.
+func (r closedReholdRig) noticeRowID(t *testing.T) int64 {
+	t.Helper()
+	var ids []int64
+	rows, err := r.pool.Query(context.Background(), "select id from outbox where kind = 'notice' order by id")
+	if err == nil {
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+	}
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("the outbox queues the notice rows %v (%v); want the one copy. The outbox log:\n%s", ids, err, r.logs.String())
+	}
+	return ids[0]
+}
+
+// closedChildDrops answers, by row, the reason of each closed-child notice row the outbox finished
+// without publishing, from the fields of its JSON log lines.
+func (r closedReholdRig) closedChildDrops(t *testing.T) map[int64]string {
+	t.Helper()
+	drops := map[int64]string{}
+	for _, line := range strings.Split(r.logs.String(), "\n") {
+		var entry map[string]json.RawMessage
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("read the outbox log line %q: %v", line, err)
+		}
+		var msg, reason string
+		var row int64
+		if json.Unmarshal(entry["msg"], &msg) != nil || msg != closedChildNoticeDropped {
+			continue
+		}
+		if err := errors.Join(json.Unmarshal(entry["row"], &row), json.Unmarshal(entry["reason"], &reason)); err != nil {
+			t.Fatalf("read the row and reason of the drop %q: %v", line, err)
+		}
+		drops[row] = reason
+	}
+	return drops
+}
+
 // TestTheClosedChildPublishKeepsItsKeyWithTheOfferedNotice: before the closed-child check notice
 // goes out, its published key is kept with the notice as the composition offered it, its proof and
 // its issue included, since the plain notice the publish carries holds neither and the row is gone
@@ -243,13 +294,14 @@ func TestTheCopyOfAMovedChildIsDroppedAtItsDelivery(t *testing.T) {
 	if copies := rig.closedCopies(t); len(copies) != 1 {
 		t.Fatalf("the exception queued %+v; want the one copy whose delivery this tests. The outbox log:\n%s", copies, rig.logs.String())
 	}
+	copied := rig.noticeRowID(t)
 	if err := rig.runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	if _, delivered := rig.publisher.snapshot(); len(delivered) != 1 || outboxRows(t, rig.pool) != 0 ||
-		!strings.Contains(rig.logs.String(), "changed local child") {
-		t.Fatalf("the copy of the moved child published %+v and left %d rows; want it dropped as a changed local child. The outbox log:\n%s",
-			delivered, outboxRows(t, rig.pool), rig.logs.String())
+		rig.closedChildDrops(t)[copied] != closedChildNoticeChangedLocal {
+		t.Fatalf("the copy row %d of the moved child published %+v and left %d rows, dropped %v; want it dropped as a changed local child. The outbox log:\n%s",
+			copied, delivered, outboxRows(t, rig.pool), rig.closedChildDrops(t), rig.logs.String())
 	}
 }
 
@@ -466,5 +518,68 @@ func TestAnExceptionWhoseBodyDiffersFromTheKeptNoticeQueuesNoCopy(t *testing.T) 
 	rig.except(t, sent)
 	if copies := rig.closedCopies(t); len(copies) != 1 || copies[0].Proof != closedReholdProof {
 		t.Fatalf("the exception as Envoy sent it under %s queued %+v; want the one copy with the kept proof", sent.key, copies)
+	}
+}
+
+// ageCopy moves the mark of copy n of the sent publish's row back by age, as if the exception that
+// queued the copy came that long ago: the exception path writes the mark (reholdMark of the count the
+// copy copies from) in the transaction that queues the copy.
+func (r closedReholdRig) ageCopy(t *testing.T, sent outboxPublish, n int, age time.Duration) {
+	t.Helper()
+	original, _, _ := record.ParseOutboxKey(sent.key)
+	mark := reholdMark(record.OutboxKey(original), n-1)
+	moved, err := r.pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - make_interval(secs => $2)
+		where source = $3 and event_id = $1`, mark, age.Seconds(), reholdMarks)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("UNKNOWN: moved %d marks %s back %s (%v); want the copy's one mark, so the age tests nothing", moved.RowsAffected(), mark, age, err)
+	}
+}
+
+// strandedCopy queues the first copy of the closed-child check notice, takes Dispatch down for good,
+// so no delivery of the copy can read its proof, and ages the copy by age. It answers the copy's row.
+func (r closedReholdRig) strandedCopy(t *testing.T, age time.Duration) int64 {
+	t.Helper()
+	r.offer(t)
+	sent := r.publishOnce(t, 1)
+	r.except(t, sent)
+	copied := r.noticeRowID(t)
+	r.runner.dispatch = closedReholdDownBoard{r.runner.dispatch.(*closedReholdBoard)}
+	r.ageCopy(t, sent, 1, age)
+	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where kind = 'notice'`); err != nil {
+		t.Fatalf("let the copy's wait go: %v", err)
+	}
+	if err := r.runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	return copied
+}
+
+// TestAClosedChildCopyThatNeverReachesItsArchitectLapsesAfterItsSeventyTwoHours: a copy whose
+// delivery never succeeds, here because Dispatch never answers the reads of its proof (an ancestor
+// architect that never runs, or a holder that never answers, hold it the same way), is dropped
+// unpublished at its first attempt past 72 hours from the exception that queued it, before any read.
+// So every copy ends within its 72 hours and one retry's wait, and none holds the way back of
+// 20261228011817 for ever.
+func TestAClosedChildCopyThatNeverReachesItsArchitectLapsesAfterItsSeventyTwoHours(t *testing.T) {
+	t.Parallel()
+	rig := newClosedReholdRig(t)
+	copied := rig.strandedCopy(t, 73*time.Hour)
+	if _, delivered := rig.publisher.snapshot(); len(delivered) != 1 || outboxRows(t, rig.pool) != 0 ||
+		rig.closedChildDrops(t)[copied] != closedChildNoticeCopyLapsed {
+		t.Fatalf("the copy row %d queued 73 hours ago published %+v and left %d rows, dropped %v; want it dropped as lapsed. The outbox log:\n%s",
+			copied, delivered, outboxRows(t, rig.pool), rig.closedChildDrops(t), rig.logs.String())
+	}
+}
+
+// TestAClosedChildCopyThatNeverReachesItsArchitectStaysQueuedWithinItsSeventyTwoHours is the sibling
+// of the test above: the same copy 71 hours after the exception stays queued for its next attempt,
+// and nothing is published or dropped, which shows the test sees a copy the lifetime keeps.
+func TestAClosedChildCopyThatNeverReachesItsArchitectStaysQueuedWithinItsSeventyTwoHours(t *testing.T) {
+	t.Parallel()
+	rig := newClosedReholdRig(t)
+	copied := rig.strandedCopy(t, 71*time.Hour)
+	if _, delivered := rig.publisher.snapshot(); len(delivered) != 1 || len(rig.closedCopies(t)) != 1 || len(rig.closedChildDrops(t)) != 0 {
+		t.Fatalf("the copy row %d queued 71 hours ago published %+v, left %+v queued and dropped %v; want it kept and nothing dropped. The outbox log:\n%s",
+			copied, delivered, rig.queued(t), rig.closedChildDrops(t), rig.logs.String())
 	}
 }

@@ -55,35 +55,73 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 // rather than Spawn.
 func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	t.Parallel()
-	rig := newChildArchitectRig(t)
-	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
-	rig.drain()
-	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
-		Generation: 1, Task: "Continue the design."}, time.Now())
-	if err != nil {
-		t.Fatalf("build the start the child's architect is owed before the stop: %v", err)
-	}
+	for _, tc := range []struct {
+		name   string
+		fenced bool
+	}{
+		{name: "the stop's fence kept", fenced: true},
+		{name: "control: the stop's fence removed", fenced: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newChildArchitectRig(t)
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			rig.written("release", childAt("todo", 2))
+			rig.drain()
+			rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+			held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+				Generation: 1, Task: "Continue the design."}, time.Now())
+			if err != nil {
+				t.Fatalf("build the start the child's architect is owed before the stop: %v", err)
+			}
 
-	stopTheRootForOldStart(rig)
-	rig.drain()
-	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued || got.Session != "ses-child-architect" {
-		t.Fatalf("the child's architect after the stop = %s with session %q, want it queued with its session kept, so a start of it is a retry: the case's premise",
-			got.State, got.Session)
-	}
-	resumeTheRootForOldStart(rig)
-	setTheChildToTodo(rig)
+			stopTheRootForOldStart(rig)
+			rig.drain()
+			if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued || got.Session != "ses-child-architect" {
+				t.Fatalf("the child's architect after the stop = %s with session %q, want it queued with its session kept, so a start of it is a retry: the case's premise",
+					got.State, got.Session)
+			}
+			resumeTheRootForOldStart(rig)
+			setTheChildToTodo(rig)
 
-	called := len(rig.rt.Calls())
-	if err := rig.runner.execute(rig.ctx, held); err != nil {
-		t.Fatalf("the start held from before the stop = %v, want it finished without acting", err)
-	}
-	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-		t.Fatalf("the start held from before the stop retried the child's architect %+v after the resume, want no launch", launches)
-	}
-	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued {
-		t.Fatalf("the child's architect after the held start = %s, want it still queued", got.State)
+			if tc.fenced {
+				called := len(rig.rt.Calls())
+				if err := rig.runner.execute(rig.ctx, held); err != nil {
+					t.Fatalf("the start held from before the stop = %v, want it finished without acting", err)
+				}
+				if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+					t.Fatalf("the start held from before the stop retried the child's architect %+v after the resume, want no launch", launches)
+				}
+				if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued {
+					t.Fatalf("the child's architect after the held start = %s, want it still queued", got.State)
+				}
+			}
+
+			var fence int64
+			if err := rig.pool.QueryRow(rig.ctx, `select stopped_start_row from claims where token = $1`, string(token)).Scan(&fence); err != nil || fence <= 0 {
+				t.Fatalf("the fence of the child's architect after the stop = %d, %v; want the stop's release row", fence, err)
+			}
+			if !tc.fenced {
+				if _, err := rig.pool.Exec(rig.ctx, `update claims set stopped_start_row = 0 where token = $1`, string(token)); err != nil {
+					t.Fatalf("remove the fence: %v", err)
+				}
+			}
+			current := readIssue(t, rig.pool, doorChild).GenerationOf("start", claim.RoleArchitect)
+			below, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+				Generation: current, Task: "Continue the design."}, time.Now())
+			if err != nil {
+				t.Fatalf("build a start of the current generation: %v", err)
+			}
+			below.ID = fence - 1
+			called := len(rig.rt.Calls())
+			if err := rig.runner.execute(rig.ctx, below); err != nil {
+				t.Fatalf("the start of generation %d at row %d, just below the fence %d = %v, want it finished", current, below.ID, fence, err)
+			}
+			if launched := len(launchesSince(rig.rt, token, called)) != 0; launched == tc.fenced {
+				t.Fatalf("the start of generation %d at row %d, below the fence %d, launched the child's architect: %t; want %t",
+					current, below.ID, fence, launched, !tc.fenced)
+			}
+		})
 	}
 }
 

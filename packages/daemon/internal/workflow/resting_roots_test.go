@@ -122,3 +122,21 @@ func lastCatchUpReason(t *testing.T, pool *pgxpool.Pool) string {
 	}
 	return reason
 }
+
+func TestASignOffCountsADispatchChildInIceboxClosed(t *testing.T) {
+	t.Parallel()
+	t.Run("control: a Dispatch child in icebox holds no sign-off, as at main", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedAcceptingAncestor(t, pool)
+		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
+		refusedWith(t, signOffNow(t, pool, "signoff-over-backlog", basisAncestor), "SIGNOFF_CHILD_OPEN", "LEGION-303 (backlog)")
+
+		mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
+		if result := signOffNow(t, pool, "signoff-over-icebox", basisAncestor); result.Refusal != nil {
+			t.Fatalf("the sign-off with LEGION-303 in icebox = %+v, want it accepted: an ordinary acceptance counts icebox closed, and only the close counts it open", result.Refusal)
+		}
+		if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
+			t.Fatalf("P = %s after the sign-off, want retro", got)
+		}
+	})
+}

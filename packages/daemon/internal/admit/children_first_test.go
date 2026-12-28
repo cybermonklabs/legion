@@ -111,6 +111,10 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
+	// The daemon reads Dispatch's binding of each released child before its pass; this rig reads
+	// nothing, and the admission holds a todo child at its first phase until a read names its parent.
+	tickWithChildAdmissions(t, pool, admission, "release-read",
+		childAdmissionFixture{child: cfFirst, parent: cfRoot, revision: 5}, childAdmissionFixture{child: cfSecond, parent: cfRoot, revision: 6})
 	for _, key := range []string{cfFirst, cfSecond} {
 		if got := issue(t, pool, key); got.Phase != phase.Planning || got.Tree != cfRoot {
 			t.Fatalf("%s after its release = %#v, want it planning in %s's tree", key, got, cfRoot)

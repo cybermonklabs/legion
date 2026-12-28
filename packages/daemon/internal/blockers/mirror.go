@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,7 +33,7 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
 		if fact.Seq > 0 && fact.Status == "todo" && (fact.StatusChanged || fact.StatusMoveSeq == fact.Seq) &&
-			(fact.PersonActor != "" || fact.DaemonActor && fact.Requester == claim.RoleController) {
+			(fact.PersonActor != "" || fact.ControllerMove()) {
 			before, err := m.store.DispatchIssueApplied(ctx, tx, fact.Key)
 			if err != nil {
 				return intake.Result{}, err

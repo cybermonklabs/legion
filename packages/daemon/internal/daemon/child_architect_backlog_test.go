@@ -90,3 +90,63 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 		t.Fatalf("the child's architect was published %+v, want its resumed launch's catch-up at generation %d last", told, child.Generation)
 	}
 }
+
+func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTodo(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	rig.written("release", childAt("todo", 2))
+	rig.drain()
+	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	rig.drain()
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+	rig.dispatch.issue = childAt("backlog", 3)
+	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
+		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
+	rig.drain()
+	parked := readIssue(t, rig.pool, doorChild)
+	if parked.Phase != phase.Done || parked.Status != "backlog" || parked.StoppedBy != "" {
+		t.Fatalf("premise: the child after its owning architect's backlog = %s/%s stopped by %q; want it parked at done in backlog with no stop",
+			parked.Phase, parked.Status, parked.StoppedBy)
+	}
+
+	root := func(status string, seq int64) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: "root",
+			Rank: "U", HandedOver: true, PersonActor: "a-person", StatusChanged: true}
+	}
+	rig.apply("person-stops-root", root("backlog", 2))
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || got.Status != "backlog" {
+		t.Fatalf("the child its architect parked, after a person's backlog of %s, = %s/%s stopped by %q; want it held by the stop of %s where it was parked",
+			doorRoot, got.Phase, got.Status, got.StoppedBy, doorRoot)
+	}
+	rig.apply("person-resumes-root", root("todo", 3))
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorRoot); got.StoppedBy != "" {
+		t.Fatalf("premise: %s after its person's todo is stopped by %q, want its own stop ended", doorRoot, got.StoppedBy)
+	}
+
+	called := len(rig.rt.Calls())
+	rig.written("rerun", childAt("todo", 4))
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || len(launchesSince(rig.rt, token, called)) != 0 {
+		t.Fatalf("the child after its architect's rerun = %s stopped by %q with launches %+v; want it still held by %s with nothing launched",
+			got.Phase, got.StoppedBy, launchesSince(rig.rt, token, called), doorRoot)
+	}
+
+	child := func(status string, seq int64) intake.DispatchIssue {
+		rig.dispatch.issue = childAt(status, seq)
+		return intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
+			Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "a-person", StatusChanged: true}
+	}
+	rig.apply("person-parks-child", child("backlog", 5))
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done {
+		t.Fatalf("the child after its person's backlog = %s stopped by %q; want it still held by %s", got.Phase, got.StoppedBy, doorRoot)
+	}
+	rig.apply("person-resumes-child", child("todo", 6))
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != "" || got.Phase == phase.Done || got.Generation <= parked.Generation {
+		t.Fatalf("the child after its own person's todo = %s at generation %d stopped by %q; want it back in the workflow at a generation past %d with no stop",
+			got.Phase, got.Generation, got.StoppedBy, parked.Generation)
+	}
+}

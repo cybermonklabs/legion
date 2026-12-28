@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -80,10 +80,37 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	architect.attach(lastLaunch(t, r.rt, architect.token))
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/roots/close",
 		map[string]any{"grantId": architect.grant(), "issue": root, "reason": "the change is moot"}, false)
-	var refused api.Failure
-	if err := json.Unmarshal(answer, &refused); status != http.StatusConflict || err != nil || refused.Code != "SIGNOFF_CHILD_OPEN" ||
-		!strings.Contains(refused.Error, child+" (") {
-		t.Fatalf("close_root of %s while its stopped child %s is open = %d %s, want 409 SIGNOFF_CHILD_OPEN naming %s", root, child, status, answer, child)
+	// close_root queues a verified close request and judges no child itself (contract
+	// 20261225061236). Dispatch is the one judge of the close: it refuses CLOSE_CHILD_OPEN naming the
+	// stopped child, the root stays open, and the outbox tells the root's architect (close-refused).
+	if status != http.StatusOK {
+		t.Fatalf("close_root of %s while its stopped child %s is open = %d %s, want 200: the verified close request is queued and Dispatch decides", root, child, status, answer)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's refusal of the verified close of "+root+", told to its architect", func() bool {
+		for _, line := range loggedMessages(t, r.logs.String(), closeRefusedLine) {
+			if line["issue"] == root {
+				return strings.Contains(fmt.Sprint(line["error"]), "CLOSE_CHILD_OPEN")
+			}
+		}
+		return false
+	})
+	var closeState struct {
+		State   string `json:"state"`
+		Request *struct {
+			Outcome string  `json:"outcome"`
+			Code    *string `json:"code"`
+			Reason  string  `json:"reason"`
+		} `json:"request"`
+	}
+	if err := r.personRead("/api/v2/issues/"+root+"/close", &closeState); err != nil {
+		t.Fatalf("read Dispatch's close of %s: %v", root, err)
+	}
+	if closeState.State != "open" || closeState.Request == nil || closeState.Request.Outcome != "refused" || closeState.Request.Code == nil ||
+		*closeState.Request.Code != "CLOSE_CHILD_OPEN" || !strings.Contains(closeState.Request.Reason, child) {
+		t.Fatalf("Dispatch's close of %s while its stopped child %s is open = %+v, want it open and the request refused CLOSE_CHILD_OPEN naming %s", root, child, closeState, child)
+	}
+	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
+		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
 	if stands := r.firstStep(); stands == phase.Done {
 		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)

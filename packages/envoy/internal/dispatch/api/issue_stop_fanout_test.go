@@ -65,6 +65,12 @@ func checkBacklogNotices(t *testing.T, source string, notices []stoppedEvent, ca
 	for _, notice := range notices {
 		byIssue[notice.issue] = append(byIssue[notice.issue], notice)
 	}
+	named := make(map[string]bool)
+	for _, tc := range cases {
+		for issue := range tc.want {
+			named[issue] = true
+		}
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for issue, want := range tc.want {
@@ -79,13 +85,14 @@ func checkBacklogNotices(t *testing.T, source string, notices []stoppedEvent, ca
 							notice.issue, notice.by, notice.cause, source, "backlog")
 					}
 				}
-				delete(byIssue, issue)
 			}
 		})
 	}
 	t.Run("unexpected_recipients", func(t *testing.T) {
-		if len(byIssue) != 0 {
-			t.Errorf("the backlog of %s notified unexpected recipients: %v", source, byIssue)
+		for issue, got := range byIssue {
+			if !named[issue] {
+				t.Errorf("the backlog of %s notified %s, which no case names: %+v", source, issue, got)
+			}
 		}
 	})
 }
@@ -130,9 +137,9 @@ func (rig *legionStatusRig) lastSeqOf(t *testing.T, key string) int64 {
 	return seq
 }
 
-// stopFanoutChain has a root and child in P1, with four grandchildren in P2: two open, one
-// done, and one in icebox. A P1 issue beneath the first open P2 grandchild exercises the
-// stop crossing back into P1. The outside root belongs to a separate tree.
+// stopFanoutChain has a root and child in P1, with four grandchildren in P2: three open (two in
+// progress and one in icebox) and one done. A P1 issue beneath the first in-progress P2 grandchild
+// exercises the stop crossing back into P1. The outside root belongs to a separate tree.
 type stopFanoutChain struct {
 	root, child, grandchild, under, second, closed, iceboxed, outsider string
 }
@@ -162,7 +169,7 @@ func seedStopFanoutChain(t *testing.T, rig *legionStatusRig) stopFanoutChain {
 	return chain
 }
 
-func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing.T) {
+func TestAStopNotifiesEveryOpenDescendantInEveryProject(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
 	chain := seedStopFanoutChain(t, rig)
@@ -179,12 +186,12 @@ func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing
 
 	notices := stopNotices(t, rig)
 	checkBacklogNotices(t, chain.root, notices,
-		stopNoticeCase{name: "direct_icebox_branch", want: map[string]int{directIcebox: 1, openBeneathIcebox: 0}},
+		stopNoticeCase{name: "direct_icebox_branch", want: map[string]int{directIcebox: 1, openBeneathIcebox: 1}},
 		stopNoticeCase{name: "icebox_beneath_local_child", want: map[string]int{chain.iceboxed: 1}},
 		stopNoticeCase{name: "foreign_grandchild", want: map[string]int{chain.grandchild: 1}},
 		stopNoticeCase{name: "second_foreign_grandchild", want: map[string]int{chain.second: 1}},
 		stopNoticeCase{name: "local_issue_beneath_foreign_grandchild", want: map[string]int{chain.under: 1}},
-		stopNoticeCase{name: "local_child", want: map[string]int{chain.child: 0}},
+		stopNoticeCase{name: "local_child", want: map[string]int{chain.child: 1}},
 		stopNoticeCase{name: "done_descendant", want: map[string]int{chain.closed: 0}},
 		stopNoticeCase{name: "unrelated_root", want: map[string]int{chain.outsider: 0}},
 	)
@@ -224,6 +231,98 @@ func TestABacklogStopReachesAnIceboxGrandchildBeneathAnOpenForeignChild(t *testi
 		stopNoticeCase{name: "foreign_icebox_grandchild", want: map[string]int{iceboxGrandchild: 1}},
 		stopNoticeCase{name: "done_grandchild", want: map[string]int{doneGrandchild: 0}},
 	)
+}
+
+// TestEveryOpenDescendantGetsOneNoticeWhateverItsProject: Dispatch infers no reach from a shared
+// project. A notified issue's daemon walks beneath it only when it records the issue and the issue is
+// in the workflow, and the stopped issue's own daemon walks only through rows it records, so an
+// icebox row, or one a daemon never recorded, would hide every row beneath it from a daemon walk.
+// Each shape stops a P1 root; each open row in it gets exactly one notice, and a done row gets none.
+func TestEveryOpenDescendantGetsOneNoticeWhateverItsProject(t *testing.T) {
+	t.Parallel()
+	const thirdProject = "THR"
+	type row struct {
+		name, project, status string
+		notices               int
+	}
+	for _, tc := range []struct {
+		name  string
+		chain []row // each row the child of the one before it; the first is the root's child
+	}{
+		{name: "open_p2_icebox_p3_open_p3", chain: []row{
+			{"open_p2", legionOtherProject, "in_progress", 1},
+			{"icebox_p3", thirdProject, "icebox", 1},
+			{"open_p3", thirdProject, "in_progress", 1},
+		}},
+		{name: "icebox_p2_icebox_p2_open_p2", chain: []row{
+			{"icebox_p2", legionOtherProject, "icebox", 1},
+			{"second_icebox_p2", legionOtherProject, "icebox", 1},
+			{"open_p2", legionOtherProject, "in_progress", 1},
+		}},
+		{name: "done_p1_icebox_p2_open_p2", chain: []row{
+			{"done_p1", brokerTestProject, "done", 0},
+			{"icebox_p2", legionOtherProject, "icebox", 1},
+			{"open_p2", legionOtherProject, "in_progress", 1},
+		}},
+		{name: "open_p2_open_p2", chain: []row{
+			{"open_p2", legionOtherProject, "in_progress", 1},
+			{"open_p2_grandchild", legionOtherProject, "in_progress", 1},
+		}},
+		{name: "open_p1_open_p1", chain: []row{
+			{"open_p1", brokerTestProject, "in_progress", 1},
+			{"open_p1_grandchild", brokerTestProject, "in_progress", 1},
+		}},
+		{name: "icebox_p1_open_p1", chain: []row{
+			{"icebox_p1", brokerTestProject, "icebox", 1},
+			{"open_p1", brokerTestProject, "in_progress", 1},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLegionStatusRig(t)
+			seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
+			seedProject(t, rig.brokerTokenRig, thirdProject, "Third")
+			root := rig.issueIn(t, brokerTestProject, "", "in_progress", "legion")
+			keys := make([]string, len(tc.chain))
+			parent := root
+			for i, at := range tc.chain {
+				// Each row is made in progress and moved to its status once the row beneath it
+				// exists, so a done row is closed with its open descendants already in place.
+				keys[i] = rig.issueIn(t, at.project, parent, "in_progress", "legion")
+				parent = keys[i]
+			}
+			for i := len(tc.chain) - 1; i >= 0; i-- {
+				if tc.chain[i].status != "in_progress" {
+					rig.moveAsPerson(t, keys[i], tc.chain[i].status)
+				}
+			}
+			for i, at := range tc.chain {
+				if got := rig.issueStatus(t, keys[i]); got != at.status {
+					t.Fatalf("premise: %s (%s) stands %s, want %s", keys[i], at.name, got, at.status)
+				}
+			}
+			// Moving a row of the shape to icebox or backlog is itself a stop of that row, and it
+			// notifies the open rows beneath it. Those notices name the row, not the root; only the
+			// root's are counted below, and none may exist before its stop.
+			for _, notice := range stopNotices(t, rig) {
+				if notice.by == root {
+					t.Fatalf("premise: the shape already holds a stop notification by %s %+v, want none before the stop", root, notice)
+				}
+			}
+			rig.moveAsPerson(t, root, "backlog")
+			cases := make([]stopNoticeCase, len(tc.chain))
+			for i, at := range tc.chain {
+				cases[i] = stopNoticeCase{name: at.name, want: map[string]int{keys[i]: at.notices}}
+			}
+			var byRoot []stoppedEvent
+			for _, notice := range stopNotices(t, rig) {
+				if notice.by == root {
+					byRoot = append(byRoot, notice)
+				}
+			}
+			checkBacklogNotices(t, root, byRoot, cases...)
+		})
+	}
 }
 
 func TestAWriteThatStopsNothingFansOutNothing(t *testing.T) {
@@ -271,13 +370,11 @@ func TestTheFanOutFollowsTheParentEdgesAsTheyStandWhenTheStopIsWritten(t *testin
 	// Out from under the stopped root: the second cross-project child becomes a child of another
 	// team's root, which the stop does not reach.
 	reparent(chain.second, chain.outsider)
-	// In: the icebox child is moved under the stopped root's same-project child AND brought back
-	// into the workflow. The parent matters as much as the move. Moved under the cross-project
-	// grandchild instead, it would sit in the same project as its nearest stopped ancestor and
-	// `OTH`'s own daemon would walk it — correctly, no notification. Measured: that was this
-	// case's first expectation, and the run refused it.
-	reparent(chain.iceboxed, chain.child)
-	rig.moveAsPerson(t, chain.iceboxed, "in_progress")
+	// In: an open row of another team's tree is moved under the stopped root's same-project child.
+	// Before the move the stop could not reach it; after it, it is an open descendant, so a walk over
+	// the edges as they stand at the stop notifies it.
+	movedIn := rig.issueIn(t, legionOtherProject, chain.outsider, "in_progress", "legion")
+	reparent(movedIn, chain.child)
 
 	before := reachedBy(stopNotices(t, rig))
 	if len(before) != 0 {
@@ -285,11 +382,11 @@ func TestTheFanOutFollowsTheParentEdgesAsTheyStandWhenTheStopIsWritten(t *testin
 	}
 	rig.moveAsPerson(t, chain.root, "backlog")
 
-	want := []string{chain.grandchild, chain.iceboxed, chain.under}
+	want := []string{chain.child, chain.grandchild, chain.iceboxed, chain.under, movedIn}
 	slices.Sort(want)
 	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
 		t.Fatalf("after the reparenting the backlog of %s notified %v, want exactly %v: %s was moved out from under it "+
-			"and %s was moved in", chain.root, got, want, chain.second, chain.iceboxed)
+			"and %s was moved in from under %s", chain.root, got, want, chain.second, movedIn, chain.outsider)
 	}
 }
 
@@ -336,6 +433,10 @@ func TestEachStopCauseFansOutItsOwnOriginatingCause(t *testing.T) {
 	}
 }
 
+// The names are the receiver's, written as literals: the daemon decodes `by`, `by_seq` and `cause`
+// (packages/daemon/internal/intake/decode_stop_reached.go). Built from the producer's own
+// constants, the expectation would follow a rename of the producer's names that the receiver
+// never made.
 func TestAStopNotificationCarriesOnlyTheFieldsItsReceiverReads(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -351,7 +452,7 @@ func TestAStopNotificationCarriesOnlyTheFieldsItsReceiverReads(t *testing.T) {
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		t.Fatalf("decode the notification of %s: %v", chain.grandchild, err)
 	}
-	want := []string{contracts.DispatchStopByField, contracts.DispatchStopBySeqField, contracts.DispatchStopCauseField}
+	want := []string{"by", "by_seq", "cause"}
 	got := make([]string, 0, len(fields))
 	for name := range fields {
 		got = append(got, name)

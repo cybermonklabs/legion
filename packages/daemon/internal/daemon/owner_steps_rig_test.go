@@ -117,12 +117,18 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title(), Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		})
-
+		}); err != nil {
+			return err
+		}
+		// Admission writes an admitted issue's slot with it, and checkArchitectProcessStart starts the first
+		// architect of a natively admitted issue only while the issue holds that slot.
+		_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at)
+			select $1, coalesce(max(index), -1) + 1, now() from slots`, r.key)
+		return err
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}

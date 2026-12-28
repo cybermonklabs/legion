@@ -356,3 +356,52 @@ func TestANonRootStopHoldsAnOpenMemberWaitingAtDone(t *testing.T) {
 		})
 	}
 }
+
+// A step start can close while the issue's flow run stays open, so this reads flow_runs itself: a
+// stop that names a non-root issue ends that issue's flow run, and leaves its root's run open.
+func TestANamedNonRootStopEndsTheIssuesFlowRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		stop intake.Fact
+	}{
+		{name: "a person's backlog", stop: intake.DispatchIssue{Key: stopChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+			Status: "backlog", Title: "child", Parent: stopRoot, Rank: "V1", HandedOver: true, PersonActor: "smoke"}},
+		{name: "a person's removal of its legion label", stop: intake.DispatchIssue{Key: stopChild, ResolvedRepo: "sjawhar/legion", Seq: 2,
+			Type: "issue.updated", Status: "in_progress", Title: "child", Parent: stopRoot, Rank: "V1", PersonActor: "smoke"}},
+		{name: "a stop from another project", stop: intake.StopReached{Issue: stopChild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStopRig(t, phase.Implementing, "in_progress", true)
+			runs := map[string]int64{}
+			for _, key := range []string{stopRoot, stopChild} {
+				var id int64
+				if err := rig.pool.QueryRow(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+					values ('LEGION', $1, now() - interval '1 hour', 'admission') returning id`, key).Scan(&id); err != nil {
+					t.Fatalf("seed the open flow run of %s: %v", key, err)
+				}
+				runs[key] = id
+			}
+			rig.apply("child-stop", tc.stop)
+			if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy == "" || record.InWorkflow(*got) {
+				t.Fatalf("premise: %s after %s = stopped by %q at %s with status %s; want it stopped out of the workflow",
+					stopChild, tc.name, got.StoppedBy, got.Phase, got.Status)
+			}
+			ended := func(key string) bool {
+				t.Helper()
+				var ended bool
+				if err := rig.pool.QueryRow(t.Context(), `select ended_at is not null from flow_runs where id = $1`, runs[key]).Scan(&ended); err != nil {
+					t.Fatalf("read the flow run of %s: %v", key, err)
+				}
+				return ended
+			}
+			if !ended(stopChild) {
+				t.Errorf("the flow run of %s after %s is open, want it ended with the issue's leave", stopChild, tc.name)
+			}
+			if ended(stopRoot) {
+				t.Errorf("the flow run of %s after %s of its child is ended, want it open: the stop named the child", stopRoot, tc.name)
+			}
+		})
+	}
+}

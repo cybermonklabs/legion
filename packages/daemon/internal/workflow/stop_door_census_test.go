@@ -14,10 +14,23 @@ import (
 	"testing"
 )
 
-// authorizedStopDoors is each call in this package's production source that can impose a stop or
-// take the holding leave, named by the function that makes it, with how many such calls were
-// reviewed. A holding leave whose holds argument is the literal true is named with it, since only
-// a door that checks the writer's authority itself may pass it unconditionally.
+// authorizedStopDoors is an inventory: each call in this package's production source that can
+// impose a stop or take the holding leave, named by the function that makes it, with how many such
+// calls were reviewed. A holding leave whose holds argument is the literal true is named with it.
+// The census fails on a door it does not list, so a new door cannot land without review. It reads
+// call sites only and proves no authority decision: a listed door that stops for any writer passes.
+//
+// The authority of each door is shown by behaviour tests, each driving a refused writer's real fact
+// through intake.ApplyFact and the engine beside the authorized writer's control on the same rig
+// (stop_door_authority_test.go): labelRemoved by
+// TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel; the status leave of dispatchIssue by
+// TestOnlyAPersonOrTheControllerHoldsWhatIsBeneathAMoveOutOfTheWorkflow; managingParentPark by
+// TestOnlyTheParkDispatchNamesForTheManagingParentHoldsWhatIsBeneathTheChild; verificationPark by
+// TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped; and stopReached by
+// TestAStopOfAnotherProjectWithNoOrAnOlderSourceSequenceChangesNothing, whose refused arms stop at
+// stopReached's sequence gate, before its stopLeaving and ApplyStop doors. stopBeneathUnrecorded's
+// MarkStopped is shown by TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop
+// (stop_reached_replay_test.go), which refuses its replay and its stop with no source sequence.
 //
 // This is the stop part of E6's (f4630431) workflow/close_judge_doors_test.go:272-279 and its
 // planted control at :355-377. The rest of that census classified the writes of done for the
@@ -31,11 +44,14 @@ var authorizedStopDoors = map[string]int{
 	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds only where the status writer has the stop's authority
 	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label; checked first
 	"leaveHolding: stopLeaving(status)":                   1, // the holding leave of an authorized writer
-	"stopReached: stopLeaving(status)":                    1, // a stop another project supplied, fenced per source sequence
 	"stopLeaving: ApplyStop":                              1, // apply the stop before leaving its issue
 	"verificationPark: ApplyStop":                         1, // the controller's park keeps the issue's phase
 	"managingParentPark: ApplyStop":                       1, // R35's park holds what is beneath the child (R36), sparing the child
-	"ApplyStop: MarkStopped":                              1, // the one workflow write of a stop source
+	"applyStop: MarkStopped":                              1, // the one workflow write of a stop source
+
+	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a stop another project supplied, fenced per source sequence
+	"stopReached: ApplyStop":                              1, // an issue at done here that Dispatch shows open is marked, not left again
+	"stopBeneathUnrecorded: MarkStopped":                  1, // a stop naming an issue this project does not record marks the trees beneath it
 }
 
 func TestTheStopDoorsAreTheAuthorizedOnes(t *testing.T) {

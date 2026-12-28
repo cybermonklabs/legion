@@ -904,7 +904,9 @@ func continueEarlierTester(t *testing.T, verdict string) {
 		switch r.URL.Path {
 		case "/api/v2/issues/" + issue + "/workflow/import/continuation":
 			body, err := io.ReadAll(r.Body)
-			var input struct{ Attempt dispatch.TaskImportAttempt `json:"attempt"` }
+			var input struct {
+				Attempt dispatch.TaskImportAttempt `json:"attempt"`
+			}
 			if err != nil || json.Unmarshal(body, &input) != nil || input.Attempt.ID != id || input.Attempt.TeamRun != team ||
 				len(input.Attempt.Launches) != 1 || input.Attempt.Launches[0].Number != 3 || input.Attempt.Launches[0].Session != session {
 				t.Errorf("wrong continuation lookup: %s, %v", body, err)

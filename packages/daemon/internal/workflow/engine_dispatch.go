@@ -159,7 +159,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if staleOwnEcho(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || kept {
+	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact, resumed); err != nil || kept {
 		return intake.Result{}, err
 	}
 	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
@@ -206,7 +206,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.DispatchUser() != "" || controllerStatusWrite(fact), kept...)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.DispatchUser() != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -287,10 +287,10 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return false, nil
 		}
 	}
-	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true)
+	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact))
 }
 
-func runsNextChange(issue record.Issue) bool {
+func RunsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
 }
 
@@ -303,7 +303,7 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 // controllerStatusWrite is a status move the project's controller made: the daemon's own write the
 // controller asked for, or a move Dispatch itself attributed to the controller's session.
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
-	return fact.DaemonActor && fact.Requester == claim.RoleController || fact.ControllerStatusMove
+	return fact.ControllerMove() || fact.ControllerStatusMove
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: a person's own move, the daemon's own move a
@@ -314,6 +314,35 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return issue.StoppedBy != "" && fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
 		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+}
+
+// StoppedTodoEvent identifies a decoded Dispatch event of a stopped issue that resumes it when its
+// handlers apply it: the event shows its own status change, so no earlier move stands in for it.
+func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
+	return fact.StatusChanged && authorizedStoppedTodo(issue, fact)
+}
+
+// stopSeq is the Dispatch sequence of the issue's own status event that a person's or the
+// controller's stop applies: the by_seq Dispatch's notice of that stop carries to each open
+// descendant. A listing and the daemon's own write prove it as StatusMoveSeq; an event that shows
+// its own status change is that event. Zero where the fact proves neither.
+func stopSeq(fact intake.DispatchIssue) int64 {
+	if fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq {
+		return fact.StatusMoveSeq
+	}
+	if fact.StatusChanged && !fact.Observed {
+		return fact.Seq
+	}
+	return 0
+}
+
+// labelStopSeq is the sequence of the event that removed the issue's label: a delivered event that
+// first shows the label gone. A listing does not say which event removed it.
+func labelStopSeq(fact intake.DispatchIssue) int64 {
+	if fact.Observed {
+		return 0
+	}
+	return fact.Seq
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -332,7 +361,11 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog})
+		in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact)}
+		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
+			return err == nil, err
+		}
+		return true, e.ApplyStop(ctx, tx, issue, in)
 	case resumesPark(issue, fact):
 		issue.Status = fact.Status
 		if fact.Status == "todo" {
@@ -359,8 +392,12 @@ func (e *Engine) managingParentPark(ctx context.Context, tx pgx.Tx, issue record
 	if !fact.ManagingParentPark || fact.Status != "backlog" || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
-	if err := e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog,
-		LeaveStatus: fact.Status, SparesIssue: true}); err != nil {
+	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact),
+		LeaveStatus: fact.Status, SparesIssue: true}
+	if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
+		return err == nil, err
+	}
+	if err := e.ApplyStop(ctx, tx, issue, in); err != nil {
 		return false, err
 	}
 	return true, e.leave(ctx, tx, issue, fact.Status, movedBy(fact))
@@ -378,8 +415,8 @@ func personMovesToTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && fact.DispatchUser() != "" && (fact.StatusChanged || statusMoved(&issue, fact))
 }
 
-func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) {
+func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, resumed bool) (bool, error) {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || resumed {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)

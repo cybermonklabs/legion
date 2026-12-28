@@ -164,7 +164,7 @@ func TestAnOrdinaryCloseIsNotACancellation(t *testing.T) {
 	// at the moment of the close, one directly beneath and one beneath a closed child. Without
 	// them, a predicate that fanned out on EVERY issue.closed would also notify nobody.
 	for _, key := range []string{beneath, underClosed} {
-		if open := f.rig.issueStatus(t, key); open == "done" || open == "icebox" {
+		if open := f.rig.issueStatus(t, key); open == "done" {
 			t.Fatalf("premise: %s stands %s at the close, want it open so a wrong predicate has someone to notify", key, open)
 		}
 	}
@@ -287,7 +287,7 @@ func TestAFoldReachesTheOpenGrandchildBeneathAClosedChild(t *testing.T) {
 	closedChild := f.rig.issueIn(t, brokerTestProject, f.child, "in_progress", "legion")
 	openUnderClosed := f.rig.issueIn(t, legionOtherProject, closedChild, "in_progress", "legion")
 	f.rig.moveAsPerson(t, closedChild, "done")
-	if got := f.rig.issueStatus(t, openUnderClosed); got == "done" || got == "icebox" {
+	if got := f.rig.issueStatus(t, openUnderClosed); got == "done" {
 		t.Fatalf("premise: %s stands %s, want it open beneath the closed %s", openUnderClosed, got, closedChild)
 	}
 	// Adding children wrote events on the child, so the sequence the fold read at seed time is
@@ -302,17 +302,17 @@ func TestAFoldReachesTheOpenGrandchildBeneathAClosedChild(t *testing.T) {
 	}
 }
 
-// TestTheCrossProjectWalkReachesWhatTheLocalStopReaches is the cross-project twin of
+// TestTheWalkPassesAClosedIntermediateInEveryProject is the Dispatch twin of
 // TestTheLocalStopPassesAClosedIntermediate (daemon/internal/workflow): the same shape, root X
 // stopped, a closed child, an open issue beneath it. The two halves live in two Go modules, so they
-// are two test files; together they show one answer for one tree.
+// are two test files. Every open row beneath a closed child gets a notice, whatever its project:
+//   - beneath a closed child of X's own project, an open issue of X's project, which X's own daemon
+//     also reaches through the closed child (the local twin measures that walk);
+//   - beneath the same closed child, an open issue of another project;
+//   - beneath a closed child of ANOTHER project, an open issue of that project.
 //
-//   - beneath a closed child of X's own project, an open issue of X's project is NOT notified: X's
-//     own daemon reaches it, through the closed child, which the local twin measures;
-//   - beneath the same closed child, an open issue of another project IS notified;
-//   - beneath a closed child of ANOTHER project, an open issue of that project IS notified, because
-//     no daemon's walk starts from a closed row that was not notified.
-func TestTheCrossProjectWalkReachesWhatTheLocalStopReaches(t *testing.T) {
+// The closed children are passed through and not notified.
+func TestTheWalkPassesAClosedIntermediateInEveryProject(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
 	seedProject(t, rig.brokerTokenRig, legionOtherProject, "Other")
@@ -326,10 +326,10 @@ func TestTheCrossProjectWalkReachesWhatTheLocalStopReaches(t *testing.T) {
 		rig.moveAsPerson(t, key, "done")
 	}
 	rig.moveAsPerson(t, root, "backlog")
-	want := []string{foreignUnder, foreignUnderForeign}
+	want := []string{localUnder, foreignUnder, foreignUnderForeign}
 	slices.Sort(want)
 	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
-		t.Fatalf("the backlog of %s notified %v, want exactly %v: %s is reached by %s's own walk, and the closed %s and %s are passed through, not notified",
-			root, got, want, localUnder, brokerTestProject, closedLocal, closedForeign)
+		t.Fatalf("the backlog of %s notified %v, want exactly %v: every open row beneath the closed %s and %s, and not those closed children",
+			root, got, want, closedLocal, closedForeign)
 	}
 }

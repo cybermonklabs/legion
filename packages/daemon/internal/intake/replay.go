@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -256,4 +258,53 @@ func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) e
 
 func closedByAnotherReplay(id int64) error {
 	return fmt.Errorf("give-up %d was closed by another replay while this one ran", id)
+}
+
+const settledByIntake = "intake"
+
+func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPool, handlers []Handler, issue DispatchIssue) error {
+	if issue.Observed || issue.Seq <= 0 {
+		return nil
+	}
+	project, _, _ := strings.Cut(issue.Key, "-")
+	var open []record.IntakeFailure
+	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		open, err = record.NewStore().OpenGiveUpsUnder(ctx, tx, spec.Project, dispatchConsumerName(spec.Project), []string{
+			subjectforms.IssueTopicPrefix + issue.Key + ".", subjectforms.IssueTopicPrefix + project + "." + issue.Key + "."})
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the open give-ups of %s's events: %w", issue.Key, err)
+	}
+	gaps := &GiveUps{pool: pool, spec: spec, handlers: handlers}
+	replaying, _ := ctx.Value(replayCloseKey{}).(replayClose)
+	for _, given := range open {
+		if given.ID == replaying.id {
+			continue
+		}
+		if key, _, _ := subjectforms.IssueEventKey(given.Subject); key != issue.Key {
+			continue
+		}
+		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload, nil)
+		earlier, ok := decoded.Fact.(DispatchIssue)
+		if err != nil || !ok || earlier.Seq >= issue.Seq {
+			continue
+		}
+		answer, err := gaps.Replay(ctx, record.IntakeSelector{ID: given.ID}, settledByIntake)
+		var closed *record.IntakeGiveUpClosedError
+		if errors.As(err, &closed) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("replay give-up %d, the event of %s at %d, before its event at %d: %w", given.ID, issue.Key, earlier.Seq, issue.Seq, err)
+		}
+		for _, replayed := range answer.Replayed {
+			if replayed.Outcome == ReplayFailed {
+				return fmt.Errorf("replay give-up %d, the event of %s at %d, before its event at %d: %s", given.ID, issue.Key, earlier.Seq, issue.Seq, replayed.Error)
+			}
+			spec.Logger.Info("intake: an issue's event settled the event of that issue intake gave up on before it",
+				"issue", issue.Key, "seq", issue.Seq, "given_up_seq", earlier.Seq, "record", given.ID, "outcome", string(replayed.Outcome))
+		}
+	}
+	return nil
 }

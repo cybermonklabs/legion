@@ -49,6 +49,26 @@ func publishedNoticeRow(resendOf string) string {
 		  "close_seq": 2, "result_event": 22, "result_seq": 3, "result_id": "3b241101-e2bb-4255-8caf-4136c566a962"}}', 0, now(), '')`
 }
 
+// publishedNoticeCopyMark is the mark the exception path writes in the transaction that queues the
+// first copy of row 7 (daemon's reholdMark, source envoy-exception): the copy's 72 hours run from it.
+const publishedNoticeCopyMark = `insert into processed_events (source, event_id) values ('envoy-exception', 'legion-outbox:7#0')`
+
+// The SQLSTATEs the way back refuses with: a proof kept within 72 hours, and a copy queued within
+// its 72 hours.
+const (
+	wayBackUnexpiredProof = "LGW01"
+	wayBackQueuedCopy     = "LGW02"
+)
+
+// refusedWith answers the SQLSTATE of the PostgreSQL error err carries, "" for none.
+func refusedWith(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
+}
+
 // publishedNoticePayloadStore is an empty store migrated through the payload's migration.
 func publishedNoticePayloadStore(t *testing.T) *Store {
 	t.Helper()
@@ -96,7 +116,7 @@ func TestThePublishedNoticePayloadWayBackRefusesAnUnexpiredProof(t *testing.T) {
 	st := publishedNoticePayloadStore(t)
 	execAll(t, st, publishedNoticeProof)
 	back := wayBackOf(t, publishedNoticePayloadVersion, publishedNoticePayloadRelease)
-	if err := runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "keeps its proof") {
+	if err := runWayBack(t, st, back); refusedWith(err) != wayBackUnexpiredProof {
 		t.Fatalf("the way back beside an unexpired proof returned %v; want it refused", err)
 	}
 	if got := rowsAsText(t, st, `select payload->>'issue' from processed_events where source = 'outbox-notice-published'`); !slices.Equal(got, []string{"LEGION-2"}) {
@@ -107,15 +127,15 @@ func TestThePublishedNoticePayloadWayBackRefusesAnUnexpiredProof(t *testing.T) {
 	}
 }
 
-// TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy: a queued copy of a closed-child check notice
-// names the row it copies, which the release before refuses to read, so the way back refuses while
-// one waits and keeps it.
+// TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy: a copy of a closed-child check notice
+// queued within 72 hours names the row it copies, which the release before refuses to read, so the
+// way back refuses while one waits and keeps it.
 func TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy(t *testing.T) {
 	t.Parallel()
 	st := publishedNoticePayloadStore(t)
-	execAll(t, st, publishedNoticeRow("7"))
+	execAll(t, st, publishedNoticeRow("7"), publishedNoticeCopyMark)
 	back := wayBackOf(t, publishedNoticePayloadVersion, publishedNoticePayloadRelease)
-	if err := runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "re-held copy") {
+	if err := runWayBack(t, st, back); refusedWith(err) != wayBackQueuedCopy {
 		t.Fatalf("the way back beside a queued copy returned %v; want it refused", err)
 	}
 	if got := rowsAsText(t, st, `select payload->>'resend_of' from outbox where kind = 'notice'`); !slices.Equal(got, []string{"7"}) {
@@ -124,24 +144,26 @@ func TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy(t *testing.T) {
 }
 
 // TestThePublishedNoticePayloadWayBackRunsOnceTheProofAndTheCopyHaveSettled: the way back refuses
-// while either an unexpired proof or a queued copy is owed, and runs once both have settled: the
-// proof past its 72 hours, the copy published. The original row of a closed-child check notice,
-// which the release before reads, holds nothing back, and it and the key stay.
+// while an unexpired proof or a copy within its 72 hours is owed, and runs once both have settled
+// with time alone, whether or not a daemon ever delivers the copy: the proof past its 72 hours, and
+// the copy past the 72 hours from its mark, which this release drops unpublished. It deletes the
+// lapsed copy and one with no mark, and keeps the original row, which the release before reads, and
+// the key.
 func TestThePublishedNoticePayloadWayBackRunsOnceTheProofAndTheCopyHaveSettled(t *testing.T) {
 	t.Parallel()
 	st := publishedNoticePayloadStore(t)
-	execAll(t, st, publishedNoticeProof, publishedNoticeRow("7"), publishedNoticeRow(""))
+	execAll(t, st, publishedNoticeProof, publishedNoticeRow("7"), publishedNoticeCopyMark, publishedNoticeRow("8"), publishedNoticeRow(""))
 	back := wayBackOf(t, publishedNoticePayloadVersion, publishedNoticePayloadRelease)
-	if err := runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "keeps its proof") {
+	if err := runWayBack(t, st, back); refusedWith(err) != wayBackUnexpiredProof {
 		t.Fatalf("the way back beside an unexpired proof and a queued copy returned %v; want it refused for the proof", err)
 	}
 	execAll(t, st, `update processed_events set processed_at = now() - interval '73 hours' where source = 'outbox-notice-published'`)
-	if err := runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "re-held copy") {
-		t.Fatalf("the way back once the proof expired, beside the queued copy, returned %v; want it refused for the copy", err)
+	if err := runWayBack(t, st, back); refusedWith(err) != wayBackQueuedCopy {
+		t.Fatalf("the way back once the proof expired, beside the copy queued within 72 hours, returned %v; want it refused for the copy", err)
 	}
-	execAll(t, st, `delete from outbox where kind = 'notice' and payload ? 'resend_of'`)
+	execAll(t, st, `update processed_events set processed_at = now() - interval '73 hours' where source = 'envoy-exception'`)
 	if err := runWayBack(t, st, back); err != nil {
-		t.Fatalf("the way back once the proof expired and the copy was published: %v", err)
+		t.Fatalf("the way back once the proof expired and the copy lapsed: %v", err)
 	}
 	if got := rowsAsText(t, st, `select column_name::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'processed_events' and column_name = 'payload'`); len(got) != 0 {

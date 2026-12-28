@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -97,6 +102,16 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	if s.refuseIfStaleClaimFailure(w, r, now) {
 		return
 	}
+	ended, err := s.memberWorkEnded(r.Context(), c)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the claim's issue and tree root to mint grant")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		return
+	}
+	if ended != "" {
+		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", ended)
+		return
+	}
 	grant, err := s.grants.Mint(c)
 	if err != nil {
 		s.log.Error("api: mint claim grant", "error", err)
@@ -104,6 +119,69 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		return
 	}
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
+}
+
+// memberWorkEnded names why a tree member's claim may no longer work, or "" when it may. Its issue
+// has left the workflow, or its tree's root closed done and lingers. Dispatch's verified close can
+// pass while a child's done has not reached the record, so the child's old run is still live at the
+// root's close; the root's leave queues each member's end_session, and until that row runs the old
+// run could otherwise mint a grant. The answer is the one that claim gets once its session ends. A
+// tree root's own claims are left to their own fences, and the workers the linger keeps are spared
+// as workflow's beginLinger spares them: an open retro of the tree, and the worker of an open
+// production check of the issue.
+func (s *server) memberWorkEnded(ctx context.Context, c supervise.Claim) (string, error) {
+	if s.pool == nil || s.records == nil || c.Issue == "" || c.Issue == c.Tree {
+		return "", nil
+	}
+	var ended string
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := s.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		root, err := s.records.Issue(ctx, tx, c.Tree)
+		if err != nil {
+			return err
+		}
+		switch {
+		case !record.InWorkflow(*issue):
+			ended = fmt.Sprintf("%s has left the workflow (phase %s, status %s), so the work of %s ended and no grant is minted for it",
+				c.Issue, issue.Phase, issue.Status, c.Token)
+		case root != nil && root.Lingers() && (root.Status == record.DoneStatus || root.DispatchStatus == record.DoneStatus):
+			ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
+		default:
+			return nil
+		}
+		spared, err := s.lingerKeeps(ctx, tx, *issue, c.Token)
+		if spared {
+			ended = ""
+		}
+		return err
+	})
+	return ended, err
+}
+
+func (s *server) lingerKeeps(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token) (bool, error) {
+	retros, err := s.records.OpenRetrosOfTree(ctx, tx, issue.Tree)
+	if err != nil {
+		return false, err
+	}
+	for _, retro := range retros {
+		if retro.Agent == token {
+			return true, nil
+		}
+	}
+	checks, err := s.records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	for _, check := range checks {
+		worker, err := record.CheckWorker(ctx, s.records, tx, issue.Key, issue.Project, check)
+		if err != nil || worker == token {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, supervise.Claim, bool, error) {

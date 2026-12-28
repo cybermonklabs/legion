@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -86,38 +87,78 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
-// DeliverRunAtMerge records the open run's delivery at the first of pulls that no earlier run
-// delivered. The caller passes the pull requests Dispatch's workflow snapshot shows merged into a
-// protected branch for an issue with a delivered attempt. A pull request opened after the GitHub
-// intake was retired has no pull_requests row, so the snapshot stands in for it, and the time is the
-// daemon's clock: the snapshot carries no merge time. DeliverFlowRun takes one delivery per run and
-// refuses a pull request an earlier run of the issue delivered, so a replay records nothing more.
+// DeliverRunAtMerge records the open run's delivery at the one pull request of pulls that can be this
+// run's. The caller passes the pull requests Dispatch's workflow snapshot shows merged into a protected
+// branch for an issue with a delivered attempt. A pull request opened after the GitHub intake was
+// retired has no pull_requests row, so the snapshot stands in for it, and the time is the daemon's
+// clock. The snapshot carries no merge time and links no pull request to an attempt or a run, so each
+// read records when the daemon first saw each merge, whether a run is open or not. A pull request is
+// this run's only where mergeOfRun says so; where more than one is, the match is ambiguous and gets no
+// credit. DeliverFlowRun takes one delivery per run and refuses a pull request an earlier run of the
+// issue delivered.
 func (e *Engine) DeliverRunAtMerge(ctx context.Context, tx pgx.Tx, key string, pulls []record.PullRequest) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
+	for _, pr := range pulls {
+		pr.Issue = key
+		if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, pr, e.now()); err != nil {
+			return err
+		}
+	}
 	run, err := e.store.OpenFlowRunOf(ctx, tx, *issue)
 	if err != nil || run == nil || run.DeliveredAt != nil {
 		return err
 	}
+	var ofRun []record.PullRequest
 	for _, pr := range pulls {
 		pr.Issue = key
-		otherRepo := ""
-		if partner, renamed := e.cfg.RepositoryRenames.Partner(pr.Repo); renamed {
-			otherRepo = partner.String()
-		}
-		delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, *issue, pr, e.now(), otherRepo)
-		if err != nil {
+		if of, err := e.mergeOfRun(ctx, tx, *issue, *run, pr); err != nil {
 			return err
-		}
-		if delivered {
-			e.logOnCommit(ctx, "flow: delivery judged", "issue", key, "run", run.ID,
-				"pull_request", prName(pr.Repo, pr.Number), "verdict", "delivered", "reason", "dispatch-snapshot-protected-merge")
-			return nil
+		} else if of {
+			ofRun = append(ofRun, pr)
 		}
 	}
+	if len(ofRun) != 1 {
+		e.logOnCommit(ctx, "flow: delivery judged", "issue", key, "run", run.ID, "pull_requests_of_run", len(ofRun),
+			"verdict", "not-delivered", "reason", "dispatch-snapshot-no-single-merge-of-run")
+		return nil
+	}
+	pr := ofRun[0]
+	if delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, *issue, pr, e.now(), e.renamePartner(pr.Repo)); err != nil || !delivered {
+		return err
+	}
+	e.logOnCommit(ctx, "flow: delivery judged", "issue", key, "run", run.ID,
+		"pull_request", prName(pr.Repo, pr.Number), "verdict", "delivered", "reason", "dispatch-snapshot-protected-merge")
 	return nil
+}
+
+// mergeOfRun reports whether pr, which Dispatch's snapshot of issue shows merged, can be the delivery of
+// run. The daemon must have first seen the merge in the run: not before it began, nor before the flow
+// record (legacy). And the daemon must hold pr as issue's: its link names no other issue and was not
+// refused as a fork's or another issue's, and no GitHub-era row of it names another issue.
+func (e *Engine) mergeOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.FlowRun, pr record.PullRequest) (bool, error) {
+	legacy, observedInRun, err := e.store.FlowMergeObservation(ctx, tx, issue.Project, pr, run.BeganAt, e.renamePartner(pr.Repo))
+	if err != nil || legacy || !observedInRun {
+		return false, err
+	}
+	link, err := ghrepo.Under(e.cfg.RepositoryRenames, pr.Repo, func(name string) (*record.PullRequestLink, error) {
+		return e.store.PullRequestLinkOf(ctx, tx, name, pr.Number)
+	})
+	if err != nil || link != nil && (link.Issue != issue.Key || link.Refused.OutOfSet()) {
+		return false, err
+	}
+	row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.Repo, pr.Number)
+	return err == nil && (row == nil || row.Issue == issue.Key), err
+}
+
+// renamePartner is the other name of repo where the configuration renames it, else "".
+func (e *Engine) renamePartner(repo string) string {
+	if partner, renamed := e.cfg.RepositoryRenames.Partner(repo); renamed {
+		return partner.String()
+	}
+	return ""
 }
 
 // CloseDelivered queues the close of an issue that Dispatch shows delivered with its checks passed, unless a status write of it still waits.
@@ -133,6 +174,8 @@ func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status stri
 	if stored != nil {
 		issue = *stored
 	}
-	issue.Status = status
+	// status is Dispatch's own status in the snapshot. The close request names it as the status it
+	// closes over, where e.status reads Dispatch's status, not the workflow's.
+	issue.DispatchStatus = status
 	return e.status(ctx, tx, issue, record.DoneStatus, "")
 }

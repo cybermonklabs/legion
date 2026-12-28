@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -183,6 +185,151 @@ func TestAStopHoldsAQueuedRootBeneathItUntilItsOwnMove(t *testing.T) {
 	}
 }
 
+func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t *testing.T) {
+	t.Parallel()
+	const (
+		beneathClosed  = "LEGION-8"
+		closedLeaf     = "LEGION-9"
+		unshownOpen    = "LEGION-10"
+		unshownDone    = "LEGION-11"
+		mirrorReopened = "LEGION-12"
+		mirrorClosed   = "LEGION-13"
+		mirrorOlder    = "LEGION-14"
+	)
+	mirrorOf := func(t *testing.T, pool *pgxpool.Pool, keys ...string) map[string]record.DispatchIssueRow {
+		t.Helper()
+		rows := map[string]record.DispatchIssueRow{}
+		inTx(t, pool, func(tx pgx.Tx) {
+			read, err := record.NewStore().DispatchIssuesOf(context.Background(), tx, keys)
+			if err != nil {
+				t.Fatalf("read the mirror of %v: %v", keys, err)
+			}
+			for _, row := range read {
+				rows[row.Key] = row
+			}
+		})
+		return rows
+	}
+	for _, reopened := range []bool{false, true} {
+		for _, stopped := range []string{ownerRoot, ownerChild} {
+			t.Run(fmt.Sprintf("the stop of %s, the closed issue reopened to icebox: %t", stopped, reopened), func(t *testing.T) {
+				t.Parallel()
+				rig := seedStopTree(t, func(issues map[string]*record.Issue) {
+					issues[beneathClosed] = ownedMember(beneathClosed, ownerGrandchild, "G", phase.Implementing, "in_progress")
+					issues[closedLeaf] = ownedMember(closedLeaf, ownerChild, "H", phase.Verifying, "testing")
+					issues[unshownOpen] = ownedMember(unshownOpen, ownerChild, "I", phase.Implementing, "in_progress")
+					issues[unshownOpen].DispatchStatus = ""
+					issues[unshownDone] = ownedMember(unshownDone, ownerChild, "J", phase.Done, record.DoneStatus)
+					issues[unshownDone].DispatchStatus = ""
+					issues[mirrorReopened] = ownedMember(mirrorReopened, ownerChild, "K", phase.Done, record.DoneStatus)
+					issues[mirrorClosed] = ownedMember(mirrorClosed, ownerChild, "L", phase.Implementing, "in_progress")
+					issues[mirrorOlder] = ownedMember(mirrorOlder, ownerChild, "M", phase.Implementing, "in_progress")
+					issues[mirrorOlder].LastDispatchSeq = 3
+				})
+				ticked := []string{mirrorReopened, mirrorClosed, mirrorOlder}
+				rows := map[string]record.Issue{}
+				for _, key := range ticked {
+					rows[key] = issue(t, rig.pool, key)
+				}
+				observed := []intake.IssueStatus{
+					{Key: mirrorReopened, Project: testProject, Status: "icebox", Seq: 2, Parent: ownerChild},
+					{Key: mirrorClosed, Project: testProject, Status: record.DoneStatus, Seq: 2, Parent: ownerChild},
+					{Key: mirrorOlder, Project: testProject, Status: record.DoneStatus, Seq: 2, Parent: ownerChild},
+				}
+				applyAsTheDaemon(t, rig.pool, rig.admission, "controller", "tick-rereads", intake.ControllerTick{Observed: observed}, rig.engine)
+				mirrored := mirrorOf(t, rig.pool, ticked...)
+				for _, seen := range observed {
+					row, was, now := mirrored[seen.Key], rows[seen.Key], issue(t, rig.pool, seen.Key)
+					if row.Status != seen.Status || row.Seq != seen.Seq {
+						t.Fatalf("premise: the mirror of %s after the controller's tick holds %q at %d; want the tick's %q at %d", seen.Key, row.Status, row.Seq, seen.Status, seen.Seq)
+					}
+					if now.Status != was.Status || now.Phase != was.Phase || now.DispatchStatus != was.DispatchStatus || now.LastDispatchSeq != was.LastDispatchSeq {
+						t.Fatalf("premise: the record of %s after the controller's tick stands at %s/%s, Dispatch's %q at %d; want it as before the tick, %s/%s, Dispatch's %q at %d",
+							seen.Key, now.Phase, now.Status, now.DispatchStatus, now.LastDispatchSeq, was.Phase, was.Status, was.DispatchStatus, was.LastDispatchSeq)
+					}
+				}
+				closed := issue(t, rig.pool, ownerGrandchild)
+				rig.applyEvent("closed-by-a-person", intake.DispatchIssue{Key: ownerGrandchild, ResolvedRepo: closed.Repo, Seq: closed.LastDispatchSeq + 1,
+					Type: "issue.closed", Status: record.DoneStatus, Title: closed.Title, Rank: closed.Rank, Parent: ownerChild, PersonActor: "smoke", StatusChanged: true})
+				if got, open := issue(t, rig.pool, ownerGrandchild), issue(t, rig.pool, beneathClosed); got.Status != record.DoneStatus || got.StoppedBy != "" ||
+					!record.InWorkflow(open) {
+					t.Fatalf("premise: %s after its person's done stands at %s/%s stopped by %q, and %s beneath it at %s/%s; "+
+						"want the first closed with no stop and the second at work", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, beneathClosed, open.Phase, open.Status)
+				}
+				if reopened {
+					rig.personMove(ownerGrandchild, "icebox", false)
+					if got := issue(t, rig.pool, ownerGrandchild); got.Status != record.DoneStatus || got.DispatchStatus != "icebox" || got.StoppedBy != "" {
+						t.Fatalf("premise: %s after its person's icebox stands at %s, Dispatch's %s, stopped by %q; want it done here and icebox in Dispatch",
+							ownerGrandchild, got.Status, got.DispatchStatus, got.StoppedBy)
+					}
+				}
+				leaf := issue(t, rig.pool, closedLeaf)
+				rig.applyEvent("closed-by-the-controller", intake.DispatchIssue{Key: closedLeaf, ResolvedRepo: leaf.Repo, Seq: leaf.LastDispatchSeq + 1,
+					Type: "issue.closed", Status: record.DoneStatus, Title: leaf.Title, Rank: leaf.Rank, Parent: ownerChild, ActorSession: "ses-controller",
+					StatusRole: claim.RoleController, StatusChanged: true})
+				if got := issue(t, rig.pool, closedLeaf); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != record.DoneStatus {
+					t.Fatalf("premise: %s after the controller's own done stands at %s/%s, Dispatch's %s; want it verifying here and done in Dispatch",
+						closedLeaf, got.Phase, got.Status, got.DispatchStatus)
+				}
+				rig.personMove(stopped, "backlog", stopped == ownerRoot)
+				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: "",
+					mirrorReopened: stopped, mirrorClosed: "", mirrorOlder: stopped}
+				if reopened {
+					want[ownerGrandchild] = stopped
+				}
+				mirrored = mirrorOf(t, rig.pool, slices.Sorted(maps.Keys(want))...)
+				for _, key := range slices.Sorted(maps.Keys(want)) {
+					if got := issue(t, rig.pool, key); got.StoppedBy != want[key] {
+						t.Errorf("%s, at %s here, %q in Dispatch at %d and %q in the mirror at %d, is stopped by %q after the person's backlog of %s; want %q",
+							key, got.Status, got.DispatchStatus, got.LastDispatchSeq, mirrored[key].Status, mirrored[key].Seq, got.StoppedBy, stopped, want[key])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAStopFromAnotherProjectHoldsAMemberItsArchitectParkedWithoutASecondLeaveUntilItsOwnTodo(t *testing.T) {
+	t.Parallel()
+	rig := seedStopTree(t, nil)
+	rig.write(ownerGrandchild, "backlog", childArchitect)
+	parked := issue(t, rig.pool, ownerGrandchild)
+	if parked.Phase != phase.Done || parked.Status != "backlog" || parked.StoppedBy != "" {
+		t.Fatalf("premise: %s after its owning architect's backlog stands at %s/%s stopped by %q; want it parked at done in backlog with no stop",
+			ownerGrandchild, parked.Phase, parked.Status, parked.StoppedBy)
+	}
+	notices := func() int {
+		count := 0
+		for _, row := range effects(t, rig.pool) {
+			if notice, ok := row.payload.(record.Notice); ok && row.issue == ownerGrandchild && notice.Kind == "child-status" {
+				count++
+			}
+		}
+		return count
+	}
+	left := notices()
+	if result, err := applyRankedFact(t, t.Context(), rig.pool, "dispatch", "stop-of-another-project",
+		intake.StopReached{Issue: ownerGrandchild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 3}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
+		t.Fatalf("deliver the stop of OTHER-1 to %s: refusal %+v, error %v", ownerGrandchild, result.Refusal, err)
+	}
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" || got.Phase != phase.Done || got.Status != "backlog" || notices() != left {
+		t.Fatalf("%s after the stop of OTHER-1 stands at %s/%s stopped by %q with %d notices of its leave; want it held by OTHER-1 where its architect "+
+			"parked it, with the %d notices of that one leave", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, notices(), left)
+	}
+	rig.write(ownerGrandchild, "todo", childArchitect)
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" || got.Phase != phase.Done {
+		t.Fatalf("%s after its architect's todo stands at %s stopped by %q; want it still held by OTHER-1", ownerGrandchild, got.Phase, got.StoppedBy)
+	}
+	rig.personMove(ownerGrandchild, "backlog", false)
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" {
+		t.Fatalf("%s after its person's backlog is stopped by %q; want it still held by OTHER-1", ownerGrandchild, got.StoppedBy)
+	}
+	rig.personMove(ownerGrandchild, "todo", false)
+	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "" || got.Phase == phase.Done {
+		t.Fatalf("%s after its own person's todo stands at %s stopped by %q; want it back in the workflow with no stop", ownerGrandchild, got.Phase, got.StoppedBy)
+	}
+}
+
 func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *testing.T) {
 	t.Parallel()
 	type listing struct {
@@ -238,6 +385,48 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 			if got := issue(t, rig.pool, ownerRoot); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
 				t.Fatalf("the person's todo at %d left generation %d stopped by %q; want generation %d with no stop",
 					seq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoRoot(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{ownerChild, ownerRoot} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.mirrored = true
+			rig.personMove(ownerRoot, "backlog", true)
+			stopped := issue(t, rig.pool, key)
+			seq := stopped.LastDispatchSeq + 1
+			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{intake.ListedIssue(dispatch.IssueSummary{Key: key, Title: stopped.Title,
+				Status: "todo", Rank: stopped.Rank, Parent: stopped.Parent, HandedOver: stopped.HandedOver, LastSeq: seq, ResolvedRepo: stopped.Repo})}, 1, 1, true)
+			if listed := issue(t, rig.pool, key); listed.StoppedBy != ownerRoot || listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
+				t.Fatalf("premise: the listing left %s showing %s at %d stopped by %q; want todo at %d recorded with the stop of %s kept",
+					key, listed.DispatchStatus, listed.LastDispatchSeq, listed.StoppedBy, seq, ownerRoot)
+			}
+			move := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: stopped.Title, Rank: stopped.Rank,
+				Parent: deref(stopped.Parent), HandedOver: stopped.HandedOver, ResolvedRepo: stopped.Repo, ActorSession: "ses-controller",
+				StatusRole: claim.RoleController, StatusChanged: true}
+			rig.applyEvent("the-controllers-todo", move)
+			once := issue(t, rig.pool, key)
+			starts := len(startsOf(t, rig.pool, key))
+			rig.applyEvent("the-controllers-todo-under-another-envelope", move)
+			got := issue(t, rig.pool, key)
+			if key == ownerRoot {
+				if got.StoppedBy != ownerRoot || got.Generation != stopped.Generation {
+					t.Fatalf("the controller's own todo of the stopped root left it at generation %d stopped by %q; want the stop of %s kept at generation %d",
+						got.Generation, got.StoppedBy, ownerRoot, stopped.Generation)
+				}
+				return
+			}
+			if once.StoppedBy != "" {
+				t.Fatalf("the controller's own todo at the listed todo's sequence %d left %s stopped by %q; want its stop cleared", seq, key, once.StoppedBy)
+			}
+			if got.StoppedBy != "" || got.Generation != once.Generation || got.Phase != once.Phase || len(startsOf(t, rig.pool, key)) != starts {
+				t.Fatalf("the second delivery of the controller's todo moved %s from %s generation %d with %d starts to %s generation %d with %d starts, stopped by %q; "+
+					"want it resumed once", key, once.Phase, once.Generation, starts, got.Phase, got.Generation, len(startsOf(t, rig.pool, key)), got.StoppedBy)
 			}
 		})
 	}
@@ -401,6 +590,7 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	rig.personMove(ownerChild, "backlog", false)
 	rig.personMove(ownerChild, "todo", false)
 	settleOwedPasses(t, rig.pool, rig.admission)
+	rig.admitReadChild(ownerChild)
 	child := issue(t, rig.pool, ownerChild)
 	childPlanner := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
 		return start.role == claim.RolePlanner && start.claimable
@@ -585,6 +775,22 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	}
 }
 
+// recordedMerge records that the change of key merged: its pull request on the issue's branch,
+// merged. The resume these tests assert is E6's next-change route (workflow.RouteRequest,
+// merge_read.go): a person's todo on a stopped issue starts its next change only once a merge is on
+// record, which E6's source tests set up first (mnwClosedRoot with mnwStarted; rcPullRequest with
+// rcMerge). Without one, the todo is a plain readmission with no change.
+func (r *ownerRig) recordedMerge(key string, number int) {
+	r.t.Helper()
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPullRequest(r.t.Context(), tx, record.PullRequest{State: record.PullRequestMerged, Issue: key,
+			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: fmt.Sprintf("head-%d", number),
+			MergeSHA: fmt.Sprintf("merge-%d", number), MergedAt: fixedNow, Failing: []string{}}); err != nil {
+			r.t.Fatalf("record the merged pull request #%d of %s: %v", number, key, err)
+		}
+	})
+}
+
 func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, func(issues map[string]*record.Issue) {
@@ -618,6 +824,7 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 		}
 		requestID = id
 	})
+	rig.recordedMerge(ownerRoot, 21)
 	rig.moveBy(ownerRoot, "backlog", true, "controller")
 	stopped := issue(t, rig.pool, ownerRoot)
 	before := openRequests()
@@ -697,6 +904,7 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	rig.recordedMerge(ownerChild, 31)
 	oldReason := reasonRow{generation: 1, kind: record.DefectKindCheck, result: "result-1", carriedBy: 2, open: true}
 	if rows := reasonRows(t, rig.pool, ownerChild); !reflect.DeepEqual(rows, []reasonRow{oldReason}) {
 		t.Fatalf("premise: the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", ownerChild, rows)

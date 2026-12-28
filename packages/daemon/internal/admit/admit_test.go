@@ -873,7 +873,7 @@ func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until})
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 1}, 1)}, 1, 1, true)
 	readmitted := issue(t, pool, "LEGION-LINGER")
 	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Admitted || readmitted.Status != "in_progress" {
 		t.Fatalf("reconciled root = %#v, want generation 4, admitted, and no linger", readmitted)
@@ -891,7 +891,7 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 		NextChange: 3, NextChanges: 1, MergerCompletionOwed: true})
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 1}, 1)}, 1, 1, true)
 	readmitted := issue(t, pool, "LEGION-LINGER")
 	if readmitted.Generation != 4 || readmitted.NextChange != 0 || readmitted.MergerCompletionOwed {
 		t.Fatalf("re-admitted root = generation %d, next change %d, merger completion owed %v; want generation 4, no change open and nothing owed",
@@ -928,7 +928,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	})
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 1}, 1)}, 1, 1, true)
 
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

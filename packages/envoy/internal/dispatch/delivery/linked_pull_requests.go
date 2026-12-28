@@ -12,7 +12,7 @@ func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	` + linkedPullsTerm(storedIssueLinkURLs,
 		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
-		"not "+attributionHeld("link.repo"))
+		"not "+attributionNamed("link.repo"))
 }
 
 func linkedPullsTerm(urls, repoJoin, otherRepo string) string {

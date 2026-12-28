@@ -23,30 +23,42 @@
 -- 500 ms lock wait.
 --
 -- The release before names no payload in any statement, so it reads and writes processed_events alike
--- with the column there or gone. Its outbox refuses to decode a re-held copy of a closed-child check
--- notice (one that names the row it copies, resend_of), and it cannot re-hold a closed-child notice
--- whose proof a key keeps. So the way back refuses, before it drops anything, while a key published
--- within 72 hours keeps a proof or a copy waits in the outbox; once the proofs are past their 72 hours
--- and this release's daemon has published the copies, it drops the check, the column and the version.
--- Run it with every daemon sharing the database stopped. A repeated way back is safe.
+-- with the column there or gone, and it reads an original closed-child check notice row as this
+-- release does. It cannot take two things: a re-held copy, a closed-child check notice that names the
+-- row it copies (resend_of), which its outbox refuses to decode; and the exception of a closed-child
+-- notice's publish, which it refuses and this release re-holds from the proof the key keeps. A proof
+-- is kept again at each publish attempt and expires 72 hours after the last one. A copy lapses 72
+-- hours after the exception that queued it, timed by its mark (source envoy-exception, event
+-- legion-outbox:<row>#<count it copies from>, never deleted), and this release drops a lapsed copy
+-- unpublished at its next attempt (daemon's closedChildCopyLapsed). So the way back refuses, before it
+-- changes anything, with SQLSTATE LGW01 while a proof was kept within 72 hours, and with LGW02 while
+-- a copy queued within 72 hours waits. With every daemon of the database stopped nothing keeps a proof
+-- or queues a copy, so both refusals end at most 72 hours after the stop, whether or not a copy could
+-- ever be delivered. Then it deletes the lapsed copies, which this release would drop, and drops the
+-- check, the column and the version. Run it with every daemon sharing the database stopped. A
+-- repeated way back is safe.
 --
 -- begin;
 -- lock table processed_events in access exclusive mode;
--- lock table outbox in share mode;
+-- lock table outbox in exclusive mode;
 -- do $way_back$
 -- begin
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema()
 --       and table_name = 'processed_events' and column_name = 'payload') then
 --     if exists (select 1 from processed_events where source = 'outbox-notice-published'
 --         and payload is not null and processed_at >= now() - interval '72 hours') then
---       raise exception 'a closed-child check notice published within 72 hours keeps its proof for a re-hold that the release before cannot make: start this release''s daemon until 72 hours have passed since its last publish, stop every daemon of the database, then run this way back again';
+--       raise exception using errcode = 'LGW01', message = 'a closed-child check notice published within 72 hours keeps its proof for a re-hold the release before cannot make: run this way back again 72 hours after the last publish';
 --     end if;
 --   end if;
---   if exists (select 1 from outbox where kind = 'notice' and payload ? 'closed_child'
---       and coalesce((payload->>'resend_of')::bigint, 0) > 0) then
---     raise exception 'a re-held copy of a closed-child check notice waits in the outbox, and the release before refuses to read it: start this release''s daemon until it has published the copy, stop every daemon of the database, then run this way back again';
+--   if exists (select 1 from outbox o where o.kind = 'notice' and o.payload ? 'closed_child'
+--       and coalesce((o.payload->>'resend_of')::bigint, 0) > 0
+--       and exists (select 1 from processed_events m where m.source = 'envoy-exception'
+--         and m.event_id = 'legion-outbox:' || (o.payload->>'resend_of') || '#' || (coalesce((o.payload->>'resends')::int, 0) - 1)
+--         and m.processed_at >= now() - interval '72 hours')) then
+--     raise exception using errcode = 'LGW02', message = 'a re-held copy of a closed-child check notice queued within 72 hours waits, and the release before refuses to read it: run this way back again once it is published, dropped or 72 hours old';
 --   end if;
 -- end $way_back$;
+-- delete from outbox where kind = 'notice' and payload ? 'closed_child' and coalesce((payload->>'resend_of')::bigint, 0) > 0;
 -- alter table processed_events drop constraint if exists processed_events_payload_of_published_key;
 -- alter table processed_events drop column if exists payload;
 -- delete from schema_version where version = 20261228011817;

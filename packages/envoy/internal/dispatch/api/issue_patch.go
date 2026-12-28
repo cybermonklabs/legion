@@ -427,8 +427,46 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
+	// A write that may stop its issue is planned here, before any lock, because a stop locks more
+	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
+	// stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
+	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
+	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
+	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
+	// stop the plan misses.
+	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
+	mayPark := input.Status != nil && isBacklogStatus(status)
+	mayRemoveLegion := false
+	if input.Labels != nil && !carriesLegion(labels) {
+		var current []string
+		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
+			!errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+		mayRemoveLegion = carriesLegion(current)
+	}
+	mayStop := mayCancel || mayPark || mayRemoveLegion
+	// A status write takes the dependency locks when it can open or close an issue: a close, or a move
+	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
+	// above; a reopen this read misses is refused once the issue is locked. A blocker is met by its
+	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
+	// and must not commit between that read and the admission's commit. A move between two open
+	// statuses changes no blocker and no stop's open descendants, and takes none.
+	mayReopen := false
+	if input.Status != nil && !closes {
+		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`) from issues i where i.key = $1`, key).Scan(&mayReopen); err != nil &&
+			!errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+	}
+	// A planned stop takes the dependency locks that every parent write and every status write that
+	// opens or closes an issue takes, so no issue joins or leaves the stopped issue's open descendants
+	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
+	// label removal need not open or close its issue, so it takes them as a planned stop; without
+	// them a reparent under a closed descendant, whose owner the stop does not lock, could land
+	// between the stop's last read of its recipients and its commit.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission || fold != nil
+		input.RefuseOpenForeignChildren || closes || mayReopen || input.CheckAdmission || fold != nil || mayStop
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
@@ -511,6 +549,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	for _, below := range inheriting {
 		named = append(named, below.Key)
+	}
+	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
+	// sorted set of owners this write locks rather than being locked one at a time after it.
+	var stopOwners []string
+	if mayStop {
+		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, stopOwners...)
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
@@ -612,6 +660,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
+	// A status write that opens its issue holds the dependency locks (mayReopen). One that read its
+	// issue open before the locks, and finds it closed under them, holds none, so it is refused with
+	// 409 PARENT_CONTENDED and the retry plans the reopen.
+	if input.Status != nil && !dependencyWrite && (before.ClosedAt != nil || before.Status == "done") {
+		return issueWriteResult{}, errorf(apicode.ParentContended,
+			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
+	}
 	var reopen patchReopenDecision
 	if before.ClosedAt != nil {
 		fields := fieldsOnClosedIssue(call, before, componentsProvided,
@@ -704,7 +759,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.RefuseOpenForeignChildren {
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject, status); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1097,12 +1152,47 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	// The stop event and its cross-project notifications commit together. Queue the stop event
-	// first: the notifications use its sequence from the stopped issue's row.
-	// Read the recorded close disposition because both a reasoned close and a fold can cancel.
+	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
+	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
+	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
+	// stopping event is queued (appended above) because the notification's `by_seq` is that
+	// event's own sequence, read from the stopped issue's row when the notification inserts.
+	//
+	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
+	// write, and the close disposition this same write records on its `issue.closed` event, and
+	// nothing else. By the time it runs, a status move has passed `statusAuthority`, a label
+	// removal has passed `checkLegionLabelRemoval`, and a close has passed its own authorization:
+	// `judgeVerifiedClose` for a reasoned close, `authorizeChildFold` for a fold. So a write that
+	// was refused never reaches here, and a write that was permitted is not judged a second time.
+	//
+	// Cancellation is read from the recorded disposition rather than from `call.close.cancelled`
+	// because two writers cancel a close here and only one of them sets that flag: a fold carries
+	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
+	// descendants of a reasoned cancellation and leave a folded child's running.
+	//
+	// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
+	// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
+	// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
+	// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
+	// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
+	// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
+	// writer that skipped them would change the set here, and the stop is then refused the same way
+	// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 	if cause, stops := stopCauseOf(before, after, cancelled); stops {
-		stopEvents, err := s.queueCrossProjectStops(ctx, tx, ledger, actor, after, cause)
+		if !mayStop {
+			return issueWriteResult{}, errorf(apicode.ParentContended,
+				"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)
+		}
+		recipients, err := stopFanoutRecipients(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !slices.Equal(stopOwners, recipients) {
+			return issueWriteResult{}, errorf(apicode.ParentContended,
+				"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
+		}
+		stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
