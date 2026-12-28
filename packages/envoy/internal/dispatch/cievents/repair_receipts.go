@@ -319,6 +319,20 @@ const receiptAnswerSearchShare = 4
 // times the stored answer.
 const receiptAnswerClockSkew = 5 * time.Minute
 
+func (s *RepairStep) claimLease() time.Duration {
+	if s.ClaimLease > 0 {
+		return s.ClaimLease
+	}
+	return CIRepairClaimLease
+}
+
+func (s *RepairStep) answerClockSkew() time.Duration {
+	if s.AnswerClockSkew > 0 {
+		return s.AnswerClockSkew
+	}
+	return receiptAnswerClockSkew
+}
+
 // answerSearch is where the search for a lapsed claim's answer goes on: next is the stream sequence
 // it reads from, 0 until it has read the claim's first message, and end the last sequence the
 // repository's repair subject held when the search began. A message stored after end is not read.
@@ -342,7 +356,7 @@ type answerSearchKey struct {
 // receiptReleaseTimeout, is left for the next pass. The searches start only in the first
 // 1/receiptAnswerSearchShare of the time to ctx's deadline, each for at most receiptAnswerSearchWait.
 func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
-	stream, lease := s.Publisher.CopyStream(), CIRepairClaimLease.Microseconds()
+	stream, lease := s.Publisher.CopyStream(), s.claimLease().Microseconds()
 	if _, err := s.Pool.Exec(ctx, timeOlderClaims, stream); err != nil {
 		return err
 	}
@@ -476,7 +490,7 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 		}
 		var m bus.StoredMessage
 		if search.next == 0 {
-			m, err = s.Publisher.Bus.FirstStoredMessageSince(ctx, subject, claimedAt.Add(-receiptAnswerClockSkew))
+			m, err = s.Publisher.Bus.FirstStoredMessageSince(ctx, subject, claimedAt.Add(-s.answerClockSkew()))
 		} else {
 			m, err = s.Publisher.Bus.NextStoredMessage(ctx, subject, search.next)
 		}

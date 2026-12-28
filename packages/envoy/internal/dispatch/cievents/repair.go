@@ -69,7 +69,11 @@ type RepairStep struct {
 	ReadsPerPass int
 	// ReadPace, where positive, replaces CIRepairReadPace.
 	ReadPace time.Duration
-	Logger   *slog.Logger
+	// ClaimLease, where positive, replaces CIRepairClaimLease.
+	ClaimLease time.Duration
+	// AnswerClockSkew, where positive, replaces receiptAnswerClockSkew.
+	AnswerClockSkew time.Duration
+	Logger          *slog.Logger
 
 	mu        sync.Mutex
 	owed      owedReport
