@@ -21,7 +21,7 @@ import (
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "<release-1-commit>"
+const rollbackFloorRelease = "f5724d151a4ec5b1230fc6c3cc5dde7bb6145bd4"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
