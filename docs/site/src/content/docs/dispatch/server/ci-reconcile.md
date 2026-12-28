@@ -92,7 +92,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks in the last hour or has served every period of the last hour, reads in turn the open heads that it has not given up, but for one whose record overflowed, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
-  The pass's log line then reads `listener_marks=false`, which says nothing of the listener where the line also reads `marks_read=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
+  In the pass's log line `listener_marks` is then `false`, which says nothing of the listener where `marks_read` is `false` too, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
   Such a listener asks for no read of a head that it holds, so, past the redelivery window, only the pass's own read brings such a head a result whose webhook was lost.
   Where the pass finishes a read through the head's own repository and leaves a record that did not overflow, it clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
@@ -119,10 +119,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - GitHub answers an installation-token request that names no permission with every permission that the installation holds, so Dispatch must name the permissions in each request.
   GitHub refuses a request for a permission that the installation has lost.
 
-- A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger of migration `20261223141033` installed.
-  Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns, with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
-  The migration's version remains recorded, so if you ran the down SQL, run the up SQL before you upgrade again.
-  An existing verify stop outlives a rollback: it ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
+- An existing verify stop ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
 - Deploy Dispatch before the listener and roll the listener back first.
   With `ENVOY_CI_VERIFY=on`, beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.

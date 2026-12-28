@@ -27,7 +27,7 @@ const (
 	legacyReviewerRunsVersion        = 20261210084214
 	legacyStepRunsVersion            = 20261207052831
 	pullRequestMergeReadFenceVersion = 20261223125516
-	pullRequestCheckRunReportVersion = 20261228145031
+	pullRequestCheckRunReportVersion = 20261228214054
 )
 
 var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)

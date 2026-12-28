@@ -141,7 +141,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	case record.MergeabilityMergeable:
 		if conflicting == pr.HeadSHA {
 			conflicting = ""
-			if notice := pr.ConflictNotice; notice != nil && !notice.Delivered {
+			if notice := pr.ConflictNotice; notice != nil && !notice.Sent() {
 				pr.ConflictNotice = nil
 			}
 		}
