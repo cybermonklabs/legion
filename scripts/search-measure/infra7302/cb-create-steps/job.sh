@@ -21,8 +21,10 @@
 #                the search items lock for an hour and not 150 ms, so the walk soon reads its most rows
 #                a batch; no other code reads that target
 #   pick-trial   creates' fill, then the picker's timing in turns over three builds of the head on the one
-#                database, a line for each create and no plans: a, the head; b, with
-#                controls/pick-own-rows.patch; c, with controls/pick-both.patch
+#                database, a line for each create and no plans: the head, then controls/pick-counts.patch
+#                (own rows first, the text and its counts read once) and controls/pick-reachable.patch
+#                (with it, only the matches that can be answered are fetched), or the forms that
+#                INFRA7302_TRIAL_FORMS and INFRA7302_TRIAL_TURNS name
 # All read the commit stamps of migration 20261224201702, so a head without it is refused before
 # anything is built or restored. Both embed after production's query embedding times, which the Job's
 # command carries as INFRA7302_SPEED_DELAYS and INFRA7302_SPEED_DELAYS_SHA256
@@ -111,7 +113,7 @@ step place-head place_measurement "$head_root" || exit "$first"
 [[ $part != creates && $part != pick-trial ]] || step unpaced-walk git -C "$head_root" apply -v "$here/controls/unpaced-walk.patch" || exit "$first"
 step build-head build_test "$head_root" api /work/tmp/bin/api-head.test || exit "$first"
 if [[ $part == pick-trial ]]; then
-	for form in own-rows both; do
+	for form in ${INFRA7302_TRIAL_FORMS:-counts reachable}; do
 		step "patch-$form" git -C "$head_root" apply -v "$here/controls/pick-$form.patch" || exit "$first"
 		step "build-$form" build_test "$head_root" api "/work/tmp/bin/api-$form.test" || exit "$first"
 		git -C "$head_root" apply -R "$here/controls/pick-$form.patch" || exit 2
@@ -135,7 +137,7 @@ creates)
 pick-trial)
 	export DISPATCH_BENCH_NO_PLANS=1
 	turn=0
-	for form in head own-rows both both own-rows head; do
+	for form in ${INFRA7302_TRIAL_TURNS:-head counts reachable reachable counts head}; do
 		turn=$((turn + 1))
 		step "turn$turn-$form" run_form "$form" TestRelatedTermsPickTimingOnTheSeededDatabase 1h
 	done
