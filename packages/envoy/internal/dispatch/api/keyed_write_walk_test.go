@@ -23,9 +23,14 @@ import (
 // Dispatch restores no document yet, so no request of this one route writes.
 const keyedRestores = "/artifacts/{id}/restores"
 
+// keyedLogs is the logs that a check of a request writes about itself, in a transaction that leaves
+// the key's commit out on purpose (store.WithoutBeforeCommit), so a row of each try is no part of
+// the write.
+var keyedLogs = []string{"writing_check_events", "related_checks"}
+
 // besideKeyedWrites is the tables whose rows are no part of a write: the key layer's own, the
-// caller's proof and session, and a log of requests, which keeps a row of each try.
-var besideKeyedWrites = []string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners", "writing_check_events"}
+// caller's proof and session, and the logs.
+var besideKeyedWrites = append([]string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}, keyedLogs...)
 
 func keyedWrite(route apiRoute) bool {
 	return keyedMethod(route) && (!route.storesNothing || route.Replay != nil)
@@ -241,12 +246,8 @@ func walkDealtKeyedWrites(t *testing.T) {
 				one, retried := input.make(t, plain), input.make(t, failing)
 				once := one.sentOnce(t, input.name)
 				visits.add(route)
-				if once.empty() {
-					retried.sentOnce(t, input.name)
-					continue
-				}
 				retried.requireOneLanding(t, input.name, once)
-				landed = true
+				landed = landed || !once.empty()
 			}
 			if !landed {
 				t.Fatalf("no request of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
@@ -284,7 +285,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	sent := call.request(t)
 	first := call.tour.serve(sent.WithContext(store.WithBeforeRequestWriteCommit(sent.Context(), failed.step)))
 	refused := call.state(t)
-	for _, problem := range call.refusedProblems(t, sent, before, refused, "writing_check_events") {
+	for _, problem := range call.refusedProblems(t, sent, before, refused, keyedLogs...) {
 		t.Errorf("the first try of %s, whose write must not commit, %s", name, problem)
 	}
 	switch {
@@ -299,6 +300,9 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 		t.Errorf("%s, sent again under its key once the commit of %v failed, answered %d %s (replayed %t), want %s",
 			name, failed.tables, again.Code, cutBody(again.Body.String()), replayed(again), call.want())
 	}
+	if call.succeeded(first) && !replayed(again) {
+		t.Errorf("%s answered %d, and its retry under the same key ran again in place of a replay", name, first.Code)
+	}
 	landed := before.change(call.state(t))
 	for _, table := range slices.Sorted(maps.Keys(merged(once.tables, landed.tables))) {
 		if once.tables[table] != landed.tables[table] {
@@ -312,7 +316,8 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 				name, once.counts[what], what, before.change(refused).counts[what], landed.counts[what])
 		}
 	}
-	t.Logf("%s: the first try answered %d with the commit of %v failed; both tries left %v", name, first.Code, failed.tables, landed)
+	t.Logf("%s: the first try answered %d with the commit of %v failed, and the second %d (replayed %t); both tries left %v",
+		name, first.Code, failed.tables, again.Code, replayed(again), landed)
 }
 
 func merged[V any](one, other map[string]V) map[string]V {
