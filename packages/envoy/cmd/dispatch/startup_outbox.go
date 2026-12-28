@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7349
 package main
 
 import (
@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -49,9 +51,17 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	var keptExpiries *envoybus.KeptExpiries
 	if natsClient != nil {
+		var err error
+		keptExpiries, err = envoybus.ConnectKeptExpiries("dispatch-kept-expiries", startup.envoyConfig.Envoy.NatsURLs, startup.env.lookup, "")
+		if err != nil {
+			slog.Error("dispatch: connect the reader of the kept lanes' expiry notices", "error", err)
+			startup.exitBoot()
+		}
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
+		deps.KeptExpiryNotices = keptExpiries
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
@@ -63,6 +73,9 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}
 	serving := startup.serving
 	startup.outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() {
+		if keptExpiries != nil {
+			defer closeNATSOnExit(clock.Real(), "kept-expiries", keptExpiries.Close)
+		}
 		select {
 		case <-ctx.Done():
 			return

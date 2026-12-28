@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's outbox reads the listeners' keep-end notices through Envoy's new public reader,
+  `envoybus.ConnectKeptExpiries`, on a connection of its own. It records each accepted notice's
+  complete stored message id as a receipt mark in the new `outbox_role_expiry_deliveries` table,
+  apart from the expiry it reports.
+time: 2026-12-27T23:25:00Z
+custom:
+    Issue: INFRA-7347
