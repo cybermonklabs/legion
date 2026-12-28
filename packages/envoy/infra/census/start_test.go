@@ -853,7 +853,7 @@ func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
 		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
 		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
 	} {
-		for _, phase := range []string{"no hold id", "prepare", "held"} {
+		for _, phase := range []string{"no hold id", "prepare", "held", "released"} {
 			t.Run(build.name+", "+phase, func(t *testing.T) {
 				w := newStartWorld(t)
 				if phase != "no hold id" {
