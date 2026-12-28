@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "atefake_test",
+    size = "small",
     srcs = [
         "api_pin_test.go",
         "server_test.go",

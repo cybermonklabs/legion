@@ -21,7 +21,6 @@ func CrashRemote(ctx context.Context, conn grpc.ClientConnInterface, actor *atea
 	return result, nil
 }
 
-// TerminateWorkerRemote triggers the fake's worker shutdown hook.
 func TerminateWorkerRemote(ctx context.Context, conn grpc.ClientConnInterface, name string) (*ateapi.Worker, error) {
 	result := new(ateapi.Worker)
 	if err := conn.Invoke(ctx, terminateMethod, &ateapi.ObjectRef{Name: name}, result); err != nil {

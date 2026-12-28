@@ -13,12 +13,15 @@ The delete leaves an actor with an operation in progress assigned, keeps the rec
 If a node still answers, the fake can stop its process.
 If the Node object is missing when a running or crashed actor reverts, the fake keeps any old execution under its own cleanup until exit or server shutdown.
 This lets recovery tests detect a second execution when an owner mistakes a missing Kubernetes record for a stopped machine.
-A suspended actor's frozen process represents its memory snapshot, so a revert keeps it only when its durable upload completed.
+As in Agent Substrate, an actor keeps its newest snapshot and its latest completed upload, and a revert returns to the latest completed upload.
+A resume on another node completes the newest snapshot's upload when the old node answers, and forgets the copy on that node.
+A suspended actor's frozen process represents only its newest snapshot, so a revert keeps it only when that snapshot's upload completed.
+After a revert to an older upload, the next resume starts PID 1 again on the same volume.
 
 Draining changes placement, not the lifetime of running actors.
 A retried resume whose assigned worker is draining or no longer matches the actor's selectors crashes the actor, as Agent Substrate does.
 Tests that need the worker shutdown signals call `TerminateWorker` separately.
-At the end of the termination budget, the shutdown stops each signaled process of a crashed or deleting actor, even when the worker record was deleted meanwhile.
+At the end of the termination budget, the shutdown stops each process it signaled unless the actor has been suspended or resumed since, even when the worker record was deleted meanwhile.
 
 The fixture runs commands as local processes, not as virtual machines.
 It can freeze live memory, but it cannot restore the memory of a dead process.

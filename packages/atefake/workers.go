@@ -169,7 +169,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 		return nil, err
 	}
 	if !w.terminating {
-		w.signaled = make(map[*process]*localActor)
+		w.signaled = make(map[*localActor]string)
 		for _, a := range s.actors {
 			if !a.assignedTo(w) || a.proc == nil {
 				continue
@@ -177,24 +177,23 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 			if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
-			w.signaled[a.proc] = a
+			w.signaled[a] = a.activation
 		}
 		markDraining(w)
 		w.terminating = true
-		s.drains.Go(func() { s.finishTermination(w) })
+		expired := s.budgetTimer(s.cfg.TerminationBudget)
+		s.drains.Go(func() { s.finishTermination(w, expired) })
 	}
 	return proto.CloneOf(w.record), nil
 }
 
 // finishTermination models the kubelet killing the pod at the end of its
 // grace period, which happens whether or not the Worker record still exists.
-func (s *Server) finishTermination(w *worker) {
-	timer := time.NewTimer(s.cfg.TerminationBudget)
-	defer timer.Stop()
+func (s *Server) finishTermination(w *worker, expired <-chan time.Time) {
 	select {
 	case <-s.closed:
 		return
-	case <-timer.C:
+	case <-expired:
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,8 +204,8 @@ func (s *Server) finishTermination(w *worker) {
 			}
 		}
 	}
-	for p, a := range w.signaled {
-		if a.proc == p && !p.frozen {
+	for a, activation := range w.signaled {
+		if a.proc != nil && a.activation == activation && !a.proc.frozen {
 			_ = a.stop()
 		}
 	}

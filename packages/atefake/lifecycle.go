@@ -177,6 +177,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 			return nil, processError(ctx, err)
 		}
 		st.WorkerAssignment.WorkerEpoch, st.WorkerAssignment.ActorActivationUid = 1, activation
+		a.activation = activation
 		if len(st.ExternalVolumes) == 0 {
 			st.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "volume", ExternalVolume: &ateapi.ObjectRef{Atespace: a.record.Metadata.Atespace, Name: a.record.Metadata.Uid}}}
 		}
@@ -224,6 +225,15 @@ func (s *Server) detachFromNode(ctx context.Context, a *localActor, target strin
 	case node.err != nil && !canDetachWithoutWorker(ctx, st, node.err):
 		return node.err
 	}
+	if snapshot != nil && node.answering() {
+		snapshot.DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
+	}
+	for _, snap := range st.Snapshots {
+		if snap.Locality == prior {
+			snap.Locality = ""
+		}
+	}
+	st.AssignedNode = ""
 	return nil
 }
 
@@ -247,10 +257,12 @@ func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest
 				storage = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
 			}
 			st.LastAssignedGeneration++
-			st.Snapshots = []*ateapi.Snapshot{{Uuid: newUID(), Generation: st.LastAssignedGeneration,
+			snap := &ateapi.Snapshot{Uuid: newUID(), Generation: st.LastAssignedGeneration,
 				Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 				Locality: st.AssignedNode, DurableSnapshot: &ateapi.SnapshotStorage{State: storage},
-			}}
+			}
+			st.Snapshots = append(st.Snapshots, snap)
+			pruneSnapshots(st, snap)
 			st.WorkerAssignment = nil
 			a.setState(suspended)
 		}
@@ -305,27 +317,36 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 				return nil, status.Error(codes.Internal, err.Error())
 			}
 		}
-		st.Snapshots = durableSnapshots(st.Snapshots, keepMemory)
+		pruneSnapshots(st, nil)
+		if !keepMemory {
+			for _, snap := range st.Snapshots {
+				snap.Fidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
+			}
+		}
 		st.AssignedNode, st.WorkerAssignment, st.Crash = "", nil, nil
 		a.setState(suspended)
 		return &ateapi.RevertActorResponse{Actor: proto.CloneOf(a.record)}, nil
 	})
 }
 
-func durableSnapshots(snaps []*ateapi.Snapshot, keepMemory bool) []*ateapi.Snapshot {
-	kept := snaps[:0]
-	for _, snap := range snaps {
-		if !isDurable(snap) {
-			continue
+func pruneSnapshots(st *ateapi.ActorStatus, local *ateapi.Snapshot) {
+	var durable *ateapi.Snapshot
+	for _, snap := range st.Snapshots {
+		if isDurable(snap) && snap.GetGeneration() > durable.GetGeneration() {
+			durable = snap
 		}
-		snap.Locality = ""
-		if !keepMemory {
-			snap.Fidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
-		}
-		kept = append(kept, snap)
 	}
-	clear(snaps[len(kept):])
-	return kept
+	kept := st.Snapshots[:0]
+	for _, snap := range st.Snapshots {
+		if snap != local {
+			snap.Locality = ""
+		}
+		if snap == local || snap == durable {
+			kept = append(kept, snap)
+		}
+	}
+	clear(st.Snapshots[len(kept):])
+	st.Snapshots = kept
 }
 
 func latestLocal(st *ateapi.ActorStatus) *ateapi.Snapshot {

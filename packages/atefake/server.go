@@ -49,27 +49,29 @@ type localActor struct {
 	paths               Paths
 	proc                *process
 	processBootTemplate *ateapi.ObjectRef
+	activation          string
 	lease               actorLease
 }
 
 type worker struct {
 	record      *ateapi.Worker
 	terminating bool
-	signaled    map[*process]*localActor
+	signaled    map[*localActor]string
 }
 
 type Server struct {
 	ateapi.UnimplementedControlServer
 
-	mu      sync.Mutex
-	cfg     Config
-	actors  map[actorID]*localActor
-	workers map[string]*worker
-	nodes   map[string]nodeState
-	orphans map[*process]*localActor
-	faults  map[string]fault
-	closed  chan struct{}
-	drains  sync.WaitGroup
+	mu          sync.Mutex
+	cfg         Config
+	actors      map[actorID]*localActor
+	workers     map[string]*worker
+	nodes       map[string]nodeState
+	orphans     map[*process]*localActor
+	faults      map[string]fault
+	closed      chan struct{}
+	drains      sync.WaitGroup
+	budgetTimer func(time.Duration) <-chan time.Time
 }
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -105,7 +107,7 @@ func New(cfg Config) (*Server, error) {
 	if workers == nil {
 		workers = map[string]map[string]string{"local": nil}
 	}
-	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{})}
+	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{}), budgetTimer: time.After}
 	s.nodes = make(map[string]nodeState, len(workers))
 	s.orphans = make(map[*process]*localActor)
 	for name, labels := range workers {
