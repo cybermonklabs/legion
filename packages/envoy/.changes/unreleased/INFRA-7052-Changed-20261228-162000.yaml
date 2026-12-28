@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Envoy's in-process NATS servers, the end-to-end scripts' nats-server and `testnats.HubImage` run
+  the nats-server fork's commit `9a6c629826ae` in place of `9e6ca93e0c1f`. A count of a consumer's
+  pending messages and a search for a subject's next message no longer hold back the stream's
+  writes, and an idle block's cache timer no longer runs in a loop. The commit also carries the fix
+  of nats-server's `LoadLastSeq` fault (nats-io/nats-server#9072): a write that expects an empty
+  subject whose storage block the server cannot read is refused, where the server took the subject
+  as empty before. The fault cases therefore run on two builds, this commit and this commit without
+  the fix. `forced-order.sh` hooks both.
+time: 2026-12-28T16:20:00Z
+custom:
+  Issue: INFRA-7052

@@ -23,7 +23,7 @@ oci_image(
     name = "nats-hub",
     base = "@ci_nats_2_15_4_alpine",
     labels = {
-        "org.opencontainers.image.revision": "9e6ca93e0c1fda645ad6b505e5068b42be14bd2c",
+        "org.opencontainers.image.revision": "9a6c629826ae28e1fc61d0493eca6a4994521246",
         "org.opencontainers.image.source": "https://github.com/sjawhar/nats-server",
         "org.opencontainers.image.version": "2.15.4",
     },
