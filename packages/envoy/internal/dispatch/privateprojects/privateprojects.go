@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pace"
 )
 
 // Interval is the longest a Writer waits between two passes with no wake: a change that appends no
@@ -68,10 +69,11 @@ type Writer struct {
 	Logger   *slog.Logger
 	Interval time.Duration
 
-	state    outcome
-	unowned  map[string]bool
-	locked   bool
-	lockWait time.Duration
+	missingLine pace.Repeat
+	state       outcome
+	unowned     map[string]bool
+	locked      bool
+	lockWait    time.Duration
 }
 
 type outcome int
@@ -245,7 +247,13 @@ func (w *Writer) tellCompared(err error) {
 }
 
 func (w *Writer) report(state outcome, err error) {
-	if state == w.state {
+	repeat := false
+	if state == missing {
+		repeat = w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
+	} else {
+		w.missingLine.End()
+	}
+	if state == w.state && !repeat {
 		return
 	}
 	w.state = state
