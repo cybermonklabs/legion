@@ -15,6 +15,6 @@ type architectureDeps struct {
 	Architecture *architecture.Importer
 }
 
-func newArchitectureDeps(database *store.Store, github *githubapp.Client, broker *events.Broker) architectureDeps {
-	return architectureDeps{Architecture: architecture.NewImporter(database, github, broker)}
+func newArchitectureDeps(database *store.Store, github *githubapp.Client, broker *events.Broker, buildCommit string) architectureDeps {
+	return architectureDeps{Architecture: architecture.NewImporter(database, github, broker).ServesBuild(buildCommit)}
 }

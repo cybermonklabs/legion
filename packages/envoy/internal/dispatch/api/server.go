@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -135,6 +136,11 @@ type Deps struct {
 	// BoundHandlers is the handler of each v1legacy declaration whose handler a module serves, by
 	// the key the declaration names it by (routeDecl.HandlerKey), which the composition binds.
 	BoundHandlers map[HandlerKey]http.HandlerFunc
+	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
+	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
+	// embedder, and search answers keyword-only on every request, always setting
+	// SearchResponse.Degraded.
+	Embedder embed.Embedder
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -605,7 +611,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		pushCanonicalOrigin:      pushCanonicalOrigin,
 		pushFormerOrigins:        input.FormerOrigins,
 		Docs:                     input.Docs,
-		searchDeps:               searchDeps(input.SearchDepsInput),
+		Embedder:                 input.Embedder,
+		searchDeps:               newSearchDeps(input.SearchDepsInput),
 		goingDeps:                goingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
@@ -613,7 +620,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		githubDeps:               gitHub,
-		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events),
+		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		deliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),
 		identityDeps:             identityPart,
 		agentsDeps:               agentsDeps(input.AgentsDepsInput),

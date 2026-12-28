@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 1150,
+	Order: 115,
 	Settings: []setting{
 		{Name: "DISPATCH_REVIEWER_RULES", Default: "`" + strings.Join(ruleSetNames(reviewer.DefaultRules...), ",") + "`", Required: "no",
 			Description: "A comma list of the rule sets Rewrite and Define apply: `noslop` (ce-noslop's tests and patterns, as Dispatch's copy of the plain-words rules in `internal/dispatch/writingcheck/plainwords` holds them), `phrases` (the six phrase shapes of those rules), `reader_words` (the words the reader asked about before) and `ask_parts` (an ask's parts: the decision, why it is needed now, the facts, a recommendation, what each option causes). A name not in that list refuses startup."},

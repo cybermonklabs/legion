@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 400,
+	Order: 40,
 	Settings: []setting{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
 			Description: "Comma-separated NATS server URLs; a URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. Set, it overrides `envoy.json`; set but empty, it refuses startup." +

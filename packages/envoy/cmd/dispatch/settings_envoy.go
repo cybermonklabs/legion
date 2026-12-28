@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 600,
+	Order: 60,
 	Settings: []setting{
 		{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
 			Description: "Base URL of the Envoy listener Dispatch delivers mentions and messages through and reads live sessions from: an absolute http(s) URL. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone." +
