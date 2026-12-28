@@ -38,10 +38,6 @@ func (s *server) addInvocationStepsToRefusals(route apiRoute, handler http.Handl
 
 type refusalCallerKey struct{}
 
-// refusalCaller holds the caller that a gate behind addInvocationStepsToRefusals resolved, so the
-// refusal's steps are read for that caller and its credential is not verified a second time. The
-// first caller stays: a handler that sends a write of its own through another route's gate shares
-// this request's context, and the refusal is of the outer request.
 type refusalCaller struct {
 	caller resolvedCaller
 	known  bool
