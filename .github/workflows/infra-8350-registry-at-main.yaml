@@ -1,0 +1,91 @@
+name: INFRA-8350 registry targets at the merge with main 2a870a3c0e9a
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  MERGE: '5fbf74d6d74bb50000a193e31e36ef89d5bb0c14'
+  TREE: '36c1e2e3acf533e378e36ab906034270ea7d0393'
+  PARENTS: '2a870a3c0e9aed7ac6ef4a67ed142041cda657c7 2a3632120a200bdc463092b89948aee9db4f87b5'
+  MAIN: '2a870a3c0e9aed7ac6ef4a67ed142041cda657c7'
+jobs:
+  registry-at-main:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 75
+    steps:
+    - name: Free disk space
+      run: |
+        sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h /
+    - name: Check out the merge
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.MERGE }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Verify the merge and its base
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ $(git rev-parse HEAD) == "$MERGE" && $(git rev-parse 'HEAD^{tree}') == "$TREE" ]]
+        [[ $(git show -s --format=%P HEAD) == "$PARENTS" && -z $(git status --porcelain) ]]
+        bash bazel/fetch-main-history.sh
+        [[ $(git merge-base HEAD origin/main) == "$MAIN" ]]
+        mkdir -p "$RUNNER_TEMP/out"
+        { printf 'merge=%s\ntree=%s\nparents=%s\n' "$MERGE" "$TREE" "$PARENTS"; nproc; uname -a; free -m; } > "$RUNNER_TEMP/out/machine.txt"
+        printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_KIND=pull-request\nREGISTRY_MODE=head\nREGISTRY_BASE_SHA=%s\nREGISTRY_HEAD_SHA=%s\nTESTED_SHA=%s\n' "$MAIN" "$MAIN" "$MERGE" "$MERGE" >> "$GITHUB_ENV"
+    - name: Set up pinned Bazel without remote action-cache credentials
+      uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Stage comparison-base snapshots
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$MAIN" "$RUNNER_TEMP/change-base"
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$RUNNER_TEMP/change-base" >> "$GITHUB_ENV"
+    - name: Run the registry targets
+      shell: bash
+      run: |
+        set -uo pipefail
+        o=$RUNNER_TEMP/out r=//tools/moves/registry fail=0
+        flags=(--config=ci --lockfile_mode=error --remote_download_minimal "--repo_env=LEGION_BASE_SHA=$MAIN" --repo_env=LEGION_BASE_KIND=pull-request --repo_env=REGISTRY_MODE=head "--repo_env=REGISTRY_BASE_SHA=$MAIN" "--repo_env=REGISTRY_HEAD_SHA=$MERGE" "--build_metadata=COMMIT_SHA=$MERGE")
+        tests=($r:registry_test $r:registry_fold_test $r:registry_format_test $r:registry_fixtures_test $r:registry_head_files_test $r:patch_build_files_test)
+        step() { local n=$1 c=0 s; shift; s=$(date +%s); "$@" > "$o/$n.log" 2>&1 || c=$?; printf '%s\texit=%s\tseconds=%s\n' "$n" "$c" "$(($(date +%s) - s))" | tee -a "$o/steps.tsv"; [[ $c == 0 ]] || { fail=1; tail -n 60 "$o/$n.log"; }; }
+        step build-programs bazel build "${flags[@]}" $r:registry_test $r:registry_fold_test $r:registry_fixtures_test $r:registry_head_files_test $r:patch_build_files_test //tools/moves/internal/gazellefill
+        step gazelle_cache bazel build "${flags[@]}" "--execution_log_json_file=$o/gazelle_cache.exec.json" "--build_event_json_file=$o/gazelle_cache.bep.json" $r:gazelle_cache
+        step format_report bazel build "${flags[@]}" "--execution_log_json_file=$o/format_report.exec.json" "--build_event_json_file=$o/format_report.bep.json" $r:format_report
+        step tests bazel test "${flags[@]}" --flaky_test_attempts=1 --nocache_test_results --test_output=all "--execution_log_json_file=$o/tests.exec.json" "--build_event_json_file=$o/tests.bep.json" "${tests[@]}"
+        step analyse-moves bazel build --nobuild "${flags[@]}" //tools/moves/...
+        for f in gazelle_cache format_report tests; do python3 - "$o/$f.exec.json" <<'PY' >> "$o/spawns.tsv"
+        import json, sys
+        d, i, s = json.JSONDecoder(), 0, open(sys.argv[1]).read()
+        while i < len(s):
+            while i < len(s) and s[i].isspace(): i += 1
+            if i >= len(s): break
+            e, i = d.raw_decode(s, i)
+            print(e.get('mnemonic'), e.get('targetLabel'), e.get('runner'), 'cacheHit=%s' % e.get('cacheHit'), 'exit=%s' % e.get('exitCode', 0), e.get('status', ''), (e.get('metrics') or {}).get('executionWallTime'), sep='\t')
+        PY
+        done
+        cat "$o/spawns.tsv"
+        rm -f "$o"/*.exec.json
+        cp "$(bazel info --config=ci bazel-bin 2>/dev/null)/tools/moves/registry/format_report.json" "$o/" || true
+        [[ -z $(git status --porcelain) ]] || { git status --porcelain; fail=1; }
+        bazel shutdown
+        exit "$fail"
+    - name: Upload the records
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: registry-at-main-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/out
+        retention-days: 14
+        if-no-files-found: error
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-registry-at-main-2a870a3c0e9a
