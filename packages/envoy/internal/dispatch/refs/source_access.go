@@ -150,12 +150,13 @@ func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 }
 
 func itemAccess(kind ItemKind, alias string, viewer func() string) (owners, rule string) {
+	other := `exists (select 1 from artifacts owner_document where owner_document.id = ` + alias + `.artifact_id and ` +
+		access.DocumentClause("owner_document", viewer()) + ` offset 0)`
 	if kind == ItemMessage {
-		return "", ` and ` + access.MessageClause(alias, viewer())
+		other = access.PartyClause(access.MessagePartiesSQL(alias+`.id::text`), viewer())
 	}
-	return ` left join issues owner_issue on owner_issue.key = ` + alias + `.issue_key
-			left join artifacts owner_document on owner_document.id = ` + alias + `.artifact_id`,
-		` and ` + access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.project_key)`, `owner_document.session_id`, viewer())
+	return "", ` and (case when ` + alias + `.issue_key is not null then ` +
+		access.ProjectClause(`split_part(`+alias+`.issue_key, '-', 1)`, viewer()) + ` else ` + other + ` end)`
 }
 
 func documentAccess(alias string, viewer func() string) string {
