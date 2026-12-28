@@ -60,9 +60,9 @@ var Sites = []string{
 	"store/storetest/listseed/listseed.go#ownRepliesStatement insert comments",
 	"store/storetest/listseed/listseed.go#rootsStatement insert comments",
 	"store/storetest/listseed/listseed.go#threadAsksStatement insert asks",
-	"store/storetest/message_shapes.go#SeedMessageShapes insert asks",
-	"store/storetest/message_shapes.go#SeedMessageShapes insert messages",
 	"store/storetest/message_shapes.go#message insert messages",
+	"store/storetest/message_shapes.go#requestedShapes insert messages",
+	"store/storetest/message_shapes.go#unrequestedShapes insert asks",
 	"store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages",
 }
 
