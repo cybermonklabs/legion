@@ -302,8 +302,8 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	if kind := whole.Header().Get("Content-Type"); kind != "text/event-stream" {
 		t.Errorf("Content-Type = %q, want text/event-stream", kind)
 	}
-	if cache := whole.Header().Get("Cache-Control"); cache != "no-cache" {
-		t.Errorf("Cache-Control = %q, want no-cache", cache)
+	if cache := whole.Header().Get("Cache-Control"); cache != taggedAnswerCacheControl {
+		t.Errorf("Cache-Control = %q, want %q", cache, taggedAnswerCacheControl)
 	}
 	const ending = "id: 3\nevent: end\ndata: {\"items\":0,\"words\":2}\n\n"
 	want := "id: 1\nevent: text\ndata: {\"text\":\"Nobody \"}\n\n" +
