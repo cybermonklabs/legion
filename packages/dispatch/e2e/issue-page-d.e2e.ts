@@ -7,6 +7,7 @@ import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -40,9 +41,10 @@ import {
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, expectViewTookFocus, focusThePage } from "./issue-page-g";
+import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
-import { expect, type Locator, type Page, type Route, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -106,15 +108,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    const inboxChunk = "**/assets/inbox-surface-*.js";
-    const inboxCode = Promise.withResolvers<void>();
-    let inboxRequested = false;
-    const holdInbox = async (route: Route) => {
-      inboxRequested = true;
-      await inboxCode.promise;
-      await route.continue();
-    };
-    await page.route(inboxChunk, holdInbox);
+    const inbox = await holdInboxCode(page);
     try {
       await gotoIssue(page, `/issues/${key}/conversation`);
 
@@ -137,7 +131,9 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         "aria-current",
         "true"
       );
-      expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(0);
+      expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(
+        0
+      );
       await expect(
         page.getByRole("complementary", { exact: true, name: "Navigation" }),
         "the new page draws the sidebar beside its rail"
@@ -160,18 +156,13 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         "Shift+S in the frame folded the sidebar of today's pages"
       ).toBeVisible();
       await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
-      await expect.poll(() => inboxRequested, { message: "Inbox code was not held" }).toBe(true);
-      await expect(
-        page.getByTestId("main-content").locator('[aria-busy="true"]'),
-        "the shell did not show its fallback while the Inbox code was held"
-      ).toBeVisible();
+      await inbox.expectFallback();
       await page.goBack();
       await expect(page).toHaveURL(addressOf(key, "conversation"));
       await issueRead(page);
       await expectOpeningLanded(page, { timeout: 15_000 });
     } finally {
-      inboxCode.resolve();
-      await page.unroute(inboxChunk, holdInbox);
+      await inbox.release();
     }
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
@@ -357,6 +348,82 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       }
     }
   });
+});
+
+async function holdInboxCode(page: Page) {
+  const code = Promise.withResolvers<void>();
+  let requested = false;
+  await page.route("**/assets/inbox-surface-*.js", async (route) => {
+    requested = true;
+    await code.promise;
+    await route.continue();
+  });
+  return {
+    async expectFallback() {
+      await expect.poll(() => requested, { message: "Inbox code was not held" }).toBe(true);
+      await expect(
+        page.getByTestId("main-content").locator('[aria-busy="true"]'),
+        "the shell did not show its fallback while the Inbox code was held"
+      ).toBeVisible();
+    },
+    async release() {
+      code.resolve();
+      await page.unrouteAll({ behavior: "wait" });
+    },
+  };
+}
+
+test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
+  browser,
+}, info) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "FRM", name: "Frame" });
+      const { key } = await createIssue({ project: "FRM", title: "A conversation to return to" });
+      await createComment(key, { body: "The first comment." });
+      const comment = await createComment(key, { body: "The comment to return to." });
+      return { key, commentId: comment.id };
+    },
+    async (page, { key, commentId }) => {
+      const phone = info.project.name === "iphone";
+      const width = phone ? 390 : 1440;
+      await page.setViewportSize(viewportAt(width));
+      const inbox = await holdInboxCode(page);
+      try {
+        await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
+        expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+        await expect.poll(() => focusedNodeId(page)).toBe(commentId);
+        const issueUrl = page.url();
+
+        if (phone) {
+          await page
+            .locator("[data-issue-header]")
+            .getByRole("button", { exact: true, name: "Open navigation" })
+            .click();
+        }
+        const navigation = phone
+          ? page.getByRole("dialog", { exact: true, name: "Navigation" })
+          : iconRail(page);
+        await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+        await expect(page).toHaveURL((url) => url.pathname === "/");
+        await inbox.expectFallback();
+        await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
+
+        await page.goBack();
+        await expect(page).toHaveURL(issueUrl);
+        await issueRead(page);
+        await expect
+          .poll(() => focusedNodeId(page), {
+            message: "Back did not return focus to the addressed comment",
+            timeout: 15_000,
+          })
+          .toBe(commentId);
+      } finally {
+        await inbox.release();
+      }
+    }
+  );
 });
 
 function addressOf(key: string, view: Preset): RegExp {
