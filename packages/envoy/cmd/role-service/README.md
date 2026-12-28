@@ -66,8 +66,8 @@ A hub with no auth callout gets no role service: there each client could speak f
 
 | Program | Entry | What it adds |
 | --- | --- | --- |
-| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over and answers them. |
-| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, pushes to a holder, and wakes an agent. |
+| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over, answers them, and tells a holder that mail waits. |
+| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/*=<account>`, the entry that it has already | Nothing: the auth service gives no daemon the right to send yet. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
@@ -301,7 +301,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. Its owner reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
+| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one that a suspended holder may see. A message counts also while Dispatch does not say whether its project is private. The owner of the agent reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
 | `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |

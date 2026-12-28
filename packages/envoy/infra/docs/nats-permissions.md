@@ -1140,6 +1140,7 @@ refuses to start on a `topology` entry, as an entry of an unknown kind.
 It subscribes `envoy.roles.v1.<verb>.>` in the queue `envoy-roles` alone, for `send`, for the six calls of a role's holder (`claim`, `read`, `catchup`, `receipt`, `refuse` and `release`), for Dispatch's `holders` and for `successors`; the monitoring subjects of that micro service (`$SRV.PING`, `$SRV.INFO` and `$SRV.STATS`), and its own inbox `_INBOX_envoy.role-service.>`.
 It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
 It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation. So a listener's call of `successors` gets no answer yet.
+It publishes `envoy.live.session.*.*`, the live subject of each session, to tell a role's holder that mail waits. The identity of its stores cannot, since a login that writes to a store sends nothing to a session.
 It asks the server with `$SYS.REQ.USER.INFO` when its own login ends.
 It holds no JetStream request and no notification topic.
 

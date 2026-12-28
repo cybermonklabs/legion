@@ -113,7 +113,7 @@ func TestMeasureThePass(t *testing.T) {
 			t.Fatal(err)
 		}
 		signals := roleservice.NewSignals(metrics.New(), storetest.MarkOwner)
-		stores, end, err := rolestore.Open(ctx, conn, marks.Owners{storetest.MarkOwner: {}}, signals, logger)
+		stores, end, err := rolestore.Open(ctx, conn, conn, marks.Owners{storetest.MarkOwner: {}}, signals, logger)
 		if err != nil {
 			t.Fatal(err)
 		}

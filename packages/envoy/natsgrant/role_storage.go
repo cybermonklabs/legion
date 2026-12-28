@@ -24,10 +24,10 @@ const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 // fan-out's state bucket: a stored-message get there would also read every session's projects.
 //
 // The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier
-// in each of its streams, which the held operator alone stores. The last two entries reach no
-// stream: the push to a session, and LoginSubject, since the role service serves nothing on a login
-// whose end it does not know. nats-server answers LoginSubject in every account, so no crossing
-// carries it.
+// in each of its streams, which the held operator alone stores. The last entry, LoginSubject,
+// reaches no stream: the role service serves nothing on a login whose end it does not know.
+// nats-server answers it in every account, so no crossing carries it. A login that writes to a store
+// sends nothing to a session, so the push that says that mail waits is RoleService's.
 func RoleStorage() Permissions {
 	var publish []string
 	for _, bucket := range []string{
@@ -58,7 +58,6 @@ func RoleStorage() Permissions {
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
 		bus.PrivateLegionWakeSubjects(),
-		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)
 	return built(Permissions{

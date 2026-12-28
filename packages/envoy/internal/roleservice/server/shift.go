@@ -161,7 +161,7 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return rolestore.Open(ctx, conn, s.Owners, s.Options.Signals, s.Options.Logger)
+	return rolestore.Open(ctx, conn, on.calls, s.Owners, s.Options.Signals, s.Options.Logger)
 }
 
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {

@@ -43,7 +43,6 @@ func rights() []string {
 		"$KV." + bus.RoleOutcomesBucket + ".>",
 		"$KV." + bus.RoleGroupsBucket + ".>",
 		storetest.NoticeSubject,
-		storetest.PushSubject,
 	}
 	for n := range topology.RoleMailStreams {
 		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name())
@@ -125,7 +124,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, marks.Owners{storetest.MarkOwner: {}}, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, r.conn, marks.Owners{storetest.MarkOwner: {}}, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

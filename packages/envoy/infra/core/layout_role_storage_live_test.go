@@ -29,8 +29,8 @@ import (
 // leases' account, gives it more values than fit without flow control and then a new one; it puts a
 // copy of role mail, reads it and purges it by its subject and sequence; it writes a group's record
 // and reads it; it reads the suspend marks through their package, one and all of them; and the server
-// tells it when its login ends. Its publish of that stream's barrier, a write and a direct get of
-// a mark, a direct get of a session's projects in fan-out's state, and a direct get of a group's
+// tells it when its login ends. Its publish of that stream's barrier, a push to a session, a write and
+// a direct get of a mark, a direct get of a session's projects in fan-out's state, and a direct get of a group's
 // record and a consumer on that bucket are refused by its grant, and the last two also have no way
 // out of the role account for a client there that may send any request.
 func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
@@ -142,6 +142,11 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 			t.Run("projects", func(t *testing.T) {
 				requireRefusedPublish(t, c, fanoutStreamGet+"."+fanoutKeys+projects, "", nil)
 				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+fanoutStream, "", []byte(`{"last_by_subj":"`+fanoutKeys+projects+`"}`))
+			})
+			t.Run("push", func(t *testing.T) {
+				live, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))
+				require.NoError(t, err)
+				requireRefusedPublish(t, c, live, "", []byte("mail waits"))
 			})
 			t.Run("login", func(t *testing.T) {
 				msg, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))

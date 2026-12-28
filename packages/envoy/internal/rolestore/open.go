@@ -20,19 +20,20 @@ import (
 // Open opens every store of the role service over a connection, and starts to follow the leases until the
 // returned function is called. The connection must never connect again, and must keep nothing for it
 // (nats.ReconnectBufSize(-1)): a write under an old revision could then land in a store that was made again.
-// owners are those that set suspend marks here.
+// What goes to a session leaves on calls, since the login of the stores may send it nothing. owners are those
+// that set suspend marks here.
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, or if one could not put back a value that was spoiled.
-func Open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	stores, end, err := open(ctx, conn, owners, signals, logger)
+func Open(ctx context.Context, conn, calls *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := open(ctx, conn, calls, owners, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
 	}
 	return stores, end, nil
 }
 
-func open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func open(ctx context.Context, conn, calls *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -98,6 +99,6 @@ func open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *ro
 		Presence:  presences{buckets[native.PresenceBucket], js, logger},
 		Marks:     suspendMarks{marked, owners},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
-		Notices:   notices{js},
+		Notices:   notices{js, calls},
 	}, held.end, nil
 }

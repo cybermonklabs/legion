@@ -29,7 +29,8 @@ var roleHolderVerbs = []string{
 // the micro service's queue alone, the micro service's monitoring subjects and its own inbox. Publish:
 // the hand-over to a listener, for each caller kind but a listener the prefix of its role replies
 // (native.RoleServiceReplyPrefix) and no other reply, since a program can take a message on its inbox
-// for a stream's confirmation, and LoginSubject. A listener's third token can be a store account's
+// for a stream's confirmation, the live subject of each session, on which its holder hears that mail
+// waits, and LoginSubject. A listener's third token can be a store account's
 // word (ListenerAccountReplyPattern), so a listener that reads successors gets no answer yet. It holds
 // no JetStream call and no notification topic.
 func RoleService() Permissions {
@@ -48,6 +49,7 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
+			native.SessionLivePrefix + "*.*",
 			LoginSubject,
 		},
 		Subscribe: subscribe,

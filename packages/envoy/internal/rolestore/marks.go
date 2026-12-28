@@ -71,14 +71,11 @@ func (m suspendMarks) All(ctx context.Context) (roleservice.AllMarks, error) {
 	}
 	for _, entry := range listed.Entries {
 		name := rolelease.MarkName{Owner: entry.Owner, Session: entry.Session}
-		if entry.Data == nil {
+		if entry.Data == nil && !entry.IsUnreadable {
 			delete(all.Marks, name)
 			continue
 		}
 		all.Marks[name] = m.judged(markstore.Reading{Owner: entry.Owner, Session: entry.Session, Store: listed.Next.Store, Mark: entry.Value})
-	}
-	for _, entry := range listed.Unreadable {
-		all.Marks[rolelease.MarkName{Owner: entry.Owner, Session: entry.Session}] = rolelease.Mark{}
 	}
 	return all, nil
 }

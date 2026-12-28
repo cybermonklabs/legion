@@ -61,7 +61,7 @@ func Configs() map[string]nats.StreamConfig {
 		case bus.RoleOutcomesBucket:
 			config.MaxAge, config.AllowMsgTTL = rolelease.CopyAge, true
 		case native.MarksBucket:
-			row, err := topology.SessionMarks("made anew by Make")
+			row, err := topology.SessionMarks(id.New())
 			if err != nil {
 				panic(err)
 			}

@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var errNobodyKnows = errors.New("nobody can say whether the project is public")
+var errNobodyKnows = errors.New("nobody can say what the record holds")
 
 func public(ctx context.Context, stores roleservice.Stores, project string) error {
 	if stores.Projects.Public(ctx, project) == rolelease.Unknown {
@@ -117,7 +117,13 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			return err
 		},
 		"the project": func(ctx context.Context) error { return public(ctx, stores, "ACME") },
-		"the mark":    func(ctx context.Context) error { _, err := stores.Marks.Read(ctx, suspended); return err },
+		"the mark": func(ctx context.Context) error {
+			mark, err := stores.Marks.Read(ctx, suspended)
+			if err == nil && mark.Stands == rolelease.Unknown {
+				return errNobodyKnows
+			}
+			return err
+		},
 	}
 	if all, err := stores.Marks.All(testwait.Context(t)); err != nil || !maps.Equal(all.Marks, map[rolelease.MarkName]rolelease.Mark{suspended: {}}) {
 		t.Errorf("the marks are listed as %+v (%v), want the one as unknown", all, err)

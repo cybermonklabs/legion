@@ -105,7 +105,7 @@ go_test_part(
     name = "rolestore_measurements_test",
     of = "rolestore_test",
     args = [
-        "-measure",
+        "-measure=true",
         "-test.v",
         "-test.run",
         anchored(MEASUREMENTS),
