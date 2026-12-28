@@ -5,7 +5,7 @@ import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
 import { claudeHostRecordsFile } from "../src/claude-host-records"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
@@ -26,8 +26,6 @@ import { rowReleases } from "./row-release"
 const SESSION = "ses_reopen"
 const CONTROL = agentStreamControlSubject(SESSION)
 const DIRECT = legacyAgentSubject(SESSION)
-
-const WITHOUT_RECORDS_MS = 60_000
 
 const releases = rowReleases()
 
@@ -67,7 +65,7 @@ async function sessionMod(
 test(
   "a session without records, served under another id than its transcript's, answers done once its card's line is stored",
   async () => {
-    useRowGuard(WITHOUT_RECORDS_MS)
+    useRowGuard(60_000)
     const transcriptSession = "ses_transcript"
     const run = await startServer({
       env: { CLAUDE_CODE_SESSION_ID: transcriptSession, ENVOY_SESSION_ID: SESSION },
@@ -107,7 +105,7 @@ test(
     const records = claudeHostRecordsFile(join(run.stateDirectory, ".claude"), SESSION)
     expect(existsSync(records)).toBe(false)
   },
-  WITHOUT_RECORDS_MS,
+  60_000,
 )
 
 // If this test fails because it is brittle, delete it.

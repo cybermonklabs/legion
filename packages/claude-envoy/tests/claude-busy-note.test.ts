@@ -798,7 +798,7 @@ test("a process that ends between an entered message's row and its record does n
     records: (records) => ({
       append: async (address, batch) =>
         batch.some(({ kind }) => kind === "completion")
-          ? await never()
+          ? { kind: "unavailable", reason: "the process ends before this record" }
           : await records.append(address, batch),
     }),
   })

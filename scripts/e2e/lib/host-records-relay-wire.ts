@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { connect, type NatsConnection, headers as natsHeaders, StringCodec } from "nats";
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Host, Rig } from "./host-records-host";
 import { type Json, record, until } from "./host-records-runtime";
 
@@ -8,7 +11,6 @@ const HELD_TURN_MS = 1_000;
 const WALKED_LIFE_MS = 20_000;
 const STREAM = "ENVOY_NOTIFICATIONS";
 const MAIL_HOLD_MS = 600_000;
-const codec = StringCodec();
 export type ReceiptObserver = {
   delivery(frame: Json): void;
   reply(answer: Json): void;
@@ -43,7 +45,7 @@ export class Relay {
         const row = {
           at: Date.now(),
           session: message.subject.slice("notifications.envoy.deliver.".length),
-          data: codec.decode(message.data),
+          data: message.string(),
           reply: message.reply,
           headers: Object.fromEntries(message.headers ?? []),
         };
@@ -67,7 +69,7 @@ export class Relay {
           const row = {
             at: Date.now(),
             subject: message.subject,
-            data: codec.decode(message.data),
+            data: message.string(),
           };
           if (relay.receiptObserver) {
             relay.receiptObserver.reply(row);
@@ -86,7 +88,7 @@ export class Relay {
         const row = {
           at: Date.now(),
           session: message.subject.split(".")[1],
-          frame: JSON.parse(codec.decode(message.data)),
+          frame: message.json<Json>(),
         };
         if (relay.receiptObserver) {
           relay.receiptObserver.turn(row);
@@ -238,7 +240,7 @@ export class Relay {
     const ping = () =>
       this.connection.publish(
         `agentstream.${session}.control`,
-        codec.encode(JSON.stringify({ v: 1, type: "watch" }))
+        JSON.stringify({ v: 1, type: "watch" })
       );
     ping();
     const timer = setInterval(ping, 5_000);
@@ -263,9 +265,7 @@ export class Relay {
       trace_id: id,
       ...additions,
     };
-    const ack = await this.connection
-      .jetstream()
-      .publish(topic, codec.encode(JSON.stringify(envelope)));
+    const ack = await jetstream(this.connection).publish(topic, JSON.stringify(envelope));
     record(this.evidence, { kind: "published", at: Date.now(), envelope, ack });
     return { envelope, ack };
   }
@@ -283,7 +283,7 @@ export class Relay {
     hdr.set("Envoy-Delivered", "1");
     hdr.set("Envoy-Stored-At", options.storedAt ?? new Date().toISOString());
     const floor = this.deliveries.length;
-    this.connection.publish(`notifications.envoy.deliver.${session}`, codec.encode(rawEnvelope), {
+    this.connection.publish(`notifications.envoy.deliver.${session}`, rawEnvelope, {
       reply,
       headers: hdr,
     });
@@ -301,9 +301,10 @@ export class Relay {
     );
   }
   async replay(delivery: Json, target = delivery.session): Promise<Json> {
-    const ack = await this.connection
-      .jetstream()
-      .publish(`notifications.agent.${target}`, codec.encode(delivery.data));
+    const ack = await jetstream(this.connection).publish(
+      `notifications.agent.${target}`,
+      delivery.data
+    );
     record(this.evidence, {
       kind: "replayed-new-sequence",
       at: Date.now(),
@@ -313,7 +314,7 @@ export class Relay {
     return ack;
   }
   async holdMail(session: string): Promise<() => Promise<void>> {
-    const { consumers } = await this.connection.jetstreamManager();
+    const { consumers } = await jetstreamManager(this.connection);
     const names: string[] = [];
     for await (const { name, config } of consumers.list(STREAM)) {
       const subjects = config.filter_subjects ?? [config.filter_subject];
@@ -330,7 +331,7 @@ export class Relay {
     };
   }
   async storedMail(session: string, marker: string): Promise<void> {
-    const { streams } = await this.connection.jetstreamManager();
+    const { streams } = await jetstreamManager(this.connection);
     await until(`Envoy to store ${marker}`, async () => {
       const last = await streams
         .getMessage(STREAM, { last_by_subj: `notifications.agent.${session}` })
@@ -338,11 +339,11 @@ export class Relay {
           if (String(error).includes("no message found")) return undefined;
           throw error;
         });
-      return last !== undefined && codec.decode(last.data).includes(marker) ? true : undefined;
+      return last != null && last.string().includes(marker) ? true : undefined;
     });
   }
   async deleteInterestRow(session: string): Promise<void> {
-    const kv = await this.connection.jetstream().views.kv("envoy_interests");
+    const kv = await new Kvm(this.connection).open("envoy_interests");
     await kv.purge(session);
     record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
   }
@@ -357,7 +358,7 @@ export class Relay {
     throughSeq: number,
     read: boolean
   ): Promise<void> {
-    const { streams } = await this.connection.jetstreamManager();
+    const { streams } = await jetstreamManager(this.connection);
     const { config: original } = await streams.info(streamName);
     const live = async (ms: number): Promise<void> => {
       const { config } = await streams.info(streamName);
@@ -377,7 +378,7 @@ export class Relay {
           if (String(error).includes("no message found")) return undefined;
           throw error;
         });
-      return place === undefined ? 0 : JSON.parse(codec.decode(place.data)).through;
+      return place == null ? 0 : place.json<Json>().through;
     };
     try {
       if (read)
@@ -390,6 +391,7 @@ export class Relay {
             const next = await streams.getMessage(streamName, {
               seq: Math.max(place + 1, state.first_seq),
             });
+            if (next === null) return undefined;
             await live(Math.max(WALKED_LIFE_MS, (Date.now() - next.time.getTime()) * 1.3));
             await Bun.sleep(1_000);
             return undefined;
@@ -401,7 +403,7 @@ export class Relay {
         read && reached.first_seq <= throughSeq
           ? await streams.getMessage(streamName, { seq: throughSeq })
           : undefined;
-      await live(Math.max(1_000, last === undefined ? 0 : Date.now() - last.time.getTime()));
+      await live(Math.max(1_000, last == null ? 0 : Date.now() - last.time.getTime()));
       await until(
         `JetStream ${streamName} first_seq > ${throughSeq}`,
         async () => {

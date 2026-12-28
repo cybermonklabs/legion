@@ -3,6 +3,7 @@ import { appendFile } from "node:fs/promises"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { DispatchNoRouteError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import {
+  asMessageFrame,
   cardCommand,
   DIRECT_POST,
   type DirectReplyStandIn,
@@ -536,6 +537,23 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
     expect(notice?.text).toContain(QUESTION)
     expect(notice?.text).toContain(ANSWER)
     expect(notice?.text).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
+  })
+
+  test("an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card", async () => {
+    const standIn = directReplyStandIn(() => "unknown post")
+    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+    const raw = asMessageFrame(SIDE_QUESTION)
+
+    relay(raw)
+    await turnsUntil("the notice", () => notices().length > 0)
+    await noMore()
+
+    expect(bodies(standIn)).toEqual([ANSWER, undefined])
+    expect(notices()).toHaveLength(1)
+    const [notice] = notices()
+    expect(notice?.text).toContain("did not store your answer")
+    expect(notice?.text).toContain(ANSWER)
+    expect(notice?.text).toEndWith(`: ${cardCommand(raw, SESSION)}`)
   })
 
   test("a command's outcome is told with the command after the last try", async () => {

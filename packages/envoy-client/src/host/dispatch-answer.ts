@@ -7,7 +7,7 @@ import {
   signInNotAccepted,
 } from "../dispatch-http";
 import { messageFor } from "../errors";
-import { lostAnswerNotice, waitingAnswerNotice } from "../lost-answer";
+import { unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
 
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 60_000;
@@ -62,7 +62,7 @@ export async function sendDispatchAnswer({
     } catch (error) {
       const refused = error instanceof DispatchServiceError && refusedForGood(error);
       if (refused || error instanceof DispatchWriteLandedError) {
-        const text = lostAnswerNotice(delivery, result, error);
+        const text = unstoredAnswerNotice(delivery, result, error);
         if (text !== undefined) {
           await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
         }

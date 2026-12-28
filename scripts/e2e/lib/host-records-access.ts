@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { StringCodec } from "nats";
+import { Kvm } from "@nats-io/kv";
 import { fakeBrokerToken, jwkThumbprint } from "../../../packages/dispatch/e2e/fake-broker-token";
 import type { Rig } from "./host-records-host";
 import type { PiAccess, PiAccessPhase } from "./host-records-pi-follows";
@@ -79,10 +79,7 @@ export function scopedAccess(rig: Rig, relay: Relay): PiAccess {
     };
     const before = await phase("before", [common, `HB${suffix}`].sort());
     const after = await phase("after", [common, `HA${suffix}`].sort());
-    const codec = StringCodec();
-    const registrations = await relay.connection
-      .jetstream()
-      .views.kv("envoy_sessions", { bindOnly: true });
+    const registrations = await new Kvm(relay.connection).open("envoy_sessions");
     return {
       before,
       after,
@@ -91,7 +88,7 @@ export function scopedAccess(rig: Rig, relay: Relay): PiAccess {
       async recordedProjects(id) {
         const entry = await registrations.get(id);
         assert(entry?.operation === "PUT", `The listener recorded no registration of ${id}`);
-        const stored = JSON.parse(codec.decode(entry.value)) as Json;
+        const stored = entry.json<Json>();
         assert.equal(stored.session_id, id);
         assert.equal(
           stored.broker_token,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { StringCodec } from "nats";
+import { Kvm } from "@nats-io/kv";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/host/follows";
 import { PiListenerGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
@@ -30,7 +30,6 @@ type Roles = {
   environment: Readonly<Record<string, string>>;
 };
 type Post = { words: string; topic: string };
-const codec = StringCodec();
 
 function rolesFor(own: string, roleOnly: string, project?: string): Roles {
   const role = `${project === undefined ? "" : `${project}.`}host-records-${randomUUID().slice(0, 8)}`;
@@ -130,16 +129,14 @@ export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Pr
   await scenarios.follow(host, own);
   const owed: Post[] = [];
   await scenarios.restart(host, async () => {
-    const rows = await scenarios.relay.connection
-      .jetstream()
-      .views.kv("envoy_interests", { bindOnly: true });
+    const rows = await new Kvm(scenarios.relay.connection).open("envoy_interests");
     const entry = await rows.get(host.id);
     assert(entry, "The listener holds no row of the stopped session");
-    const row = JSON.parse(codec.decode(entry.value)) as Json;
+    const row = entry.json<Json>();
     assert(Array.isArray(row.topics), "The listener's row is not one plain record");
     await rows.update(
       host.id,
-      codec.encode(JSON.stringify({ ...row, topics: [...row.topics, listed] })),
+      JSON.stringify({ ...row, topics: [...row.topics, listed] }),
       entry.revision
     );
     await scenarios.awaitFollow(host.id, listed, true);
@@ -241,13 +238,10 @@ async function startUnheld(
   let watching: Promise<void> | undefined;
   await scenarios.restart(host, async () => {
     owed = await owedPosts(scenarios, host, roles);
-    const claims = await scenarios.relay.connection
-      .jetstream()
-      .views.kv("envoy_roles", { bindOnly: true });
+    const claims = await new Kvm(scenarios.relay.connection).open("envoy_roles");
     const claim = await claims.get(roles.role);
     assert(
-      claim?.operation === "PUT" &&
-        (JSON.parse(codec.decode(claim.value)) as Json).holder_session_id === host.id,
+      claim?.operation === "PUT" && claim.json<Json>().holder_session_id === host.id,
       "The listener holds no claim of the stopped session"
     );
     await claims.purge(roles.role);

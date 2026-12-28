@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import { Kvm } from "@nats-io/kv";
 import type { CodexModel } from "./host-records-codex-model";
 import {
   freeze,
@@ -559,9 +560,7 @@ export class CodexHost {
       },
       60_000
     );
-    const sessions = await this.relay.connection
-      .jetstream()
-      .views.kv("envoy_sessions", { bindOnly: true });
+    const sessions = await new Kvm(this.relay.connection).open("envoy_sessions");
     const registration = await until(
       `the listener to record the broker token of ${this.id}`,
       async () => {
