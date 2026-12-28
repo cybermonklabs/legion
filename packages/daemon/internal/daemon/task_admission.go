@@ -86,24 +86,14 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if settled {
 				continue
 			}
-			held, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
+			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
 			if err != nil {
 				w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
 				w.taskIssues.deferRead(hint)
 				continue
 			}
-			if held != nil {
-				w.replayStoppedTodo(ctx, *held, hint)
-				continue
-			}
-			notices, err := w.heldStopNotices(ctx, *recorded, fact.Seq)
-			if err != nil {
-				w.log.Warn("could not read the stop notices after the stopped child's record", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
-				continue
-			}
-			if len(notices) > 0 {
-				w.replayListedStops(ctx, notices, hint)
+			if len(events) > 0 {
+				w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
 				continue
 			}
 		}
@@ -172,6 +162,19 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			fact.TodoMoveSeq = todo.move
+		}
+		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			passed, err := w.listingPassesOwnStop(ctx, *recorded, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read whether the listing passes a stop notice of the issue that the issue worker has not taken", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if len(passed) > 0 {
+				w.replayListedStops(ctx, passed, hint)
+				continue
+			}
 		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
@@ -245,32 +248,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
 }
 
-// listingHoldsStoppedTodo answers whether the listing holds a stopped child at its record: the
-// child's event log names, after the record and up to the listing, a todo that releases the stop
-// (workflow.StoppedTodoEvent: a person's move, or the controller's move of a child). It returns the
-// lifecycle hint of the first such stored event, by its id and sequence, or nil. The issue worker
-// clears the stop as it applies that event (applyTaskLifecycle), and the workflow re-admits the
-// child from it. A listing that took that revision first would leave the event outdated, and the
-// child at its old generation once the stop clears. E6's listing route reads the same todo
-// (listed_writes.go applyStoppedTodo); there the workflow clears the stop, here only the issue
-// worker does, so this listing holds, and replayStoppedTodo hands the event to the issue worker.
-// This is one order that gives the R36 cross-project-stop result (ACME-2); that run's logs do not
-// prove it was the order there.
-//
-// Only a todo later than the event that holds the child in its own log holds (TodoClearsHold). A
-// todo made before the stop leaves the hold, and the listing goes on. Where the walk marked the
-// child (StopSeq 0) and its own issue.stopped notice of the holding stop is unapplied in the log
-// after the record, the listing holds there and hands that notice to the issue worker, which
-// records its sequence (HoldStopSeq): a listing that took the notice's revision would leave no
-// later todo able to clear the hold. The next listing hands over a todo later than the notice.
-// Where the record names no holding event and the log after the record shows no holding notice
-// before the todo, the listing hands the todo over: the issue worker reads the issue's whole log
-// for the holding event (existingHoldOf) and clears the hold only on a todo after it.
-//
-// Upgrade limit: a record that a read advanced to the todo's revision before this hold existed
-// stays there; a hold cannot step it back. A raw log entry names no asker, so the daemon's own
-// todo a person asked for (PersonAskedOwnStatus) does not hold.
-func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) (*intake.IssueHint, error) {
+func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
 	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return nil, nil
 	}
@@ -282,6 +260,7 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	if err != nil {
 		return nil, err
 	}
+	var events []intake.IssueHint
 	for i, entry := range entries {
 		if entry.seq > upTo {
 			break
@@ -289,20 +268,28 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 		if entry.seq <= recorded.LastDispatchSeq {
 			continue
 		}
-		if recorded.StopSeq == 0 {
-			holding, err := holdingStopNotice(w.dispatchProject, recorded, log[i])
-			if err != nil {
-				return nil, err
-			}
-			if holding {
-				return &intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq}, nil
-			}
+		notice, err := ownStopNotice(log[i])
+		if err != nil {
+			return nil, err
 		}
-		if issue := entry.issue; issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue) {
-			return &intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true}, nil
+		switch issue := entry.issue; {
+		case notice:
+			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
+		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue):
+			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
 		}
 	}
-	return nil, nil
+	return w.untakenEvents(ctx, events)
+}
+
+func ownStopNotice(raw json.RawMessage) (bool, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return false, err
+	}
+	return head.Type == intake.StopReachedEventType, nil
 }
 
 func holdingStopNotice(project string, recorded record.Issue, raw json.RawMessage) (bool, error) {
@@ -318,32 +305,6 @@ func holdingStopNotice(project string, recorded record.Issue, raw json.RawMessag
 	}
 	stop, ok := fact.(intake.StopReached)
 	return ok && stop.By == recorded.StoppedBy, nil
-}
-
-// replayStoppedTodo hands the stored todo the listing holds at to the issue worker, as the stream
-// delivers it (configureIntake: HandoffIssue): the worker reads the event back from Dispatch by key
-// and id, checks its sequence and type (intake.ReadTaskIssueLifecycle), and applies it on the
-// lifecycle path (applyTaskLifecycle). Its stream delivery may be lost, and no other route applies
-// an ordinary parked child's todo: the snapshot recovery (recoverTaskChildTodo) takes only a reopen
-// with retained check results. The event's id fences the apply (processed_events), so a delivery
-// that also arrives applies nothing more. Where the event cannot be read or applied, the stop and
-// the hold stay, and the issue is read and listed again (deferRead). The event may also be the
-// child's own unapplied issue.stopped notice of the holding stop, which the worker applies as a
-// delivered notice (applyStopReached).
-func (w *workflowRuntime) replayStoppedTodo(ctx context.Context, todo, listed intake.IssueHint) {
-	queue := w.taskIssues
-	replayed := func(err error) {
-		if err != nil && w.life.Err() == nil {
-			w.log.Warn("could not replay the stopped child's own todo; the listing holds it and reads the issue again",
-				"issue", todo.Issue, "event", todo.Event, "seq", todo.Revision, "error", err)
-			queue.deferRead(listed)
-		}
-	}
-	if !queue.offer(ctx, todo, replayed) && ctx.Err() == nil {
-		w.log.Warn("could not schedule the replay of the stopped child's own todo; the listing reads the issue again",
-			"issue", todo.Issue, "event", todo.Event, "seq", todo.Revision)
-		queue.deferRead(listed)
-	}
 }
 
 func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {
