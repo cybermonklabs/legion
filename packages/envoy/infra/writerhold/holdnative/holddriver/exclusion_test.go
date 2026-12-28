@@ -31,9 +31,9 @@ const runtimeCaseConcurrency = 4
 
 const runtimeCaseTimeout = 4 * time.Minute
 
-// 2.15.4 is the release the clustered hub runs, which testnats.HubImage pins by digest as its
-// deployment image. 2.15.3, its earlier release, has no deployment pin left; its tarball's and
-// binary's SHA-256 are its only pins.
+// 2.15.4 is the release the clustered hub runs, and its server is testnats.HubImage's own, which
+// that image's digest pins. 2.15.3, its earlier release, has no deployment pin left; its tarball's
+// and binary's SHA-256 are its only pins.
 var runtimeDeployments = []struct{ version, env, hub string }{
 	{"2.15.4", "HOLDDRIVER_NATS_2_15_4", "clustered hub / testnats.HubImage"},
 	{"2.15.3", "HOLDDRIVER_NATS_2_15_3", ""},
@@ -113,15 +113,15 @@ func TestRuntimeExclusion(t *testing.T) {
 	slots := make(chan struct{}, runtimeCaseConcurrency)
 	for _, deployment := range runtimeDeployments {
 		source := "no deployment pin: the clustered hub's earlier release"
+		var server, digest string
 		if deployment.hub != "" {
-			prefix := "docker.io/library/nats:" + deployment.version + "-alpine@sha256:"
-			if !strings.HasPrefix(testnats.HubImage, prefix) || len(testnats.HubImage) == len(prefix) {
-				t.Fatalf("testnats.HubImage %q pins no digest of nats:%s-alpine", testnats.HubImage, deployment.version)
-			}
+			requireHubImagePull(t)
 			source = deployment.hub + " " + testnats.HubImage
+			server, digest = natsServerRunfile(t, deployment.version, deployment.env)
+		} else {
+			platform := runtime.GOOS + "-" + runtime.GOARCH
+			server, digest = declaredNATSServer(t, deployment.version, platform, deployment.env, releases[deployment.version][platform])
 		}
-		platform := runtime.GOOS + "-" + runtime.GOARCH
-		server, digest := declaredNATSServer(t, deployment.version, platform, deployment.env, releases[deployment.version][platform])
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		version, err := exec.CommandContext(ctx, server, "-v").CombinedOutput()
 		cancel()
@@ -276,9 +276,21 @@ func selectsUnit(levels []*regexp.Regexp, name []string) bool {
 	return true
 }
 
-// declaredNATSServer verifies the extracted binary Bazel supplies; it downloads nothing.
-// rlocationpath already includes the external repository, so it is joined directly to the
-// runfiles root, never to TEST_WORKSPACE.
+// requireHubImagePull requires the pull that Bazel takes the hub's server from to be
+// testnats.HubImage's: HOLDDRIVER_HUB_IMAGE is that pull's tag, which bazel/images/tags.bzl gives
+// the first eight digits of its digest.
+func requireHubImagePull(t *testing.T) {
+	t.Helper()
+	const variable = "HOLDDRIVER_HUB_IMAGE"
+	pulled := os.Getenv(variable)
+	_, digest, found := strings.Cut(testnats.HubImage, "@sha256:")
+	if !found || len(digest) != hex.EncodedLen(sha256.Size) || !strings.HasSuffix(pulled, "-"+digest[:8]) {
+		t.Fatalf("%s names %q, the pull of the hub's nats-server, which is not the pull of testnats.HubImage %q", variable, pulled, testnats.HubImage)
+	}
+}
+
+// declaredNATSServer is natsServerRunfile for a release that release pins: the binary's SHA-256
+// must be its pin. It downloads nothing.
 func declaredNATSServer(t *testing.T, version, platform, env string, release natsRelease) (string, string) {
 	t.Helper()
 	base := "nats-server-v" + version + "-" + platform
@@ -289,6 +301,19 @@ func declaredNATSServer(t *testing.T, version, platform, env string, release nat
 			t.Fatalf("missing or invalid pinned %s release/checksum for %s/%s: url=%q sha256=%q", name, version, platform, release.URL, digest)
 		}
 	}
+	path, digest := natsServerRunfile(t, version, env)
+	if !binaryMatchesPin(digest, release.BinarySHA256) {
+		t.Fatalf("nats-server %s binary SHA-256=%s, want sha256:%s", version, digest, release.BinarySHA256)
+	}
+	t.Logf("declared_release_url=%s tarball_sha256=%s verified_binary_sha256=%s", release.URL, release.SHA256, digest)
+	return path, digest
+}
+
+// natsServerRunfile is the nats-server that env names and its SHA-256. rlocationpath already
+// includes the external repository, so it is joined directly to the runfiles root, never to
+// TEST_WORKSPACE.
+func natsServerRunfile(t *testing.T, version, env string) (string, string) {
+	t.Helper()
 	rloc := strings.TrimSpace(os.Getenv(env))
 	if rloc == "" {
 		t.Fatalf("%s must name the declared nats-server %s runfile", env, version)
@@ -316,10 +341,6 @@ func declaredNATSServer(t *testing.T, version, platform, env string, release nat
 	if err != nil {
 		t.Fatalf("hash nats-server %s: %v", version, err)
 	}
-	if !binaryMatchesPin(digest, release.BinarySHA256) {
-		t.Fatalf("nats-server %s binary SHA-256=%s, want sha256:%s", version, digest, release.BinarySHA256)
-	}
-	t.Logf("declared_release_url=%s tarball_sha256=%s verified_binary_sha256=%s", release.URL, release.SHA256, digest)
 	return path, digest
 }
 

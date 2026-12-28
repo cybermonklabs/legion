@@ -219,7 +219,6 @@ use_repo(
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
     "com_github_docker_docker",
-    "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
@@ -398,8 +397,8 @@ use_repo(firefox, "playwright_firefox_linux_amd64")
 webkit = use_extension("//bazel:chromium.bzl", "webkit")
 use_repo(webkit, "playwright_webkit_linux_amd64")
 
-# nats-server 2.15.3, the release runtime exclusion runs on beside the linked 2.15.4
-# (//bazel/tools:nats_server_2_15_4), held as test data.
+# nats-server 2.15.3, the release runtime exclusion runs on beside the clustered hub's image
+# (@ci_nats_hub), held as test data.
 nats_server_release = use_repo_rule("//bazel/nats:repositories.bzl", "nats_server_release")
 
 nats_server_release(

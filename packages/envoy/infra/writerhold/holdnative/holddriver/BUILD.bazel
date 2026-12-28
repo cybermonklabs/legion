@@ -1,4 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/images:oci_files.bzl", "oci_file")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load(":runtime_parts.bzl", "RUNTIME_SKIP", "runtime_exclusion_parts")  # keep
 
 go_library(
@@ -73,10 +75,18 @@ go_library(
     }),
 )
 
+# keep
+oci_file(
+    name = "hub_image_nats_server",
+    image = "@ci_nats_hub",
+    path = "/usr/local/bin/nats-server",
+)
+
 _RUNTIME_ENV = {
     "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
+    "HOLDDRIVER_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_hub"],
     "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
-    "HOLDDRIVER_NATS_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    "HOLDDRIVER_NATS_2_15_4": "$(rlocationpath :hub_image_nats_server)",
     "HOLDDRIVER_OIDC_ISSUER": "$(rootpath //packages/envoy/cmd/dev-oidc-issuer)",
 }
 
@@ -107,7 +117,7 @@ go_test(
     ],
     data = [
         "testdata/nats-server-releases.json",
-        "//bazel/tools:nats_server_2_15_4",
+        ":hub_image_nats_server",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "@nats_server_2_15_3//:nats-server",

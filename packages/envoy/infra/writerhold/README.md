@@ -478,10 +478,10 @@ No hub runs 2.15.3, so the runtime targets and the driver's 2.15.3 parts below a
 CI runs none of those runtime targets, and `bazel test` runs the ones it names.
 
 `holddriver_test`'s `TestRuntimeExclusion` runs one subtest per part, each part in a port window of
-its own (`HOLDDRIVER_PORTS`), on 2.15.4, the release `testnats.HubImage` pins as the clustered
-hub's image, and on 2.15.3: each of these 13 cases, but for `server-originated-write` and
-`unsupported-topology`, whose forms each start a stack of their own, each form
-(`<release>/<case>/<form>`):
+its own (`HOLDDRIVER_PORTS`), on 2.15.4, the nats-server that Bazel takes out of
+`testnats.HubImage`, the clustered hub's image, and on 2.15.3: each of these 13 cases, but for
+`server-originated-write` and `unsupported-topology`, whose forms each start a stack of their own,
+each form (`<release>/<case>/<form>`):
 
 - `existing-client`, `new-client`, `reconnect`, `new-ordinary-credential`;
 - `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;

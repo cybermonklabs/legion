@@ -25,8 +25,8 @@ Where that variable is unset or empty, the helper refuses the start, naming the 
 A `go test` outside Bazel builds the helper (`go -C packages/envoy build -o <path> ./internal/testnats/cmd/natsimage`), names that absolute path in `LEGION_TEST_NATS_IMAGE_HELPER`, and sets `TESTNATS_SERVER_<release>` to that release's nats-server.
 The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the daemon's grant tests on a helper of its own that serves the same protocol with the nats-server it builds, and names it in `LEGION_TEST_NATS_IMAGE_HELPER` relative to `RUNFILES_DIR` (`scripts/e2e/docs/daemon-go-job.md`).
 
-The Envoy callout expiry test (`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test`) extracts `nats-server` from the digest-pinned NATS 2.15.4 Alpine image that the hub image uses as its base.
-It runs the executable on loopback without Docker and checks that the server admits the capped credential and keeps the connection open.
+The Envoy callout expiry test (`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test`) extracts `nats-server` from the digest-pinned nats-hub image (`@ci_nats_hub`), which runs the nats-server fork's release.
+It runs the executable on loopback without Docker, requires it to announce the commit of the nats-server that `packages/envoy/go.mod` replaces, and checks that the server admits the capped credential and keeps the connection open.
 The same target's notification-source refusal test starts that server through the same helper, `testnats.StartHubImageServerWithCallout`.
 The helper logs `candidate_revision=<revision>` before it starts the server, using trimmed `TESTED_SHA`, then trimmed `GITHUB_SHA`, then the build version; the target inherits both revision variables.
 

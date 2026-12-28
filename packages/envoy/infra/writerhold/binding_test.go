@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -25,11 +24,9 @@ import (
 )
 
 const (
-	// natsServerModule is the Go module whose linked version selects the configuration-binding half.
-	natsServerModule = "github.com/nats-io/nats-server/v2"
-
 	// productionRenderImage is the clustered hub's real render image: the chart's StatefulSet with the
-	// natsImage override to 2.15.4-alpine pinned by sha256 digest, the release this module links.
+	// natsImage override to 2.15.4-alpine pinned by sha256 digest, the stock release of the version
+	// this module links.
 	productionRenderImage = "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 	// productionRenderImageID is the imageID the kubelet reports for a container started from
@@ -46,73 +43,46 @@ const (
 )
 
 // bindingTuple is one coherent configuration-binding half: the render's pinned image reference, the
-// kubelet imageID for a pull by that digest, the tag and release version /varz reports, and the
-// linked nats-server module version that selects it.
+// kubelet imageID for a pull by that digest, the tag, and the release version /varz reports. The
+// linked nats-server's version selects the half.
 type bindingTuple struct {
-	name          string
-	moduleVersion string
-	repository    string
-	tag           string
-	version       string
-	image         string
-	imageID       string
+	name       string
+	repository string
+	tag        string
+	version    string
+	image      string
+	imageID    string
 }
 
 var (
 	productionBindingTuple = bindingTuple{
-		name:          "production (v2.15.4, packages/envoy/infra/go.mod)",
-		moduleVersion: "v2.15.4",
-		repository:    "mirror.gcr.io/library/nats",
-		tag:           "2.15.4-alpine",
-		version:       "2.15.4",
-		image:         productionRenderImage,
-		imageID:       productionRenderImageID,
+		name:       "production (v2.15.4, packages/envoy/infra/go.mod)",
+		repository: "mirror.gcr.io/library/nats",
+		tag:        "2.15.4-alpine",
+		version:    "2.15.4",
+		image:      productionRenderImage,
+		imageID:    productionRenderImageID,
 	}
 	compatibilityBindingTuple = bindingTuple{
-		name:          "compatibility (v2.15.3, race2153)",
-		moduleVersion: "v2.15.3",
-		repository:    "mirror.gcr.io/library/nats",
-		tag:           "2.15.3-alpine",
-		version:       "2.15.3",
-		image:         compatibilityRenderImage,
-		imageID:       compatibilityRenderImageID,
+		name:       "compatibility (v2.15.3, race2153)",
+		repository: "mirror.gcr.io/library/nats",
+		tag:        "2.15.3-alpine",
+		version:    "2.15.3",
+		image:      compatibilityRenderImage,
+		imageID:    compatibilityRenderImageID,
 	}
 )
 
-// linkedNATSServerVersion is the version of github.com/nats-io/nats-server/v2 linked into this test
-// binary, following Replace when set.
-func linkedNATSServerVersion(t *testing.T) string {
-	t.Helper()
-	info, ok := debug.ReadBuildInfo()
-	require.True(t, ok, "read the test binary's build info")
-	return moduleVersionFromBuildInfo(t, info, natsServerModule)
-}
-
-func moduleVersionFromBuildInfo(t *testing.T, info *debug.BuildInfo, path string) string {
-	t.Helper()
-	for _, dep := range info.Deps {
-		if dep.Path != path {
-			continue
-		}
-		for dep.Replace != nil {
-			dep = dep.Replace
-		}
-		return dep.Version
-	}
-	t.Fatalf("the test binary's build info lists no %s dependency", path)
-	return ""
-}
-
-// selectBindingHalf returns the coherent tuple for moduleVersion and the other half's tuple (the
-// version-mismatch control), or an error naming moduleVersion when no tuple matches it.
-func selectBindingHalf(moduleVersion string) (active, other bindingTuple, err error) {
-	switch moduleVersion {
-	case productionBindingTuple.moduleVersion:
+// selectBindingHalf returns the coherent tuple for the nats-server release version and the other
+// half's tuple (the version-mismatch control), or an error naming version when no tuple matches it.
+func selectBindingHalf(version string) (active, other bindingTuple, err error) {
+	switch version {
+	case productionBindingTuple.version:
 		return productionBindingTuple, compatibilityBindingTuple, nil
-	case compatibilityBindingTuple.moduleVersion:
+	case compatibilityBindingTuple.version:
 		return compatibilityBindingTuple, productionBindingTuple, nil
 	default:
-		return bindingTuple{}, bindingTuple{}, fmt.Errorf("linked %s version %q has no configuration-binding tuple", natsServerModule, moduleVersion)
+		return bindingTuple{}, bindingTuple{}, fmt.Errorf("linked nats-server version %q has no configuration-binding tuple", version)
 	}
 }
 
@@ -158,8 +128,7 @@ func readVarz(t *testing.T, server *testnats.Server) Varz {
 // or a reference parse that takes a tag or a digest it should not.
 func TestHoldTheConfigurationBinding(t *testing.T) {
 	ctx := t.Context()
-	linked := linkedNATSServerVersion(t)
-	half, otherHalf, err := selectBindingHalf(linked)
+	half, otherHalf, err := selectBindingHalf(testnats.ServerVersion())
 	require.NoError(t, err)
 
 	keys := testnats.NewCalloutKeys(t)
@@ -228,14 +197,8 @@ func TestHoldTheConfigurationBinding(t *testing.T) {
 		})
 
 		t.Run("control: a linked version with no tuple fails naming it", func(t *testing.T) {
-			_, _, err := selectBindingHalf("v2.15.99")
-			require.ErrorContains(t, err, "v2.15.99")
-			replaced := &debug.BuildInfo{Deps: []*debug.Module{{
-				Path:    natsServerModule,
-				Version: "v2.15.1",
-				Replace: &debug.Module{Path: natsServerModule, Version: "v2.15.3"},
-			}}}
-			require.Equal(t, "v2.15.3", moduleVersionFromBuildInfo(t, replaced, natsServerModule))
+			_, _, err := selectBindingHalf("2.15.99")
+			require.ErrorContains(t, err, "2.15.99")
 		})
 
 		t.Run("the control: a render changed by one line gives another digest", func(t *testing.T) {
