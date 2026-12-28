@@ -95,6 +95,9 @@ type headAnswer struct {
 	statuses     []github.RepoStatus
 	workflowRuns []githubapp.HeadWorkflowRun
 	listed       bool
+	// placed holds, by check run id, the attempt a re-run suite's newest-attempt listing places the
+	// run in (placeReruns).
+	placed map[int64]int
 
 	statusesUnread  bool
 	workflowsUnread bool
@@ -200,7 +203,17 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 	githubreads.NoteFailuref(ctx, "ci reconcile read no commit status of %s#%s at %s: %w", head.repository(), head.number, head.sha, cause)
 }
 
+// readWorkflowRuns reads what the record needs beside the commit's check runs, suites and statuses
+// to count each suite's runs: the head's workflow runs (listWorkflowRuns) and the attempt of each
+// re-run that holds it back (placeReruns).
 func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
+	if err := r.listWorkflowRuns(ctx, head, held, answer, c); err != nil {
+		return err
+	}
+	return r.placeReruns(ctx, head, held, answer, c)
+}
+
+func (r *Reconciler) listWorkflowRuns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
 	lacking := !held.HoldsEverySuite()
 	for _, suite := range actionsSuites(answer.runs) {
 		lacking = lacking || !held.HoldsSuite(suite)
@@ -226,6 +239,44 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
+// placeReruns lists, for each re-run suite that holds the record back (HeadRecord.RerunsToPlace),
+// the runs of its newest attempt (filter=latest), and places each listed run in that attempt, which
+// recordRuns writes with the run. The commit's check-run listing (filter=all) holds a re-run's
+// earlier attempts beside its newest and names no attempt, and the record counts a re-run's run
+// toward its attempt only where it is placed there, so without this a job whose check_run and
+// workflow_job deliveries GitHub both never sent leaves its attempt short after every read. This is
+// the listing Dispatch's repair of a short suite reads (cievents). A listing that fails leaves the
+// runs unplaced, as an unread workflow-run listing does, unless it stops the pass.
+func (r *Reconciler) placeReruns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
+	for _, rerun := range held.RerunsToPlace() {
+		suite, err := strconv.ParseInt(rerun.SuiteID, 10, 64)
+		if err != nil || suite <= 0 {
+			continue
+		}
+		ids, err := r.GitHub.SuiteNewestRunIDs(ctx, head.token, head.owner, head.repo, suite, maxPages, func() {
+			r.pace(ctx, c)
+			c.restRequests++
+		})
+		if err != nil {
+			if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
+				return err
+			}
+			r.Logger.Warn("ci reconcile read no run of a re-run suite's newest attempt",
+				"repository", head.repository(), "pr", head.number, "sha", head.sha, "suite", rerun.SuiteID, "error", err)
+			githubreads.NoteFailuref(ctx, "ci reconcile read no run of suite %s's newest attempt of %s#%s at %s: %w", rerun.SuiteID, head.repository(), head.number, head.sha, err)
+			answer.workflowsUnread = true
+			continue
+		}
+		if answer.placed == nil {
+			answer.placed = map[int64]int{}
+		}
+		for _, id := range ids {
+			answer.placed[id] = rerun.Attempt
+		}
+	}
+	return nil
+}
+
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
 		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
@@ -234,7 +285,7 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 		}
 		changedRecord = changed
 	}
-	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
+	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs, answer.placed)
 	if !runsOK {
 		return changedRecord || changedRuns, false
 	}
@@ -298,12 +349,17 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 	return changedRecord, ok
 }
 
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
+// recordRuns writes the commit's check runs, each a re-run's newest-attempt listing placed
+// (placeReruns) with that attempt.
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, placed map[int64]int) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || !r.recordVerdict(observation, head) {
 			continue
+		}
+		if attempt := placed[items[i].GetID()]; attempt > 0 {
+			observation.RunAttempt = attempt
 		}
 		runs = append(runs, observation)
 	}

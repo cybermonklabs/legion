@@ -30,12 +30,19 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   So a different head in the row is no reason by itself to drop the request.
 
 - **A suite that counts more check runs than the record holds.**
-  A completed GitHub Actions suite that counts more check runs than the record holds of it has lost a job's `check_run` deliveries, so the listener asks one read 2 minutes after the suite's run ended (`suite_short`) and no more.
+  A completed GitHub Actions suite that counts more check runs than the record holds of it has lost a job's `check_run` deliveries, so the listener asks one read of the suite's newest attempt 2 minutes after that attempt's run ended (`suite_short`).
+  A completion that arrives after the ask and moves that time asks no second read of the same attempt, but a re-run is a new attempt and asks its own read, and a listener that starts again has forgotten its asks and can ask one more.
   A job that GitHub counts and lists no run of leaves the record short after each read, and the listener's doubling wait would otherwise ask a read every 6 hours for as long as the record lives.
+  The commit's check-run listing holds a re-run's earlier attempts beside its newest and names no attempt, so for a re-run suite that holds the record back the read also lists the suite's newest-attempt runs (`check-suites/{id}/check-runs?filter=latest`) and writes each with that attempt, which costs one call a page for each such suite on each read.
+
+- **A read that serves a due.**
+  A read serves a due only if Dispatch started it at or after the due, so a read request carries the listener's time of the pass that asked it (`asked_at`).
+  A request still pending stands for a later ask only if it was asked at or after the latest due of the plan at that ask; the listener writes an older one again, and Dispatch's answer of the old revision leaves the new one for its next listing.
+  A doubling ask between dues is no deadline, so a pending request stands for it.
 
 - **A listener that starts again past a due.**
-  The listener keeps no memory of its asks, so a new process tells from the bucket whether a listener asked at a due that passed while none ran: by the time NATS stamped on the head's read request, still pending or the delete marker of Dispatch's answer (`readsAsked`).
-  It compares that time with its own clock, so a skew between the two moves the check by as much, and a request that the bucket's age limit removed reads as never asked, which costs one more read.
+  The listener keeps no memory of its asks, and the delete marker that Dispatch's answer leaves does not show when the read it answered started, so a new process asks at once for each covered record whose first due has passed, unless a request still pending was asked at or after the record's latest due.
+  This costs at most one read of each such record for each start.
 
 - **A workflow run waiting for approval.**
   GitHub can require a maintainer to [approve a fork's workflow run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) before it runs.

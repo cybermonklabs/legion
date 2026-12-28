@@ -1100,6 +1100,29 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
+// SuiteAttempt names one attempt of a GitHub Actions suite's workflow run.
+type SuiteAttempt struct {
+	SuiteID string
+	Attempt int
+}
+
+// RerunsToPlace answers each suite that holds the record back (suiteGaps, read with no verdict App)
+// at an attempt past the first (newestAttempt), with that attempt. The record counts a re-run's
+// check run toward its attempt only where it is placed there (heldInAttempt), by the attempt a read
+// wrote with it (CIObservation.RunAttempt) or a workflow_job delivery's note (JobAttempts), so a job
+// whose check_run and workflow_job deliveries GitHub both never sent counts once a read writes it
+// placed. nil for a head with no record, and for one whose every such suite is at its first attempt,
+// whose runs all count.
+func (r HeadRecord) RerunsToPlace() []SuiteAttempt {
+	var reruns []SuiteAttempt
+	for _, gap := range suiteGaps(r.state, "") {
+		if n := newestAttempt(r.state, gap.suite); n > 1 {
+			reruns = append(reruns, SuiteAttempt{SuiteID: gap.suite, Attempt: n})
+		}
+	}
+	return reruns
+}
+
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
 // (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
 // and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out

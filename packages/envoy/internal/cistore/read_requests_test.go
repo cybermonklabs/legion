@@ -48,7 +48,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 			t.Fatalf("%s: no read request of %s", what, h.key())
 		}
 		var request readRequest
-		if err := json.Unmarshal(entry.Value(), &request); err != nil || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}) {
+		if err := json.Unmarshal(entry.Value(), &request); err != nil || request.AskedAt == 0 || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, AskedAt: request.AskedAt}) {
 			t.Fatalf("%s: the read request holds %s (%v), want one naming %s", what, entry.Value(), err, h.key())
 		}
 		if err := writer.DoneReading(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
@@ -386,10 +386,10 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	h := head{"example-org", "example-repo", "54", "5e1d000000000000000000000000000000000054"}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	ctx := context.Background()
-	if written, err := s.requestRead(ctx, ciHead); err != nil || !written {
+	if written, err := s.requestRead(ctx, ciHead, 0, 0); err != nil || !written {
 		t.Fatalf("write the read request: %t, %v", written, err)
 	}
-	if written, err := s.requestRead(ctx, ciHead); err != nil || written {
+	if written, err := s.requestRead(ctx, ciHead, 0, 0); err != nil || written {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
 	requests := newVerifyWatch(t)

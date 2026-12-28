@@ -311,12 +311,6 @@ type summarizer struct {
 	verifying  map[string]verifyWait
 	reads      map[string]readAsk
 	owedReads  []owedRead
-	// restoring is true from the loop's start, and from a read of its copy again, through the first
-	// pass that finds the copy servable: a covered record's asks then replay its plan (firstAsk).
-	restoring bool
-	// readsAsked is, while restoring, the time of the newest read request entry of each record the
-	// bucket holds (Store.readsAsked), which firstAsk replays a plan up to.
-	readsAsked map[string]int64
 }
 
 type heldMark struct {
@@ -339,13 +333,11 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		heldLogged: map[string]heldMark{},
 		verifying:  map[string]verifyWait{},
 		reads:      map[string]readAsk{},
-		restoring:  true,
 	}
 }
 
 func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
-	served := z.store.CacheServable()
 	keys, reset := z.store.takeChanges()
 	if reset {
 		z.queue = deadlineQueue{index: map[string]int{}}
@@ -353,16 +345,6 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		z.heldLogged = map[string]heldMark{}
 		z.verifying = map[string]verifyWait{}
 		z.reads = map[string]readAsk{}
-		z.restoring = true
-	}
-	if z.restoring && z.readsAsked == nil {
-		asked, err := z.store.readsAsked(ctx)
-		if err != nil {
-			logger.Warn("checks could not list the read requests in the bucket; a covered record past a due of its plan asks at once",
-				slog.String("error", err.Error()))
-			asked = map[string]int64{}
-		}
-		z.readsAsked = asked
 	}
 	var waits []string
 	for key, wait := range z.verifying {
@@ -407,9 +389,6 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	z.askOwedReads(ctx, logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
-	if served {
-		z.restoring, z.readsAsked = false, nil
-	}
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
 	}

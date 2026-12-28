@@ -216,7 +216,7 @@ func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 	var asked []contracts.CIHead
 	for _, number := range []string{"83", "81", "82"} {
 		request := State{Owner: "example-org", Repo: "example-repo", Number: number, SHA: "7777777777777777777777777777777777777781"}.head()
-		if written, err := store.requestRead(t.Context(), request); err != nil || !written {
+		if written, err := store.requestRead(t.Context(), request, 0, 0); err != nil || !written {
 			t.Fatalf("write the read request of #%s: %t (%v)", number, written, err)
 		}
 		asked = append(asked, request)
@@ -247,7 +247,7 @@ func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
 	asked := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-	if _, err := store.requestRead(t.Context(), asked); err != nil {
+	if _, err := store.requestRead(t.Context(), asked, 0, 0); err != nil {
 		t.Fatalf("write the read request: %v", err)
 	}
 	writer := dispatchWriter(t, conn)

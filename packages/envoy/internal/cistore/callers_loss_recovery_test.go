@@ -125,10 +125,10 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Store.requestRead", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			requireLost(t, "a read request whose create the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", func() error {
-				_, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head())
+				_, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0, 0)
 				return err
 			}))
-			if wrote, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); wrote || err != nil {
+			if wrote, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0, 0); wrote || err != nil {
 				t.Fatalf("the read request made again once the connection was back wrote %v (%v), want the conflict of the create that landed", wrote, err)
 			}
 			if requests, err := w.ReadRequests(r.ctx); err != nil || len(requests) != 1 {
@@ -185,7 +185,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Writer.DoneReading", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-			if _, err := w.store.requestRead(r.ctx, head); err != nil {
+			if _, err := w.store.requestRead(r.ctx, head, 0, 0); err != nil {
 				t.Fatalf("write the read request: %v", err)
 			}
 			requests, err := w.ReadRequests(r.ctx)
@@ -293,7 +293,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		}},
 		{"Writer.ReadRequests' watch stop", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
-			if _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); err != nil {
+			if _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0, 0); err != nil {
 				t.Fatalf("write the read request: %v", err)
 			}
 			var listed int
