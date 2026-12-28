@@ -477,18 +477,23 @@ func failingMarks(reconciler *Reconciler) {
 
 func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testing.T) {
 	t.Parallel()
-	for _, read := range []struct {
-		name  string
-		setup func(*Reconciler)
-	}{
-		{"no record read", failingMarks},
-		{"one record not read", func(p *Reconciler) {
-			open := p.Open
+	partly := func(once bool) func(*Reconciler) {
+		return func(p *Reconciler) {
+			open, reads := p.Open, new([]cistore.MarksCursor)
 			p.Open = func() (Writer, error) {
 				writer, err := open()
-				return marksPartlyUnread{writer, new([]cistore.MarksCursor)}, err
+				return marksPartlyUnread{writer, reads, once}, err
 			}
-		}},
+		}
+	}
+	for _, read := range []struct {
+		name      string
+		setup     func(*Reconciler)
+		thenReads bool
+	}{
+		{"no record read", failingMarks, false},
+		{"one record not read", partly(false), false},
+		{"one record not read by the first pass", partly(true), true},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			t.Parallel()
@@ -527,8 +532,9 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 				if asked := h.github.sincePath(0, runsOf(stamped)); len(asked) != 0 {
 					t.Fatalf("P's pass %d after the gap read the stamped head's check runs %d times, want none: a process that served no period of the last hour read a stamped head", pass, len(asked))
 				}
-				if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-					t.Fatalf("P's pass %d after the gap says %v, want listener_marks false and marks_read false", pass, line)
+				marksRead := read.thenReads && pass == 2
+				if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != marksRead {
+					t.Fatalf("P's pass %d after the gap says %v, want listener_marks false and marks_read %t", pass, line, marksRead)
 				}
 				advance(Interval)
 			}
@@ -619,6 +625,7 @@ func (h *harness) stampedByAnotherProcessThenRolledBack(delivery string) (advanc
 type marksPartlyUnread struct {
 	Writer
 	reads *[]cistore.MarksCursor
+	once  bool
 }
 
 func (w marksPartlyUnread) ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error) {
@@ -626,7 +633,11 @@ func (w marksPartlyUnread) ReadMarks(ctx context.Context, now, since time.Time, 
 	if err != nil {
 		return marks, err
 	}
+	first := len(*w.reads) == 0
 	*w.reads = append(*w.reads, cursor, marks.Cursor)
+	if w.once && !first {
+		return marks, nil
+	}
 	return marks, &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "$KV." + bus.CIStateBucket + ".>"}
 }
 
@@ -643,7 +654,7 @@ func TestAPassGoesOnWithTheMarksItReadsBesideARecordTheLeaderCannotRead(t *testi
 	open := h.reconciler.Open
 	h.reconciler.Open = func() (Writer, error) {
 		writer, err := open()
-		return marksPartlyUnread{writer, &cursors}, err
+		return marksPartlyUnread{writer, &cursors, false}, err
 	}
 	for pass := 1; pass <= 2; pass++ {
 		h.pass()

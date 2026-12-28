@@ -294,7 +294,7 @@ func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 		held := newOwnedStopWatcher()
 		defer held.end()
 		type answer struct {
-			scan kvwatch.KeyScan
+			scan kvwatch.WritesScan
 			err  error
 		}
 		scanned := make(chan answer, 1)
@@ -306,7 +306,7 @@ func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 		held.updates <- revisionEntry{fakeEntry: fakeEntry{key: "owned.written"}, revision: 1}
 		held.updates <- nil
 		got := testwait.Receive(t, "the owned scan to return while its watcher's Stop is held", scanned)
-		if got.err != nil || got.scan != (kvwatch.KeyScan{Puts: 1}) || !maps.Equal(visits, scanVisits{"owned.written": 1}) {
+		if got.err != nil || got.scan != (kvwatch.WritesScan{KeyScan: kvwatch.KeyScan{Puts: 1}, Last: 1}) || !maps.Equal(visits, scanVisits{"owned.written": 1}) {
 			t.Fatalf("the owned scan returned %+v, %v and visited %v, want 1 put, no error and owned.written at revision 1", got.scan, got.err, visits)
 		}
 

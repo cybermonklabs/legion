@@ -228,6 +228,33 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	}
 }
 
+// TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing: a stopped record is read a second time, after
+// the identity of its stream, and the block that holds it breaks between the two reads.
+func TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "80", "777777777777777777777777777777777777777b"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	putRecord(t, openStore(t, direct), h, func(st *State) { st.VerifyStopped, st.VerifyStops = "stopped", 1 })
+	unread, subject := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket), testnats.KVSubject(bus.CIStateBucket, h.key())
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	writer := dispatchWriter(t, conn)
+	unread.Before(func(read bustest.StoredRead) {
+		if read.Subject == subject {
+			unread.Fail(bustest.LastRead, subject, -1)
+		}
+	})
+	if read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); !errors.Is(err, bus.ErrUnreadableSubject) || read.Found {
+		t.Fatalf("over a stopped record that is not read again = %+v (%v), want bus.ErrUnreadableSubject", read, err)
+	}
+	unread.Before(nil)
+	unread.Heal()
+	if read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); err != nil || !read.Stopped {
+		t.Fatalf("over a stopped record that the leader reads = %+v (%v), want its stop", read, err)
+	}
+}
+
 // TestTheMarksOfTheRecordsTheLeaderReadsStand: the leader cannot open the block of one record, and the
 // marks it does read are answered beside the error, by a read past a cursor and by a whole one alike.
 // The next read goes on from the last record whose mark was read, and one that found none from its own
@@ -302,6 +329,59 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 				t.Fatalf("the read past that cursor = %v, want the record unread again: %t", err, row.wantUnreadAgain)
 			}
 		})
+	}
+}
+
+// TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName: a record is written again as each watch of
+// the read is made, behind another write, and the watch ends between the two. No watch delivers the
+// record, and the read holds its repository's name all the same.
+func TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store, writer, ctx := openStore(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+	rewritten, other := head{"example-org", "rewritten", "91", fmt.Sprintf("%040x", 0x91)}, head{"example-org", "other", "92", fmt.Sprintf("%040x", 0x92)}
+	values := map[string][]byte{}
+	for i, h := range []head{rewritten, other} {
+		if err := record(store, h.check("build", uint64(931+i), "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+			t.Fatalf("record %s: %v", h.key(), err)
+		}
+		entry, err := store.kv().GetFromLeader(ctx, h.key())
+		if err != nil {
+			t.Fatalf("read %s: %v", h.key(), err)
+		}
+		values[h.key()] = entry.Value()
+	}
+	base := writer.store.kv()
+	const early = 4
+	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle(), Before: func(watch int) {
+		for _, h := range []head{other, rewritten} {
+			if watch >= early {
+				return
+			}
+			if _, err := base.WatchHandle().Put(ctx, h.key(), values[h.key()]); err != nil {
+				t.Errorf("write %s again: %v", h.key(), err)
+			}
+		}
+	}}
+	watches.End(1, 1, 1, 1)
+	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
+	now := time.Now()
+	marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), MarksCursor{})
+	if err != nil || !marks.Whole || marks.Newest.IsZero() {
+		t.Fatalf("ReadMarks = %+v (%v), want a whole read with a mark", marks, err)
+	}
+	if made := watches.Made(); made <= early {
+		t.Fatalf("the read made %d watches, want more than the %d that end early", made, early)
+	}
+	for _, h := range []head{rewritten, other} {
+		held := 0
+		for range marks.Spellings.Of(h.owner, h.repo) {
+			held++
+		}
+		if held != 1 {
+			t.Errorf("the read holds %d names of %s/%s, want 1", held, h.owner, h.repo)
+		}
 	}
 }
 

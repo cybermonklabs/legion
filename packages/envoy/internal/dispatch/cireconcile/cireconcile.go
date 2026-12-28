@@ -268,7 +268,8 @@ type Reconciler struct {
 	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
 	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is the last
 	// record that one of those reads read, past which the next one goes on, and marksReadAt is when
-	// one of them last read every record it asked for; servedAt is when
+	// the last of them ended, where each since one of the whole bucket read every record it asked
+	// for, and zero otherwise; servedAt is when
 	// this process last began a pass, and servingSince when it began to serve each period with no
 	// gap (serve), which with marksReadAt says whether it knows which listener ran in the last
 	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
