@@ -194,6 +194,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	vectors, err := readCopyVectors(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 	load := loadFactsOf(meta, sum, mixDoc, ws, we)
 	if load != nil && subscribersFound {
 		load.Subscribers, load.SubscribersReason = prSubscribersHeld(subscribers, we)
@@ -266,6 +270,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	j.BusStream = busStream
 	j.CILane = ciLane
 	j.MigrateJobs = migrateJobs.Jobs
+	j.Vectors = vectors
 	if sum.Mix != nil {
 		j.LiveClient = &sum.Mix.Frames.Client
 	}

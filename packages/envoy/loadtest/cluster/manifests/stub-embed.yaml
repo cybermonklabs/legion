@@ -1,5 +1,5 @@
-# stub-embed.yaml: the Service the copy's Dispatch reaches its embedder at
-# (dispatch.yaml's # @stubembed block, https://stub-embed.<namespace>.svc:8443): loadgen stub-embed,
+# stub-embed.yaml: the Service the copy's Dispatch reaches its embedder at (dispatch.yaml's
+# # @stubembed block, by its alias of the host that made the copy's vectors): loadgen stub-embed,
 # which every cluster.sh replay-mix starts before the phase and window. Meaning-search request
 # lines time query calls, not the embedding queue's document batches, so the two use separate
 # answer times: the query's sample or stated fallback, and the document batch's stated fallback.
@@ -18,5 +18,8 @@ spec:
     dispatch-loadtest/role: runner
   ports:
     - name: https
+      port: 443
+      targetPort: 8443
+    - name: https-8443
       port: 8443
       targetPort: 8443

@@ -79,6 +79,10 @@ spec:
       hostAliases:
         - ip: "__SIGN_IN_ISSUER_IP__"
           hostnames: [accounts.google.com]
+        # @stubembed
+        - ip: "__STUB_EMBED_IP__"
+          hostnames: ["__STUB_EMBED_ALIAS__"]
+        # @end
       terminationGracePeriodSeconds: __GRACE_SECONDS__
       containers:
         - name: envoy-dispatch
@@ -331,12 +335,16 @@ spec:
             # From the start of each replay-mix (cluster.sh stub_embed_start), the run's embedder is
             # loadgen stub-embed in the runner pod, behind the Service stub-embed
             # (manifests/stub-embed.yaml), with the run's throwaway key from the run's Secret, at
-            # production's quota; up, seed and copy render without it. Its certificate is its own
-            # root, mounted below from ConfigMap stub-embed-cert, so SSL_CERT_FILE names it.
+            # production's quota, under the host and deployment that made the copy's vectors (the
+            # alias above), since Dispatch drops each vector another embedder made; up, seed and copy
+            # render without it. Its certificate is its own root, mounted below from ConfigMap
+            # stub-embed-cert, so SSL_CERT_FILE names it.
             - name: DISPATCH_EMBEDDER
               value: azure
             - name: DISPATCH_AZURE_EMBED_ENDPOINT
-              value: https://stub-embed.__NAMESPACE__.svc:8443
+              value: https://__STUB_EMBED_HOST__
+            - name: DISPATCH_AZURE_EMBED_DEPLOYMENT
+              value: "__STUB_EMBED_DEPLOYMENT__"
             - name: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
               value: "1000000"
             - name: DISPATCH_AZURE_EMBED_KEY

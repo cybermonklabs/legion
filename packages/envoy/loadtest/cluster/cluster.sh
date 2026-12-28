@@ -497,8 +497,13 @@
 #       production's record holds no line of, after --stub-embed-documents-latency D (required, the
 #       same shape; stub_embed_documents); behind the Service stub-embed, its certificate
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
-#       (DISPATCH_EMBEDDER=azure at https://stub-embed.<namespace>.svc:8443, SSL_CERT_FILE its
-#       certificate), so the window embeds in production's form. The stub embedder stops at the
+#       (DISPATCH_EMBEDDER=azure at https://<host>, of <deployment>, SSL_CERT_FILE its certificate),
+#       so the window embeds in production's form. <host> and <deployment> made the copy's vectors
+#       (loadgen copy-vectors, before the roll, into <step>/vectors-before.json; the stand-in's own
+#       name for a copy with none), since Dispatch clears each vector another embedder made; each
+#       Dispatch pod resolves <host> to the Service by a host alias, and no load starts until each
+#       running one does. After the window copy-vectors counts them again (vectors-after.json) for
+#       the judge's void.embed.vectors_dropped. The stub embedder stops at the
 #       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
 #       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
 #       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the
@@ -1095,7 +1100,9 @@
 # secrets.sign_in_client_secret (the sign-in client's throwaway secret), secrets.push_vapid_key (the
 # run's Web Push key, 32 random bytes as unpadded base64url, production's form) and, once a
 # replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its answer times,
-# likewise) and secrets.stub_embed_key.
+# likewise), secrets.stub_embed_key, stub_embed_host and stub_embed_deployment (the embedder that
+# made the copy's vectors, read once a copy) and stub_embed_ip (the cluster IP of Service
+# stub-embed, which each Dispatch pod resolves stub_embed_host to).
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.
 # seed.meta.json records migration (highest version), build_commit (Dispatch commit; null for a
@@ -1866,6 +1873,7 @@ declare -A PLACEHOLDER_KIND=(
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
   [MERGE_WINDOW_REPOS]=repos [MERGE_WINDOW_WORKER_URL]=worker_url [MERGE_BOT_MODES]=bot_modes [MERGE_BOT_GROUP_SIZES]=bot_sizes
   [SIGN_IN_CLIENT_SECRET]=hex [SIGN_IN_ISSUER_IP]=ip
+  [STUB_EMBED_HOST]=dsn_host [STUB_EMBED_ALIAS]=pod [STUB_EMBED_DEPLOYMENT]=label_value [STUB_EMBED_IP]=ip
   [MERGE_GROUP_CANCELS]=cancels [CANCEL_APP_CLIENT_ID]=app_client_id [CANCEL_APP_PEM_B64]=pem_b64
   [LEGION_STATE_TOKEN_URLS]=legion_urls
 )
@@ -2036,7 +2044,9 @@ manifest_values() {
     "LEGION_STATE_TOKEN_URLS=\(.namespace as $ns | [(.stub_legion_projects // [])[] | "\(.project)=http://stub-legion.\($ns).svc:\($legion_port)"] | join(","))",
     (if .secrets.sign_in_client_secret != null then "SIGN_IN_CLIENT_SECRET=" + .secrets.sign_in_client_secret else empty end),
     (if .sign_in_issuer_ip != null then "SIGN_IN_ISSUER_IP=\(.sign_in_issuer_ip)" else empty end),
-    (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
+    (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end),
+    (if .stub_embed_ip != null then "STUB_EMBED_HOST=\(.stub_embed_host)", "STUB_EMBED_ALIAS=\(.stub_embed_host | sub(":[0-9]+$"; ""))",
+       "STUB_EMBED_DEPLOYMENT=\(.stub_embed_deployment)", "STUB_EMBED_IP=\(.stub_embed_ip)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" \
     --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --argjson readyz "$readyz" --argjson healthz "$healthz" --arg billing_key "$billing_key"
@@ -3939,11 +3949,21 @@ runner_stop() {
     return 3
 }
 
+# The runner restarts nothing, so a pod that ended (its memory, its node) records no exit status.
+runner_ended() {
+  local said
+  said=$(kube get pod "$RUNNER_POD" -o 'jsonpath={.status.phase} {.status.containerStatuses[*].state.terminated.reason}' 2>&1) || true
+  case $said in
+  Failed* | Succeeded* | *NotFound*) printf '%s\n' "${said//$'\n'/ }" ;;
+  *) return 1 ;;
+  esac
+}
+
 runner_wait() {
   local name=$1 deadline log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard NOW
   timer_now "wait $name start"
   deadline=$((NOW + $2))
-  local signal=TERM due=$deadline sent=0
+  local signal=TERM due=$deadline sent=0 ended
   while :; do
     if [ -n "$pid" ] && step_gone "$pid" "$start"; then
       note "job $name: the step that started this wait is gone; the wait ends, stopping no job"
@@ -3952,6 +3972,10 @@ runner_wait() {
     if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
       ((sent == 0)) || rc=timeout
       break
+    fi
+    if ended=$(runner_ended); then
+      note "job $name: the runner pod $RUNNER_POD has ended ($ended), so the wait ends now and gives no exit status"
+      return 1
     fi
     timer_now "wait $name poll signal=${signal:-none} due=$due"
     if [ -n "$signal" ] && ((NOW >= due)); then
@@ -7446,6 +7470,7 @@ replay_mix_run() {
 
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
+  stub_embed_resolves "replay-mix $name"
   file_store_rewrite "$name"
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
@@ -7563,6 +7588,7 @@ replay_mix_run() {
   replay_pg_log "$name" "$dir" "$pg_log_since"
   replay_collect "$name" "$dir"
   replay_db_cpu "$name" "$dir"
+  copy_vectors_after "$name"
   replay_judge "$name" "/work/steps/$name/$base"
   runner_stop stub-broker TERM || die "stopping the replay broker before credential removal failed"
   rc=$(runner_wait stub-broker 60)
