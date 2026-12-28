@@ -271,6 +271,22 @@ def values(attribute):
     return tuple(attribute.get("stringListValue", ()))
 
 
+# A Go test that sets gotags is built with those in place of the configuration's, so one that needs
+# testhooks in every configuration takes a select() of testhooks beside each .bazelrc configuration's
+# tag. A flattened query prints that as the values of every branch, testhooks once for each branch. No
+# list written out names testhooks twice.
+BUILT_GOTAGS_SELECT_MARK = "testhooks"
+
+
+def built_gotags(gotags):
+    """A go_test's gotags, as a flattened query prints them, read as the build outside a --config
+    run compiles them: the default branch, testhooks alone, for the select() of
+    BUILT_GOTAGS_SELECT_MARK; else the list as written. A run under a configuration adds that
+    configuration's tag, as rules_go then compiles the select()'s branch of it."""
+    gotags = tuple(gotags)
+    return (BUILT_GOTAGS_SELECT_MARK,) if gotags.count(BUILT_GOTAGS_SELECT_MARK) > 1 else gotags
+
+
 Rule = namedtuple("Rule", "kind attrs line")
 
 
