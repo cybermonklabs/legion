@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -173,7 +174,7 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		planStatement := strings.Replace(statement, searchStatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
+		planStatement := strings.Replace(statement, refs.StatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
 		if planStatement == statement {
 			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
 		}

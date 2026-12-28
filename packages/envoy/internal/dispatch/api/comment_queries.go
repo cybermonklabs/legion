@@ -586,16 +586,17 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 }
 
 func projectStatusComments(ctx context.Context, comments []model.Comment) {
-	if !viewerHidesRows(ctx) {
-		return
-	}
-	sees := projectSeen(ctx)
 	for i := range comments {
-		comment := &comments[i]
-		if contracts.IsDispatchStatusCommentActor(comment.Author.Kind, comment.Author.ID) {
-			comment.Body, _ = contracts.RedactDispatchStatusComment(comment.Body, sees)
-		}
+		comments[i].Body = shownCommentBody(ctx, comments[i].Author, comments[i].Body)
 	}
+}
+
+func shownCommentBody(ctx context.Context, author model.Actor, body string) string {
+	if !contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) || !viewerHidesRows(ctx) {
+		return body
+	}
+	shown, _ := contracts.RedactDispatchStatusComment(body, projectSeen(ctx))
+	return shown
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The text of a comment that Dispatch writes at a status change follows its reader's projects
+  wherever it is shown.
+time: 2026-12-28T22:30:00.000000000Z
+custom:
+    Issue: status-comment-text

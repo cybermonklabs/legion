@@ -269,7 +269,7 @@ var countTreeSource = `select p.position, count(k.kind), count(k.kind) filter(wh
 	group by p.position order by p.position`
 
 var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
-	coalesce(c.body,m.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
+	coalesce(` + refs.StatusCommentBodySQL("c.body", "c.author", "$5") + `,m.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
