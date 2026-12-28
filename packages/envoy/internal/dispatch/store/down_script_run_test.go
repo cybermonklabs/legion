@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/pglex"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // psqlRun is one way psql runs a file given with -f once a statement of the file fails.
@@ -62,12 +62,12 @@ func runDownScript(t *testing.T, store *Store, name string, run psqlRun) error {
 }
 
 // runStatements runs text on conn as psql runs a file: each statement alone, split at each
-// semicolon outside quotes and comments (pglex.Statements), in a simple query of its own, and
+// semicolon outside quotes and comments (pgmigrate.Statements), in a simple query of its own, and
 // past a statement that fails it goes on to the next or stops there, as run says. It answers the
 // error of the first statement that failed, naming the statement.
 func runStatements(ctx context.Context, conn *pgx.Conn, text string, run psqlRun) error {
 	var first error
-	for _, statement := range pglex.Statements(text) {
+	for _, statement := range pgmigrate.Statements(text) {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			if first == nil {
 				first = fmt.Errorf("%s: %w", statement, err)

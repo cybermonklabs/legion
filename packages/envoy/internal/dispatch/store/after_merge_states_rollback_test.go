@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/pglex"
 )
 
 // afterMergeStatesVersion is the migration that stores merge metadata, commit ancestry answers and
@@ -223,7 +223,7 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	statements := pglex.Statements(string(down))
+	statements := pgmigrate.Statements(string(down))
 	// The down migration is one statement, so nothing runs between its lock waits: run it once
 	// with nothing held, inside a transaction, and read the lock_timeout its set_config(..., true)
 	// leaves in force there. The rollback puts back every drop and the version row.

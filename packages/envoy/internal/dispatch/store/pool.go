@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -50,20 +49,17 @@ func logRefusal() {
 // asked for while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private
 // so no caller can reach past the refusal.
 //
-// Under a context that carries a cut (asof.WithCut), the pool binds each statement that it
-// sends to the cut (asof.Bind) before it sends it: a statement of Query, QueryRow, Exec or
-// SendBatch, and each statement of a transaction that Begin or BeginTx opens and of its
-// savepoints. Each of them runs in a read-only transaction, so the database refuses a write that
-// Bind cannot see, such as a read that calls nextval: a transaction that Begin or BeginTx opens is
-// read-only, and a statement of Query, QueryRow or Exec, and a batch, run in a read-only
-// transaction of their own (pool_cut.go says what that costs). A statement that Bind refuses is
-// not sent, and the call returns the refusal. The pool refuses a connection that it hands out
-// (Acquire, AcquireFunc, Listener, Dedicated) and a copy (RefusedAtCutError). The separate pools
-// that Rooms, RoomAppends, Compaction and Horizon hand out check no cut: a statement sent through
-// one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
-// statement as the caller wrote it.
+// The pool sends each statement through its Conn: the pgx pools it holds, under each decorator it
+// was opened with (WithDecorator). A decorator may bind a statement, refuse it or refuse a
+// connection the pool would hand out (Conn.CheckContext); with none, each statement goes as the
+// caller wrote it. The pools that Outbox and TextTrees hand out, and the delivery relay's
+// (OnRelayPool), send through the same decorators. Every other pool beside the shared one hands out
+// pgx connections no decorator sees, so it asks CheckContext at each acquire and gives none under a
+// context a decorator refuses (refusePrepared). The nested-acquire guard runs before the Conn.
 type Pool struct {
 	pool        *pgxpool.Pool
+	conn        Conn
+	decorators  []Decorator
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
@@ -116,14 +112,77 @@ type Pool struct {
 	healthClosed bool
 }
 
-// NewPool wraps an open pgx pool with all roles, whose separate pools open at the default sizes.
-func NewPool(pool *pgxpool.Pool) *Pool {
+// Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
+// (trackedTx), so a decorator that wraps the transaction wraps it outside the tracking. BeginRead
+// opens a read-only transaction on the pgx pool the Pool wraps, never the delivery relay's, that
+// marks no hold and takes no BeforeCommit step. CheckContext refuses method, by which the pool is about to hand out a connection that sends
+// what its holder writes, under a context the decorator does not let such a connection serve.
+type Conn interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	BeginRead(ctx context.Context) (pgx.Tx, error)
+	CheckContext(ctx context.Context, method string) error
+}
+
+// Decorator wraps a Conn, and passes each call on to it, changes it or refuses it.
+type Decorator func(Conn) Conn
+
+// NewPool wraps an open pgx pool with all roles, whose separate pools open at the default sizes,
+// under decorators, the last of which sees each call first.
+func NewPool(pool *pgxpool.Pool, decorators ...Decorator) *Pool {
 	wrapped := &Pool{pool: pool, roles: roles.All, poolSizes: PoolSizes{}.effective(roles.All)}
 	if pool != nil {
 		wrapped.baseAppName = pool.Config().ConnConfig.RuntimeParams["application_name"]
 	}
-	return wrapped
+	return wrapped.under(decorators)
 }
+
+func (p *Pool) under(decorators []Decorator) *Pool {
+	p.decorators, p.conn = decorators, baseConn{p}
+	for _, decorate := range decorators {
+		p.conn = decorate(p.conn)
+	}
+	return p
+}
+
+type baseConn struct{ p *Pool }
+
+func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return c.p.pgxFor(ctx).Query(ctx, sql, args...)
+}
+
+func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return c.p.pgxFor(ctx).QueryRow(ctx, sql, args...)
+}
+
+func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return c.p.pgxFor(ctx).Exec(ctx, sql, args...)
+}
+
+func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return c.p.pgxFor(ctx).SendBatch(ctx, batch)
+}
+
+func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := c.p.pgxFor(ctx).BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	beforeCommit := beforeCommitOf(ctx)
+	if !poolguard.Tracked(ctx) && beforeCommit == nil && accesslog.RouteOf(ctx) == "" {
+		return tx, nil
+	}
+	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
+}
+
+func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
+	return c.p.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+}
+
+func (c baseConn) CheckContext(context.Context, string) error { return nil }
 
 func (p *Pool) Sizes() PoolLimits { return p.poolSizes.limits() }
 
@@ -491,7 +550,7 @@ const listenerPoolSize = 1
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // Use Dedicated for a production listener so its role and application name are set.
 func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
-	if err := refuseAtCut(ctx, "Listener"); err != nil {
+	if err := p.conn.CheckContext(ctx, "Listener"); err != nil {
 		return nil, err
 	}
 	listen, err := p.listenerPool()
@@ -513,7 +572,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // because room sync discovers members by prefix. Other production listeners and the test hooks
 // include the shared pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
+	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
 		return nil, err
 	}
 	if kind, known := listenerKind(applicationName); known {
@@ -613,9 +672,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // progress row reads done. Each holds a connection for its pass and retries after a failed or
 // skipped pass; the meaning fill can pause while an operator takes a backup. Each connection goes
 // back once its pass is done, so each fill is counted like any other caller.
-// The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the counts fill's batches takes
-// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
+// The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
+// the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
+// TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
+// connection here, and a process whose try finds it held ends its pass. Nor is the suggestion
+// outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
@@ -1187,7 +1248,7 @@ func (s effectivePoolSizes) within(budget PoolLimits) effectivePoolSizes {
 // holds back every event behind it, or lets the hold lapse; on a pool of its own it waits for none
 // of them, and holds no connection a request could use.
 func (p *Pool) Outbox() (*Pool, error) {
-	opened, err := p.separate(&p.outbox, outboxPool, nil)
+	opened, err := p.separate(&p.outbox, outboxPool, nil, p.checkedByConn)
 	if err != nil {
 		return nil, err
 	}
@@ -1243,7 +1304,7 @@ func (p *Pool) OpenRelay() error {
 		return err
 	}
 	var opened *pgxpool.Pool
-	if _, err := p.openSeparateLocked(&opened, p.poolSizes[relayPool], row.Name, row.applicationName, nil, func(config *pgxpool.Config) {
+	if _, err := p.openSeparateLocked(&opened, p.poolSizes[relayPool], row.Name, row.applicationName, nil, p.checkedByConn, func(config *pgxpool.Config) {
 		config.MinConns = config.MaxConns
 	}); err != nil {
 		return err
@@ -1268,12 +1329,8 @@ type relayPoolKey struct{}
 // A pool with no relay pool open ignores the mark and sends the statement on the shared pool, as
 // a Pool that NewPool wrapped around another pool does - the Outbox and TextTrees views, which
 // nothing opens a relay pool on - and as this pool does before the boot opens one. So does a
-// statement of Query, QueryRow, Exec or a batch under a cut (asof.WithCut), each of which runs in
-// a read-only transaction the pool opens on the shared pool (pool_cut.go). A transaction that
-// Begin or BeginTx opens follows the mark under a cut as at the present (begin takes pgxFor
-// either way), so a marked one opened under a cut is read-only on the relay's pool; the relay
-// reads at no cut. AcquireAllIdle takes the shared pool's idle connections whatever the mark: its
-// one caller is a test of that pool.
+// read-only transaction a decorator opens with Conn.BeginRead. AcquireAllIdle takes the shared
+// pool's idle connections whatever the mark: its one caller is a test of that pool.
 func OnRelayPool(ctx context.Context) context.Context {
 	return context.WithValue(ctx, relayPoolKey{}, true)
 }
@@ -1351,7 +1408,7 @@ var textTreeSessionSettings = map[string]string{
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second
 // connection while it holds one.
 func (p *Pool) TextTrees() (*Pool, error) {
-	opened, err := p.separate(&p.textTrees, textTreesPool, textTreeSessionSettings)
+	opened, err := p.separate(&p.textTrees, textTreesPool, textTreeSessionSettings, p.checkedByConn)
 	if err != nil {
 		return nil, err
 	}
@@ -1388,7 +1445,7 @@ func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 }
 
 func (p *Pool) wrapSeparate(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName}
+	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName}).under(p.decorators)
 }
 
 // githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
@@ -1567,14 +1624,15 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	})
 }
 
-// openSeparateLocked is the pool held at field, opened when there is none from separateConfig,
-// which each configure function then adjusts before the pool opens. Its caller holds mu and has
-// checked the pool's roles and close state.
+// openSeparateLocked is the pool held at field, opened when there is none from separateConfig, which
+// refusePrepared and then each configure function adjust before the pool opens. Its caller holds mu
+// and has checked the pool's roles and close state.
 func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int, name, applicationName string, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
 	}
 	config := p.separateConfig(size, applicationName, settings)
+	p.refusePrepared(config, name)
 	for _, fn := range configure {
 		fn(config)
 	}
@@ -1597,7 +1655,26 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	return p.separateConfig(row.Default, row.applicationName, nil), nil
+	config := p.separateConfig(row.Default, row.applicationName, nil)
+	p.refusePrepared(config, row.Name)
+	return config, nil
+}
+
+func (p *Pool) refusePrepared(config *pgxpool.Config, name string) {
+	method, prepare := "Acquire from the "+name+" pool", config.PrepareConn
+	config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+		if err := p.conn.CheckContext(ctx, method); err != nil {
+			return true, err
+		}
+		if prepare == nil {
+			return true, nil
+		}
+		return prepare(ctx, conn)
+	}
+}
+
+func (p *Pool) checkedByConn(config *pgxpool.Config) {
+	config.PrepareConn = p.pool.Config().PrepareConn
 }
 
 func (p *Pool) applicationName(name string) string {
@@ -1795,10 +1872,7 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.queryAtCut(ctx, cut, sql, args)
-	}
-	rows, err := p.pgxFor(ctx).Query(ctx, sql, args...)
+	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1851,10 +1925,7 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.queryRowAtCut(ctx, cut, sql, args)
-	}
-	return p.pgxFor(ctx).QueryRow(ctx, sql, args...)
+	return p.conn.QueryRow(ctx, sql, args...)
 }
 
 // Exec runs a statement on a pooled connection.
@@ -1862,10 +1933,7 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.execAtCut(ctx, cut, sql, args)
-	}
-	return p.pgxFor(ctx).Exec(ctx, sql, args...)
+	return p.conn.Exec(ctx, sql, args...)
 }
 
 // Acquire takes a pooled connection the caller holds until it releases it.
@@ -1873,7 +1941,7 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if err := refuseAtCut(ctx, "Acquire"); err != nil {
+	if err := p.conn.CheckContext(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
 	return p.pgxFor(ctx).Acquire(ctx)
@@ -1884,19 +1952,18 @@ func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) er
 	if err := p.guard(ctx); err != nil {
 		return err
 	}
-	if err := refuseAtCut(ctx, "AcquireFunc"); err != nil {
+	if err := p.conn.CheckContext(ctx, "AcquireFunc"); err != nil {
 		return err
 	}
 	return p.pgxFor(ctx).AcquireFunc(ctx, fn)
 }
 
-// AcquireAllIdle takes every idle connection the pool holds. Under a cut it takes none, as
-// Acquire refuses one: its only caller is a test with no cut.
+// AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.
 func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.guard(ctx); err != nil {
 		return nil
 	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if err := p.conn.CheckContext(ctx, "AcquireAllIdle"); err != nil {
 		return nil
 	}
 	return p.pool.AcquireAllIdle(ctx)
@@ -1912,7 +1979,7 @@ func (p *Pool) CopyFrom(
 	if err := p.guard(ctx); err != nil {
 		return 0, err
 	}
-	if err := refuseAtCut(ctx, "CopyFrom"); err != nil {
+	if err := p.conn.CheckContext(ctx, "CopyFrom"); err != nil {
 		return 0, err
 	}
 	return p.pgxFor(ctx).CopyFrom(ctx, table, columns, source)
@@ -1923,10 +1990,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.sendBatchAtCut(ctx, cut, batch)
-	}
-	return p.pgxFor(ctx).SendBatch(ctx, batch)
+	return p.conn.SendBatch(ctx, batch)
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
@@ -1951,7 +2015,7 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, pgx.TxOptions{})
+	return p.conn.BeginTx(ctx, pgx.TxOptions{})
 }
 
 // BeginTx opens a transaction with options and marks the request as holding one.
@@ -1959,38 +2023,7 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, options)
-}
-
-// begin is the guarded body both transaction entry points share: guard runs in the exported
-// method, as it does in every exported method that hands out one of this pool's connections,
-// so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it.
-func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	cut, atCut := asof.CutFrom(ctx)
-	if atCut {
-		if options.BeginQuery != "" {
-			return nil, &RefusedAtCutError{Method: "BeginTx with BeginQuery", Cut: cut}
-		}
-		options.AccessMode = pgx.ReadOnly
-	}
-	tx, err := p.pgxFor(ctx).BeginTx(ctx, options)
-	if err != nil {
-		return nil, err
-	}
-	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
-	}
-	if atCut {
-		tx = &cutTx{Tx: tx, cut: cut}
-	}
-	return tx, nil
+	return p.conn.BeginTx(ctx, options)
 }
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
@@ -2013,7 +2046,7 @@ func (e *BeforeCommitError) Unwrap() error { return e.Err }
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// beforeCommitOf is the step begin installs on a transaction opened under ctx: its request-write
+// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: its request-write
 // steps, in installation order, then its ordinary steps, in installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)

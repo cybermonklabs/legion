@@ -39,9 +39,10 @@ import (
 // write and subscriber removal by a person's token, a body actor naming another session than the
 // path's is charged where the server takes it as the actor; where the server refuses it for naming
 // another session than ?session=, the session ?session= names, which the server took, is charged,
-// as on a keyed resolve or reword of an ask, where a resolve by the session that asked is charged
-// to that session whatever ?session= names; and a token without the person scope that names
-// another session than the path is refused at the caller gate and charged as itself. A session id
+// as on a keyed resolve or reword of an ask, where a resolve by the session that asked, or by a
+// token without the person scope, is charged to the body's session whatever ?session= names; and a
+// token without the person scope that names another session than the path is refused at the caller
+// gate and charged as itself. A session id
 // longer than the line keeps is stored with its key, and charged at both calls, cut as the line
 // cuts it. A keyed role-holder write by the shared token and a keyed
 // controller write by a token without the person scope, each naming a session its gate refuses,
@@ -245,6 +246,16 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		if !route.askerWrite {
 			continue
 		}
+		t.Run("both calls of a keyed "+route.name+" by a token without the person scope whose body names another session than its session parameter", func(t *testing.T) {
+			rig := newRig(t)
+			handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+			issue := createInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")
+			token := mintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
+			askID := openAskAs(t, handler, issue.Key, "session-asking", "Which option?")
+			measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK)
+			measured.send(t, askWrite(t, askID, token.Token, bodySession), bodySession)
+			measured.send(t, askWrite(t, askID, token.Token, bodySession), bodySession)
+		})
 		t.Run("both calls of a keyed "+route.name+" by the asking session its body names beside another session parameter", func(t *testing.T) {
 			rig := newRig(t)
 			handler, _, _, _ := newRegisteredTestServer(t, rig.options)

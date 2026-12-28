@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which it builds as it starts serving; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which a process whose roles include `worker` builds as it starts serving; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -472,29 +472,37 @@ It is a `set` and a `create or replace function` of the same signature, which lo
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
-Under such a context `Pool` binds each statement before it sends it (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
+`Pool` sends each statement through its `Conn`: the pgx pools that it holds, under each decorator that it was opened with (`WithDecorator`, `NewPool`).
+The cut decorator is package `asof`'s (`asof.Decorate`): `asof` imports `store`, and `store` imports no `asof`.
+`cmd/dispatch` opens the pool that it serves from with it (`openServerStore`), and a package whose tests read at a cut hands it to `storetest` (`SetDefaultDecorators`); a pool opened with no decorator sends a statement under a cut as the caller wrote it.
+Under a context that carries a cut the decorator binds each statement before it sends it (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
 `Bind` puts the shadow of each shadowed table that the statement names in front of the statement, as a `WITH <table> AS NOT MATERIALIZED (…)` member of the same name.
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
+`Bind` reads the statement's tokens through `pgmigrate.Tokens`, a transcription of PostgreSQL's lexer (`scan.l`), and refuses a text that this lexer refuses.
+The reader's driver asks at each byte only the rules that can match there, and gives the tokens of a driver that asks every rule (`TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement`, `internal/pgmigrate/README.md`).
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
-`Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
+`Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the decorator sends nothing and returns the refusal (`*asof.RefusedError`).
 A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, which `Bind` refuses.
 `Bind` tells a read by the first word after the statement's WITH list, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.
-A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one pooled connection, and the pool rolls that transaction back when the statement or the batch ends.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one connection of the pool that sends it (`Conn.BeginRead`), and the decorator rolls that transaction back when the statement or the batch ends.
 That costs two round trips more for each such statement: the begin and the rollback.
-A statement that `Bind` changes holds the cut in its text, so the pool sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
-pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the pool sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
+A statement that `Bind` changes holds the cut in its text, so the decorator sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
+pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the decorator sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.
-Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes (`RefusedAtCutError`).
+Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
 `Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
-The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut: a statement sent through one of them is sent as the caller wrote it, under a cut too.
-Under a context with no cut, the pool sends each statement as the caller wrote it.
+The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
+Every other pool that `Pool` opens hands out pgx connections that no decorator sees, so it gives none under a cut: it asks `Conn.CheckContext` at each acquire (`refusePrepared`), and a caller whose own bookkeeping needs one takes the cut off its context first (`asof.WithoutCut`).
+Two rows of the table (`PoolTable`) are no pool: the health retirement is an allowance of connections that are closing, and the HNSW freeze's connection is one that `hnswfreeze` dials for its own loop, which runs under no cut.
+`asof.TestEveryPoolRowAtACut` shows the shared, outbox, display tree and relay pools binding, and the rooms, room appends, compaction, horizon, lease, registry, health and GraphQL pools and the listeners refusing; a connection that `CheckContext` refuses in a test of `api` panics (`refusalPanics`), so work that outlives its answer cannot meet the refusal unseen.
+Under a context with no cut, the decorator passes each statement on as the caller wrote it.
 A table read without a shadow is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`.
 The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
@@ -649,7 +657,8 @@ A row holds no issue status, no issue `updated_at` and no visibility, so a statu
 A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
 A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`), which runs in each process whose roles include `worker`, wakes on it, at most once a second.
-The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
+The worker's batch (`Store.TryDrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
+It first tries for the lease `search-items-worker` for its transaction alone (`duty.TryTransactionLease`), and ends at once where another process's worker batch holds it; the refused worker tries again a second later while the queue holds a row.
 Every writer of the table, the worker's batch and a search's own drain, takes one transaction-scoped advisory lock before it reads (`lockSearchItemsQuery`), so a row written from an older read never lands over one written from a newer read, and none runs in a person's or an agent's write (the code-rule analyzer `searchitemswriters` holds the Go code to that).
 This release no longer runs the one-time fill recorded by `search_items_fill` or reads that record while serving.
 Its historical migrations still write the record, and the previous release still reads it during a roll, so the table stays until a later release.

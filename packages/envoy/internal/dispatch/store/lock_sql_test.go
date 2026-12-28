@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/pglex"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
@@ -168,12 +168,11 @@ func TestLockSQLRecognitionKeepsItsTokenAndDepthBounds(t *testing.T) {
 	t.Parallel()
 	sql := `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext(('key'` +
 		strings.Repeat(` OPERATOR(pg_catalog.||) 'key'`, 34) + `)::pg_catalog.text))`
-	tokens := 0
-	if !pglex.ScanTokens(sql, true, func(token pglex.SQLToken) {
-		if token.Kind != pglex.SQLSpace && token.Kind != pglex.SQLComment {
-			tokens++
-		}
-	}) || tokens != 256 {
+	tokens, reader := 0, pgmigrate.Tokens(sql)
+	for reader.Next().Kind != pgmigrate.TokenEnd {
+		tokens++
+	}
+	if reader.FailAt() >= 0 || tokens != 256 {
 		t.Fatalf("the token-boundary input has %d tokens, want 256", tokens)
 	}
 	if mayDependOnRelation(sql) {

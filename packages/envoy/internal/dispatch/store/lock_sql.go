@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/pglex"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const pullRequestHeadKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
@@ -30,25 +30,26 @@ const SessionOwnersLock = `select count(pg_advisory_xact_lock(hashtext('` + Sess
 	from (select distinct tied.login from unnest($1::text[]) as tied (login)
 		order by tied.login offset 0) as lost`
 
+type lockSQLToken struct {
+	kind pgmigrate.TokenKind
+	text string
+}
+
 type lockSQLTokens struct {
-	tokens [256]pglex.SQLToken
+	tokens [256]lockSQLToken
 	n      int
 }
 
 func (t *lockSQLTokens) scan(sql string) bool {
-	overflow := false
-	valid := pglex.ScanTokens(sql, true, func(token pglex.SQLToken) {
-		if token.Kind == pglex.SQLSpace || token.Kind == pglex.SQLComment {
-			return
-		}
+	reader := pgmigrate.Tokens(sql)
+	for token := reader.Next(); token.Kind != pgmigrate.TokenEnd; token = reader.Next() {
 		if t.n == len(t.tokens) {
-			overflow = true
-			return
+			return false
 		}
-		t.tokens[t.n] = token
+		t.tokens[t.n] = lockSQLToken{kind: token.Kind, text: sql[token.Start:token.End]}
 		t.n++
-	})
-	return valid && !overflow
+	}
+	return reader.FailAt() < 0
 }
 
 var reviewedLockTemplates = func() [3]lockSQLTokens {
@@ -85,14 +86,14 @@ func lockSQLMatches(actual, reviewed *lockSQLTokens) bool {
 	}
 	for i := range actual.n {
 		a, b := actual.tokens[i], reviewed.tokens[i]
-		if a.Kind != b.Kind {
+		if a.kind != b.kind {
 			return false
 		}
-		if b.Kind == pglex.SQLWord && lockSQLKeyword(b.Text) {
-			if !lockSQLWord(a, b.Text) {
+		if b.kind == pgmigrate.TokenWord && lockSQLKeyword(b.text) {
+			if !lockSQLWord(a, b.text) {
 				return false
 			}
-		} else if a.Text != b.Text {
+		} else if a.text != b.text {
 			return false
 		}
 	}
@@ -107,12 +108,12 @@ func lockSQLKeyword(text string) bool {
 	return false
 }
 
-func lockSQLWord(token pglex.SQLToken, word string) bool {
-	if token.Kind != pglex.SQLWord || len(token.Text) != len(word) {
+func lockSQLWord(token lockSQLToken, word string) bool {
+	if token.kind != pgmigrate.TokenWord || len(token.text) != len(word) {
 		return false
 	}
 	for i := range len(word) {
-		c := token.Text[i]
+		c := token.text[i]
 		if c >= 'A' && c <= 'Z' {
 			c += 'a' - 'A'
 		}
@@ -127,10 +128,10 @@ func lockSQLWord(token pglex.SQLToken, word string) bool {
 	return true
 }
 
-func lockSQLName(token pglex.SQLToken, name string) bool {
-	return lockSQLWord(token, name) || token.Kind == pglex.SQLQuotedIdentifier &&
-		len(token.Text) == len(name)+2 && token.Text[0] == '"' &&
-		token.Text[len(token.Text)-1] == '"' && token.Text[1:len(token.Text)-1] == name
+func lockSQLName(token lockSQLToken, name string) bool {
+	return lockSQLWord(token, name) || token.kind == pgmigrate.TokenQuoted &&
+		len(token.text) == len(name)+2 && token.text[0] == '"' &&
+		token.text[len(token.text)-1] == '"' && token.text[1:len(token.text)-1] == name
 }
 
 type lockScalarType uint8
@@ -146,7 +147,7 @@ const (
 )
 
 type lockScalarReader struct {
-	tokens []pglex.SQLToken
+	tokens []lockSQLToken
 	at     int
 }
 
@@ -155,28 +156,28 @@ func (r *lockScalarReader) take(text string) bool {
 		return false
 	}
 	token := r.tokens[r.at]
-	if token.Kind == pglex.SQLWord {
+	if token.kind == pgmigrate.TokenWord {
 		if !lockSQLWord(token, text) {
 			return false
 		}
-	} else if (token.Kind != pglex.SQLOther && token.Kind != pglex.SQLNumber) || token.Text != text {
+	} else if token.kind == pgmigrate.TokenQuoted || token.kind == pgmigrate.TokenString || token.text != text {
 		return false
 	}
 	r.at++
 	return true
 }
 
-func (r *lockScalarReader) catalogName() (pglex.SQLToken, bool) {
+func (r *lockScalarReader) catalogName() (lockSQLToken, bool) {
 	if r.at == len(r.tokens) || !lockSQLName(r.tokens[r.at], "pg_catalog") {
-		return pglex.SQLToken{}, false
+		return lockSQLToken{}, false
 	}
 	r.at++
 	if !r.take(".") || r.at == len(r.tokens) {
-		return pglex.SQLToken{}, false
+		return lockSQLToken{}, false
 	}
 	name := r.tokens[r.at]
-	if name.Kind != pglex.SQLWord && name.Kind != pglex.SQLQuotedIdentifier {
-		return pglex.SQLToken{}, false
+	if name.kind != pgmigrate.TokenWord && name.kind != pgmigrate.TokenQuoted {
+		return lockSQLToken{}, false
 	}
 	r.at++
 	return name, true
@@ -246,12 +247,13 @@ func (r *lockScalarReader) atom(depth int) lockScalarType {
 		return kind
 	}
 	token := r.tokens[r.at]
-	switch token.Kind {
-	case pglex.SQLParam:
-		r.at++
-		return lockScalarParameter
-	case pglex.SQLNumber:
-		n, err := strconv.ParseInt(token.Text, 10, 64)
+	switch token.kind {
+	case pgmigrate.TokenOther:
+		if token.text[0] == '$' {
+			r.at++
+			return lockScalarParameter
+		}
+		n, err := strconv.ParseInt(token.text, 10, 64)
 		if err != nil {
 			return lockScalarInvalid
 		}
@@ -260,8 +262,8 @@ func (r *lockScalarReader) atom(depth int) lockScalarType {
 			return lockScalarInt4
 		}
 		return lockScalarInt8
-	case pglex.SQLString:
-		if len(token.Text) < 2 || token.Text[0] != '\'' || strings.Contains(token.Text, `\`) {
+	case pgmigrate.TokenString:
+		if len(token.text) < 2 || token.text[0] != '\'' || strings.Contains(token.text, `\`) {
 			return lockScalarInvalid
 		}
 		r.at++

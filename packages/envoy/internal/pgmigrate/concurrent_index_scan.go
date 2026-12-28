@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/sjawhar/envoy/pglex"
 )
 
 const (
@@ -15,15 +13,15 @@ const (
 
 func scanConcurrentIndex(sql string) (concurrentStatement, error) {
 	var admitted concurrentStatement
-	var statement []pglex.Lexeme
+	var statement []sqlToken
 	ended := false
-	if err := pglex.Scan(sql, func(token pglex.Lexeme) error {
+	if err := scanSQL(sql, func(token sqlToken) error {
 		switch {
-		case token.Kind == pglex.Space || token.Kind == pglex.Comment:
+		case token.kind == sqlSpace || token.kind == sqlComment:
 			return nil
 		case ended:
 			return errors.New(oneStatementRefusal + ": another token follows its semicolon")
-		case token.Kind == pglex.Other && sql[token.Start:token.End] == ";":
+		case token.kind == sqlOther && sql[token.start:token.end] == ";":
 			ended = true
 			return nil
 		}
@@ -105,16 +103,16 @@ func scanConcurrentIndex(sql string) (concurrentStatement, error) {
 
 type headReader struct {
 	sql    string
-	tokens []pglex.Lexeme
+	tokens []sqlToken
 	at     int
 	head   string
 }
 
 func (r *headReader) peekKeyword(word string) bool {
-	if r.at == len(r.tokens) || r.tokens[r.at].Kind != pglex.Word {
+	if r.at == len(r.tokens) || r.tokens[r.at].kind != sqlWord {
 		return false
 	}
-	text := r.sql[r.tokens[r.at].Start:r.tokens[r.at].End]
+	text := r.sql[r.tokens[r.at].start:r.tokens[r.at].end]
 	if len(text) != len(word) {
 		return false
 	}
@@ -148,7 +146,7 @@ func (r *headReader) keywords(words ...string) error {
 }
 
 func (r *headReader) punctuation(mark string) bool {
-	if r.at == len(r.tokens) || r.tokens[r.at].Kind != pglex.Other || r.sql[r.tokens[r.at].Start:r.tokens[r.at].End] != mark {
+	if r.at == len(r.tokens) || r.tokens[r.at].kind != sqlOther || r.sql[r.tokens[r.at].start:r.tokens[r.at].end] != mark {
 		return false
 	}
 	r.at++
@@ -160,10 +158,10 @@ func (r *headReader) name(what string) (string, error) {
 		return "", err
 	}
 	token := r.tokens[r.at-1]
-	if token.Kind == pglex.QuotedIdentifier {
-		return pglex.TruncateIdentifier(token.Identifier), nil
+	if token.kind == sqlQuotedIdentifier {
+		return truncateIdentifier(token.identifier), nil
 	}
-	return pglex.TruncateIdentifier(downcaseIdentifier(r.sql[token.Start:token.End])), nil
+	return truncateIdentifier(downcaseIdentifier(r.sql[token.start:token.end])), nil
 }
 
 func (r *headReader) skipName(what string) error {
@@ -171,13 +169,13 @@ func (r *headReader) skipName(what string) error {
 		return r.refusal(what)
 	}
 	token := r.tokens[r.at]
-	switch token.Kind {
-	case pglex.Word:
-	case pglex.QuotedIdentifier:
-		if token.Identifier == "" || token.End-token.Start != len(token.Identifier)+strings.Count(token.Identifier, `"`)+2 {
+	switch token.kind {
+	case sqlWord:
+	case sqlQuotedIdentifier:
+		if token.identifier == "" || token.end-token.start != len(token.identifier)+strings.Count(token.identifier, `"`)+2 {
 			return fmt.Errorf("non-transactional migration must begin %s: %s is an empty or unterminated quoted name, which Postgres refuses", r.head, what)
 		}
-	case pglex.UnicodeEscape:
+	case sqlUnicodeEscape:
 		return fmt.Errorf("non-transactional migration must begin %s: %s is written with Unicode escapes (U&), which this reader does not decode; write it as a plain or quoted name", r.head, what)
 	default:
 		return r.refusal(what)
@@ -189,7 +187,7 @@ func (r *headReader) skipName(what string) error {
 func (r *headReader) refusal(want string) error {
 	found := "the end of the statement"
 	if r.at < len(r.tokens) {
-		found = fmt.Sprintf("%q", r.sql[r.tokens[r.at].Start:r.tokens[r.at].End])
+		found = fmt.Sprintf("%q", r.sql[r.tokens[r.at].start:r.tokens[r.at].end])
 	}
 	return fmt.Errorf("non-transactional migration must begin %s: it has %s where %s goes", r.head, found, want)
 }
@@ -208,4 +206,32 @@ func downcaseIdentifier(word string) string {
 		return word
 	}
 	return string(lowered)
+}
+
+func truncateIdentifier(name string) string {
+	if len(name) < namedatalen {
+		return name
+	}
+	clipped := 0
+	for {
+		n := utf8CharLength(name[clipped])
+		if clipped+n > namedatalen-1 {
+			return name[:clipped]
+		}
+		clipped += n
+	}
+}
+
+func utf8CharLength(c byte) int {
+	switch {
+	case c&0x80 == 0:
+		return 1
+	case c&0xe0 == 0xc0:
+		return 2
+	case c&0xf0 == 0xe0:
+		return 3
+	case c&0xf8 == 0xf0:
+		return 4
+	}
+	return 1
 }

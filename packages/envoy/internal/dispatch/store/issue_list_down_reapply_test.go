@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/pglex"
 )
 
 func TestIssueListDownFilesAllowTheirMigrationsToApplyAgain(t *testing.T) {
@@ -33,7 +32,7 @@ func TestIssueListDownFilesAllowTheirMigrationsToApplyAgain(t *testing.T) {
 			}
 			migration := migrations[len(migrations)-1]
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				for _, statement := range pglex.Statements(migration.Down) {
+				for _, statement := range pgmigrate.Statements(migration.Down) {
 					if _, err := tx.Exec(ctx, statement); err != nil {
 						return err
 					}

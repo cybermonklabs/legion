@@ -12,18 +12,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/pglex"
 )
 
 const marker = "zqz"
 const markerReplacement = ")))"
 
+var alphabet = []string{
+	"'", "''", `\`, `\'`, `"`, "--", "/*", "*/", "\n", " ", "$t$", "$", "1", ",",
+	"B'", "X'", "N'", "E'", "U&'", "a", ".", "..", "e", "_", "\r", `\xff`,
+	`\ud83d`, `\udc00`, `\udc00'`, `\u0000`, "0x", "0o", "0b", "$9999999999", strings.Repeat("@", 16),
+}
+
 func FuzzRedactedQuery(f *testing.F) {
-	alphabet := []string{
-		"'", "''", `\`, `\'`, `"`, "--", "/*", "*/", "\n", " ", "$t$", "$", "1", ",",
-		"B'", "X'", "N'", "E'", "U&'", "a", ".", "..", "e", "_", "\r", `\xff`,
-		`\ud83d`, `\udc00`, `\udc00'`, `\u0000`, "0x", "0o", "0b", "$9999999999", strings.Repeat("@", 16),
-	}
 	f.Add("select ", "")
 	for _, before := range alphabet {
 		f.Add(before, "")
@@ -61,19 +61,19 @@ func readingHides(r reading, at int) bool {
 		return true
 	}
 	for _, tok := range r.tokens {
-		if tok.Kind.Opaque() && tok.Start < end && at < tok.End {
+		if tok.kind.opaque() && tok.start < end && at < tok.end {
 			return true
 		}
 	}
 	return false
 }
 
-func sameOpaqueSpans(a, b []pglex.Lexeme) bool {
+func sameOpaqueSpans(a, b []sqlToken) bool {
 	for {
-		for len(a) > 0 && !a[0].Kind.Opaque() {
+		for len(a) > 0 && !a[0].kind.opaque() {
 			a = a[1:]
 		}
-		for len(b) > 0 && !b[0].Kind.Opaque() {
+		for len(b) > 0 && !b[0].kind.opaque() {
 			b = b[1:]
 		}
 		if len(a) == 0 || len(b) == 0 {

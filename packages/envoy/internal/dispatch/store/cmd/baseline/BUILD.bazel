@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/pgdsn",
-        "//packages/envoy/pglex",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_pmezard_go_difflib//difflib",
     ],

@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/pglex"
 )
 
 const commentListMarkScopeOwnersVersion = 20261226082000
@@ -43,7 +42,7 @@ func TestCommentListMarkScopeMigrationDownAndUpPreserveMarksAndDistinguishBuffer
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		for _, statement := range pglex.Statements(correction.Down) {
+		for _, statement := range pgmigrate.Statements(correction.Down) {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				t.Fatalf("run scope-owner rollback: %v", err)
 			}

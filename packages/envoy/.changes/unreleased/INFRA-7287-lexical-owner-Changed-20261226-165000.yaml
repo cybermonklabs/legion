@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  PostgreSQL tokenization, statement splitting and comment masking share one dependency-free pglex package. The migration runner, lock-wait and append-only analyzers, and conservative lock-preparation reader use that engine without changing raw token kinds, string-setting behavior or malformed-input refusal.
-time: 2026-12-26T16:50:00Z
-custom:
-  Issue: INFRA-7287

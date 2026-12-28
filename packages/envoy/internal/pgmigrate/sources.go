@@ -9,8 +9,6 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
-
-	"github.com/sjawhar/envoy/pglex"
 )
 
 type TableColumn struct {
@@ -58,7 +56,7 @@ type columnPlace struct {
 
 func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace, error) {
 	sql := migration.SQL
-	blanked := pglex.WithoutComments(sql)
+	blanked := WithoutComments(sql)
 	var places []columnPlace
 	for _, span := range statementSpans(sql) {
 		from, to := span[0], span[1]
@@ -91,12 +89,12 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 func statementSpans(text string) [][2]int {
 	var spans [][2]int
 	from := 0
-	pglex.Lex(text, true, func(token pglex.Lexeme) {
-		if token.Kind == pglex.Other && text[token.Start:token.End] == ";" {
-			spans = append(spans, [2]int{from, token.Start})
-			from = token.End
+	lexSQL(text, true, func(token sqlToken) {
+		if token.kind == sqlOther && text[token.start:token.end] == ";" {
+			spans = append(spans, [2]int{from, token.start})
+			from = token.end
 		}
-	})
+	}, nil)
 	return append(spans, [2]int{from, len(text)})
 }
 
@@ -110,7 +108,7 @@ func namesListedTable(lower string, listed map[string][]string) bool {
 			}
 			i += at
 			end := i + len(word)
-			if (i == 0 || !pglex.IsIdentContinuation(lower[i-1])) && (end == len(lower) || !pglex.IsIdentContinuation(lower[end])) {
+			if (i == 0 || !isIdentCont(lower[i-1])) && (end == len(lower) || !isIdentCont(lower[end])) {
 				return true
 			}
 			at = i + 1
