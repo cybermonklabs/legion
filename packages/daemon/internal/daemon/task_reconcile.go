@@ -229,6 +229,12 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		switch {
+		case hint.Kind == intake.StopReachedEventType && snapshot.Status == record.DoneStatus:
+			// R36's receipt rule excludes an issue Dispatch shows done: the fresh snapshot settles that
+			// before this daemon's own observations of the close arrive, so the notice takes no receipt,
+			// mark or release, and walks beneath it to nothing (each open issue there has its own notice).
+			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
+				"issue", hint.Issue, "seq", hint.Revision, "event_id", intake.DispatchEventID(hint.Event), "shown", snapshot.Revision)
 		case hint.Kind == intake.StopReachedEventType:
 			err = q.applyStopReached(ctx, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
