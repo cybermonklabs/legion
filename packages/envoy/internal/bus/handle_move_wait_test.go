@@ -16,7 +16,7 @@ import (
 
 func handleMoveClient(t *testing.T) (*Client, KeyValue) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

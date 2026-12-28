@@ -14,7 +14,7 @@ const loweredStartLine = "session consumer created at its resume record's floor,
 // If this test fails because it is brittle, delete it.
 func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	t.Parallel()
-	owner, consumers, logs := sessionConsumersLogging(t)
+	owner, consumers, logs := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_pending_above_record"
 	agent := contracts.LegacyAgentSubject(session)
@@ -76,7 +76,7 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheRecordRuleLogsEachStartItLoweredAndNoOther(t *testing.T) {
 	t.Parallel()
-	owner, consumers, logs := sessionConsumersLogging(t)
+	owner, consumers, logs := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_record_rule_lines"
 	agent := contracts.LegacyAgentSubject(session)

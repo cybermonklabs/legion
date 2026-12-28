@@ -21,7 +21,7 @@ import (
 
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{uri}, opts...)
+	client, err := Connect([]string{uri}, answeredOnTheWallClock(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -503,5 +503,14 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 				t.Fatalf("want the resend limit to end the no-stream loop before the caller's deadline: answer %v after %d sends and %d stream reads, caller %v; %s", err, sends, reads, caller.Err(), badSpan)
 			}
 		})
+	}
+}
+
+func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {
+		if IsCASConflict(err) {
+			t.Errorf("IsCASConflict(%v) = true, want false", err)
+		}
 	}
 }

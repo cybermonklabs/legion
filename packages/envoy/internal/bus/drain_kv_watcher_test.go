@@ -10,7 +10,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,9 +33,10 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			t.Parallel()
 			_, uri := testnats.Start(t)
 			logs := captureBusLogs()
+			keepClock := clocktest.New(time.Now())
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+			client, err := bus.ConnectOwningStream([]string{uri}, bustest.Held(t, bus.WithReplicas(1), bus.WithKeepClock(keepClock), bus.WithName(name), bus.WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -85,7 +88,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

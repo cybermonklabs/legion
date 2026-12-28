@@ -32,8 +32,8 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}

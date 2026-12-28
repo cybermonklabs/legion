@@ -103,7 +103,7 @@ func TestASessionsFirstConsumerStartsAtTheFirstCopyOnAnyOwnSubject(t *testing.T)
 		name      string
 		consumers func(t *testing.T) (*Client, *SessionConsumers)
 	}{
-		{"the fixed mode", sessionConsumersOnStream},
+		{"the fixed mode", func(t *testing.T) (*Client, *SessionConsumers) { return sessionConsumersOnStream(t) }},
 		{"the fresh mode", func(t *testing.T) (*Client, *SessionConsumers) {
 			owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
 			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1 << 62}); err != nil {

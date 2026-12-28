@@ -8,10 +8,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWait(t *testing.T) {
@@ -53,6 +55,8 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 func sessionRegistryThroughRelay(t *testing.T, sessionID string, options ...bus.ConnectOption) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
+	options = append([]bus.ConnectOption{bus.StartDeadline(t)}, options...)
+	options = append(options, bus.WithBucketReadTimeoutUntil(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	client, err := bus.Connect([]string{relay.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)

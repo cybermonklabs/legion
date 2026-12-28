@@ -48,7 +48,7 @@ func skipOnARefusedServer(t *testing.T) {
 		return
 	}
 	_, uri := testnats.Start(t)
-	_, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	_, err := ConnectSessionConsumers([]string{uri}, 0, nil, startDeadline(t))
 	if err == nil || !strings.Contains(err.Error(), refusal.Error()) {
 		t.Fatalf("nats-server %s is refused by natsversion (%v), but the session consumers connected: %v", natsserver.VERSION, refusal, err)
 	}
@@ -81,7 +81,7 @@ func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions .
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)
+	owner, err := ConnectOwningStream(r.urls, answered(t, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

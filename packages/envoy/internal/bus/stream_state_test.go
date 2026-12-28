@@ -53,7 +53,7 @@ const streamReadBehindALostOne = time.Second
 func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -74,14 +74,14 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 		}
 		return data, nil
 	})
-	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	streamReads.Store(0)
 
-	relay.Arm(1)
+	relay.ArmOwnInbox(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	answered := make(chan error, 1)
@@ -253,7 +253,7 @@ func TestAQueuedStreamReadStartsAt250MillisecondsWhileTheFirstReadIsLost(t *test
 
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

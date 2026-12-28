@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -46,14 +47,20 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
 
-		client, err := ConnectOwningStream([]string{uri})
+		kept := time.Now()
+		keepClock := clocktest.New(kept)
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepClock(keepClock))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
 		t.Cleanup(client.Close)
+		keepClock.AwaitArmedAt(t, "the keeper's first period, on the keeper's clock (WithKeepClock)", kept.Add(defaultKeepInterval))
 
 		if capped := deployedStream(t, js); capped.Config.MaxConsumers != streamMaxConsumers {
 			t.Fatalf("the stream's consumer cap after the start = %d, want %d", capped.Config.MaxConsumers, streamMaxConsumers)
+		}
+		if passes := client.keepPasses.Load(); passes != 0 {
+			t.Fatalf("the keeper ran %d passes before the row read the cap; the row needs the start's own write", passes)
 		}
 	})
 
@@ -62,7 +69,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepInterval(testKeepInterval))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -87,7 +94,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepInterval(testKeepInterval))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}

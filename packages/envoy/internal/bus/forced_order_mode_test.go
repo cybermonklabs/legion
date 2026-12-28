@@ -24,7 +24,7 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()
-	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}

@@ -33,7 +33,10 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
 	switch {
-	case reading != nil && c.rereadClock().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	// A read in flight is judged by the wait it began with: a request wait set to an end
+	// (WithRequestWaitUntil) shrinks as the end nears, and the wait as it is now would call old a
+	// read still inside its own.
+	case reading != nil && c.rereadClock().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadFor:
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:

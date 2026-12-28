@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,8 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStreamSubjectsRefresh(100*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

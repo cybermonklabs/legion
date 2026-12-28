@@ -192,7 +192,7 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
@@ -228,7 +228,7 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	t.Cleanup(watch.Close)
 	infos, err := watch.SubscribeSync(accountInfoSubject())
 	if err == nil {
-		err = watch.Flush()
+		err = watch.FlushWithContext(testnats.Context(t))
 	}
 	if err != nil {
 		t.Fatalf("watch the account infos the server receives: %v", err)
@@ -293,7 +293,7 @@ const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
 
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })

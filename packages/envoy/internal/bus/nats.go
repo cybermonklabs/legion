@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -31,9 +32,9 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
-// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
+// WithRedialWait and WithStartDeadline. Dial's name and environment are its parameters, so WithName
+// and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -90,9 +91,9 @@ type connectOpts struct {
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	logger                      *slog.Logger
-	keeperStepGuard             time.Duration
-	startGuard                  time.Duration
-	bucketReadTimeout           time.Duration
+	keeperStepGuard             setWait
+	startGuard                  setWait
+	bucketReadTimeout           setWait
 	jetStreamDefaultTimeout     time.Duration
 	credentialWait              time.Duration
 	credentialRefused           func(error)
@@ -105,8 +106,10 @@ type connectOpts struct {
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
-	requestWait                 time.Duration
+	requestWait                 setWait
+	connectTimeout              setWait
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	startDeadline               clock.Deadline
 	unreadable                  unreadableSeries
 }
 
@@ -126,6 +129,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
+	}
+	if o.connectTimeout != (setWait{}) {
+		settings = append(settings, connectTimeoutLeft(o.connectTimeout))
 	}
 	if len(settings) == 1 {
 		return credential
@@ -299,12 +305,54 @@ func WithDialClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.dialClock = c }
 }
 
+// WithStartDeadline has a start in the foreground, Dial's or a client constructor's, try until end
+// rather than connectTries times: it dials under a context with that deadline, waits
+// connectRetryWait on its dial clock after each try that fails, as a start without it does, and
+// ends at end with context.DeadlineExceeded, cutting a try still in its dial or handshake
+// (connectTrying). Each try keeps connectTimeout, or what remains of end when that is less:
+// nats.go keeps a connection's timeout for every reconnect handshake it makes later, so a longer
+// one would hold each of those. A start that waits out refusals of its credential
+// (WithCredentialWait) stops counting the tries that failed otherwise, and ends at end too
+// (waitOutCredentialRefusals). The zero Deadline sets nothing, and no end at all, a test's under
+// -timeout 0, has the start try until it connects. A start in the background
+// (WithConnectInBackground) dials nothing in the foreground and ignores it, and so does a
+// recovery's replacement dial (ensureConnWithContext), which its caller's context bounds. A test's
+// start gives it the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))), so a server that
+// answers its handshake late fails no start the give-up is still far from, and one that never
+// answers ends the start at the give-up; no deployment sets it, and a production start keeps its
+// connectTries tries.
+func WithStartDeadline(end clock.Deadline) DialOption {
+	return func(o *connectOpts) { o.startDeadline = end }
+}
+
+func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
+	ctx := withHandshakeLimit(context.Background(), o.connectTimeout)
+	if o.background || o.startDeadline.IsZero() {
+		return ctx, func() {}, connectTries
+	}
+	ctx, cancel := o.startDeadline.WithTimeout(clock.Real(), ctx, 0)
+	return ctx, cancel, math.MaxInt
+}
+
 func WithReconnectWait(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.reconnectWait = d }
 }
 
 func WithRequestWait(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.requestWait = d })
+	return clientOption(func(o *connectOpts) { o.requestWait = setWait{span: d} })
+}
+
+// WithRequestWaitUntil is WithRequestWait with each of its waits ending at end: each wait the bus
+// arms from it, and each JetStream context or handle the bus opens with it, takes the time left to
+// end at that moment, so a request sent after the options were read still ends at end, and one sent
+// at end or later ends at once. nats.go restarts a JetStream context's wait for each request, so a
+// context the bus opened earlier keeps the span it was opened with: the client's own (JS) takes the
+// time left as the client connects. The zero Deadline sets nothing, and no end at all, a test's
+// under -timeout 0, has each wait take noEnd. A test's client whose requests the row needs answered
+// sets the test's give-up here (clock.DeadlineAt(testwait.GiveUpAt(t))); no deployment sets it. Of
+// it and WithRequestWait, the later wins.
+func WithRequestWaitUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestWait = setWait{end: end} })
 }
 
 func WithStartCheck(check func(*Client) error) ConnectOption {
@@ -437,6 +485,7 @@ type Client struct {
 	subjectsRereading       chan struct{}
 	subjectsRereadSeq       uint64
 	subjectsRereadStarted   time.Time
+	subjectsRereadFor       time.Duration
 	subjectsRereadAt        time.Time
 	subjectsRereadClock     clock.Clock
 	streamReadOverlapClock  clock.Clock
@@ -446,16 +495,18 @@ type Client struct {
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	lossAtOnce              bool
-	keeperStepGuard         time.Duration
-	startGuard              time.Duration
-	bucketReadTimeout       time.Duration
+	keeperStepGuard         setWait
+	startGuard              setWait
+	bucketReadTimeout       setWait
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
 	pullClock               clock.Clock
 	pullExpires             time.Duration
 	clock                   clock.Clock
+	publishBoundClock       clock.Clock
 	dialClock               clock.Clock
-	requestWait             time.Duration
+	requestWait             setWait
+	connectTimeout          setWait
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
@@ -483,7 +534,7 @@ type Client struct {
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait.
+// WithReconnectWait, WithRedialWait and WithStartDeadline.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -509,8 +560,10 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
+	ctx, cancel, tries := opts.startDial()
+	defer cancel()
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectTrying(ctx, tries, connectRetryWait, opts.dialClock, lines, name, dialled, allOf(settings, first), dialer, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -543,20 +596,22 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	ctx, cancel, tries := opts.startDial()
+	defer cancel()
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := startClient(ctx, urls, ownsStream, opts, settings, dialer, tries, connectRetryWait)
 		return client, err
 	}
-	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
+	client, err := credentialStart(ctx, tries, urls, ownsStream, opts, settings, dialer)
 	if err == nil && opts.credentialAdmitted != nil {
 		opts.credentialAdmitted()
 	}
 	return client, err
 }
 
-func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
+func credentialStart(ctx context.Context, tries int, urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := checkedStart(ctx, urls, ownsStream, opts, settings, dialer, tries, connectRetryWait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -571,8 +626,8 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			opts.credentialRefused(err)
 		}
 	}
-	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
-		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
+	return waitOutCredentialRefusals(ctx, tries, opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
+		client, failedAt, err := checkedStart(ctx, urls, ownsStream, opts, settings, dialer, 1, 0)
 		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
 			return nil, endsStart{err}
 		}
@@ -588,8 +643,8 @@ const (
 	stepCheck
 )
 
-func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
+func checkedStart(ctx context.Context, urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+	client, failedAt, err := startClient(ctx, urls, ownsStream, opts, settings, dialer, tries, wait)
 	if err != nil || opts.startCheck == nil {
 		return client, failedAt, err
 	}
@@ -600,7 +655,7 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 	return client, stepCheck, nil
 }
 
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+func startClient(ctx context.Context, urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
 		urls:                        urls,
 		name:                        connectionName(opts.name),
@@ -639,6 +694,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
+		connectTimeout:              opts.connectTimeout,
 		connectedVersion:            opts.connectedVersion,
 		unreadable:                  opts.unreadable,
 		requestExpiry:               opts.requestExpiry,
@@ -658,7 +714,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	}
 	lines := newCallbackLines(c.log(), c.name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+		return connectTrying(ctx, tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -780,7 +836,8 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pag
 }
 
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
-	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
+	guard := c.ownStartGuard()
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), guard), guard)
 	defer cancel()
 	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
 		c.warnRetentionStep(msg, err)
@@ -882,7 +939,7 @@ func (c *Client) keepSubjects(started uint64, subjects []string) {
 
 func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.Conn) error {
 	if c.deployedSubjects.Load() == nil && !c.subjectsRefused.Load() {
-		c.readDeployedSubjects(ctx, conn, firstStreamSubjectsRead)
+		c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait.left(), firstStreamSubjectsRead))
 	}
 	return nil
 }
@@ -913,7 +970,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 func (c *Client) followRead(conn *nats.Conn) bool {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
+	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait.left(), streamSubjectsRead))
 }
 
 func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
@@ -1047,6 +1104,32 @@ func (c *Client) rereadClock() clock.Clock {
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
+// setWait is a wait an option set in place of one of the bus's own: a span, or an end that each
+// arm of the wait takes the time left to, so a wait armed after the options were read still ends at
+// end. The zero value sets neither, and every reader then keeps the bus's own wait.
+type setWait struct {
+	span time.Duration
+	end  clock.Deadline
+}
+
+// noEnd is the span left gives an end that is none, a test's under -timeout 0: 1<<60 ns, about 36
+// years, which no wait reaches, with room under time.Duration's limit for a reader that adds to it.
+const noEnd = time.Duration(1 << 60)
+
+// left is the span to arm now, the time to end read on the wall clock, where a test's give-up is a
+// moment. Past end it is a nanosecond rather than zero or less, which every reader takes for no
+// wait set, arming the bus's own in its place, which would outlast end.
+func (w setWait) left() time.Duration {
+	if w.end.IsZero() {
+		return w.span
+	}
+	until, bounded := w.end.Within(clock.Real(), w.span)
+	if !bounded {
+		return noEnd
+	}
+	return max(until, time.Nanosecond)
+}
+
 func (c *Client) overlapClock() clock.Clock {
 	if c == nil {
 		return clock.Real()
@@ -1058,7 +1141,7 @@ func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
 	}
-	return cmp.Or(c.requestWait, RequestTimeout)
+	return cmp.Or(c.requestWait.left(), RequestTimeout)
 }
 
 const flushWait = 10 * time.Second
@@ -1066,7 +1149,7 @@ const flushWait = 10 * time.Second
 func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 	wait := flushWait
 	if c != nil {
-		wait = cmp.Or(c.requestWait, flushWait)
+		wait = cmp.Or(c.requestWait.left(), flushWait)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -1080,35 +1163,41 @@ func (c *Client) RequestWait() time.Duration {
 	if c == nil {
 		return 0
 	}
-	return c.requestWait
+	return c.requestWait.left()
 }
 
 func (c *Client) confirmedWait() time.Duration {
 	if c == nil {
 		return storedMessageWait
 	}
-	return cmp.Or(c.requestWait, storedMessageWait)
+	return cmp.Or(c.requestWait.left(), storedMessageWait)
 }
 
 func (c *Client) streamReadWait() time.Duration {
 	if c == nil {
 		return sessionStreamReadWait
 	}
-	return cmp.Or(c.requestWait, sessionStreamReadWait)
+	return cmp.Or(c.requestWait.left(), sessionStreamReadWait)
 }
 
 func (c *Client) ownStartGuard() time.Duration {
-	if c == nil || c.startGuard <= 0 {
+	if c == nil {
 		return startHangGuard
 	}
-	return c.startGuard
+	if guard := c.startGuard.left(); guard > 0 {
+		return guard
+	}
+	return startHangGuard
 }
 
 func (c *Client) ownBucketReadTimeout() time.Duration {
-	if c == nil || c.bucketReadTimeout <= 0 {
+	if c == nil {
 		return RequestTimeout
 	}
-	return c.bucketReadTimeout
+	if bound := c.bucketReadTimeout.left(); bound > 0 {
+		return bound
+	}
+	return RequestTimeout
 }
 
 func (c *Client) Connection() *nats.Conn {
@@ -1775,7 +1864,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 
-		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
+		nc, err := connectWithContext(withHandshakeLimit(ctx, c.connectTimeout), newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
 		if err != nil {
 			return c.lostIfClosed(err, conn, true)
 		}
@@ -1960,10 +2049,15 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClock().Now()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted, c.subjectsRereadFor = reading, seq, c.rereadClock().Now(), c.subjectsRereadWait()
 	go func() {
 		conn.Status()
-		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
+		// Read once Status returns, which can wait on nats.go's connection lock, so a wait set to an
+		// end (WithRequestWaitUntil) still ends there; subjectsRereadFor is the start's reading.
+		wait := c.subjectsRereadWait()
+		ctx, cancel := clock.WithShownTimeout(c.rereadClock(), context.Background(), wait)
+		c.readDeployedSubjectsAs(ctx, conn, wait, seq)
+		cancel()
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
 		c.subjectsRereadAt = c.rereadClock().Now()
@@ -1974,7 +2068,7 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 }
 
 func (c *Client) subjectsRereadWait() time.Duration {
-	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
+	return cmp.Or(c.requestWait.left(), firstStreamSubjectsRead)
 }
 
 func (c *Client) SubjectsRereadEnded() time.Time {
@@ -2072,8 +2166,12 @@ func ConcreteSubject(subject string) bool {
 // none came.
 const PublishBound = 5 * time.Second
 
+func (c *Client) ownPublishBoundClock() clock.Clock {
+	return cmp.Or(c.publishBoundClock, c.ownClock())
+}
+
 func (c *Client) Publish(item contracts.Envelope) error {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), PublishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), PublishBound)
 	defer cancel()
 	return c.PublishWithin(ctx, item)
 }
@@ -2084,7 +2182,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 }
 
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), PublishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), PublishBound)
 	defer cancel()
 	return c.PublishReportingDuplicateWithin(ctx, item)
 }
@@ -2379,7 +2477,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err := c.checkSend(msg); err != nil {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, PublishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), ctx, PublishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err

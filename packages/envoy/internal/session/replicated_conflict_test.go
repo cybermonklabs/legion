@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package session
 
 import (
@@ -9,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
@@ -27,12 +28,10 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 		return reg
 	}
 	const stream = "KV_" + bus.SessionBucket
-	maker := open()
+	open()
 	if made := testnats.AwaitSettledStream(t, cluster.JetStream(t), stream); made.Config.Replicas != 3 {
 		t.Fatalf("a registry opened with 3 replicas made its bucket with %d", made.Config.Replicas)
 	}
-	maker.EndWatch(testwait.Context(t))
-	cluster.MoveStreamLeader(t, stream, 0)
 	reg := open()
 	cacheReady(t, "the session cache's first read to end", reg)
 	return cluster, reg
@@ -44,11 +43,11 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 // nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
 // entry, and the gone-session reaper keeps the registration and reports no error.
 // Another registry makes the bucket, so one that ignores WithSessionReplicas fails before the race.
-// That registry's watcher ends before the leader moves, since a first read that runs during the move
-// can wait for an answer that never comes.
-func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
-	t.Parallel()
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
+func TestForcedOrderASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	cluster, reg := openReplicatedRegistry(t)
+	hooks := testnats.Hook(t)
 	const instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	replicated := func(t *testing.T) { cluster.AwaitReplicated(t, "KV_"+bus.SessionBucket) }
 
@@ -56,7 +55,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		const sessionID = "ses_replicated_delete_if"
 		putForInstanceDelete(t, reg, sessionID, instanceID)
 		replicated(t)
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		reg.callThrough(t, race)
 
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
@@ -83,7 +82,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the registration: %v", err)
 		}
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		reg.callThrough(t, race)
 
 		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)

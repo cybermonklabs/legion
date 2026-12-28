@@ -32,11 +32,9 @@ type roomReplyFixture struct {
 func TestRoomReplyShapes(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	requester, err := nats.Connect(url)
-	require.NoError(t, err)
+	requester := testnats.Connect(t, url)
 	t.Cleanup(requester.Close)
-	responder, err := nats.Connect(url)
-	require.NoError(t, err)
+	responder := testnats.Connect(t, url)
 	t.Cleanup(responder.Close)
 
 	const subject = "dispatch.rooms.doc-1.query"
@@ -62,7 +60,7 @@ func TestRoomReplyShapes(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() {
 					require.NoError(t, queries.Unsubscribe())
-					require.NoError(t, responder.Flush())
+					require.NoError(t, responder.FlushWithContext(testnats.Context(t)))
 				})
 				require.NoError(t, responder.FlushWithContext(testnats.Context(t)))
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
@@ -290,11 +288,9 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	old, err := nats.Connect(url)
-	require.NoError(t, err)
+	old := testnats.Connect(t, url)
 	t.Cleanup(old.Close)
-	replacement, err := nats.Connect(url)
-	require.NoError(t, err)
+	replacement := testnats.Connect(t, url)
 	t.Cleanup(replacement.Close)
 	seal, err := newRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
 	require.NoError(t, err)

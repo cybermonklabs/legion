@@ -13,14 +13,14 @@ import (
 
 const cutReconnectWait = 10 * time.Millisecond
 
-func cutClients(t *testing.T, uri string, logger *slog.Logger) (*Client, *SessionConsumers) {
+func cutClients(t *testing.T, uri string, logger *slog.Logger, consumerOptions ...ConnectOption) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1), WithReconnectWait(cutReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logger, answered(t, WithReconnectWait(cutReconnectWait))...)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logger, answered(t, append([]ConnectOption{WithReconnectWait(cutReconnectWait)}, consumerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

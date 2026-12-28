@@ -52,7 +52,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	client, hold := heldHandshakeClient(t, WithClock(fake))
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -198,8 +198,8 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
+	hold := testnats.StartHandshakeHold(t, unauthenticatedServer(t))
+	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}

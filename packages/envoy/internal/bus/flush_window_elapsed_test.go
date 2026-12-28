@@ -45,9 +45,9 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 	for _, ending := range []string{"client timeout", "caller cancel", "caller deadline"} {
 		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
-			fake := clocktest.New(time.Now())
+			fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithClock(fake))
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithClock(fake))...)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -35,7 +35,7 @@ func AnswerOn(t *testing.T, conn *nats.Conn, call func(context.Context) error, d
 
 func AwaitSent[A any](t *testing.T, relay *UnansweredRelay, want int, who string, answered <-chan A) {
 	t.Helper()
-	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the relay to count %d sends of %s", want, relay.Subject()), who, answered, func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the relay to count %d %s", want, relay.counts()), who, answered, func() (int, bool) {
 		sent := relay.Sent()
 		return sent, sent >= want
 	})

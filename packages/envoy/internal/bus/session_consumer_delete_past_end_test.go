@@ -39,7 +39,7 @@ func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session 
 	t.Helper()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
-			owner, consumers, logs := sessionConsumersLogging(t)
+			owner, consumers, logs := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 			agent := contracts.LegacyAgentSubject(session)
 			filters := []string{agent}
 			for i := range 3 {
@@ -238,7 +238,7 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 			t.Parallel()
 			srv, uri := testnats.Start(t)
 			logs := &capturedLogs{}
-			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
+			owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)), acknowledgementsUntilTheGiveUp(t))
 			ctx := testwait.Context(t)
 			const before = 20
 			const session = "ses_delete_whole_loss"

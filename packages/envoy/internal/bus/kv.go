@@ -36,7 +36,18 @@ func (kv KeyValue) DefaultWait() time.Duration {
 const RequestTimeout = 10 * time.Second
 
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = setWait{span: d} })
+}
+
+// WithBucketReadTimeoutUntil is WithBucketReadTimeout with the bound ending at end: each read that
+// arms it takes the time left to end as it is sent, so a read sent after the options were read
+// still ends at end, and one sent at end or later ends at once. The zero Deadline sets nothing, and
+// no end at all, a test's under -timeout 0, has each read take noEnd. A test's client that keeps the
+// real clock and whose bucket reads the row needs answered sets the test's give-up here
+// (clock.DeadlineAt(testwait.GiveUpAt(t))); no deployment sets it. Of it and WithBucketReadTimeout,
+// the later wins.
+func WithBucketReadTimeoutUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = setWait{end: end} })
 }
 
 func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {

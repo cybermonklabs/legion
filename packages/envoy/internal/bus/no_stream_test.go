@@ -451,9 +451,9 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-func countedClient(t *testing.T) (*Client, *countedPublisher) {
+func countedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, append([]ConnectOption{WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -465,9 +465,9 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	return client, counted
 }
 
-func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
+func offSubjectClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, options...)
 	counted.off.Store(true)
 	return client, counted
 }
@@ -479,7 +479,7 @@ var offSubjectEnvelope = contracts.Envelope{
 
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t)
+	client, counted := offSubjectClient(t, acknowledgementsUntilTheGiveUp(t))
 	ctx, end := context.WithCancel(rowWait(t))
 	defer end()
 	counted.read = func(sent int) {
@@ -498,7 +498,7 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted := offSubjectClient(t)
+	client, counted := offSubjectClient(t, acknowledgementsUntilTheGiveUp(t))
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
 			counted.off.Store(false)
@@ -516,7 +516,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 
 func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, acknowledgementsUntilTheGiveUp(t))
 	if err := client.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
@@ -531,7 +531,7 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 
 func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, acknowledgementsUntilTheGiveUp(t))
 	js := client.JS()
 	before, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
 	if err != nil {
@@ -605,7 +605,7 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	}
 
 	logs := captureLogs()
-	client, err := Connect([]string{server.URL()}, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
+	client, err := Connect([]string{server.URL()}, answeredOnTheWallClock(t, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect granted client: %v", err)
 	}
@@ -742,13 +742,14 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	}
 
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{server.URL()},
+	client, err := ConnectOwningStream([]string{server.URL()}, answered(t,
 		WithEnvironment(testnats.SeedOnly(seed)),
 		WithLogger(logs.logger),
 		WithReplicas(1),
 		WithKeepInterval(time.Hour),
 		WithStreamSubjectsRefresh(time.Hour),
-	)
+		acknowledgementsUntilTheGiveUp(t),
+	)...)
 	if err != nil {
 		t.Fatalf("connect granted client owning stream: %v", err)
 	}

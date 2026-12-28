@@ -36,7 +36,7 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 
 	proxy := testnats.StartProxy(t, uri)
 	t.Cleanup(proxy.Restore)
-	conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1))
+	conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}

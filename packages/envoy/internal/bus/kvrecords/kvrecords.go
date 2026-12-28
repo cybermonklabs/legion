@@ -81,8 +81,6 @@ func restorable(headers Headers) Headers {
 	return kept
 }
 
-const requestTimeout = 10 * time.Second
-
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 type Manifest struct {
@@ -286,8 +284,6 @@ type apiError struct {
 }
 
 func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (*apiError, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	msg, err := bus.RequestConfirmedOnConn(ctx, nc, subject, body)
 	if err != nil {
 		return nil, fmt.Errorf("kvrecords: %s: %w", subject, err)
