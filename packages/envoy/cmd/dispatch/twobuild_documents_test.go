@@ -545,22 +545,16 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	}
 	editReadOn := func(t *testing.T, reader, writer documentSide, artifactID, find, with string) {
 		t.Helper()
-		path := "/api/v1/artifacts/" + artifactID
-		var read struct {
-			Token string `json:"token"`
-		}
-		if answer := reader.process.call(t, http.MethodGet, path+"/text", "", http.StatusOK); json.Unmarshal(answer, &read) != nil || read.Token == "" {
-			t.Fatalf("the %s's reading of %s names no token: %s", reader.name, artifactID, answer)
-		}
-		writer.process.call(t, http.MethodPost, path+"/edits", jsonBody(t, map[string]any{
+		writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", jsonBody(t, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
-			"precondition": map[string]string{"document": read.Token},
+			"precondition": map[string]string{"document": reader.process.documentToken(t, artifactID)},
 		}), http.StatusOK)
 	}
 
 	for _, order := range [][2]documentSide{{previous, current}, {current, previous}} {
 		for _, picture := range []string{plain, linked} {
 			t.Run(fmt.Sprintf("the %s writes %s first", order[0].name, picture), func(t *testing.T) {
+				t.Parallel()
 				_, artifactID := createDocument(t, order[0].process, project, "A picture", document(picture))
 				want := document(picture)
 				if order[0].name == previous.name && !keepsTheLink {
@@ -580,10 +574,19 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	}
 
 	t.Run("a link set and removed again", func(t *testing.T) {
-		_, artifactID := createDocument(t, previous.process, project, "A picture", document(plain))
-		editReadOn(t, previous, current, artifactID, "Before "+plain+" after.", "Before "+linked+" after.")
+		t.Parallel()
+		issue, _ := createDocument(t, current.process, project, "A picture's link", "The picture stands in a file.\n")
+		const name = "picture.md"
+		uploads := "/api/v1/issues/" + issue + "/artifacts"
+		uploadReadOn := func(reader, writer documentSide, picture string) string {
+			body := excerptUploadBody(t, reader.process, uploads, name, document(picture))
+			answer := writer.process.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
+			return decodeExcerptUpload(t, issue, name, answer).ID
+		}
+		artifactID := uploadReadOn(previous, previous, plain)
+		uploadReadOn(previous, current, linked)
 		requireReadings(t, artifactID, "the link is set", document(linked))
-		editReadOn(t, previous, current, artifactID, "Before "+linked+" after.", "Before "+plain+" after.")
+		uploadReadOn(previous, current, plain)
 		requireReadings(t, artifactID, "the link is removed", document(plain))
 		editReadOn(t, current, previous, artifactID, "The last line.", "The end.")
 		requireReadings(t, artifactID, "an edit on the "+previous.name, strings.Replace(document(plain), "The last line.", "The end.", 1))
