@@ -45,7 +45,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		revision, err := presence.Write(ctx, r.conn, "ses_a", record)
 		require.NoError(t, err)
 		writes = append(writes, write{before: before, after: time.Now(), entry: presence.PresenceEntry{
-			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision,
+			ClientInstanceID: record.ClientInstanceID, InstanceMissing: record.InstanceMissing(), Revision: revision, Record: &record,
 		}})
 	}
 	require.Len(t, writes, 3, "ses_a's vectors hold two instances and a client with no instance id")
@@ -53,6 +53,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a session with no entry reads absent", func(t *testing.T) {
 		session, err := readGranted(t, reader, errs, "ses_absent")
 		require.NoError(t, err)
+		require.Equal(t, "ses_absent", session.SessionID)
 		require.False(t, session.Present)
 		require.Empty(t, session.Entries)
 	})
@@ -60,6 +61,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a present session reads each instance's entry", func(t *testing.T) {
 		session, err := readGranted(t, reader, errs, "ses_a")
 		require.NoError(t, err)
+		require.Equal(t, "ses_a", session.SessionID)
 		require.True(t, session.Present)
 		require.Len(t, session.Entries, len(writes))
 		for i, entry := range session.Entries {
@@ -331,10 +333,8 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 }
 
 func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
-	readerSeed, readerKey := testnats.User(t)
-	r := startRigOnOneServer(t, testnats.StaticUser{NKey: readerKey, Publish: natsgrant.KVRead(native.PresenceBucket), Subscribe: inbox})
+	r := startDispatchWithBucket(t)
 	ctx := testnats.Context(t)
-	reader, errs := r.connect(t, readerSeed)
 	const sid = "ses_paged"
 	first, _, _ := instanceVectors(t)
 	_, err := presence.Write(ctx, r.conn, "ses_a", first.record(t))
@@ -352,7 +352,7 @@ func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
 	require.NoError(t, err)
 	t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
 	read := time.Now()
-	session, err := readGranted(t, reader, errs, sid)
+	session, err := readGranted(t, r.dispatch, r.errs, sid)
 	require.NoError(t, err)
 	t.Logf("read in %s", time.Since(read))
 	require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
