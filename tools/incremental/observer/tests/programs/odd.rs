@@ -192,6 +192,30 @@ fn probe(what: &str, pid: i32) -> i64 {
     }
 }
 
+/// Asks for its own priority, or sets it, by one way, and only by that way: a planted fault hides one call.
+fn own_priority(way: &str) -> i64 {
+    let mut out = [0u64; 8];
+    // `struct sched_attr` of 48 bytes: its size, SCHED_OTHER, no flags, and niceness 19, which anybody may take.
+    let attr = [48u32, 0, 0, 0, 19, 0, 0, 0, 0, 0, 0, 0];
+    unsafe {
+        match way {
+            "getpriority" => syscall(SYS_getpriority, PRIO_PROCESS, 0),
+            "group" => syscall(SYS_getpriority, PRIO_PGRP, 0),
+            // The C library asks the kernel for the niceness that it gives back.
+            "nice" => nice(0).into(),
+            "sched_getattr" => syscall(SYS_sched_getattr, 0, out.as_mut_ptr(), 48, 0),
+            "sched_getparam" => syscall(SYS_sched_getparam, 0, out.as_mut_ptr()),
+            "sched_getscheduler" => syscall(SYS_sched_getscheduler, 0),
+            "ioprio_get" => syscall(SYS_ioprio_get, 1, 0),
+            "setpriority" => syscall(SYS_setpriority, PRIO_PROCESS, 0, 19),
+            "sched_setparam" => syscall(SYS_sched_setparam, 0, out.as_ptr()),
+            "sched_setscheduler" => syscall(SYS_sched_setscheduler, 0, SCHED_OTHER, out.as_ptr()),
+            "sched_setattr" => syscall(SYS_sched_setattr, 0, attr.as_ptr(), 0),
+            other => panic!("odd: no way named {other}"),
+        }
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
@@ -498,18 +522,11 @@ fn main() {
             println!("{:?}", std::net::TcpStream::connect(to).map(drop));
         },
         "probe" => println!("{}", probe(s(1), s(2).parse().unwrap())),
+        "own-priority" => println!("{}", own_priority(s(1))),
+        // Not a priority, which is another process's also where it is the work's own (`own-priority`).
         "probe-own" => {
             let mut child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
-            for what in [
-                "getpgid",
-                "getsid",
-                "getpriority",
-                "prlimit",
-                "sched_getparam",
-                "sched_getaffinity",
-                "capget",
-                "tkill",
-            ] {
+            for what in ["getpgid", "getsid", "prlimit", "sched_getaffinity", "capget", "tkill"] {
                 for pid in [std::process::id() as i32, child.id() as i32] {
                     println!("{what}: {}", probe(what, pid) >= 0);
                 }

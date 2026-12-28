@@ -46,11 +46,11 @@ const HARMLESS: &[c_long] = &[
     SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups,
     SYS_setuid, SYS_setgid, SYS_setreuid, SYS_setregid, SYS_setresuid, SYS_setresgid, SYS_setgroups,
     SYS_setfsuid, SYS_setfsgid, SYS_capset, SYS_getrlimit, SYS_setrlimit,
-    SYS_getrusage, SYS_setpriority, SYS_umask, SYS_ioprio_set,
-    // scheduling
-    SYS_sched_yield, SYS_sched_setaffinity, SYS_sched_setparam,
-    SYS_sched_setscheduler, SYS_sched_get_priority_max, SYS_sched_get_priority_min,
-    SYS_sched_setattr, SYS_getcpu,
+    SYS_getrusage, SYS_umask, SYS_ioprio_set,
+    // scheduling; to set a priority stops, since whether it may depends on the one before (`World::priority`)
+    SYS_sched_yield, SYS_sched_setaffinity,
+    SYS_sched_get_priority_max, SYS_sched_get_priority_min,
+    SYS_getcpu,
     // what a process takes from itself: the right to open files
     SYS_landlock_create_ruleset, SYS_landlock_add_rule, SYS_landlock_restrict_self,
     // how much space is free, through a descriptor: every program that walks a tree asks so for the kind of file system
@@ -84,18 +84,10 @@ const JGT: u16 = 0x25;
 const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
 
-/// Calls that ask about a process, by the place of its number among the arguments. There 0 is the caller itself.
-const OF_A_PROCESS: &[(c_long, u32)] = &[
-    (SYS_getpgid, 0),
-    (SYS_getsid, 0),
-    (SYS_sched_getparam, 0),
-    (SYS_sched_getscheduler, 0),
-    (SYS_sched_getattr, 0),
-    (SYS_sched_rr_get_interval, 0),
-    (SYS_prlimit64, 0),
-    (SYS_getpriority, 1),
-    (SYS_ioprio_get, 1),
-];
+/// Calls that ask about a process, by the place of its number among the arguments. There 0 is the caller itself. A call for
+/// a priority is not here: it stops also for the caller's own (`World::priority`).
+const OF_A_PROCESS: &[(c_long, u32)] =
+    &[(SYS_getpgid, 0), (SYS_getsid, 0), (SYS_sched_rr_get_interval, 0), (SYS_prlimit64, 0)];
 
 pub struct Filter(Vec<Insn>);
 

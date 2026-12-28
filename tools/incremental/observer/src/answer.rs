@@ -19,7 +19,8 @@ pub const REFUSED: &str = "not readable";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
-pub const HOST: &[&str] = &["uname", "hostname", "cpus", "memory", "identity", "limits", "interfaces", "terminal"];
+pub const HOST: &[&str] =
+    &["uname", "hostname", "cpus", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
 
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -383,9 +384,18 @@ pub fn host(what: &str) -> Got {
                     getrlimit(which, &mut limit);
                     format!("{} {}", limit.rlim_cur as i64, limit.rlim_max as i64)
                 })
-                .chain([format!("nice {}", getpriority(PRIO_PROCESS, 0))])
                 .collect::<Vec<String>>()
                 .join(", "),
+            // Its priority: its niceness, its way of being scheduled with the priority in it, and its priority for the disk. A
+            // process starts with the client's, and the work can ask for its own, by `getpriority`, `nice`, `sched_getattr`
+            // or `/proc/self/stat`. Somebody can change it between two runs, as `renice` does.
+            "nice" => {
+                let mut param: sched_param = std::mem::zeroed();
+                sched_getparam(0, &mut param);
+                let (nice, way, disk) =
+                    (getpriority(PRIO_PROCESS, 0), sched_getscheduler(0), syscall(SYS_ioprio_get, 1, 0));
+                format!("nice {nice} policy {way} priority {} disk {disk}", param.sched_priority)
+            }
             "interfaces" => return interfaces().map_or(Got::Unknown, Got::Found),
             _ => return Got::Unknown,
         }
