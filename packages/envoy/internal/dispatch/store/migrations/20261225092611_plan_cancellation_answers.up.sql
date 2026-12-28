@@ -1,7 +1,13 @@
--- A plan keeps each accepted cancellation write by document version, along with its answer and
--- event ID. A retry reads the original answer after a newer plan version replaces the active one.
--- The default leaves earlier writers able to insert and update plans on the expanded schema.
--- Roll back the image alone before enabling reasoned writes. Keep the column on any rollback so
--- switching forward can replay accepted cancellations. Drop it only if that history is obsolete.
+-- Retries need the original answer even after a later plan version is selected.
+-- Keep this table on an image rollback so a later rollout can still replay accepted cancellations.
 
-alter table workflow_nodes add column plan_cancellation_answers jsonb not null default '{}'::jsonb;
+create table workflow_plan_cancellation_answers (
+  plan_kind text generated always as ('plan'::text) stored not null,
+  plan_id text not null,
+  plan_version bigint not null,
+  request_body jsonb not null,
+  answer jsonb not null,
+  event_id bigint not null,
+  primary key (plan_id, plan_version),
+  foreign key (plan_kind, plan_id) references workflow_nodes (kind, id) on delete cascade
+);
