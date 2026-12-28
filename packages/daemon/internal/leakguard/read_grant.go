@@ -28,7 +28,6 @@ var readGrantIssue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 func readGrantReason(base []string) string {
 	reason := "Read repository metadata for the public leak check of a push"
 	if issue := value(base, readGrantIssueVar); readGrantIssue.MatchString(issue) {
-		reason += " on issue " + issue
 	}
 	return reason + "."
 }
