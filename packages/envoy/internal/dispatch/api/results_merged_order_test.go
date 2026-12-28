@@ -68,12 +68,12 @@ func mergedPull(issue string, number int, head, merge, mergedAt string) map[stri
 func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head, issueKey string) {
 	t.Helper()
 	attributed := issueKey
-	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "legion/" + issueKey,
 		BaseRef: "main", State: "merged", IssueKey: &attributed, AttributionSource: "title",
 		AttributionComplete: true, Title: issueKey + ": a change",
 		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the merge of acme/widgets#%d: %v", number, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
@@ -282,12 +282,12 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 		t.Fatalf("read #6's time of merge: %v", err)
 	}
 	attributed := issue
-	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: 6, HeadSHA: mergeOrderF6, HeadRef: "legion/" + issue, BaseRef: "main",
 		State: "merged", IssueKey: &attributed, AttributionSource: "title", AttributionComplete: true,
 		Title: issue + ": the work", URL: "https://github.com/acme/widgets/pull/6",
 		MergeCommitSHA: mergeOrderM6, MergedAt: &sixMerged,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the merge of acme/widgets#6: %v", err)
 	}
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
@@ -520,11 +520,11 @@ func (tc matchingMergeHeadCase) seed(t *testing.T, database *store.Store, repo, 
 	// Recorded as the webhook path records it, with the head repository its event names, so the
 	// pull's protection rests on that proof as in production.
 	mergedAt := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
-	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: headCommit, HeadRef: "legion/work", VerifiedHeadRepository: repo,
 		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
 		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: tc.merge, MergedAt: &mergedAt,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("record the merge of %s#%d: %v", repo, number, err)
 	}
 	if tc.otherRepo != "" {

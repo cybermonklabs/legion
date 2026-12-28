@@ -448,6 +448,7 @@ func serveDispositionArchive(t *testing.T, rig taskWorkflowRig, tag, tip string)
 func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 	t.Parallel()
 	rig := newTaskWorkflowRig(t)
+	rig.serveRepositoryRead(dispositionRepo)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), dispositionRepo)
 	calls := serveOriginalPull(t, rig, http.StatusOK, dispositionRepo)
 	const prior = ":::plan_task{#original}\nContinue the original pull request.\n:::\n"

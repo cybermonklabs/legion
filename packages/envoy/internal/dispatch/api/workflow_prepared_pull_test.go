@@ -53,11 +53,45 @@ func preparedPullBody(issue string) map[string]any {
 	}
 }
 
+// preparedRepositoryID is GitHub's id of preparedFixtureRepo as servePreparedPullGitHub's repository
+// read answers it and its scoped token mint names it.
+const preparedRepositoryID int64 = 11
+
+// preparedRepositoryIDOf is GitHub's id of repo in the prepared pull fake: preparedRepositoryID for
+// preparedFixtureRepo, and the fixtures' id (testPullIDs) of any other repository.
+func preparedRepositoryIDOf(repo string) int64 {
+	if strings.EqualFold(repo, preparedFixtureRepo) {
+		return preparedRepositoryID
+	}
+	id, _ := testPullIDs(repo, 0)
+	return id
+}
+
+// servePreparedRepositoryRead answers GitHub's repository read of preparedFixtureRepo with
+// preparedRepositoryID through the fake's installation and token, so a later write of it as a
+// project's default repository records that id for the project, as production does
+// (recordProjectRepository): only then is a pull of it credited to the project's issue.
+func servePreparedRepositoryRead(rig taskWorkflowRig) {
+	const repositoryPath = "/repos/" + preparedFixtureRepo
+	rig.github.answer(http.MethodGet, repositoryPath+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-tour","permissions":{"contents":"read","pull_requests":"read"}}`)
+	})
+	rig.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":"read","pull_requests":"read"}}`,
+			preparedInstallToken, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	})
+	rig.github.answer(http.MethodGet, repositoryPath, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, preparedRepositoryID, preparedFixtureRepo)
+	})
+}
+
 func TestPreparedPullCheckRoute(t *testing.T) {
 	t.Parallel()
 	rig := newTaskWorkflowRig(t)
 	project := legionProjectOf(rig.issue.Key)
 	branch := "legion/" + rig.issue.Key + ".d"
+	servePreparedRepositoryRead(rig)
 	setDefaultRepository(t, rig.handler, project, preparedFixtureRepo)
 	call := func(t *testing.T, body map[string]any, status int, reason string) {
 		t.Helper()
@@ -144,6 +178,7 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 				issue := rig.issue.Key
 				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
 					Repo: preparedFixtureRepo, Number: 47, HeadSHA: preparedFixtureHead, HeadRef: branch, BaseRef: "main", State: "open",
+					PullRepositoryID: preparedRepositoryID, PullRequestID: testPullID(preparedRepositoryID, 47),
 					IssueKey: &issue, AttributionComplete: true, AttributionSource: "branch", VerifiedHeadRepository: preparedFixtureRepo,
 					EventAt: &eventAt, CheckedAt: &eventAt, URL: "https://github.com/acme/widgets/pull/47",
 				}); err != nil {
@@ -326,8 +361,9 @@ func servePreparedPullGitHub(t *testing.T, rig taskWorkflowRig, branch string, e
 		if baseRepo == "" {
 			baseRepo = preparedFixtureRepo
 		}
-		return fmt.Sprintf(`{"number":%d,"state":"open","title":"The held work","body":"","user":{"login":"worker"},"html_url":"https://github.com/acme/widgets/pull/%d","updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
-			number, number, eventAt.Format(time.RFC3339), branch, currentHead(), headRepo, baseRepo)
+		baseID := preparedRepositoryIDOf(baseRepo)
+		return fmt.Sprintf(`{"id":%d,"number":%d,"state":"open","title":"The held work","body":"","user":{"login":"worker"},"html_url":"https://github.com/acme/widgets/pull/%d","updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+			testPullID(baseID, number), number, number, eventAt.Format(time.RFC3339), branch, currentHead(), preparedRepositoryIDOf(headRepo), headRepo, baseID, baseRepo)
 	}
 	auth := func(w http.ResponseWriter, r *http.Request, token string) bool {
 		if r.Header.Get("Authorization") == "Bearer "+token {

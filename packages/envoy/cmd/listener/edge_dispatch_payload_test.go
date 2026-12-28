@@ -480,7 +480,7 @@ func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {
 				approved bool
 			}{{"source reader", []string{"PUB"}, false}, {"taking team reader", []string{"PUB", "PRIV"}, true}} {
 				t.Run(reader.name, func(t *testing.T) {
-					verdict := edgeFrameVerdict(nil, payloadSession, reader.projects, subject, data)
+					verdict := edgeFrameVerdict(nil, reader.projects, storedScope(payloadSession, subject, data))
 					if verdict.action != framePass {
 						t.Fatalf("public workflow event was withheld: %+v", verdict)
 					}
@@ -561,7 +561,7 @@ func TestListenerProjectsPrivateDocumentEventAttribution(t *testing.T) {
 				{"has source project only", []string{"PUB"}, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, fixture.limitedAuthors},
 			} {
 				t.Run(reader.name, func(t *testing.T) {
-					verdict := edgeFrameVerdict(nil, payloadSession, reader.projects, subject, data)
+					verdict := edgeFrameVerdict(nil, reader.projects, storedScope(payloadSession, subject, data))
 					if verdict.action != framePass {
 						t.Fatalf("public document event was withheld: %+v", verdict)
 					}

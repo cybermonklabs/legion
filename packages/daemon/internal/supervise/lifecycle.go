@@ -62,6 +62,9 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 type reviveSession struct {
 	replacementReason string
 	newCodexHome      bool
+	// liftsStop lifts the claim's stop mark (Machine.liftStop) once the admission is written: an asked retry,
+	// an asked fresh session or an exempt spawn is a start written after the stop.
+	liftsStop bool
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -134,6 +137,11 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	m.claim.SessionRun.CodexHomeGeneration = c.SessionRun.CodexHomeGeneration
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
+	}
+	if session.liftsStop {
+		if err := m.liftStop(ctx); err != nil {
+			return err
+		}
 	}
 	if admitted != nil {
 		admitted()

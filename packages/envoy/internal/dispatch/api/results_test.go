@@ -195,8 +195,26 @@ func testPullIDs(repo string, number int) (int64, int64) {
 	return repositoryID, testPullID(repositoryID, number)
 }
 
+// testRepositoryIDOf is GitHub's id of repo as the fixtures give it (testPullIDs): a fake's
+// repository read answers it, so a default-repository write records it for the project as
+// production does (recordProjectRepository).
+func testRepositoryIDOf(repo string) int64 {
+	repositoryID, _ := testPullIDs(repo, 0)
+	return repositoryID
+}
+
 func testPullID(repositoryID int64, number int) int64 {
 	return repositoryID*1_000_000_000 + int64(number)
+}
+
+// withTestPullIDs gives head GitHub's ids of its pull request (testPullIDs) where it names none, as
+// every head row production writes carries them from GitHub's read (R34): a head without them is
+// credited to no issue (attributionHeld) and delivers no task.
+func withTestPullIDs(head delivery.PullRequestHead) delivery.PullRequestHead {
+	if head.PullRepositoryID == 0 && head.PullRequestID == 0 {
+		head.PullRepositoryID, head.PullRequestID = testPullIDs(head.Repo, head.Number)
+	}
+	return head
 }
 
 func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number int, sha, state, issueKey, baseRef string) {
@@ -1054,7 +1072,10 @@ func resultsGitHubCountedOptions(
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, name, defaultBranch)
+		// GitHub's id of the repository (testPullIDs), so a default-repository write over this
+		// fake records it for the project as production does (recordProjectRepository).
+		repositoryID, _ := testPullIDs(name, 0)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, name, defaultBranch)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		sha := r.PathValue("sha")
@@ -1313,7 +1334,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(repo), repo)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
 		repo, branch := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("branch")
@@ -2306,7 +2327,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	var title string
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
@@ -2406,7 +2427,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	var childKey string
 	var askedParent, askedChild atomic.Bool
@@ -2532,11 +2553,20 @@ func (f *commitPullsFake) serveRepository(w http.ResponseWriter, r *http.Request
 	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 	f.mu.Lock()
 	name, fork := f.names[repo], f.forks[repo]
+	// GitHub keeps a repository's id across a rename: both names answer the id of the name the
+	// fixtures gave it first (testPullIDs), so a default-repository write records it.
+	key := repo
+	for old, current := range f.names {
+		if strings.EqualFold(current, repo) {
+			key = old
+		}
+	}
 	f.mu.Unlock()
 	if name == "" {
 		name = repo
 	}
-	fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":%t}`, name, fork)
+	repositoryID, _ := testPullIDs(key, 0)
+	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main","fork":%t}`, repositoryID, name, fork)
 }
 
 func (f *commitPullsFake) listsCommits(body func(repo, number string) string) {
@@ -2592,16 +2622,34 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	case answer == nil:
 		fmt.Fprint(w, `[]`)
 	default:
-		fmt.Fprint(w, answer(repo, sha))
+		fmt.Fprint(w, f.originalIDs(answer(repo, sha)))
 	}
+}
+
+// originalIDs gives every id body names under a renamed repository's new name the id of the
+// original repository, as GitHub keeps a repository's id across a rename: a pull of the new name
+// is the same repository's, so its repository id, and the pull id built on it (testPullID), are
+// the original name's, the id the project recorded.
+func (f *commitPullsFake) originalIDs(body string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for original, current := range f.names {
+		if strings.EqualFold(original, current) {
+			continue
+		}
+		body = strings.ReplaceAll(body, fmt.Sprintf(`"id":%d`, testRepositoryIDOf(current)),
+			fmt.Sprintf(`"id":%d`, testRepositoryIDOf(original)))
+	}
+	return body
 }
 
 func openPullAt(number int, issueKey string) func(repo, sha string) string {
 	return func(repo, sha string) string {
-		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		repositoryID, pullID := testPullIDs(repo, number)
+		return fmt.Sprintf(`[{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			number, issueKey+" the work", repo, number, sha, repo, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, number, issueKey+" the work", repo, number, sha, repositoryID, repo, repositoryID, repo)
 	}
 }
 
@@ -2611,10 +2659,11 @@ func behindPullAt(number int, issueKey, head, baseRepo string) func(repo, sha st
 		if base == "" {
 			base = repo
 		}
-		return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		repositoryID, pullID := testPullIDs(base, number)
+		return fmt.Sprintf(`[{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			number, issueKey+" the work", base, number, head, base, base)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, number, issueKey+" the work", base, number, head, repositoryID, base, repositoryID, base)
 	}
 }
 
@@ -4211,11 +4260,11 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		onTrunk := record("k5", mergeCommit)
 		landingMerge := strings.Repeat("f1", 20)
 		landingAt := time.Date(2026, time.November, 6, 7, 15, 8, 0, time.UTC)
-		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 			Repo: "acme/widgets", Number: 51, HeadSHA: baseMergeCommit,
 			HeadRef: "integration/x", BaseRef: "main", State: "merged",
 			MergeCommitSHA: landingMerge, MergedAt: &landingAt, EventAt: &landingAt,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the integration branch's landing on main: %v", err)
 		}
 		if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -4333,7 +4382,7 @@ func readOnlyResultsRig(t *testing.T) readOnlyResultsFixture {
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))

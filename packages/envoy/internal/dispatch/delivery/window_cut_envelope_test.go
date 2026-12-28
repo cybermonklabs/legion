@@ -119,6 +119,11 @@ func (w *cutWindow) touch(minutes int) {
 	w.h.GitHub.Edit(20, func(pull *mergewindowtest.Pull) { pull.UpdatedAt = cutAt(minutes) })
 }
 
+// envelope is the payload the intake takes for e: for a `pull_request` event, the listener's own
+// (contracts.GithubEnvelope) over the webhook body GitHub sends for p, which cuts a long body and
+// carries the inputs of the whole one, and GitHub's ids of the pull request and its base
+// repository, the ones the harness's fake answers (mergewindowtest.PullRequestID, RepositoryID);
+// with noInputs, without the inputs, as a listener of an earlier release sends it.
 func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map[string]string {
 	t.Helper()
 	head := w.heads[p.head]
@@ -140,10 +145,10 @@ func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map
 		"repository": map[string]any{"full_name": cutRepo},
 		"sender":     map[string]any{"login": "alice"},
 		"pull_request": map[string]any{
-			"number": 20, "title": p.title, "body": p.body, "html_url": "https://github.com/" + cutRepo + "/pull/20",
+			"id": mergewindowtest.PullRequestID(20), "number": 20, "title": p.title, "body": p.body, "html_url": "https://github.com/" + cutRepo + "/pull/20",
 			"user":  map[string]any{"login": "alice"},
 			"head":  map[string]any{"sha": head, "ref": "branch-20", "repo": headRepo},
-			"base":  map[string]any{"ref": baseOf(p), "repo": map[string]any{"full_name": cutRepo}},
+			"base":  map[string]any{"ref": baseOf(p), "repo": map[string]any{"id": mergewindowtest.RepositoryID, "full_name": cutRepo}},
 			"state": "open", "draft": false, "merged": false, "updated_at": cutAt(e.at).Format(time.RFC3339),
 		},
 	}

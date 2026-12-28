@@ -151,7 +151,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
-	if !resumed && fact.Status == issue.Status && !closedAgain {
+	// A child left at done whose record already reads todo re-enters on its own authorized move back to
+	// todo, as one whose hold the custody write cleared on that move.
+	childMovesBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Done && TodoMoveClearsStop(*issue, fact)
+	if !resumed && fact.Status == issue.Status && !closedAgain && !childMovesBack {
 		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
@@ -177,10 +180,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if record.OutOfWorkflow(fact.Status) {
 		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
-			// A park of an issue whose run ended at its close reopens it outside the workflow: no run
-			// remains for a stop to hold, and a mark would change how it can resume. It stays done here
-			// and records only Dispatch's status, so a later stop that reaches it while Dispatch shows it
-			// open marks it then. Each open issue beneath takes its own notice of this park.
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
@@ -451,7 +450,7 @@ func personMovesToTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, resumed bool) (bool, error) {
-	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || resumed {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || resumed || todoOnDoneChild(issue, fact) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
@@ -473,6 +472,10 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	e.logOnCommit(ctx, "workflow: a session wrote a status on a running issue; Dispatch's status stands and the run goes on", "issue", issue.Key,
 		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "phase", issue.Phase)
 	return true, nil
+}
+
+func todoOnDoneChild(issue record.Issue, fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && issue.Phase == phase.Done && !claim.IsTreeRoot(issue.Key, issue.Tree)
 }
 
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {

@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// nativeRecoveryBoard adds to the board the native issue worker reads the issue's event log, page by
-// page from its first event, and its row as Dispatch shows it now (the snapshot the test sets). A set
-// pageErr fails each read of the log, as an unreachable Dispatch does.
 type nativeRecoveryBoard struct {
 	*nativeStopBoard
 	log      map[string][]json.RawMessage
@@ -44,7 +41,6 @@ func (b *nativeRecoveryBoard) EventsPage(_ context.Context, issue string, after 
 	return dispatch.EventPage{Events: events[after:], Last: int64(len(events))}, nil
 }
 
-// nativeRecoverySnapshots answers the workflow snapshot the test sets, as Dispatch shows the issue now.
 type nativeRecoverySnapshots struct {
 	dispatch.TaskIssueClient
 	snapshot *dispatch.WorkflowSnapshot
@@ -60,8 +56,11 @@ func (c nativeRecoverySnapshots) WorkflowSnapshot(context.Context, string) (disp
 // event log proves the stop at 2. The worker must take that stop at its own event (R36): the root is
 // marked by itself with its receipt at 2, the open child the stop reaches is marked, and the child
 // that took the stop at 2 from its own notice and runs again since keeps its run, with no new end
-// row. A move to in_progress at 4, with no authorized todo between, leaves the root held. The
-// control: a park by a session that is not the controller is no stop, and the root keeps running.
+// row. A move to in_progress at 4, with no authorized todo between, leaves the root held. The same
+// holds where the worker first reads the issue after Dispatch already shows it back at work with its
+// label (a direct move to in_progress at 3, or a relabel at 3, then a title edit at 4): the stop is
+// judged at its own event, not against the later snapshot. The control: a park by a session that is
+// not the controller is no stop, and the root keeps running.
 func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	t.Parallel()
 	const root, resumed, open = "LEGION-330", "LEGION-331", "LEGION-332"
@@ -78,126 +77,149 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		stop    json.RawMessage
+		back    json.RawMessage
 		status  string
 		labels  []string
 		stopped bool
 	}{
 		{name: "a controller's backlog of a labelled root", status: "backlog", labels: labelled, stopped: true,
 			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-controller"}, "backlog", labelled, []string{"status"},
-				map[string]any{"status_role": string(claim.RoleController)})},
+				map[string]any{"status_role": string(claim.RoleController)}),
+			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
 		{name: "a person's removal of a running root's label", status: "in_progress", labels: []string{}, stopped: true,
-			stop: event(2, person, "in_progress", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"})},
+			stop: event(2, person, "in_progress", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"}),
+			back: event(3, person, "in_progress", labelled, []string{"labels"}, map[string]any{"legion_label_change": "added"})},
 		{name: "control: a park by a session that is not the controller", status: "backlog", labels: labelled,
-			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "backlog", labelled, []string{"status"}, nil)},
+			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "backlog", labelled, []string{"status"}, nil),
+			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			pool, records := isolatedOutboxPool(t), record.NewStore()
-			under := root
-			putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
-			for _, key := range []string{resumed, open} {
-				putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Project: "LEGION", Tree: root, Parent: &under, Title: key, Phase: phase.Implementing, Generation: 2, Status: "in_progress",
-					DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 3})
+		for _, late := range []bool{false, true} {
+			name := tc.name
+			if late {
+				name += ", read after a return to work with no todo"
 			}
-			worker := mustClaimToken(t, resumed, claim.RoleImplementer)
-			var flow int64
-			seed := func(what, sql string, args ...any) {
-				t.Helper()
-				if _, err := pool.Exec(ctx, sql, args...); err != nil {
-					t.Fatalf("seed %s: %v", what, err)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				pool, records := isolatedOutboxPool(t), record.NewStore()
+				under := root
+				putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+					DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
+				for _, key := range []string{resumed, open} {
+					putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+						Project: "LEGION", Tree: root, Parent: &under, Title: key, Phase: phase.Implementing, Generation: 2, Status: "in_progress",
+						DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 3})
 				}
-			}
-			seed("the receipt of the stop at 2 that "+resumed+" took from its own notice",
-				`insert into issue_stops_seen (issue, by_key, by_seq, seen_at) values ($1, $2, 2, now())`, resumed, root)
-			seed("the implementer claim of "+resumed+"'s new run", `insert into claims (token, project, tree, issue, role, generation, session,
+				worker := mustClaimToken(t, resumed, claim.RoleImplementer)
+				var flow int64
+				seed := func(what, sql string, args ...any) {
+					t.Helper()
+					if _, err := pool.Exec(ctx, sql, args...); err != nil {
+						t.Fatalf("seed %s: %v", what, err)
+					}
+				}
+				seed("the receipt of the stop at 2 that "+resumed+" took from its own notice",
+					`insert into issue_stops_seen (issue, by_key, by_seq, seen_at) values ($1, $2, 2, now())`, resumed, root)
+				seed("the implementer claim of "+resumed+"'s new run", `insert into claims (token, project, tree, issue, role, generation, session,
 				session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 				values ($1, 'legion', $2, $3, $4, 2, 'ses-resumed', '/sessions/resumed.jsonl', 'idle', 0, 0, 0, 0)`,
-				string(worker), root, resumed, string(claim.RoleImplementer))
-			if err := pool.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now(), 'admission')
+					string(worker), root, resumed, string(claim.RoleImplementer))
+				if err := pool.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by) values ('LEGION', $1, now(), 'admission')
 				returning id`, resumed).Scan(&flow); err != nil {
-				t.Fatalf("seed the open flow run of %s: %v", resumed, err)
-			}
-			ends := func() (rows int64) {
-				t.Helper()
-				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+					t.Fatalf("seed the open flow run of %s: %v", resumed, err)
+				}
+				ends := func() (rows int64) {
+					t.Helper()
+					if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
 					and payload->>'op' = 'end_session'`, resumed).Scan(&rows); err != nil {
-					t.Fatal(err)
+						t.Fatal(err)
+					}
+					return rows
 				}
-				return rows
-			}
-			receipt := func(key string) int64 {
-				t.Helper()
-				seen, err := store.ReadOnly(ctx, pool, "read the receipts of "+key, func(ctx context.Context, tx pgx.Tx) (map[string]record.StopSeen, error) {
-					return records.StopsSeen(ctx, tx, key)
-				})
-				if err != nil {
-					t.Fatal(err)
+				receipt := func(key string) int64 {
+					t.Helper()
+					seen, err := store.ReadOnly(ctx, pool, "read the receipts of "+key, func(ctx context.Context, tx pgx.Tx) (map[string]record.StopSeen, error) {
+						return records.StopsSeen(ctx, tx, key)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return seen[root].BySeq
 				}
-				return seen[root].BySeq
-			}
 
-			edit := event(3, person, tc.status, tc.labels, []string{"title"}, nil)
-			moved := event(4, person, "in_progress", tc.labels, []string{"status"}, nil)
-			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: len(tc.labels) != 0, Status: tc.status, Revision: 3}
-			board := &nativeRecoveryBoard{
-				nativeStopBoard: &nativeStopBoard{
-					events: map[int64]json.RawMessage{1002: tc.stop, 1003: edit, 1004: moved},
-					children: map[string][]dispatch.IssueSummary{root: {
-						{Key: resumed, Status: "in_progress", Parent: &under}, {Key: open, Status: "in_progress", Parent: &under}}},
-				},
-				log:      map[string][]json.RawMessage{root: {event(1, person, "in_progress", labelled, []string{"title"}, nil), tc.stop, edit}},
-				snapshot: &snapshot,
-			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			queue := nativeStopQueue(t, pool, records, board, engine)
-			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
-			before := ends()
-
-			if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3}); err != nil {
-				t.Fatalf("the worker's read of the title edit at 3: %v", err)
-			}
-			if !tc.stopped {
-				if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) {
-					t.Fatalf("control: %s after a session's park and the title edit stands at %s/%s, stopped by %q; want it running, unstopped",
-						root, got.Phase, got.Status, got.StoppedBy)
+				edit := event(3, person, tc.status, tc.labels, []string{"title"}, nil)
+				moved := event(4, person, "in_progress", tc.labels, []string{"status"}, nil)
+				snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: len(tc.labels) != 0, Status: tc.status, Revision: 3}
+				log := []json.RawMessage{event(1, person, "in_progress", labelled, []string{"title"}, nil), tc.stop, edit}
+				stored := map[int64]json.RawMessage{1002: tc.stop, 1003: edit, 1004: moved}
+				read := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3}
+				if late {
+					edit = event(4, person, "in_progress", labelled, []string{"title"}, nil)
+					snapshot = dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 4}
+					log = []json.RawMessage{log[0], tc.stop, tc.back, edit}
+					stored = map[int64]json.RawMessage{1002: tc.stop, 1003: tc.back, 1004: edit}
+					read = intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4}
 				}
-				return
-			}
-			if got := readIssue(t, pool, root); got.StoppedBy != root || record.InWorkflow(*got) {
-				t.Fatalf("%s after the title edit at 3, whose log proves the stop at 2, stands at %s/%s, stopped by %q; want it out of the workflow, stopped by itself",
-					root, got.Phase, got.Status, got.StoppedBy)
-			}
-			if got := receipt(root); got != 2 {
-				t.Fatalf("the receipt of %s's own stop holds sequence %d, want 2, the stop's own event", root, got)
-			}
-			if got := readIssue(t, pool, open).StoppedBy; got != root {
-				t.Fatalf("the open child %s is stopped by %q after the stop of %s, want %s", open, got, root, root)
-			}
-			if got := readIssue(t, pool, resumed); got.StoppedBy != "" || !record.InWorkflow(*got) || got.Generation != 2 {
-				t.Fatalf("the child %s that took the stop at 2 and runs again stands at %s/%s, generation %d, stopped by %q; want its run kept",
-					resumed, got.Phase, got.Status, got.Generation, got.StoppedBy)
-			}
-			var ended bool
-			if err := pool.QueryRow(ctx, `select ended_at is not null from flow_runs where id = $1`, flow).Scan(&ended); err != nil || ended {
-				t.Fatalf("the flow run of %s's new run ended: %t (%v), want it open", resumed, ended, err)
-			}
-			if got := ends(); got != before {
-				t.Fatalf("end rows of %s after the recovered stop = %d, want %d: it took that stop already", resumed, got, before)
-			}
+				board := &nativeRecoveryBoard{
+					nativeStopBoard: &nativeStopBoard{
+						events: stored,
+						children: map[string][]dispatch.IssueSummary{root: {
+							{Key: resumed, Status: "in_progress", Parent: &under}, {Key: open, Status: "in_progress", Parent: &under}}},
+					},
+					log:      map[string][]json.RawMessage{root: log},
+					snapshot: &snapshot,
+				}
+				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+				queue := nativeStopQueue(t, pool, records, board, engine)
+				queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+				before := ends()
 
-			board.log[root] = append(board.log[root], moved)
-			snapshot.Status, snapshot.Revision = "in_progress", 4
-			if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4}); err != nil {
-				t.Fatalf("the worker's read of the move to in_progress at 4: %v", err)
-			}
-			if got := readIssue(t, pool, root); got.StoppedBy != root {
-				t.Fatalf("%s after a move to in_progress with no authorized todo is stopped by %q, want itself", root, got.StoppedBy)
-			}
-		})
+				if err := queue.reconcile(ctx, read); err != nil {
+					t.Fatalf("the worker's read of the title edit at %d: %v", read.Revision, err)
+				}
+				if !tc.stopped {
+					if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) {
+						t.Fatalf("control: %s after a session's park and the title edit stands at %s/%s, stopped by %q; want it running, unstopped",
+							root, got.Phase, got.Status, got.StoppedBy)
+					}
+					return
+				}
+				if got := readIssue(t, pool, root); got.StoppedBy != root || record.InWorkflow(*got) {
+					t.Fatalf("%s after the title edit at %d, whose log proves the stop at 2, stands at %s/%s, stopped by %q; want it out of the workflow, stopped by itself",
+						root, read.Revision, got.Phase, got.Status, got.StoppedBy)
+				}
+				if got := receipt(root); got != 2 {
+					t.Fatalf("the receipt of %s's own stop holds sequence %d, want 2, the stop's own event", root, got)
+				}
+				if got := readIssue(t, pool, open).StoppedBy; got != root {
+					t.Fatalf("the open child %s is stopped by %q after the stop of %s, want %s", open, got, root, root)
+				}
+				if got := readIssue(t, pool, resumed); got.StoppedBy != "" || !record.InWorkflow(*got) || got.Generation != 2 {
+					t.Fatalf("the child %s that took the stop at 2 and runs again stands at %s/%s, generation %d, stopped by %q; want its run kept",
+						resumed, got.Phase, got.Status, got.Generation, got.StoppedBy)
+				}
+				var ended bool
+				if err := pool.QueryRow(ctx, `select ended_at is not null from flow_runs where id = $1`, flow).Scan(&ended); err != nil || ended {
+					t.Fatalf("the flow run of %s's new run ended: %t (%v), want it open", resumed, ended, err)
+				}
+				if got := ends(); got != before {
+					t.Fatalf("end rows of %s after the recovered stop = %d, want %d: it took that stop already", resumed, got, before)
+				}
+				if late {
+					return
+				}
+
+				board.log[root] = append(board.log[root], moved)
+				snapshot.Status, snapshot.Revision = "in_progress", 4
+				if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4}); err != nil {
+					t.Fatalf("the worker's read of the move to in_progress at 4: %v", err)
+				}
+				if got := readIssue(t, pool, root); got.StoppedBy != root {
+					t.Fatalf("%s after a move to in_progress with no authorized todo is stopped by %q, want itself", root, got.StoppedBy)
+				}
+			})
+		}
 	}
 }
 
@@ -224,13 +246,13 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 	}
 	for _, tc := range []struct {
 		name      string
-		recorded  int64 // the root's applied sequence
-		readmit   int64 // the sequence of the move that opened its current run, 0 for its first run
+		recorded  int64
+		readmit   int64
 		log       []json.RawMessage
-		reload    bool // the read is a reload, not the last edit
+		reload    bool
 		wantStop  bool
 		readAgain bool
-		deliver   int64 // the sequence of a notice delivered after the read, 0 for none
+		deliver   int64
 	}{
 		{name: "a notice after the run began stops it once", recorded: 1, log: []json.RawMessage{edit(1, "in_progress", "title"), notice(2), edit(3, "in_progress", "title")},
 			wantStop: true, readAgain: true},

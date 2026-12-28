@@ -17,6 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:        routeShape{Status: http.StatusOK, Response: report.TaskGrant{}},
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
-			runReportMissingRefusal, runReportConflictRefusal},
+			runReportMissingRefusal, runReportConflictRefusal, taskNeedsFleetBehindRefusal},
 	}
 })

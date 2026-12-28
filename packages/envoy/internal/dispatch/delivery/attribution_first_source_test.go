@@ -82,7 +82,8 @@ func firstSourceURL(number int) string {
 }
 
 // firstSourcePullJSON is GitHub's answer for pull request number of acme/gadgets, with its ids: a
-// rename (baseRepo) keeps the repository's id, as GitHub keeps it.
+// rename (baseRepo) keeps the repository's id, as GitHub keeps it. A merged answer names its merge
+// commit, as GitHub's does, so the head row a read writes keeps the ids (upsertHeadNewIdentity).
 func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	updated := cmp.Or(pull.updated, firstSourceUpdated)
 	answer := map[string]any{
@@ -99,8 +100,14 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
+		answer["merge_commit_sha"] = firstSourceMerge(number)
 	}
 	return answer
+}
+
+// firstSourceMerge is the merge commit of pull request number of acme/gadgets.
+func firstSourceMerge(number int) string {
+	return fmt.Sprintf("%040x", 0xfeed0000+number)
 }
 
 func headRepositoryJSON(repo string) any {

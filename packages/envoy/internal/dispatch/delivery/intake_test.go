@@ -261,6 +261,31 @@ func withTestFactIDs(facts attributionFacts) attributionFacts {
 	return facts
 }
 
+// seedHeadRowIDs stores the head row production writes beside a merged delivery row, from the
+// merge's envelope or GitHub's read: with GitHub's ids of the pull request (withTestHeadIDs) and
+// its merge commit, without which a merged row keeps no ids (upsertHeadNewIdentity). A pass over
+// stored rows holds a delivery row's issue by its head row's ids alone
+// (attributionStoredIdentity), so a delivery row with no head row is credited to nobody. The row
+// credits issue, the issue the delivery row was stored crediting ("" for nobody), and is read
+// and complete under the current rule, so the reconcile offers it no refresh and the stored pass
+// moves it with the delivery row (storedJudgement.wants).
+func seedHeadRowIDs(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, issue string) {
+	t.Helper()
+	read := time.Now()
+	head := PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: fmt.Sprintf("%040x", 0xbeef0000+number), HeadRef: "topic", BaseRef: "main",
+		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read,
+		MergeCommitSHA: fmt.Sprintf("%040x", number),
+	}
+	if issue != "" {
+		head.IssueKey, head.AttributionSource = &issue, string(sourceTitleBody)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
+		t.Fatalf("store the head row of %s#%d: %v", repo, number, err)
+	}
+}
+
 func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)

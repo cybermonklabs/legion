@@ -20,10 +20,19 @@ type preparedCommitEvidenceRead struct {
 	mutated    bool
 }
 
+// preparedAttributionQuery marks the one-pull attribution query by its SQL text: its candidates'
+// order and its branch keys as $4 (commit keys follow as $5). Its argument count grows with each
+// identity the query holds a pull request by, so the count does not name it.
+var preparedAttributionQuery = []string{`s.n, s.key collate`, `unnest($4::text[]) with ordinality b(key, n)`}
+
 func (read *preparedCommitEvidenceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if len(data.Args) != 11 || data.Args[0] != "https://github.com/acme/widgets/pull/47" ||
-		!strings.Contains(data.SQL, "s.n, s.key collate") {
+	if len(data.Args) < 5 || data.Args[0] != "https://github.com/acme/widgets/pull/47" {
 		return ctx
+	}
+	for _, marker := range preparedAttributionQuery {
+		if !strings.Contains(data.SQL, marker) {
+			return ctx
+		}
 	}
 	read.calls++
 	if read.calls == 3 && read.dropBranch {
@@ -46,6 +55,7 @@ func TestPreparedPullCheckRefusesWhenFinalAttributionNeedsUnreadCommits(t *testi
 	issue := tour.issue(t)
 	rig := taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
 	read.issue = issue.Key
+	servePreparedRepositoryRead(rig)
 	setDefaultRepository(t, tour.handler, legionProjectOf(issue.Key), preparedFixtureRepo)
 	plan := createIssueDocument(t, tour.handler, issue.Key, "plan.md", "A legacy plan.")
 	awaitSettled(t, tour.database, plan.ID)
@@ -65,10 +75,10 @@ func TestPreparedPullCheckRefusesWhenFinalAttributionNeedsUnreadCommits(t *testi
 		}
 		github.named.Add(1)
 		ref := func(branch, sha string) map[string]any {
-			return map[string]any{"ref": branch, "sha": sha, "repo": map[string]string{"full_name": preparedFixtureRepo}}
+			return map[string]any{"ref": branch, "sha": sha, "repo": map[string]any{"id": preparedRepositoryID, "full_name": preparedFixtureRepo}}
 		}
 		err := json.NewEncoder(w).Encode(map[string]any{
-			"number": 47, "state": "open", "title": "The saved work", "body": "The changes discussed in " + issue.Key + " are in this pull.",
+			"id": testPullID(preparedRepositoryID, 47), "number": 47, "state": "open", "title": "The saved work", "body": "The changes discussed in " + issue.Key + " are in this pull.",
 			"user": map[string]string{"login": "worker"}, "html_url": "https://github.com/acme/widgets/pull/47", "updated_at": updated,
 			"head": ref(branch, preparedFixtureHead), "base": ref("main", preparedMovedHead),
 		})

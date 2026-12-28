@@ -259,13 +259,15 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type issueReadV2 struct {
 	model.Issue
 	Blocks               *[]string                `json:"blocks,omitempty"`
+	PlanNeeds            *[]model.IssuePlanNeed   `json:"plan_needs,omitempty"`
+	PlanNeededBy         *[]model.IssuePlanNeed   `json:"plan_needed_by,omitempty"`
 	CommentCount         *int                     `json:"comment_count,omitempty"`
 	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
 	Progress             *model.IssueProgress     `json:"progress,omitempty"`
@@ -747,8 +749,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		artifacts = issueArtifactsWithHeads
 	}
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
-		commentCount: wants("comment_count"), designGates: wants("design_gates"),
+		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), planNeeds: wants("plan_needs"),
+		children: wants("children"), commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -768,6 +770,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
+		answer.PlanNeededBy = parts.planNeededBy
+	}
+	if wants("plan_needs") {
+		answer.PlanNeeds = parts.planNeeds
 	}
 	if wants("comment_count") {
 		answer.CommentCount = &parts.commentCount

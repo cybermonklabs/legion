@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -103,40 +104,37 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-const keptPodControllerSource = "workspace-kept-controller"
+// Reuse the original notice's settlement source so repeated delivery reports cannot create another fallback.
+const workspaceNoticeFallbackSource = "workspace-kept-controller"
 
 func diskNotice(kind record.NoticeKind) bool {
 	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+func (r *outbox) keepDiskNoticeOnIssue(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) {
+	if !diskNotice(notice.Kind) || !claim.IsIssueKey(issue) || architect == "" {
 		return nil
 	}
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
+	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(alertText(notice))
+	body := fmt.Sprintf("Architect of %s: Legion could not deliver this workspace notice.\n\n    %s",
+		issue, strings.ReplaceAll(text, "\n", "\n    "))
+	copied, err := record.NewOutboxRow(issue, record.MessagePost{Body: body, NoticeFallback: true}, r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
+		return fmt.Errorf("the issue fallback for the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
-		if err != nil {
+		fresh, err := r.records.MarkProcessed(ctx, tx, workspaceNoticeFallbackSource, key)
+		if err != nil || !fresh {
 			return err
 		}
 		pg.OnCommit(ctx, func() {
-			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
-				return
-			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
+			r.log.Info("outbox workspace notice queued for its issue", args...)
 		})
-		if !fresh {
-			return nil
-		}
 		return r.records.Enqueue(ctx, tx, copied)
 	}); err != nil {
-		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("queue the %s notice on %s: %w", notice.Kind, issue, err)
 	}
 	return nil
 }

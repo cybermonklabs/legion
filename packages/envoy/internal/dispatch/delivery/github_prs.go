@@ -70,6 +70,7 @@ type pullRequestPayload struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo *struct {
+			ID       int64  `json:"id"`
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`

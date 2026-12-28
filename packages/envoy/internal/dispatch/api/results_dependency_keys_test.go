@@ -353,7 +353,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		fmt.Fprintf(w, `{"token":"ghs_keyed_77","expires_at":%q}`, expires.Format(time.RFC3339))
 	})
 	g.route(mux, parityRepository, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, standInRepo(r))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(standInRepo(r)), standInRepo(r))
 	})
 	g.route(mux, parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))

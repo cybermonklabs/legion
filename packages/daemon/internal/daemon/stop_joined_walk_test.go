@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func joinedAfterBoard() (*gcBoard, int64) {
@@ -42,8 +43,7 @@ func joinedAfterBoard() (*gcBoard, int64) {
 func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *testing.T) {
 	t.Parallel()
 	board, move := joinedAfterBoard()
-	q := &taskIssueQueue{work: &workflowRuntime{dispatch: board, dispatchProject: "LEGION"}}
-	targets, walked, joined, err := q.lifecycleIssues(t.Context(), gcStopped, true, move)
+	targets, walked, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,7 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 func TestTheStopWalkWithNoMoveEventMarksWhatDispatchShows(t *testing.T) {
 	t.Parallel()
 	board, _ := joinedAfterBoard()
-	q := &taskIssueQueue{work: &workflowRuntime{dispatch: board, dispatchProject: "LEGION"}}
-	targets, _, joined, err := q.lifecycleIssues(t.Context(), gcStopped, false, 0)
+	targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

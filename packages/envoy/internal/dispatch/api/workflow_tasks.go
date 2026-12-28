@@ -305,7 +305,10 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 			return nil, false, err
 		}
 		grant, changed, err := workflow.Take(ctx, tx, task, writer.callerProject, input, authority, func() error {
-			return requireTaskSourceApproval(ctx, tx, workflow, *definition)
+			if err := requireTaskSourceApproval(ctx, tx, workflow, *definition); err != nil {
+				return err
+			}
+			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
 		if err == nil && tookNativePlan {
 			if !changed {

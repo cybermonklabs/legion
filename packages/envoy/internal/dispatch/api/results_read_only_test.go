@@ -1080,7 +1080,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		if repoOf(r) == parityRepo {
 			parent = fmt.Sprintf(`,"fork":true,"parent":{"full_name":%q}`, parityParentRepo)
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"%s}`, repoOf(r), parent)
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"%s}`, testRepositoryIDOf(repoOf(r)), repoOf(r), parent)
 	})
 	route(parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {

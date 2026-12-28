@@ -127,7 +127,7 @@ func TestRetiredAttestedReviewKeepsOnlyItsHistoricalReceipt(t *testing.T) {
 func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
-	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	rig.holdSettlementRepository(t)
 	wantStatus(t, "select a generated production check", f.call(t, http.MethodPut,
 		"/plans/"+uuid.NewString(), f.daemon, map[string]any{
 			"source": "default", "generation": 1, "production_check_role": "tester",

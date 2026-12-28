@@ -128,12 +128,13 @@ func TestAStartQueuedBeforeTheStopDoesNotStartTheStoppedClaim(t *testing.T) {
 	}
 }
 
-// nativeStopFencedRig is the priority wake rig with the daemon's outbox stop row wired (Deps.StopRow), as
-// openSupervision wires it.
+// nativeStopFencedRig is the priority wake rig with the daemon's outbox stop row and the store's lift of a stop
+// wired (Deps.StopRow, Deps.LiftStop), as openSupervision wires them.
 func nativeStopFencedRig(t *testing.T) *priorityWakeRig {
 	t.Helper()
 	r := newPriorityWakeRig(t)
 	r.sup.deps.StopRow = outboxStopRow(r.st)
+	r.sup.deps.LiftStop = r.st.LiftClaimStop
 	return r
 }
 

@@ -129,6 +129,8 @@ type taskPullState struct {
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
+	// latest marks the latest observation under its lowercased name, the one Pull returns.
+	latest bool
 }
 
 // TaskWorkflow couples the public snapshot to the stored facts needed to decide
@@ -1085,14 +1087,22 @@ func (w *TaskWorkflow) pullObservations() iter.Seq[*TaskPull] {
 	}
 }
 
+// Pull returns the latest observation stored under the pull's lowercased name; PullRequests can hold
+// several spellings of one name, each its own observation.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
+	var found *TaskPull
 	for i := range w.PullRequests {
 		p := &w.PullRequests[i]
 		if strings.EqualFold(p.Repository, repo) && p.Number == number {
-			return p
+			if w.pullFacts(p).latest {
+				return p
+			}
+			if found == nil {
+				found = p
+			}
 		}
 	}
-	return nil
+	return found
 }
 
 // pullFacts answers a pull request's stored delivery facts that the snapshot does not serialize.
@@ -1334,7 +1344,7 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 		}
 	}
 	for a, contributors := range joined {
-		pull := w.ReportedPull(a)
+		pull := w.DeliveryPull(a)
 		for _, input := range contributors {
 			if input != a && !w.pullHoldsReport(pull, input.Report) {
 				a.Delivered = false
@@ -1355,13 +1365,15 @@ type JoinedInputProof struct {
 // merged pull request does not hold yet. A post-merge read of each against the protected merge
 // commit, the tree that landed, lets the pull request hold them (R51: a verified merge can deliver
 // another task's work). It returns nil when no post-merge proof applies: pull is not source's
-// protected merge at the head source reported, source is delivered already, or the gate's joined
+// protected merge at the head source reported or at a merge inclusion proof of the commit source
+// reported (as deriveAttempts counts delivery), source is delivered already, or the gate's joined
 // carry owns that head (HasJoinedApproval, also when the gate withdrew it). It also returns nil
 // when an input has no standing pass, or no launch review base to read from: that input stays
 // unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
 	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
-		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit || w.HasJoinedApproval(pull, source.Report.ID) {
+		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
+		w.HasJoinedApproval(pull, source.Report.ID) {
 		return nil
 	}
 	var proofs []JoinedInputProof

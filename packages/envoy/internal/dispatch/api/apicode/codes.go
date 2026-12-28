@@ -1020,6 +1020,12 @@ var (
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
+	// TaskTakeFleetBehind refuses, with nothing written, a take of a task that needs another
+	// issue's work while a Dispatch process below block schema 25, whose relationship writer
+	// walks issue links without plan needs, has heartbeated within processes.PruneAge
+	// (api's requireFleetSharesTaskNeeds). The caller sends the same take again later.
+	TaskTakeFleetBehind = v2Only("TASK_TAKE_FLEET_BEHIND", http.StatusServiceUnavailable)
+
 	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
 	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)
 	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict)

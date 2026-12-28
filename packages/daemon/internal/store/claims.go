@@ -486,8 +486,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
-		-- The workflow can record a stop while the machine still holds an older snapshot.
-		stopped_start_row = greatest(claims.stopped_start_row, excluded.stopped_start_row),
+		-- The workflow can record a stop while the machine still holds an older snapshot, so a write keeps
+		-- the greater mark, and a lift is its own write (LiftClaimStop). A claim that no stop holds (0) takes
+		-- the write's mark, so that -1, the mark of a stop with no outbox row and no start row
+		-- (supervise.stopMarkOf), is stored and not read as no stop.
+		stopped_start_row = case when claims.stopped_start_row = 0 then excluded.stopped_start_row
+			else greatest(claims.stopped_start_row, excluded.stopped_start_row) end,
 		-- When the claim's start began, for a claim in a state of a start that has not reached its
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
@@ -1054,6 +1058,21 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 		return fmt.Errorf("record start stop row %d for claim %s: %w", stop, token, err)
 	}
 	return nil
+}
+
+// LiftClaimStop lowers the claim's stop mark to 0 for a start written after the stop (supervise.Deps.LiftStop). A
+// claim write keeps the greater of the stored mark and its own (upsertClaim), so that a save from a snapshot older
+// than a stop does not lower it; a lift is this write of its own. It lowers only a stored mark no newer than mark,
+// the one the lift read: a stop recorded after it (RecordClaimStartStop, or a later stop's own mark) still holds.
+func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update claims set stopped_start_row = 0
+			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)`,
+			string(token), mark); err != nil {
+			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
+		}
+		return nil
+	})
 }
 
 func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {

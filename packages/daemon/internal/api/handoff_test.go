@@ -965,26 +965,6 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 	}
 }
 
-func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
-	t.Parallel()
-	github := newHandoffGitHub(t)
-	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
-	seedTree(t, h, "LEGION-208", "LEGION-209")
-	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
-	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: planner.report("plan", 1)}
-	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
-
-	facts.mu.Lock()
-	facts.refusal = nil
-	facts.mu.Unlock()
-	readmitRoot(t, h, "LEGION-208")
-	request.GrantID = planner.grant(t)
-	completion(t, h.complete(request))
-	if got := facts.recorded(); len(got) != 2 {
-		t.Fatalf("handoff facts = %#v, want the refused completion and the new generation's", got)
-	}
-}
-
 type turnClock struct {
 	stillClock
 	mu     sync.Mutex

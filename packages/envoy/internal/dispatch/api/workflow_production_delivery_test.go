@@ -38,7 +38,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
 			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
-			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			rig.holdSettlementRepository(t)
 			const projectRole = "tester"
 			decodeBody[model.PlanRecord](t, wantStatus(t, "register the plan with production verification",
 				f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{

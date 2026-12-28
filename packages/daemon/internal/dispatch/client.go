@@ -789,14 +789,15 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
-// it: comment.created, or message.created for a notice a daemon before comments posted.
+// NoticeBody names an issue post and whether its author matches the client that writes notices.
 type NoticeBody struct {
-	Event string
-	Body  string
+	Event    string
+	Body     string
+	ByWriter bool
 }
 
 func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
+	writer := c.actor(key)
 	before := int64(0)
 	bodies := []NoticeBody{}
 	for {
@@ -818,7 +819,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			if event.CreatedAt.Before(since) {
 				return bodies, nil
 			}
-			var whole func(ctx context.Context, key, id string) (string, error)
+			var whole func(ctx context.Context, key, id string) (noticePost, error)
 			switch event.Type {
 			case "comment.created":
 				whole = c.commentBody
@@ -843,15 +844,20 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			if post.Body == "" {
 				return nil, fmt.Errorf("decode %s event %d for %s: payload body is required", event.Type, event.Seq, key)
 			}
+			author := event.Actor
+			byWriter := author.actor == writer && (author.Proven || c.session == "" && author.Owner == nil)
 			body := post.Body
 			if post.BodyTruncated {
 				read, err := whole(ctx, key, post.ID)
 				if err != nil {
 					return nil, err
 				}
-				body = read
+				// Only the original, unedited post can complete a cut creation event.
+				byWriter = byWriter && read.ID == post.ID && read.EditedAt == nil &&
+					strings.HasPrefix(read.Body, post.Body)
+				body = read.Body
 			}
-			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body, ByWriter: byWriter})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil
@@ -868,35 +874,37 @@ func present(member json.RawMessage) bool {
 	return len(member) > 0 && string(member) != "null"
 }
 
-func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, error) {
-	var response struct {
-		Comment struct {
-			Body string `json:"body"`
-		} `json:"comment"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/comments/"+url.PathEscape(id), nil, &response); err != nil {
-		return "", fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
-	}
-	if response.Comment.Body == "" {
-		return "", fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
-	}
-	return response.Comment.Body, nil
+type noticePost struct {
+	ID       string     `json:"id"`
+	Body     string     `json:"body"`
+	EditedAt *time.Time `json:"edited_at"`
 }
 
-func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {
+func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (noticePost, error) {
 	var response struct {
-		Message struct {
-			Body string `json:"body"`
-		} `json:"message"`
+		Comment noticePost `json:"comment"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/comments/"+url.PathEscape(id), nil, &response); err != nil {
+		return noticePost{}, fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
+	}
+	if response.Comment.Body == "" {
+		return noticePost{}, fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
+	}
+	return response.Comment, nil
+}
+
+func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (noticePost, error) {
+	var response struct {
+		Message noticePost `json:"message"`
 	}
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/messages/" + url.PathEscape(id)
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return "", fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
+		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
 	}
 	if response.Message.Body == "" {
-		return "", fmt.Errorf("read Dispatch message %s of %s: the message carries no body", id, key)
+		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: the message carries no body", id, key)
 	}
-	return response.Message.Body, nil
+	return response.Message, nil
 }
 
 func ArtifactPath(id string) string {

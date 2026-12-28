@@ -20,6 +20,7 @@ import (
 
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
+	rig.holdSettlementRepository(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#review}\nReview the change.\n:::\n")
 	planID := uuid.NewString()
@@ -138,6 +139,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 
 func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
+	rig.holdSettlementRepository(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	first := map[string]any{"id": "first", "role": "implementer", "merges": true}
 	second := map[string]any{"id": "second", "role": "implementer", "merges": true}
@@ -146,6 +148,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	}
 	rig.setPlan(t, first, review("first"), second, review("second"))
 	const secondPull = 71
+	rig.serveTaskPullIdentity(settlementRepo, secondPull)
 	for _, item := range []struct {
 		number int
 		head   string
@@ -275,12 +278,12 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 					f.call(t, http.MethodPut, path, worker, exact), http.StatusConflict)
 			}
 			now := time.Now()
-			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, withTestPullIDs(delivery.PullRequestHead{
 				Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
 				BaseRef: tc.base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 				State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
 				VerifiedHeadRepository: settlementRepo,
-			}); err != nil {
+			})); err != nil {
 				t.Fatal(err)
 			}
 			var final delivery.PullRequestFinalizedEventPayload
@@ -387,7 +390,8 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
-	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	rig.holdSettlementRepository(t)
+	rig.serveTaskPullIdentity(settlementRepo, settlementPull+1)
 	const projectRole = "tester"
 	selected := decodeBody[model.PlanRecord](t, wantStatus(t, "register the plan with configured production verification",
 		f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
@@ -929,6 +933,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	h := mergewindowtest.NewHarness(t, f.database)
 	repo := mergewindowtest.Repo
+	rig.serveTaskPullIdentity(repo, settlementPull)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 	forward := h.Origin.SHA("m_apart")
 	worktree := h.Origin.Clone(t)

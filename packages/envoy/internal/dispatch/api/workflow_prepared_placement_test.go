@@ -501,6 +501,7 @@ func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 func TestPreparedPlacementCapabilityOnlyOnPreparedPull(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	issue := rig.issue.Key
+	servePreparedRepositoryRead(rig)
 	setDefaultRepository(t, rig.handler, legionProjectOf(issue), preparedFixtureRepo)
 	call := func(reason string, supported bool) {
 		t.Helper()

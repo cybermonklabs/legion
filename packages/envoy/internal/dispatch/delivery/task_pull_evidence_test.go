@@ -19,11 +19,12 @@ func TestTaskPullAttributionUsesEitherCapturedCommitSource(t *testing.T) {
 		{name: "unread commits"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			facts := attributionFacts{
+			facts := withTestFactIDs(attributionFacts{
 				Repo: "acme/gadgets", URL: "https://github.com/acme/gadgets/pull/61", HeadRef: "topic",
 				Title: "A pull request", Body: "Follow the work in " + issue + ".",
 				CommitMessages: tc.messages, commits: tc.keys,
-			}
+				pull: PullRequestKey{Repo: "acme/gadgets", Number: 61},
+			})
 			head := PullRequestHead{attributionCheck: &headAttributionCheck{
 				attributor: &Attributor{}, facts: facts, headRepo: facts.Repo,
 			}}

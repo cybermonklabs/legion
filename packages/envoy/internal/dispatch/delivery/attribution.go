@@ -130,8 +130,35 @@ type AttributionInputs struct {
 // pullIdentity is GitHub's ids of a pull request as the read or envelope gave them, zero where it
 // gave none. They outlive a rename of the repository, so a task binding follows the pull request
 // by them to a name it was not bound under (attributionBindings).
+//
+// heldToHead marks a pull request held to its head repository rather than its own, a parent's pull
+// request read through the fork its head is in (heldIdentity), and headRepositoryID is then GitHub's
+// id of that head repository, 0 where the read named none.
 type pullIdentity struct {
 	repositoryID, pullID int64
+	heldToHead           bool
+	headRepositoryID     int64
+}
+
+// heldID is the repository id attributionHeld holds the pull request by: its head repository's
+// where it is held to its head repository, 0 (holding nothing) where the read named no id of the
+// head, and its own repository's otherwise.
+func (p pullIdentity) heldID() int64 {
+	if p.heldToHead {
+		return p.headRepositoryID
+	}
+	return p.repositoryID
+}
+
+// storedHeldID is what pull_request_heads.held_repository_id stores of p (PullRequestHead.
+// HeldRepositoryID): the head repository's id where the pull request is held to its head
+// repository, and 0, stored as null, otherwise, so the pass over stored rows reads the row's own
+// pull_repository_id for it (attributionRowColumns).
+func (p pullIdentity) storedHeldID() int64 {
+	if p.heldToHead {
+		return p.headRepositoryID
+	}
+	return 0
 }
 
 func commitTrailerKeys(messages []string) []string {
@@ -209,8 +236,11 @@ type attributionColumns struct {
 	TitleOnlyKeys                                                                           string
 
 	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
-	// PullID and RepositoryID are GitHub's ids of the pull request, 0 where none is known.
-	PullID, RepositoryID string
+	// PullID and RepositoryID are GitHub's ids of the pull request, 0 where none is known: a task
+	// binding names its pull request by them (attributionBindings). HeldRepositoryID is the
+	// repository id attributionHeld holds the pull request by (pullIdentity.heldID): its head
+	// repository's for a pull request held to its head repository, else RepositoryID.
+	PullID, RepositoryID, HeldRepositoryID string
 }
 
 const attributionCandidateBound = 25
@@ -269,7 +299,7 @@ func attributionBindings(c attributionColumns) string {
 func attributionCitedHeld(c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
-			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.RepositoryID + ` as pr_repo_id, u.n, l.issue_key as key
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.n, l.issue_key as key
 			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
 				cross join lateral unnest(array[lower(u.url)]) s(spelling)
 				join issue_external_links l on lower(l.url) = s.spelling
@@ -288,7 +318,7 @@ func attributionCitedHeld(c attributionColumns) string {
 func attributionKeysHeld(c attributionColumns) string {
 	return `keys_held as materialized (
 		with recursive named as (
-			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.RepositoryID + ` as pr_repo_id, u.key
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.key
 			from ` + c.From + ` unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
 		), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `
 		select n.pr_repo, n.pr_number, pg_catalog.array_agg(n.key) as keys
@@ -301,10 +331,12 @@ func attributionKeysHeld(c attributionColumns) string {
 }
 
 // attributionHeld holds an issue's key for a pull request by GitHub's repository id alone: the
-// pull's id must be the one the issue's project recorded from GitHub's repository read for the
-// repository the issue resolves to (project_repository_ids, recordProjectRepositoryIDs). A rename
-// keeps the id, so it keeps the hold; a repository that reuses the name has another. A missing id
-// on either side holds nothing, and the primary key leaves the project one id for the name.
+// pull's held id (pullIdentity.heldID: its own repository's, or for a parent's pull request held to
+// the fork its head is in, the head repository's) must be the one the issue's project recorded
+// from GitHub's repository read for the repository the issue resolves to (project_repository_ids,
+// recordProjectRepositoryIDs). A rename keeps the id, so it keeps the hold; a repository that
+// reuses the name has another. A missing id on either side holds nothing, and the primary key
+// leaves the project one id for the name.
 func attributionHeld(_, repoID string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + repoID + ` > 0 and ` + repoID + ` = (
 		select b.repository_id from project_repository_ids b
@@ -353,9 +385,10 @@ var attributionOneColumns = attributionColumns{
 	TitleOnlyKeys: "$9::text[]",
 	Repo:          attributionOneRepo, Number: "$11::integer",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
-	HeldKeys:     "(select k.keys from keys_held k)::text[]",
-	PullID:       "$10::bigint",
-	RepositoryID: "$12::bigint",
+	HeldKeys:         "(select k.keys from keys_held k)::text[]",
+	PullID:           "$10::bigint",
+	RepositoryID:     "$12::bigint",
+	HeldRepositoryID: "$13::bigint",
 }
 
 const attributionOneRepo = "$6"
@@ -367,7 +400,7 @@ const attributionSubjects = `subjects as (
 var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneRepo, attributionOneColumns.RepositoryID) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneRepo, attributionOneColumns.HeldRepositoryID) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -380,20 +413,24 @@ var attributionRowColumns = attributionColumns{
 	TitleOnlyKeys: "src.attribution_title_only_keys",
 	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
-	PullID:       attributionStoredIdentity("pull_request_id"),
-	RepositoryID: attributionStoredIdentity("pull_repository_id"),
+	PullID:           attributionStoredIdentity("h.pull_request_id"),
+	RepositoryID:     attributionStoredIdentity("h.pull_repository_id"),
+	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)"),
 }
 
-// attributionStoredIdentity is the id a stored row's own head holds: a pass over stored rows has no
-// incoming pull request, so it names again only the binding credit a write gave the head by its ids.
+// attributionStoredIdentity is the id a stored row's own head holds, of the expression column over
+// its head row h: a pass over stored rows has no incoming pull request, so it names again only the
+// binding credit a write gave the head by its ids, and holds a key by the repository id the head's
+// write held the pull request by (held_repository_id, a parent's pull request's head repository's)
+// or, where it stored none, by the pull request's own (pull_repository_id).
 func attributionStoredIdentity(column string) string {
-	return `coalesce((select max(h.` + column + `) from pull_request_heads h
+	return `coalesce((select max(` + column + `) from pull_request_heads h
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
 }
 
 func attributionRowTerms() string {
 	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
-			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.RepositoryID + ` as pr_repo_id,
+			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.HeldRepositoryID + ` as pr_repo_id,
 				f.key, f.source, f.rank, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
@@ -577,7 +614,7 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.
 	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys, inputs.ids.pullID, inputs.pull.Number,
-		inputs.ids.repositoryID)
+		inputs.ids.repositoryID, inputs.ids.heldID())
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}
@@ -600,7 +637,7 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.
 		}
 	}
 	if len(unheld) > 0 {
-		reasons, err := unheldIdentityReasons(ctx, db, inputs.ids.repositoryID, unheld)
+		reasons, err := unheldIdentityReasons(ctx, db, inputs.ids.heldID(), unheld)
 		if err != nil {
 			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 		}

@@ -211,7 +211,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts,
 			&readiness, &configured, &baseCurrent, &policyCurrent,
-			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
+			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest); err != nil {
 			return err
 		}
 		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
@@ -225,8 +225,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 }
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that
-// readTaskPulls does not keep: another spelling of a pull's name, or another name with the
-// immutable IDs of a current pull or of an accepted report. namedDeliveryPull, DeliveryPull and
+// readTaskPulls does not keep: a spelling of a pull's name without ids beside its latest one, or
+// another name with the immutable IDs of an accepted report. namedDeliveryPull, DeliveryPull and
 // PullRequestsForClose read them, so two spellings stay ambiguous and a renamed pull still delivers.
 func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Queryer) error {
 	var seenRepos, namedRepos []string
@@ -389,6 +389,11 @@ func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
 	return true
 }
 
+// taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
+// reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
+// ids then reach the issue's attributed observations under another name (a rename). Each stored row
+// is one observation; DeliveryPull and PullRequestsForClose decide which observations are one pull by
+// their ids (pull_repository_id, pull_request_id).
 const taskPullEvidenceQuery = `
 	with known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound
@@ -405,7 +410,7 @@ const taskPullEvidenceQuery = `
 		where not exists (select from known_subjects s where s.repo = r.repo and s.number = r.number)
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
 	)
-	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
+	select distinct on (h.repo, h.number) h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
 	       case when (not s.bound or proof.own)
 	                 and not h.base_sha_unordered
@@ -447,10 +452,21 @@ const taskPullEvidenceQuery = `
 	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
 	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
-	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
+	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
+	       h.repo = (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
+	                 order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
-		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
+		  and p.pull_repository_id > 0 and p.pull_request_id > 0
+		union all (
+		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
+		  and not (coalesce(p.pull_repository_id, 0) > 0 and coalesce(p.pull_request_id, 0) > 0)
+		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
+		union all
+		select p.* from pull_request_heads p
+		where p.issue_key = $1 and p.attribution_complete and p.pull_repository_id > 0 and p.pull_request_id > 0
+		  and exists (select from pull_request_heads n where lower(n.repo) = s.repo and n.number = s.number
+		              and n.pull_repository_id = p.pull_repository_id and n.pull_request_id = p.pull_request_id)
 	) h` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
@@ -460,7 +476,7 @@ const taskPullEvidenceQuery = `
 	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
 	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
-	order by h.repo, h.number`
+	order by h.repo, h.number, (lower(h.repo) = s.repo and h.number = s.number) desc, s.bound desc`
 
 // taskPullOtherObservationsQuery reads the issue's attributed pull occurrences other than the
 // current ones ($2, $3) that share a lowercased name ($4, $5) or both immutable IDs ($6, $7). Only

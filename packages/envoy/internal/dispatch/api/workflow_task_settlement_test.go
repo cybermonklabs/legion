@@ -29,15 +29,28 @@ type taskSettlementFixture struct {
 	team    string
 }
 
+// newTaskSettlementFixture holds settlementRepo for the rig's issue (holdSettlementRepository)
+// before it selects tasks and stores the pull's open head.
 func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlementFixture {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
-	rig.serveTaskPullIdentity(settlementRepo, settlementPull)
+	rig.holdSettlementRepository(t)
 	if len(tasks) != 0 {
 		rig.setPlan(t, tasks...)
 	}
 	writeHead(t, rig.database, settlementRepo, settlementPull, taskWorkflowHead, "open", rig.issue.Key)
 	return taskSettlementFixture{rig, newCheckStatesSettler(rig.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{}), uuid.NewString()}
+}
+
+// holdSettlementRepository serves GitHub's reads of settlementRepo and of its pull settlementPull
+// with the fixtures' ids (serveTaskPullIdentity) and then writes settlementRepo as the issue's
+// project's default repository, so the project records GitHub's id of the repository the issue
+// resolves to, as production does at project setup (recordProjectRepository): only then is a pull
+// of it credited to the issue (attributionHeld) and a report naming it read with its ids.
+func (rig taskWorkflowRig) holdSettlementRepository(t *testing.T) {
+	t.Helper()
+	rig.serveTaskPullIdentity(settlementRepo, settlementPull)
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), settlementRepo)
 }
 
 func (f taskSettlementFixture) confirmAt(t *testing.T, attempt string, worker tourCaller, head string) string {
@@ -295,12 +308,12 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				if state == "merged" {
 					merge, mergedAt = strings.Repeat("c", 40), &now
 				}
-				if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+				if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, withTestPullIDs(delivery.PullRequestHead{
 					Repo: settlementRepo, Number: number, HeadSHA: head, HeadRef: branch,
 					BaseRef: base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 					State: state, MergeCommitSHA: merge, MergedAt: mergedAt, EventAt: &now, CheckedAt: &now,
 					VerifiedHeadRepository: settlementRepo,
-				}); err != nil {
+				})); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1247,12 +1260,12 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	}
 	assertOriginalStanding("reporting the pass on live checks", f.workflow(t))
 	now := time.Now()
-	if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, withTestPullIDs(delivery.PullRequestHead{
 		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
 		BaseRef: "main", IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 		State: "merged", MergeCommitSHA: strings.Repeat("c", 40), MergedAt: &now, EventAt: &now, CheckedAt: &now,
 		VerifiedHeadRepository: settlementRepo,
-	}); err != nil {
+	})); err != nil {
 		t.Fatal(err)
 	}
 	before := f.workflow(t)

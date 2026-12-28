@@ -117,12 +117,12 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, settlementRepo, merge)
 	now := time.Now().UTC()
-	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/review-source",
 		VerifiedHeadRepository: settlementRepo, BaseRef: "main", State: "merged", MergeCommitSHA: merge,
 		IssueKey: &f.issue.Key, AttributionComplete: true, AttributionSource: "title",
 		EventAt: &now, CheckedAt: &now, MergedAt: &now,
-	}); err != nil {
+	})); err != nil {
 		t.Fatal(err)
 	}
 	if attempt := taskAttemptIn(t, f.workflow(t), join); !attempt.Delivered {

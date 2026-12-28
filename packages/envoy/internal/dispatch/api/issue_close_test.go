@@ -686,6 +686,8 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLMC")
 		seedExec(t, rig.database, "remove the merge window's default branch", `delete from merge_window_repositories where repo = $1`, closeRepo)
+		seedExec(t, rig.database, "remove the default branch the project's setup read from GitHub",
+			`delete from repository_default_branches where repo = $1`, closeRepo)
 		seedExec(t, rig.database, "record the repository's discovered default branch",
 			`insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())`, closeRepo)
 		writeKnownMergeOnBase(t, rig.database, closeRepo, 73, headCommit, rig.issue, "main", "")
@@ -710,6 +712,8 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLM")
 		seedExec(t, rig.database, "remove the recorded default branch", `delete from merge_window_repositories where repo = $1`, closeRepo)
+		seedExec(t, rig.database, "remove the default branch the project's setup read from GitHub",
+			`delete from repository_default_branches where repo = $1`, closeRepo)
 		rig.protectedMerge(t, 70)
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing,
 			closeRepo+"#70", "no default branch is recorded for "+closeRepo)

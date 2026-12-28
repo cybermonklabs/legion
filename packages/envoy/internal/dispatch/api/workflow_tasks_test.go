@@ -1399,15 +1399,18 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 	for _, kind := range []string{"assigned", "opening"} {
 		t.Run(kind, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
+			if kind == "assigned" {
+				rig.serveRepositoryRead(repo)
+			}
 			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 			writeAssignedHead := func(head string) {
 				t.Helper()
 				now := time.Now().UTC()
-				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 					Repo: repo, Number: pull, HeadSHA: head, HeadRef: "work/check", BaseRef: "main",
 					State: "open", IssueKey: &rig.issue.Key, AttributionComplete: true, AttributionSource: "title",
 					VerifiedHeadRepository: repo, EventAt: &now, CheckedAt: &now,
-				}); err != nil {
+				})); err != nil {
 					t.Fatal(err)
 				}
 			}

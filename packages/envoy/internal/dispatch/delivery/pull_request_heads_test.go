@@ -2318,6 +2318,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
 	}
+	seedHeadRowIDs(t, ctx, pool, gadgetsRepo, 525, "")
 	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute the stored pull requests: %v", err)
 	}

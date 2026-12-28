@@ -128,6 +128,20 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		if need.Issue != sourceIssue && !pmdoc.CanIntroduceQualifiedPlanNeed() {
 			return workflowstore.TaskNeed{}, errorf(apicode.PlanInput, "task %s names %q; this Dispatch build reads but cannot introduce needs into other issues", task.ID, reference)
 		}
+		if need.Issue != sourceIssue {
+			// A need the prior plan held returned above, so this need is new. A plan write that
+			// adds one holds the deployment dependency lock (putIssuePlanFrom's graphWrite), the
+			// lock the reader floor takes before it admits a process below block schema 25.
+			shares, err := qualifiedNeedFleetSharesGraph(ctx, tx)
+			if err != nil {
+				return workflowstore.TaskNeed{}, err
+			}
+			if !shares {
+				return workflowstore.TaskNeed{}, errorf(apicode.PlanInput,
+					"task %s names %q; %s, so Dispatch adds no need into another issue until every process runs block schema %d or later",
+					task.ID, reference, earlierBlockSchemaServes(), qualifiedNeedReaderFloor)
+			}
+		}
 		return need, nil
 	}
 	need := workflowstore.TaskNeed{Reference: reference, Issue: ref.IssueKey}

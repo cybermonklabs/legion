@@ -147,6 +147,12 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
 			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+			// GitHub's repository read answers the id the case's pull reads carry, so the default
+			// repository's write records it for the project as production does.
+			rig.serveRepositoryRead(repo)
+			f.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
+			})
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			seedExec(t, f.database, "record the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, repo)

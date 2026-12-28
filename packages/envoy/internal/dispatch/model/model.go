@@ -1270,18 +1270,21 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
-// Blockers describes those issues in key order, or [] when there are none.
+// Blockers describes those issues in key order, or [] when there are none. PlanNeeds is the
+// child's stored qualified plan needs into other issues, as IssuePlanNeed names them, left out
+// when it holds none or the read did not read them.
 type IssueChild struct {
-	Key           string         `json:"key"`
-	Title         string         `json:"title"`
-	Status        string         `json:"status"`
-	SubtreeDone   int            `json:"subtree_done"`
-	SubtreeTotal  int            `json:"subtree_total"`
-	ActiveAt      time.Time      `json:"active_at"`
-	ExternalLinks []ExternalLink `json:"external_links"`
-	Needs         []string       `json:"needs,omitempty"`
-	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
-	Claim         *IssueClaim    `json:"claim,omitempty"`
+	Key           string          `json:"key"`
+	Title         string          `json:"title"`
+	Status        string          `json:"status"`
+	SubtreeDone   int             `json:"subtree_done"`
+	SubtreeTotal  int             `json:"subtree_total"`
+	ActiveAt      time.Time       `json:"active_at"`
+	ExternalLinks []ExternalLink  `json:"external_links"`
+	Needs         []string        `json:"needs,omitempty"`
+	PlanNeeds     []IssuePlanNeed `json:"plan_needs,omitempty"`
+	Blockers      []IssueBlocker  `json:"blockers" nullable:"false"`
+	Claim         *IssueClaim     `json:"claim,omitempty"`
 }
 
 // IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
@@ -1289,6 +1292,19 @@ type IssueBlocker struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
 	Status string `json:"status"`
+}
+
+// IssuePlanNeed is one stored qualified plan need: a task of one issue's selected task-form plan
+// that needs another issue, or a task of it. The wait graph holds the waiting task on it as it
+// holds an issue on its blocked_by, but no issue link records it. Issue is the issue at the far
+// end from the issue read: the issue needed where the read lists what the issue's plan needs
+// (plan_needs), the waiting issue where it lists what needs the issue (plan_needed_by). Task is
+// the waiting task's key in the waiting issue's plan, and Reference the need as that plan stores
+// it, the dispatch:// reference of the issue or task needed.
+type IssuePlanNeed struct {
+	Issue     string `json:"issue"`
+	Task      string `json:"task"`
+	Reference string `json:"reference"`
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET

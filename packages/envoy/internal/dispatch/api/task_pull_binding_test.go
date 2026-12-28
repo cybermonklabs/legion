@@ -26,6 +26,7 @@ func TestTaskPlanBindsOnlyAReadHeadInItsSourceRepository(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
 			const repo = "acme/widgets"
 			const number = 73
+			rig.serveRepositoryRead(repo)
 			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 			writeHead(t, rig.database, repo, number, taskWorkflowHead, "open", rig.issue.Key)
 			selected := func() model.PlanRecord {

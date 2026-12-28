@@ -261,7 +261,7 @@ func threeBadRequests(t *testing.T) {
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
-	handler, database, served := broker.handler, broker.database, broker.served
+	handler, served := broker.handler, broker.served
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {

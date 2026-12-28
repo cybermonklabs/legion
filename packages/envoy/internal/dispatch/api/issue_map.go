@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var issueMapWalkStatement = `
@@ -151,6 +152,21 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 			}
 		}
 		return rows.Err()
+	})
+	// The stored qualified needs of the walked issues' selected plans are waits as blocked_by
+	// links are: each gives an arrow of its own kind, or names its target outside the walk.
+	second.Queue(workflowstore.QualifiedNeedsOfStatement, walked).Query(func(rows pgx.Rows) error {
+		edges, err := workflowstore.ScanQualifiedNeedEdges(rows)
+		if err != nil {
+			return err
+		}
+		for _, edge := range edges {
+			links = append(links, issueMapLink{Waiter: edge.Waiter, Target: edge.Target, Kind: issueMapPlanNeedsKind})
+			if _, reached := indexes[edge.Target]; !reached {
+				outsideKeys[edge.Target] = true
+			}
+		}
+		return nil
 	})
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err

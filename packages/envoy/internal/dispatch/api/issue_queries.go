@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func issueStatusOrderSQL(column string, placeOutside bool) string {
@@ -1673,6 +1674,12 @@ func singleReadForm(values []string, key, value string) (bool, error) {
 type issueDetail struct {
 	model.Issue
 	Blocks []string `json:"blocks,omitzero"`
+	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
+	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
+	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those
+	// whose far-end issue the caller cannot see; nil, and left out, where the read read none.
+	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
+	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
 	model.IssueRouteReach
 	model.IssueClaimLiveness
 	Progress             model.IssueProgress             `json:"progress"`
@@ -1702,6 +1709,9 @@ type issueReadParts struct {
 	progress bool
 
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+
+	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
+	planNeeds bool
 }
 
 type issueArtifactsRead int
@@ -1714,7 +1724,7 @@ const (
 )
 
 var everyIssueReadPart = issueReadParts{
-	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, openAsks: true, children: true,
+	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, planNeeds: true, openAsks: true, children: true,
 	commentCount: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
@@ -1722,6 +1732,8 @@ type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
 	blocks            []string
+	planNeeds         *[]model.IssuePlanNeed
+	planNeededBy      *[]model.IssuePlanNeed
 	artifacts         []model.Artifact
 	heads             map[string]artifactHead
 	artifactCount     int
@@ -1742,7 +1754,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		return issueDetail{}, err
 	}
 	read := issueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
+		Issue: parts.issue, Blocks: parts.blocks, PlanNeeds: parts.planNeeds, PlanNeededBy: parts.planNeededBy,
+		Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
@@ -1768,6 +1781,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
 	missing := false
+	_, atCut := asof.CutFrom(ctx)
 
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
@@ -1789,6 +1803,22 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if parts.blocks {
 		first.Queue(issueBlocksStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.blocks)
+		})
+	}
+	if parts.planNeeds && !atCut {
+		first.Queue(workflowstore.QualifiedNeedsOfStatement, []string{key}).Query(func(rows pgx.Rows) error {
+			edges, err := workflowstore.ScanQualifiedNeedEdges(rows)
+			needs := planNeedsOf(edges)
+			read.planNeeds = &needs
+			return err
+		})
+	}
+	if parts.blocks && !atCut {
+		first.Queue(workflowstore.QualifiedNeedsIntoStatement, []string{key}).Query(func(rows pgx.Rows) error {
+			edges, err := workflowstore.ScanQualifiedNeedEdges(rows)
+			neededBy := planNeededByOf(edges)
+			read.planNeededBy = &neededBy
+			return err
 		})
 	}
 	if parts.artifacts != issueArtifactsUnread {
@@ -1819,7 +1849,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	_, atCut := asof.CutFrom(ctx)
 	if parts.pullRequest && !atCut {
 		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
 			pullRequest, err := scanIssuePullRequest(row)
@@ -1867,8 +1896,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if err := hideUnseenIssueKeys(ctx, s.deps.Store.Pool, []*[]string{&read.issue.UnmetBlockers}); err != nil {
 		return issueRead{}, err
 	}
+	if err := withoutUnseenPlanNeeds(ctx, s.deps.Store.Pool, read.planNeeds, read.planNeededBy); err != nil {
+		return issueRead{}, err
+	}
 
-	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts, parts.children && !atCut); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
@@ -1882,7 +1914,10 @@ func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
 	}
 }
 
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
+// readIssueDetails reads, in one batch, the details of what the first batch listed: the
+// artifacts' versions or heads, the asks' details, and, where childPlanNeeds is set, the stored
+// qualified plan needs of the children.
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead, childPlanNeeds bool) error {
 	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
@@ -1897,6 +1932,10 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
+	applyChildPlanNeeds := func() error { return nil }
+	if childPlanNeeds && len(read.children) > 0 {
+		applyChildPlanNeeds = queueChildPlanNeeds(ctx, s.deps.Store.Pool, batch, read.children)
+	}
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -1904,7 +1943,10 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 		return err
 	}
 	applyArtifacts()
-	return applyAsks()
+	if err := applyAsks(); err != nil {
+		return err
+	}
+	return applyChildPlanNeeds()
 }
 
 type issueOpenAsk struct {

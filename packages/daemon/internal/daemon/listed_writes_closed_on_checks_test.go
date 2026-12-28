@@ -52,8 +52,8 @@ func TestTheListedWriteOfAChildClosedOnItsChecksReadsItsEventLog(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			board := &awaitingDispatch{}
-			w := &workflowRuntime{dispatch: board}
 			listed := intake.DispatchIssue{Key: listedGateKey, Seq: 4, Status: tc.listed}
+			w := &workflowRuntime{dispatch: closeReceiptDispatch{awaitingDispatch: board, revision: listed.Seq}}
 			if _, err := w.listedWrite(context.Background(), tc.recorded, listed); err != nil {
 				t.Fatalf("listedWrite = %v", err)
 			}
@@ -63,6 +63,18 @@ func TestTheListedWriteOfAChildClosedOnItsChecksReadsItsEventLog(t *testing.T) {
 			}
 		})
 	}
+}
+
+// closeReceiptDispatch answers the close receipt Dispatch's client reads for a child listed done
+// (dispatch.HTTPClient.FoldCloseSequence) as Dispatch answers it for a close that is no fold: no
+// fold sequence, at the revision the listing shows.
+type closeReceiptDispatch struct {
+	*awaitingDispatch
+	revision int64
+}
+
+func (d closeReceiptDispatch) FoldCloseSequence(context.Context, string) (int64, int64, error) {
+	return 0, d.revision, nil
 }
 
 // The retry after the boot takes a child closed on its checks through admission again, for the

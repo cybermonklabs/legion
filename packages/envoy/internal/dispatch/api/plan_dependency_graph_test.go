@@ -860,6 +860,8 @@ func newMergeWaiters(t *testing.T, tour *routeTour, windowBranch string) protect
 	w.producer = newDependencyPlanIssue(t, tour, "first", "second")
 	w.whole = newDependencyPlanIssue(t, tour, "work")
 	w.qualified = newDependencyPlanIssue(t, tour, "work")
+	w.producer.serveTaskPullIdentity(protectedDeliveryRepo, 70)
+	w.producer.serveTaskPullIdentity(protectedDeliveryRepo, 71)
 	setDefaultRepository(t, tour.handler, legionProjectOf(w.producer.issue.Key), protectedDeliveryRepo)
 	if windowBranch != "" {
 		if _, err := tour.database.Pool.Exec(t.Context(), `
@@ -929,7 +931,7 @@ func (w protectedMergeWaiters) writeHead(t *testing.T, judged, attributed bool, 
 	if !judged {
 		broker = nil
 	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), w.tour.database.Pool, broker, pull); err != nil {
+	if err := delivery.UpsertPullRequestHead(t.Context(), w.tour.database.Pool, broker, withTestPullIDs(pull)); err != nil {
 		t.Fatal(err)
 	}
 }

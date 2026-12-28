@@ -151,10 +151,10 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		if landed {
 			mergedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 			rig.github.setPull(5, afterMergePull("ACME-0", 5, f5, branch, "main", m2, mergedAt.Format(time.RFC3339)), 0)
-			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+			if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 				Repo: "acme/widgets", Number: 5, HeadSHA: f5, HeadRef: branch, BaseRef: "main", State: "merged",
 				Title: "Land the integration branch", URL: "https://github.com/acme/widgets/pull/5", MergedAt: &mergedAt,
-			}); err != nil {
+			})); err != nil {
 				t.Fatalf("store the merge of #5: %v", err)
 			}
 		}

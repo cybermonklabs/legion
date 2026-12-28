@@ -87,6 +87,7 @@ The three share one module, which pins their dependency versions, and one image;
   The snapshot, take and confirmation read only the stored issue facts.
 
 - Before enabling qualified plan references from the daemon, deploy Dispatch readers and writers that understand those references to every replica. A plan writer and a relationship writer must validate the same graph under the same dependency lock. After that rollout, deploy the daemon's outside-task operation and its scoped credentials.
+  Migration `20261228110421_qualified_need_reader_floor` refuses to register a Dispatch process below block schema 25 while a stored plan needs another issue, and it reads the plans under the same dependency lock. Its `qualified_need_fleet_shares_graph(window_secs)` answers false while a process below block schema 25 heartbeated within the window, and a writer of such a need calls it under that lock.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.

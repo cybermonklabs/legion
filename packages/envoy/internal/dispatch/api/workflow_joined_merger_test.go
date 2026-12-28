@@ -123,6 +123,12 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				runnerCIJob   = "runner-unit"
 				runnerCIRun   = 901
 			)
+			// GitHub's reads of Repo and of each reported pull answer the harness's ids
+			// (mergewindowtest.RepositoryID, which testPullIDs gives Repo), so the project
+			// records Repo's id and each report confirms its pull as production does.
+			for _, pull := range []int{joinPull, apiPull, runnerPull} {
+				f.serveTaskPullIdentity(repo, pull)
+			}
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			work := h.Origin.Clone(t)
 			git := func(args ...string) string { return h.Origin.Git(t, work, args...) }
@@ -1107,12 +1113,18 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				}
 				h.PushMain(currentBase, merge)
 				checkedAt := clock()
+				repositoryID, pullID := testPullIDs(repo, joinPull)
 				if err := delivery.UpsertPullRequestHead(ctx, pool, f.served.deps.Events, delivery.PullRequestHead{
 					Repo: repo, Number: joinPull, HeadSHA: joinHead, HeadRef: sinkBranch, BaseRef: "main",
 					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: repo,
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
 					State: "merged", MergeCommitSHA: merge, MergedAt: &mergedAt, EventAt: &mergedAt, CheckedAt: &checkedAt,
 				}); err != nil {
 					t.Fatalf("record the exact protected merge: %v", err)
+				}
+				recordedHead, err := workflowstore.ReadTaskPullHead(ctx, pool, repo, joinPull)
+				if err != nil || recordedHead.RepositoryID != repositoryID || recordedHead.PullRequestID != pullID {
+					t.Fatalf("protected finalization lost the original pull identity %d/%d: head=%+v err=%v", repositoryID, pullID, recordedHead, err)
 				}
 				var final delivery.PullRequestFinalizedEventPayload
 				var finalizedAt, storedMergeAt time.Time

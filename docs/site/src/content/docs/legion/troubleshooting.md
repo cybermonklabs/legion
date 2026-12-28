@@ -2195,20 +2195,21 @@ These arrive as comments on the Dispatch issue:
   itself. The owed answer tells the claim of a plan's task it owes nothing, so
   no reminder asks for the completion again.
 
-The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
-head from GitHub before judging its merge state.
-A read older than the recorded clock moves nothing, and a synchronize applies nothing if the
-recorded head or its clock changed after the read's lookup.
-A CI settlement of another head asks for a merge-state read in every workflow phase.
-Any merged answer records GitHub's actual merged head, merge commit, base and merge time and
-ends that reader, including a whole GraphQL answer that replaces an earlier open REST answer.
-The merge-queue read remains bound to its head and applies no synchronize.
+The daemon reads no merge state, conflict or merge of a pull request from GitHub, and applies no
+synchronize or merge-queue event.
+The review round judges the merge state, its read time and the conflict read that the record
+holds for the pull request.
+The merger reads the merged head, merge commit and base from GitHub and reports them, and Dispatch
+records the delivery, which Legion reads from Dispatch.
+The final heads the record holds are the issue's merge head, the head a next change starts from,
+and the head of each pull request the record holds as merged.
+Verified close needs that delivery.
 
-The daemon reports a conflict after GitHub confirms it in two reads at least one minute apart.
-It does not stop a tester or reviewer or ask an implementer to merge the base. If the first read
-reports a conflict, the log says `workflow: a conflict read waits for a second read`.
-If the second read takes the conflict back or returns no answer, the log says
-`workflow: a second read did not confirm the conflict`. A mergeable answer clears the recorded conflict.
+The daemon tells a conflict only where the record names the open pull request's current head as
+conflicting with its base, while the issue is in the workflow. It tells the agent of the pull
+request's task when that agent starts: `Pull request <url> at <head> conflicts with <base>. The
+merger handles the conflict during merging.` A recorded conflict does not hold an approved review
+round, and the daemon asks no implementer to merge the base.
 
 An approved head that is behind can advance to the merger. If GitHub reports a real conflict
 or the repository requires an up-to-date head, the merger updates the branch. A clean base

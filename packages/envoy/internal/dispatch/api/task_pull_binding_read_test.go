@@ -37,6 +37,7 @@ func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
 			const repo = "acme/widgets"
 			const other = 84
 			project := legionProjectOf(rig.issue.Key)
+			rig.serveRepositoryRead(repo)
 			setDefaultRepository(t, rig.handler, project, repo)
 			wantStatus(t, "link an unrelated pull request", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
 				"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/84"}},
@@ -379,6 +380,7 @@ func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	project := legionProjectOf(rig.issue.Key)
+	rig.serveRepositoryRead(repo)
 	setDefaultRepository(t, rig.handler, project, repo)
 	var issueReads atomic.Int64
 	rig.github.answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
@@ -464,6 +466,8 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const originalRepo = "acme/widgets"
 	const reportRepo = "acme/build"
+	rig.serveRepositoryRead(originalRepo)
+	rig.serveTaskPullIdentity(reportRepo, 73)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), originalRepo)
 	wantStatus(t, "link both pull requests to the issue", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
 		"external_links": []map[string]string{
@@ -513,6 +517,7 @@ func TestBoundOriginalPullKeepsItsCanonicalIssueOnAttributionRefresh(t *testing.
 	t.Parallel()
 	rig := newTaskWorkflowRig(t)
 	const repo = "acme/widgets"
+	rig.serveRepositoryRead(repo)
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 	writeHead(t, rig.database, repo, 73, taskWorkflowHead, "open", "")
 	seedExec(t, rig.database, "seed exact repository evidence without any issue attribution", `
@@ -588,6 +593,7 @@ func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	project := legionProjectOf(rig.issue.Key)
+	rig.serveRepositoryRead(repo)
 	setDefaultRepository(t, rig.handler, project, repo)
 	serveOriginalPull(t, rig, http.StatusOK, repo)
 	rig.setPlan(t, map[string]any{"id": "original-review", "role": "reviewer", "repository": repo, "pull_request": 73})
