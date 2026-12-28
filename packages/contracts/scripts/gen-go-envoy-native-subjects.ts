@@ -34,10 +34,12 @@ import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
+  ENVOY_ROLE_CALL_VERBS,
   ENVOY_ROLE_CHAIN_CALLERS,
   ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
   ENVOY_ROLE_CHAIN_VERB,
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
+  ENVOY_ROLE_HOLDERS_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
@@ -87,6 +89,7 @@ const (
 	RoleDeadLetterPrefix = ${JSON.stringify(ENVOY_ROLE_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
 	RoleServicePrefix = ${JSON.stringify(ENVOY_ROLE_SERVICE_PREFIX)}
+	RoleHoldersPrefix = ${JSON.stringify(ENVOY_ROLE_HOLDERS_PREFIX)}
 	SessionInboxPrefix = ${JSON.stringify(ENVOY_SESSION_INBOX_PREFIX)}
 	DaemonInboxPrefix = ${JSON.stringify(ENVOY_DAEMON_INBOX_PREFIX)}
 	AgentInputCutSubject = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
@@ -138,6 +141,10 @@ var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
 const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
 
 var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
+
+// The role service's verbs of a session that holds a role or claims one, each a token of its request
+// subject, envoy.roles.v1.<verb>.session.<sid>.<ctx>. Generated from ENVOY_ROLE_CALL_VERBS.
+${goWordList("RoleCallVerb", "roleCallVerbs", "verb", "ENVOY_ROLE_CALL_VERBS", ENVOY_ROLE_CALL_VERBS)}
 
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.

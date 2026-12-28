@@ -105,7 +105,8 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
-	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
+	"roleCallSubject":            threeTexts(native.RoleCallSubject),
+	"roleHoldersSubject":         oneText(native.RoleHoldersSubject),
 	"roleChainSubject":           twoTexts(native.RoleChainSubject),
 	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
 	"copyFenceSubject": func(args []any) (string, error) {
@@ -142,7 +143,7 @@ var sessionIDBuilders = []string{
 	"nativePositionKeySubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
-	"roleCatchupSubject",
+	"roleCallSubject",
 	"sessionLiveSubject",
 	"sessionMailboxSubject",
 	"sessionReplyPrefix",
