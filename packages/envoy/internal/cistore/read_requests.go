@@ -203,7 +203,7 @@ func attemptDue(facts SuiteFacts, n int, checkStartedAt string) (readDue, bool) 
 		if ended {
 			return readDue{at: completed.Add(readGrace).UnixMilli(), why: readRunEnded}, true
 		}
-		return readDue{at: started.Add(readBackstop).UnixMilli(), why: readBackstopped}, true
+		return readDue{at: started.Add(1 << 40 * time.Millisecond).UnixMilli(), why: readBackstopped}, true
 	}
 	return readDue{}, false
 }
