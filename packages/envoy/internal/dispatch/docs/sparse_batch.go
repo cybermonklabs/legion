@@ -341,9 +341,11 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 // touchedBlocks records the id of each top-level block doc changed, inserted or deleted,
 // and whether it changed the fragment's own children: an insertion or a deletion,
 // which a move is both of. A deleted block is named by the live document's own id at
-// its index, since the new document holds it nowhere. A changed or deleted block whose live
-// element carries no block id - one the batch's stamp then gave an id the room never holds - is
-// named by the Yjs item of that element as well (childItemsAt), read before the batch writes.
+// its index, since the new document holds it nowhere, and a changed block by that id as well as
+// its new one, since a retype gives the block a new id and element in its place. A changed or
+// deleted block whose live element carries no block id - one the batch's stamp then gave an id
+// the room never holds - is named by the Yjs item of that element as well (childItemsAt), read
+// before the batch writes.
 //
 // It is what the stored-state guard weighs against the room's commits
 // (Service.refuseStoredStateConflict) and what the lost-write record reads the authored runs of
@@ -377,7 +379,9 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.SparseDocument, runs []pmdoc.Bloc
 		case pmdoc.BlockChanged:
 			for range run.Blocks {
 				name(index)
-				if !b.liveCarriesID(live) {
+				if id := b.blockIDOfLive(live); id != "" {
+					out.ids[id] = struct{}{}
+				} else {
 					idless = append(idless, live)
 				}
 				index++
@@ -399,15 +403,6 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.SparseDocument, runs []pmdoc.Bloc
 		}
 	}
 	return out
-}
-
-func (b *sparseBatch) liveCarriesID(index int) bool {
-	if index < 0 || index >= len(b.elements) || b.elements[index] == nil {
-		return false
-	}
-	value, held := b.elements[index].GetAttributeValue(pmdoc.BlockIDAttr)
-	id, _ := value.(string)
-	return held && id != ""
 }
 
 func childItemsAt(fragment *crdt.YXmlFragment, indexes []int, children int) ([]crdt.ID, bool) {
@@ -455,31 +450,66 @@ type idlessBlocks struct {
 	indexes []int
 	items   []crdt.ID
 	placed  bool
+	unread  []string
 }
 
 func idlessTopLevel(fragment *crdt.YXmlFragment, tree *pmdoc.Node) idlessBlocks {
-	if tree == nil {
-		return idlessBlocks{}
-	}
 	var found idlessBlocks
-	for index, child := range tree.Children {
-		if child.ID() == "" {
-			found.indexes = append(found.indexes, index)
+	children := 0
+	if tree != nil {
+		children = len(tree.Children)
+		for index, child := range tree.Children {
+			if child.ID() == "" {
+				found.indexes = append(found.indexes, index)
+			}
 		}
+	} else {
+		fragment.EachChild(func(index int, child crdt.XMLNode) bool {
+			children++
+			id := ""
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				if value, held := element.GetAttributeValue(pmdoc.BlockIDAttr); held {
+					id, _ = value.(string)
+				}
+			}
+			if id == "" {
+				found.indexes = append(found.indexes, index)
+			} else {
+				found.unread = append(found.unread, id)
+			}
+			return true
+		})
 	}
 	if len(found.indexes) > 0 {
-		found.items, found.placed = childItemsAt(fragment, found.indexes, len(tree.Children))
+		found.items, found.placed = childItemsAt(fragment, found.indexes, children)
 	}
 	return found
 }
 
 // touchedTopLevel is operationTouch over two whole trees, for an operation that read the document
 // whole: a block id one tree holds and the other does not, and a block whose node changed, with
-// the children changed where the two lists of ids differ. A block of before that carries no id is
-// named by its item (idless) unless after holds it unchanged at its index.
-func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks) operationTouch {
-	out := operationTouch{ids: map[string]struct{}{}}
-	if before == nil || after == nil {
+// children the operation's own answer of whether it changed the fragment's child list. A block of
+// before that carries no id is named by its item (idless) unless after holds it unchanged at its
+// index. An operation that read no tree of the document it changed - one outside the Proof schema,
+// which a replacement repairs - names every block the fragment held before it (idless), since
+// nothing says which of them it left as they were.
+func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks, children bool) operationTouch {
+	out := operationTouch{ids: map[string]struct{}{}, children: children}
+	if after == nil {
+		return out
+	}
+	if before == nil {
+		for _, id := range idless.unread {
+			out.ids[id] = struct{}{}
+		}
+		for _, child := range after.Children {
+			if id := child.ID(); id != "" {
+				out.ids[id] = struct{}{}
+			}
+		}
+		for at := range idless.indexes {
+			out.nameIdless(idless, at)
+		}
 		return out
 	}
 	was := make(map[string]*pmdoc.Node, len(before.Children))
@@ -489,28 +519,19 @@ func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks) operationTo
 		}
 	}
 	stands := make(map[string]struct{}, len(after.Children))
-	for index, child := range after.Children {
+	for _, child := range after.Children {
 		id := child.ID()
 		if id == "" {
-			out.children = true
 			continue
 		}
 		stands[id] = struct{}{}
-		held, kept := was[id]
-		if !kept {
-			out.children, out.ids[id] = true, struct{}{}
-			continue
-		}
-		if held != child && !child.Equal(held) {
+		if held, kept := was[id]; !kept || (held != child && !child.Equal(held)) {
 			out.ids[id] = struct{}{}
-		}
-		if index >= len(before.Children) || before.Children[index] != held {
-			out.children = true
 		}
 	}
 	for id := range was {
 		if _, held := stands[id]; !held {
-			out.children, out.ids[id] = true, struct{}{}
+			out.ids[id] = struct{}{}
 		}
 	}
 	for at, index := range idless.indexes {
@@ -523,16 +544,20 @@ func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks) operationTo
 				continue
 			}
 		}
-		if !idless.placed {
-			out.unplaced = true
-			continue
-		}
-		if out.items == nil {
-			out.items = map[crdt.ID]struct{}{}
-		}
-		out.items[idless.items[at]] = struct{}{}
+		out.nameIdless(idless, at)
 	}
 	return out
+}
+
+func (out *operationTouch) nameIdless(idless idlessBlocks, at int) {
+	if !idless.placed {
+		out.unplaced = true
+		return
+	}
+	if out.items == nil {
+		out.items = map[crdt.ID]struct{}{}
+	}
+	out.items[idless.items[at]] = struct{}{}
 }
 
 // fillWritten reads every block of doc the change marks changed or inserted that the batch has

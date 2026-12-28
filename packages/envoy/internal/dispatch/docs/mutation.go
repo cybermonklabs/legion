@@ -327,6 +327,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// its text of (liveWrite.foldTouched).
 	var touched operationTouch
 	var idless idlessBlocks
+	var fragmentChanged bool
 	mutateErr := op.change(ctx, s, func(txn *crdt.Transaction) error {
 		if batch != nil {
 			start, left, watch, wrote, err := batch(txn)
@@ -343,11 +344,13 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
 			return startErr
 		}
-		idless = idlessTopLevel(txn.GetXmlFragment(fragmentName), before.Node())
+		fragment := txn.GetXmlFragment(fragmentName)
+		idless = idlessTopLevel(fragment, before.Node())
 		left, err := mutate(txn, before)
 		if err != nil {
 			return err
 		}
+		fragmentChanged = slices.Contains(txn.ChangedTypes(), crdt.SharedType(fragment))
 		if left.Node() == nil {
 			// A change that answered with no tree of its own: the document is read back inside
 			// the same speculation, which is the second read such an operation makes.
@@ -402,7 +405,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// released write commits.
 	if mutateErr == nil {
 		if batch == nil {
-			touched = touchedTopLevel(before.Node(), tree.Node(), idless)
+			touched = touchedTopLevel(before.Node(), tree.Node(), idless, fragmentChanged)
 		}
 		op.touched = touched
 		if err := s.refuseStoredStateConflict(write, touched); err != nil {

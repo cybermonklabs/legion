@@ -649,3 +649,98 @@ func TestAReconciliationPlacesARowWithNoPositionAsItClearsTheMark(t *testing.T) 
 		t.Error("the reconciliation left the document marked")
 	}
 }
+
+// An edit elsewhere places no reading of a named answered ask whose part_of already names the
+// ask: the derived pass weighs the endpoint that part_of holds apart from the row's stored parent
+// and position. Four versions are indexed in one transaction after a whole index of the first: an
+// edit of r1 (the scan's comparison), the insert of r0 before every block (which moves the
+// reading, so the pass places it), and another edit of r1 (the comparison with what that indexing
+// queued).
+func TestAnEditElsewherePlacesNoReadingOfAnAnsweredAsk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	d := newParentDocument(t, parentDatabase(t), "READS", "reads-md")
+	tree, err := pmdoc.Parse(":::requirement{#r1}\nA requirement.\n:::\n\n" +
+		"::::ask{#a1}\nWhich transport?\n\n:::reading{#g1}\nThe agent reads the answer as REST.\n:::\n::::\n")
+	if err != nil {
+		t.Fatalf("parse the first version: %v", err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	first := renderTypedTree(t, tree)
+	firstRecord := d.writeVersion(t, 1, first.markdown, alice)
+	ask := answeredAsk(t, d, "a1", firstRecord.at)
+	indexWhole(t, d.database, d, 1, first, firstRecord)
+	if parent := d.currentParent(t, "g1"); parent.ToKind != graphstore.KindAsk || parent.ToID != ask {
+		t.Fatalf("the whole index left the reading part_of %s/%s, want the answered ask %s", parent.ToKind, parent.ToID, ask)
+	}
+
+	requirement := func(words string) {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "text" && strings.HasPrefix(node.Text, "A requirement") {
+				node.Text = words
+			}
+			return true
+		})
+	}
+	requirement("A requirement, edited once.")
+	second := renderTypedTree(t, tree)
+	inserted, err := pmdoc.Parse(":::requirement{#r0}\nAn inserted requirement.\n:::\n")
+	if err != nil {
+		t.Fatalf("parse the inserted block: %v", err)
+	}
+	pmdoc.EnsureBlockIDs(inserted)
+	tree.Children = append([]*pmdoc.Node{inserted.Children[0]}, tree.Children...)
+	third := renderTypedTree(t, tree)
+	requirement("A requirement, edited twice.")
+	fourth := renderTypedTree(t, tree)
+	versionsOf := []typedVersion{second, third, fourth}
+	records := make([]versionRecord, len(versionsOf))
+	for at, version := range versionsOf {
+		records[at] = d.writeVersion(t, at+2, version.markdown, alice)
+	}
+
+	tx, err := d.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var queued BlockIndex
+	for at, row := range []struct {
+		change string
+		places bool
+	}{
+		{"an edit of r1", false},
+		{"r0 inserted before every block", true},
+		{"another edit of r1", false},
+	} {
+		number, version := at+2, versionsOf[at]
+		derived, err := DeriveBlockIndex(ctx, tx, d.artifact, version.markdown, version.blocks, queued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, err := versionFacts(ctx, tx, d.artifact, number, version, writerSources(tx, d.artifact, alice))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if facts.askParents["g1"] != ask {
+			t.Fatalf("version %d's facts hold the reading under %q, want the answered ask %s", number, facts.askParents["g1"], ask)
+		}
+		stored, err := ReadIndexedVersion(ctx, tx, d.artifact, number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := PlanBlocks(ctx, tx, versions.HeadForm, derived, BlockIndexMarkingRule, records[at].at, VersionBlocks{
+			ArtifactID: d.artifact, Record: stored, Number: number, At: records[at].at,
+			Markdown: version.markdown, Blocks: version.blocks, Located: version.located, Pointers: version.pointers, Typed: facts,
+		})
+		if err != nil || !plan.Won() {
+			t.Fatalf("plan version %d: won %t, %v", number, plan.Won(), err)
+		}
+		if placed := slices.Contains(plan.placedIDs, "g1"); placed != row.places {
+			t.Errorf("after %s, the derived pass of version %d places the answered ask's reading = %t, want %t (placed %v)",
+				row.change, number, placed, row.places, placedIDsOf(plan))
+		}
+		queued = plan.Held()
+	}
+}

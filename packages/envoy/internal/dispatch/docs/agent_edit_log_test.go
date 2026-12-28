@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // Each committed agent edit logs one Info line with its room, residency, path, whole-work counts,
@@ -174,6 +175,23 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			ops:    editAlpha,
 			want:   map[string]string{"path": "warm", "whole_renders": "1"},
 			causes: "other renderer",
+		},
+		{
+			name:     "a warm edit of a document whose block index is owed while its room holds its totals",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				ctx := context.Background()
+				if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+				if err := oweDocumentIndex(ctx, service.store.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
+					t.Fatalf("leave the document's block index owed: %v", err)
+				}
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "warm", "whole_renders": "1"},
+			causes: wholeCauseOwedIndex,
 		},
 		{
 			name:     "a refused edit",

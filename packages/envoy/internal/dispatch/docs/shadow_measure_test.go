@@ -875,6 +875,89 @@ func TestAFlushWhoseMeasurePassesItsBoundStillCommits(t *testing.T) {
 	}
 }
 
+// TestAPrefixReadOnAHeldConnectionEndsAtItsOneBound: one bound covers the whole read of a write's
+// prefix on its caller's connection, so a statement that waits for a lock fails at what the bound
+// has left once the statements before it have taken their time, not after a bound of its own. The
+// read's first statement, the head's, is slowed past most of the bound, and doc_guarded_ranges,
+// which the head does not read and the statement after it does, is then locked, so that statement
+// waits.
+func TestAPrefixReadOnAHeldConnectionEndsAtItsOneBound(t *testing.T) {
+	t.Parallel()
+	const (
+		bound = 3 * time.Second
+		slow  = 2400 * time.Millisecond
+		slack = 1200 * time.Millisecond
+	)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	prefix := storedHead(t, database, artifactID)
+	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(prefix), readBound: bound}
+
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the caller's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	letGo := func() {}
+	defer func() { letGo() }()
+	conn := &stallingConn{shadowConn: tx, before: func(statement int) {
+		switch statement {
+		case 1:
+			time.Sleep(slow)
+		case 2:
+			locker, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that locks doc_guarded_ranges: %v", err)
+			}
+			letGo = func() { _ = locker.Rollback(ctx) }
+			if _, err := locker.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+				t.Fatalf("lock doc_guarded_ranges: %v", err)
+			}
+		}
+	}}
+
+	start := time.Now()
+	_, err = shadow.readPrefix(prefixRead{ctx: ctx, conn: conn})
+	took := time.Since(start)
+	letGo()
+	if err == nil {
+		t.Fatal("the read of the prefix answered while doc_updates was locked past its bound, want its failure")
+	}
+	if conn.statements < 2 {
+		t.Fatalf("the read made %d statements before it failed (%v), want the one slowed and the one that waits", conn.statements, err)
+	}
+	if took > bound+slack {
+		t.Errorf("the read failed after %s (%v), want within its one bound of %s: the statement that waited took a bound of its own", took, err, bound)
+	}
+	var one int
+	if err := tx.QueryRow(ctx, `select 1`).Scan(&one); err != nil {
+		t.Errorf("the caller's transaction after the read: %v", err)
+	}
+}
+
+type stallingConn struct {
+	shadowConn
+	before     func(statement int)
+	statements int
+}
+
+func (c *stallingConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.statements++
+	c.before(c.statements)
+	return c.shadowConn.Query(ctx, sql, args...)
+}
+
+func (c *stallingConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.statements++
+	c.before(c.statements)
+	return c.shadowConn.QueryRow(ctx, sql, args...)
+}
+
 // statementTimeoutIn is the statement_timeout in force in the flush's transaction.
 func statementTimeoutIn(t *testing.T, flush *windowFlush) string {
 	t.Helper()

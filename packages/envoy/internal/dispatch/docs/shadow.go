@@ -513,11 +513,13 @@ const shadowSavepoint = "shadow_prefix_read"
 // that holds one of its connections and the document's lock and asks for another can wait behind
 // every holder of the pool, writers that wait on that lock among them.
 //
-// On the caller's connection it reads inside a savepoint, each statement under a statement_timeout
-// of the bound set in that savepoint, and rolls back to the savepoint whatever the read answered: a
-// read that fails or runs past the bound fails the measure alone, and the caller's transaction goes
-// on as it was, under the statement_timeout it had. A context deadline would not bound it so: pgx
-// closes a connection whose context ends mid-statement, and the caller's transaction with it.
+// On the caller's connection it reads inside a savepoint and rolls back to the savepoint whatever
+// the read answered. One deadline of the bound covers the whole read: each statement runs under a
+// statement_timeout of what the deadline has left (budgetedRead), so the read holds the document's
+// lock for the bound at most however many statements it makes. A read that fails or runs past the
+// bound fails the measure alone, and the caller's transaction goes on as it was, under the
+// statement_timeout it had. A context deadline would not bound it so: pgx closes a connection whose
+// context ends mid-statement, and the caller's transaction with it.
 //
 // With no connection held it reads on the rooms pool (store.Pool.Rooms), in a read-only snapshot of
 // its own under a context deadline of the bound, as a document load reads: a load takes no lock and
@@ -535,18 +537,53 @@ func (sh *roomShadow) readPrefix(read prefixRead) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("begin the read on the rooms pool: %w", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		return versioned.materializeAt(ctx, tx, sh.room, sh.prefix)
 	}
-	if _, err := read.conn.Exec(read.ctx, "savepoint "+shadowSavepoint+"; "+store.StatementTimeoutSetting(sh.readBound)); err != nil {
+	budgeted := budgetedRead{conn: read.conn, deadline: time.Now().Add(sh.readBound)}
+	if _, err := read.conn.Exec(read.ctx, "savepoint "+shadowSavepoint); err != nil {
 		return nil, fmt.Errorf("open the read's savepoint: %w", err)
 	}
-	stored, err := versioned.materializeAt(read.ctx, read.conn, sh.room, sh.prefix)
+	stored, err := versioned.materializeAt(read.ctx, budgeted, sh.room, sh.prefix)
 	if _, undo := read.conn.Exec(read.ctx, "rollback to savepoint "+shadowSavepoint+"; release savepoint "+shadowSavepoint); undo != nil {
 		return nil, errors.Join(err, fmt.Errorf("roll back the read's savepoint: %w", undo))
 	}
 	return stored, err
 }
+
+var errPrefixReadPastBound = errors.New("the read of the write's prefix ran past its bound")
+
+type budgetedRead struct {
+	conn     shadowConn
+	deadline time.Time
+}
+
+func (b budgetedRead) budget(ctx context.Context) error {
+	left := time.Until(b.deadline)
+	if left <= 0 {
+		return errPrefixReadPastBound
+	}
+	_, err := b.conn.Exec(ctx, store.StatementTimeoutSetting(left))
+	return err
+}
+
+func (b budgetedRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := b.budget(ctx); err != nil {
+		return nil, err
+	}
+	return b.conn.Query(ctx, sql, args...)
+}
+
+func (b budgetedRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := b.budget(ctx); err != nil {
+		return refusedRow{err: err}
+	}
+	return b.conn.QueryRow(ctx, sql, args...)
+}
+
+type refusedRow struct{ err error }
+
+func (r refusedRow) Scan(...any) error { return r.err }
 
 // blockWorkShadowState tags the decode a shadow's measure makes of the document's rows
 // (roomShadow.rebuilt), which the recorder holds in `loaded`.

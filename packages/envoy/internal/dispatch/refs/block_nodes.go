@@ -326,20 +326,22 @@ func (b *BlockIndexing) planBlockParents(
 }
 
 type blockPlacements struct {
-	all     bool
-	refKey  string
-	derived map[string]struct{}
-	moved   map[string]struct{}
-	asks    map[string]string
-	allAsks bool
-	placed  map[string]blockPlace
+	all      bool
+	refKey   string
+	derived  map[string]struct{}
+	moved    map[string]struct{}
+	underAsk map[string]string
+	asks     map[string]string
+	allAsks  bool
+	placed   map[string]blockPlace
 }
 
 func (p blockPlacements) places(id, parent string, ordinal int32) bool {
 	if p.all {
 		return true
 	}
-	if _, reading := p.asks[id]; reading && parent != "" {
+	ask, reading := p.asks[id]
+	if reading && parent != "" {
 		if p.allAsks {
 			return true
 		}
@@ -351,10 +353,19 @@ func (p blockPlacements) places(id, parent string, ordinal int32) bool {
 		return true
 	}
 	if place, queued := p.placed[id]; queued {
-		return place != blockPlace{far: blockFarEndOf(p.refKey, parent), position: ordinal}
+		far := blockFarEndOf(p.refKey, parent)
+		if reading {
+			far = blockFarEnd{kind: graphstore.KindAsk, id: ask}
+		}
+		return place != blockPlace{far: far, position: ordinal}
 	}
-	_, moved := p.moved[id]
-	return moved
+	if _, moved := p.moved[id]; moved {
+		return true
+	}
+	if held, under := p.underAsk[id]; under {
+		return !reading || held != ask
+	}
+	return false
 }
 
 func (b *BlockIndexing) placements(index BlockIndex, askParents map[string]string) blockPlacements {
@@ -363,7 +374,7 @@ func (b *BlockIndexing) placements(index BlockIndex, askParents map[string]strin
 	if !held || unproved && !index.derived.placesCompared {
 		return blockPlacements{all: true}
 	}
-	return blockPlacements{refKey: b.refKey, derived: derived, moved: index.movedBlocks(), placed: index.placed, asks: askParents, allAsks: unproved}
+	return blockPlacements{refKey: b.refKey, derived: derived, moved: index.movedBlocks(), underAsk: index.askParentedBlocks(), placed: index.placed, asks: askParents, allAsks: unproved}
 }
 
 func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {

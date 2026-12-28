@@ -148,7 +148,11 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		write := joinedLiveWrite(ctx, artifactID)
 		counted := write != nil && write.owedIndex
 		if owed && !counted {
-			s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
+			if write != nil && write.scope != nil {
+				write.scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
+			} else {
+				s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
+			}
 		}
 		owed = owed || counted
 		if blocks := len(rendered.offsets); owed && blocks > s.blockIndexBound {

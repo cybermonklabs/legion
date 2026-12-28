@@ -211,6 +211,7 @@ type commitNote struct {
 
 type touchedBlock struct {
 	id     string
+	was    string
 	kind   blockTouch
 	item   crdt.ID
 	placed bool
@@ -220,6 +221,14 @@ type touchedBlock struct {
 func touchedOf(block roomBlock, kind blockTouch, at int) touchedBlock {
 	item, placed := block.item()
 	return touchedBlock{id: block.id, kind: kind, item: item, placed: placed, at: at}
+}
+
+func changedTouchOf(block roomBlock, was string, at int) touchedBlock {
+	touched := touchedOf(block, blockTouchChanged, at)
+	if was != block.id {
+		touched.was = was
+	}
+	return touched
 }
 
 type blockTouch uint8
@@ -530,9 +539,10 @@ type liveWriteRegistration struct {
 	// commits counts the commits noted since.
 	commits int
 	// touched is every top-level block id those commits changed, inserted or deleted, by how the
-	// last of them touched it, and items the Yjs item of each such block that carried no block id
-	// when the room placed it (roomBlockRare). A block the registration holds is one no later
-	// operation of the write may touch.
+	// last of them touched it - a block a commit gave another id under both ids, so the record
+	// holds every id the block carried since the read point - and items the Yjs item of each such
+	// block that carried no block id when the room placed it (roomBlockRare). A block the
+	// registration holds is one no later operation of the write may touch.
 	touched map[string]blockTouch
 	items   map[crdt.ID]struct{}
 	// caughtUp and caughtUpItems hold the ids and items of the blocks whose last touching commit
@@ -664,23 +674,28 @@ func (r *roomRendering) recordForLiveWrite(note *commitNote, fragmentChanged, in
 				held.caughtUpItems[block.item] = struct{}{}
 			}
 		}
-		if block.id == "" {
-			continue
-		}
-		held.touched[block.id] = block.kind
-		if !caughtUp {
-			delete(held.caughtUp, block.id)
-			continue
-		}
-		if held.caughtUp == nil {
-			held.caughtUp = map[string]struct{}{}
-		}
-		held.caughtUp[block.id] = struct{}{}
+		held.name(block.id, block.kind, caughtUp)
+		held.name(block.was, block.kind, caughtUp)
 	}
 	if fragmentChanged {
 		held.children, held.childrenCaughtUp = true, caughtUp
 	}
 	held.unkinded = append(held.unkinded, registeredCommit{seq: note.seq, inFragment: inFragment})
+}
+
+func (held *liveWriteRegistration) name(id string, kind blockTouch, caughtUp bool) {
+	if id == "" {
+		return
+	}
+	held.touched[id] = kind
+	if !caughtUp {
+		delete(held.caughtUp, id)
+		return
+	}
+	if held.caughtUp == nil {
+		held.caughtUp = map[string]struct{}{}
+	}
+	held.caughtUp[id] = struct{}{}
 }
 
 // kindForLiveWrite counts the commit at seq on the registration standing, if any, by its kind:
@@ -769,10 +784,11 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			if _, hit := changed[old[index].node]; hit {
 				hits++
 				edit = pmdoc.BlockChanged
+				was := old[index].id
 				old[index].id = blockIDOf(view, old[index].node)
 				old[index].setRefusal(transactionRefused(old[index].node))
 				unplaced = unplaced || old[index].unplaced()
-				note.touched = append(note.touched, touchedOf(old[index], blockTouchChanged, index))
+				note.touched = append(note.touched, changedTouchOf(old[index], was, index))
 				scratch.reread = append(scratch.reread, index)
 			}
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)
@@ -824,10 +840,11 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			edit := pmdoc.BlockKept
 			if _, hit := changed[node]; hit {
 				edit = pmdoc.BlockChanged
+				was := block.id
 				block.id = blockIDOf(view, node)
 				block.setRefusal(transactionRefused(node))
 				unplaced = unplaced || block.unplaced()
-				note.touched = append(note.touched, touchedOf(block, blockTouchChanged, len(next)))
+				note.touched = append(note.touched, changedTouchOf(block, was, len(next)))
 				scratch.reread = append(scratch.reread, len(next))
 			}
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)

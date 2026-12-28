@@ -88,9 +88,14 @@ type derivation struct {
 	// names another block than the version's own blocks hold it in, or another position than the
 	// block's index among the version's nodes, which is a block a version moved without changing
 	// a byte of it or a block after one a version inserted, moved or dropped (blockHolders,
-	// nodeOrdinals, blockPlacements). A block the index holds no row for is in no entry: the pass
-	// writes its row and places it as a block the version changed.
+	// nodeOrdinals, blockPlacements), or the block's part_of names another endpoint than that
+	// block and no one ask. A block the index holds no row for is in no entry: the pass writes its
+	// row and places it as a block the version changed.
 	moved map[string]struct{}
+	// underAsk is each id whose row stands where the version holds it and whose part_of names one
+	// ask instead, by that ask's id: a reading of an answered ask, which the pass places only where
+	// the version no longer holds it under that ask (blockPlacements).
+	underAsk map[string]string
 	// rows says the index holds a row of the document - stored, or written by an earlier
 	// indexing of this transaction - which is what says this is not the document's first
 	// indexing (BlockIndexing.firstIndexing).
@@ -102,8 +107,9 @@ type derivation struct {
 	// document builds one permutation.
 	repeated map[string]int
 	// placesCompared says the stream checked every stored parent projection against the graph
-	// and every stored position against the version's order. A mismatch is in moved, even when
-	// the version did not move the block, so the parent planner still reads and repairs it.
+	// and every stored position against the version's order. A mismatch is in moved or underAsk,
+	// even when the version did not move the block, so the parent planner still reads and repairs
+	// it.
 	placesCompared bool
 }
 
@@ -156,6 +162,13 @@ func (i BlockIndex) movedBlocks() map[string]struct{} {
 	return i.derived.moved
 }
 
+func (i BlockIndex) askParentedBlocks() map[string]string {
+	if i.derived == nil {
+		return nil
+	}
+	return i.derived.underAsk
+}
+
 // holdsRows reports whether the index holds a row of the document, which a derived read counts as
 // it streams and a whole read reads off the rows it holds.
 func (i BlockIndex) holdsRows() bool {
@@ -203,7 +216,15 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 		position, held := blockPositionOf(nodes, order, id)
 		if held {
 			matched[position/64] |= 1 << (position % 64)
-			if !holdsBlockID(nodes, holders[position], parent) || !standsAt(stood, ordinals[position]) || string(raw[4]) != "1" {
+			switch graph := raw[4]; {
+			case !holdsBlockID(nodes, holders[position], parent) || !standsAt(stood, ordinals[position]):
+				i.derived.places(blocks[position].ID)
+			case len(graph) > 1 && graph[0] == 'a':
+				if i.derived.underAsk == nil {
+					i.derived.underAsk = map[string]string{}
+				}
+				i.derived.underAsk[blocks[position].ID] = string(graph[1:])
+			case string(graph) != "1":
 				i.derived.places(blocks[position].ID)
 			}
 		}
@@ -440,11 +461,15 @@ const derivedBlockColumns = `
 var derivedBlocksWithParentsQuery = derivedBlockColumns + `,
 	       (select case when coalesce(bool_or(current.wanted), false)
 	                              and count(*) filter (where not current.wanted) = 0
-	                       then '1' else '0' end
+	                       then '1'
+	                     when count(*) = 1 and bool_and(current.to_kind = '` + graphstore.KindAsk + `')
+	                       then 'a' || max(current.to_id)
+	                     else '0' end
 	        from (
 	            select held.to_kind = case when b.parent_block_id is null then 'artifact' else '` + BlockNodeKind + `' end
 	                   and held.to_id = case when b.parent_block_id is null then a.ref_key
-	                                        else a.ref_key || '#' || b.parent_block_id end as wanted
+	                                        else a.ref_key || '#' || b.parent_block_id end as wanted,
+	                   held.to_kind, held.to_id
 	            from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
 	`t.from_kind = '`+BlockNodeKind+`' and t.from_id = a.ref_key || '#' || b.block_id
 	 and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
