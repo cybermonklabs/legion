@@ -602,7 +602,7 @@ func TestAPageOfIssuesPlansUnderItsOwnSettings(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	var settings []string
-	if _, err := served.readIssuePageByKeys(t.Context(), readPlanSettings, nil, false, func(_ *pgx.Batch, read []string) []string {
+	if _, err := served.readIssuePageByKeys(asRequest(served), readPlanSettings, nil, false, func(_ *pgx.Batch, read []string) []string {
 		settings = read
 		return nil
 	}); err != nil {
@@ -616,7 +616,7 @@ func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	usual := usualPlanSettings(t, database)
 	var settings []string
-	cut := asof.WithCut(t.Context(), asof.CutAt(time.Now()))
+	cut := asof.WithCut(asRequest(served), asof.CutAt(time.Now()))
 	if err := served.queryListing(cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
 		settings, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
@@ -624,7 +624,7 @@ func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 		t.Fatalf("read a listing at a cut: %v", err)
 	}
 	requireOwnPlanSettings(t, usual, "a listing at a cut", settings, []string{"", "force_custom_plan", "", "", "off"})
-	idle := database.Pool.AcquireAllIdle(t.Context())
+	idle := served.deps.Store.Pool.AcquireAllIdleForTest(t.Context())
 	defer func() {
 		for _, conn := range idle {
 			conn.Release()
@@ -2426,25 +2426,14 @@ type issueStreamCommitTrace struct {
 	cancel  context.CancelFunc
 }
 
-func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (trace *issueStreamCommitTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
-}
-
-func (trace *issueStreamCommitTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	last := data.Batch.QueuedQueries[data.Batch.Len()-1]
-	if last.SQL == "commit" && conn.PgConn().PID() == trace.backend.Load() {
+func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "commit" && conn.PgConn().PID() == trace.backend.Load() {
 		return context.WithValue(ctx, issueStreamCommitContextKey{}, true)
 	}
 	return ctx
 }
 
-func (trace *issueStreamCommitTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
-}
-
-func (trace *issueStreamCommitTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+func (trace *issueStreamCommitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if ctx.Value(issueStreamCommitContextKey{}) == nil || data.Err != nil {
 		return
 	}
@@ -2687,12 +2676,13 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	requireStreamPoolClean(t, sentDB, 0)
 }
 
-// TestAShortListTakesTwoRoundTrips holds how often a listing waits for the database from the begin
-// of its transaction to the commit, on a connection that has prepared its statements: over a network a
-// list pays for each time. The reader's settings and the read of his grants travel with the begin. A
-// reader who does not see every project waits once more for each block that names an issue, since only the
-// block's rows tell which parents to ask for.
-func TestAShortListTakesTwoRoundTrips(t *testing.T) {
+// TestAShortListOfARequestTakesSixRoundTrips holds how often a listing waits for the database from the
+// begin of its transaction to the commit, on a connection that has prepared its statements: over a network
+// a list pays for each time. A request reads its caller's grants inside the snapshot and sets them before
+// the list's first statement, so those and the commit wait on their own; the system pool sends its begin and
+// commit with the statements beside them (store.ReadSnapshot). A reader who does not see every project waits
+// once more for each block that names an issue, since only the block's rows tell which parents to ask for.
+func TestAShortListOfARequestTakesSixRoundTrips(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
@@ -2706,28 +2696,30 @@ func TestAShortListTakesTwoRoundTrips(t *testing.T) {
 	seedExec(t, rawDB, "hang the lists' issues below others", `
 		update issues set parent_key = 'LONGER-1' where project_key = 'SHORT' or key = 'LONGER-3'`)
 	seedSmallPriority(t, rawDB, "trips", "SHORT")
-	const opening, page = "begin viewer grants declare fetch", "begin viewer grants"
-	const block, fetch, last, hide = "values rows", "fetch", "values rows commit", "keys"
+	list := []string{"begin viewer", "grants", "viewer", "settings declare fetch"}
+	page := []string{"begin viewer", "grants", "viewer", "settings"}
+	const block, fetch, hide, commit = "values rows", "fetch", "keys", "commit"
 	for _, tc := range []struct {
 		login, query string
 		issues       int
-		want         []string
+		opening      []string
+		rest         []string
 	}{
-		{"alice", "project=NONE", 0, []string{opening, "commit"}},
-		{"alice", "project=SHORT", 3, []string{opening, last}},
-		{"alice", "advances=trips", 3, []string{opening, last}},
-		{"alice", "advances=trips&open=true", 3, []string{opening, last}},
-		{"alice", "route_status=no_holder&project=SHORT", 0, []string{opening, "commit"}},
-		{"alice", "project=LONGER", 5, []string{opening, block, fetch, last}},
-		{"alice", "project=SHORT&limit=3", 3, []string{page, last}},
-		{"alice", "advances=trips&limit=2", 2, []string{page, last}},
-		{"bob", "project=NONE", 0, []string{opening, "commit"}},
-		{"bob", "project=SHORT", 3, []string{opening, block, hide + " commit"}},
-		{"bob", "advances=trips", 3, []string{opening, block, hide + " commit"}},
-		{"bob", "project=LONGER", 5, []string{opening, block, fetch, block, hide + " commit"}},
-		{"bob", "project=SHORT&limit=3", 3, []string{page, block, hide + " commit"}},
-		{"bob", "advances=trips&limit=2", 2, []string{page, block, hide + " commit"}},
-		{"bob", "project=NONE&limit=2", 0, []string{page, "commit"}},
+		{"alice", "project=NONE", 0, list, []string{commit}},
+		{"alice", "project=SHORT", 3, list, []string{block, commit}},
+		{"alice", "advances=trips", 3, list, []string{block, commit}},
+		{"alice", "advances=trips&open=true", 3, list, []string{block, commit}},
+		{"alice", "route_status=no_holder&project=SHORT", 0, list, []string{commit}},
+		{"alice", "project=LONGER", 5, list, []string{block, fetch, block, commit}},
+		{"alice", "project=SHORT&limit=3", 3, page, []string{block, commit}},
+		{"alice", "advances=trips&limit=2", 2, page, []string{block, commit}},
+		{"bob", "project=NONE", 0, list, []string{commit}},
+		{"bob", "project=SHORT", 3, list, []string{block, hide, commit}},
+		{"bob", "advances=trips", 3, list, []string{block, hide, commit}},
+		{"bob", "project=LONGER", 5, list, []string{block, fetch, block, hide, commit}},
+		{"bob", "project=SHORT&limit=3", 3, page, []string{block, hide, commit}},
+		{"bob", "advances=trips&limit=2", 2, page, []string{block, hide, commit}},
+		{"bob", "project=NONE&limit=2", 0, page, []string{commit}},
 	} {
 		if tc.login == "bob" {
 			seedExec(t, rawDB, "make a project private to alice", `
@@ -2745,8 +2737,8 @@ func TestAShortListTakesTwoRoundTrips(t *testing.T) {
 			}
 			trips = tripsOfItsTransaction(sent.RoundTripsSince(before))
 		}
-		if !slices.Equal(trips, tc.want) {
-			t.Errorf("%s as %s waits for the database %d times, %q, want %d, %q", tc.query, tc.login, len(trips), trips, len(tc.want), tc.want)
+		if want := slices.Concat(tc.opening, tc.rest); !slices.Equal(trips, want) {
+			t.Errorf("%s as %s waits for the database %d times, %q, want %d, %q", tc.query, tc.login, len(trips), trips, len(want), want)
 		}
 	}
 }
@@ -2766,7 +2758,12 @@ func tripsOfItsTransaction(sent []storetest.RoundTrip) []string {
 			case statement.SQL == access.VisibleProjectsSQL:
 				words = append(words, "grants")
 			case strings.Contains(statement.SQL, "dispatch.viewer_sees"):
+				if word == "begin" {
+					words = append(words, word)
+				}
 				words = append(words, "viewer")
+			case strings.Contains(statement.SQL, "random_page_cost"):
+				words = append(words, "settings")
 			case slices.Contains([]string{"begin", "declare", "fetch", "commit"}, word):
 				words = append(words, word)
 			}
@@ -2921,7 +2918,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedSmallStreamIssues(t, database, "LAST", 5)
-	base := database.Pool.Stat().AcquiredConns()
+	base := acquiredConns(database)
 	for _, c := range []struct {
 		name           string
 		first, largest int
@@ -2933,7 +2930,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 		setIssueStreamBlocks(served, c.first, c.largest)
 		var held []int32
 		writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
-			held = append(held, database.Pool.Stat().AcquiredConns()-base)
+			held = append(held, acquiredConns(database)-base)
 		}}
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
 		request.Header.Set("X-Dispatch-User", "alice")

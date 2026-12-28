@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -100,7 +101,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	defer release()
 	stream.ended = len(stream.keys) < first
 
-	shapingRequest := stream.r.WithContext(ctx)
+	withoutAConnection, shaped := poolguard.HoldsConnection(poolguard.ForConcurrentWorker(ctx))
+	defer shaped()
+	shapingRequest := stream.r.WithContext(withoutAConnection)
 	for blocks := 1; ; blocks++ {
 		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
 			if err := hook(ctx, blocks, read.Tx()); err != nil {
